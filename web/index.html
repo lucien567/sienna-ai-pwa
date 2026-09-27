@@ -38,6 +38,9 @@
     .ai { align-self: flex-start; background: #fffdf9; border-bottom-left-radius: 6px; }
     .attachment { display: block; margin-top: 8px; color: #344b60; font-size: .9rem; white-space: normal; }
     .attachment img { display: block; width: min(280px, 100%); max-height: 320px; margin-top: 6px; border-radius: 12px; object-fit: contain; background: #ffffff88; }
+    .pending-upload { opacity: .78; }
+    .upload-state { display: block; margin-top: 7px; color: #687985; font-size: .82rem; }
+    .upload-failed { color: #a14c45; }
     .composer { display: block; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #f7f3edee; border-top: 1px solid #768a9a2b; }
     .composer-row { display: flex; gap: 10px; align-items: stretch; }
     .composer textarea { resize: none; min-height: 48px; max-height: 132px; }
@@ -98,15 +101,35 @@
     const send = document.querySelector("#send");
     const files = document.querySelector("#files");
     const pendingFiles = document.querySelector("#pending");
+    const clearFiles = document.querySelector("#clearFiles");
     const mainChat = document.querySelector("#mainChat");
     const newChat = document.querySelector("#newChat");
     const seen = new Set();
     let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
     let selectedFiles = [];
+    let uploadFeedback;
     let stream;
 
     const auth = () => ({ Authorization: `Bearer ${secret}` });
+
+    function appendAttachment(bubble, attachment, url) {
+      const link = document.createElement("a");
+      link.className = "attachment";
+      link.href = url;
+      link.target = "_blank";
+      link.rel = "noreferrer";
+      link.download = attachment.name;
+      link.textContent = `附件：${attachment.name}`;
+      if (attachment.kind === "image") {
+        const image = document.createElement("img");
+        image.src = url;
+        image.alt = attachment.name;
+        image.loading = "lazy";
+        link.append(image);
+      }
+      bubble.append(link);
+    }
 
     function render(message) {
       if (seen.has(message.id)) return;
@@ -116,22 +139,8 @@
       bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
       bubble.textContent = message.text;
       for (const attachment of message.meta?.attachments || []) {
-        const link = document.createElement("a");
         const separator = attachment.url.includes("?") ? "&" : "?";
-        link.className = "attachment";
-        link.href = `${attachment.url}${separator}token=${encodeURIComponent(secret)}`;
-        link.target = "_blank";
-        link.rel = "noreferrer";
-        link.download = attachment.name;
-        link.textContent = `附件：${attachment.name}`;
-        if (attachment.kind === "image") {
-          const image = document.createElement("img");
-          image.src = link.href;
-          image.alt = attachment.name;
-          image.loading = "lazy";
-          link.append(image);
-        }
-        bubble.append(link);
+        appendAttachment(bubble, attachment, `${attachment.url}${separator}token=${encodeURIComponent(secret)}`);
       }
       messages.append(bubble);
       messages.scrollTop = messages.scrollHeight;
@@ -184,6 +193,36 @@
       pendingFiles.querySelector("span").textContent = selectedFiles.map(file => file.name).join("、");
     }
 
+    function showUploadFeedback(text, filesToSend) {
+      uploadFeedback?.remove();
+      empty.remove();
+      const bubble = document.createElement("div");
+      const state = document.createElement("span");
+      const objectUrls = [];
+      bubble.className = "message human pending-upload";
+      bubble.textContent = text || "请查看我发送的附件。";
+      for (const file of filesToSend) {
+        const url = URL.createObjectURL(file);
+        objectUrls.push(url);
+        appendAttachment(bubble, { name: file.name, kind: file.type.startsWith("image/") ? "image" : "file" }, url);
+      }
+      state.className = "upload-state";
+      state.textContent = "正在上传…";
+      bubble.append(state);
+      messages.append(bubble);
+      messages.scrollTop = messages.scrollHeight;
+      return {
+        fail() {
+          state.classList.add("upload-failed");
+          state.textContent = "上传失败，请重试";
+        },
+        remove() {
+          objectUrls.forEach(URL.revokeObjectURL);
+          bubble.remove();
+        },
+      };
+    }
+
     async function upload(file) {
       const response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
         method: "POST",
@@ -208,25 +247,38 @@
       event.preventDefault();
       const text = input.value.trim();
       if (!text && !selectedFiles.length) return;
+      const filesToSend = [...selectedFiles];
       send.disabled = true;
+      files.disabled = true;
+      clearFiles.disabled = true;
+      send.setAttribute("aria-busy", "true");
       try {
-        status.textContent = selectedFiles.length ? "上传中" : "发送中";
-        const attachments = await Promise.all(selectedFiles.map(upload));
+        if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
+        status.textContent = filesToSend.length ? "上传中" : "发送中";
+        send.textContent = filesToSend.length ? "上传中" : "发送中";
+        const attachments = await Promise.all(filesToSend.map(upload));
         const response = await fetch(`${API}/app/send`, {
           method: "POST",
           headers: { ...auth(), "Content-Type": "application/json" },
           body: JSON.stringify({ text, attachments, conversation_id: conversationId, sender_id: SENDER_ID }),
         });
         if (!response.ok) throw new Error(String(response.status));
+        uploadFeedback?.remove();
+        uploadFeedback = null;
         input.value = "";
         selectedFiles = [];
         files.value = "";
         showSelectedFiles();
         status.textContent = "思考中";
       } catch {
+        uploadFeedback?.fail();
         status.textContent = "发送失败";
       } finally {
         send.disabled = false;
+        files.disabled = false;
+        clearFiles.disabled = false;
+        send.removeAttribute("aria-busy");
+        send.textContent = "发送";
         input.focus();
       }
     });
@@ -237,7 +289,7 @@
       selectedFiles = Array.from(files.files).slice(0, 4);
       showSelectedFiles();
     });
-    document.querySelector("#clearFiles").addEventListener("click", () => {
+    clearFiles.addEventListener("click", () => {
       selectedFiles = [];
       files.value = "";
       showSelectedFiles();
