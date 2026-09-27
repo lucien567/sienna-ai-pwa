@@ -28,6 +28,8 @@
     header { display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 18px 12px; border-bottom: 1px solid #768a9a2b; background: #faf8f2d9; backdrop-filter: blur(14px); }
     header img { width: 42px; height: 42px; border-radius: 50%; }
     header strong { display: block; font-weight: 500; font-size: 1.08rem; }
+    .header-actions { margin-left: auto; display: flex; gap: 6px; }
+    .new-chat { padding: 8px 10px; border: 1px solid #768a9a44; border-radius: 12px; background: transparent; color: #344b60; }
     #status { font-size: .8rem; color: #768693; }
     #messages { overflow-y: auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 12px; }
     .empty { margin: auto; text-align: center; color: #77848e; line-height: 1.8; }
@@ -57,6 +59,10 @@
     <header>
       <img src="icon-192.png" alt="">
       <div><strong>Lucien</strong><span id="status">连接中</span></div>
+      <div class="header-actions">
+        <button id="mainChat" class="new-chat hidden" type="button">主对话</button>
+        <button id="newChat" class="new-chat" type="button">新对话</button>
+      </div>
     </header>
     <section id="messages" aria-live="polite">
       <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
@@ -69,9 +75,9 @@
 
   <script type="module">
     const API = "/relay";
-    const CONVERSATION_ID = "main";
     const SENDER_ID = "sienna";
     const SECRET_KEY = "sienna_relay_secret";
+    const CONVERSATION_KEY = "sienna_conversation_id";
     const login = document.querySelector("#login");
     const app = document.querySelector("#app");
     const messages = document.querySelector("#messages");
@@ -79,8 +85,11 @@
     const status = document.querySelector("#status");
     const input = document.querySelector("#input");
     const send = document.querySelector("#send");
+    const mainChat = document.querySelector("#mainChat");
+    const newChat = document.querySelector("#newChat");
     const seen = new Set();
     let secret = localStorage.getItem(SECRET_KEY) || "";
+    let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
     let stream;
 
     const auth = () => ({ Authorization: `Bearer ${secret}` });
@@ -98,7 +107,7 @@
     }
 
     async function history() {
-      const params = new URLSearchParams({ conversation_id: CONVERSATION_ID });
+      const params = new URLSearchParams({ conversation_id: conversationId });
       const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
       if (!response.ok) throw new Error(String(response.status));
       for (const message of (await response.json()).messages) render(message);
@@ -106,7 +115,7 @@
 
     function connectStream() {
       stream?.close();
-      const params = new URLSearchParams({ token: secret, conversation_id: CONVERSATION_ID });
+      const params = new URLSearchParams({ token: secret, conversation_id: conversationId });
       stream = new EventSource(`${API}/app/stream?${params}`);
       stream.onopen = () => status.textContent = "在线";
       stream.onmessage = event => render(JSON.parse(event.data));
@@ -114,11 +123,27 @@
     }
 
     async function enter() {
-      await history();
+      await loadConversation();
       localStorage.setItem(SECRET_KEY, secret);
       login.classList.add("hidden");
       app.classList.remove("hidden");
+      input.focus();
+    }
+
+    async function loadConversation() {
+      stream?.close();
+      seen.clear();
+      messages.replaceChildren(empty);
+      status.textContent = "连接中";
+      mainChat.classList.toggle("hidden", conversationId === "main");
+      await history();
       connectStream();
+    }
+
+    async function switchConversation(id) {
+      conversationId = id;
+      localStorage.setItem(CONVERSATION_KEY, conversationId);
+      await loadConversation();
       input.focus();
     }
 
@@ -141,7 +166,7 @@
         const response = await fetch(`${API}/app/send`, {
           method: "POST",
           headers: { ...auth(), "Content-Type": "application/json" },
-          body: JSON.stringify({ text, conversation_id: CONVERSATION_ID, sender_id: SENDER_ID }),
+          body: JSON.stringify({ text, conversation_id: conversationId, sender_id: SENDER_ID }),
         });
         if (!response.ok) throw new Error(String(response.status));
         input.value = "";
@@ -153,6 +178,9 @@
         input.focus();
       }
     });
+
+    newChat.addEventListener("click", () => switchConversation(`chat-${crypto.randomUUID()}`));
+    mainChat.addEventListener("click", () => switchConversation("main"));
 
     input.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.shiftKey) {
