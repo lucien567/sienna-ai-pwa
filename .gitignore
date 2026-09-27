@@ -1,4 +1,5 @@
 backend/relay.db*
+backend/uploads/
 .env
 node_modules/
 output/

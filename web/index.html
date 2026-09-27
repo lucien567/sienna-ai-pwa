@@ -36,9 +36,16 @@
     .message { max-width: 78%; padding: 11px 15px; border-radius: 19px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 7px 22px #53677912; }
     .human { align-self: flex-end; background: #dce5ed; border-bottom-right-radius: 6px; }
     .ai { align-self: flex-start; background: #fffdf9; border-bottom-left-radius: 6px; }
-    .composer { padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #f7f3edee; border-top: 1px solid #768a9a2b; }
+    .attachment { display: block; margin-top: 8px; color: #344b60; font-size: .9rem; white-space: normal; }
+    .attachment img { display: block; width: min(280px, 100%); max-height: 320px; margin-top: 6px; border-radius: 12px; object-fit: contain; background: #ffffff88; }
+    .composer { display: block; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #f7f3edee; border-top: 1px solid #768a9a2b; }
+    .composer-row { display: flex; gap: 10px; align-items: stretch; }
     .composer textarea { resize: none; min-height: 48px; max-height: 132px; }
     .composer button { min-width: 74px; }
+    .attach-button { display: grid; place-items: center; min-width: 48px; border: 1px solid #9cabb755; border-radius: 16px; background: #ffffffcc; color: #344b60; cursor: pointer; font-size: 1.35rem; }
+    .pending { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: #5e6d78; font-size: .84rem; }
+    .pending span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .pending button { min-width: auto; padding: 2px 8px; background: transparent; color: #7b5550; }
   </style>
 </head>
 <body>
@@ -68,8 +75,12 @@
       <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
     </section>
     <form id="composer" class="composer">
-      <textarea id="input" rows="1" enterkeyhint="send" placeholder="写点什么…" aria-label="消息"></textarea>
-      <button id="send" type="submit">发送</button>
+      <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
+      <div class="composer-row">
+        <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
+        <textarea id="input" rows="1" enterkeyhint="send" placeholder="写点什么…" aria-label="消息"></textarea>
+        <button id="send" type="submit">发送</button>
+      </div>
     </form>
   </main>
 
@@ -85,11 +96,14 @@
     const status = document.querySelector("#status");
     const input = document.querySelector("#input");
     const send = document.querySelector("#send");
+    const files = document.querySelector("#files");
+    const pendingFiles = document.querySelector("#pending");
     const mainChat = document.querySelector("#mainChat");
     const newChat = document.querySelector("#newChat");
     const seen = new Set();
     let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
+    let selectedFiles = [];
     let stream;
 
     const auth = () => ({ Authorization: `Bearer ${secret}` });
@@ -101,6 +115,24 @@
       const bubble = document.createElement("div");
       bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
       bubble.textContent = message.text;
+      for (const attachment of message.meta?.attachments || []) {
+        const link = document.createElement("a");
+        const separator = attachment.url.includes("?") ? "&" : "?";
+        link.className = "attachment";
+        link.href = `${attachment.url}${separator}token=${encodeURIComponent(secret)}`;
+        link.target = "_blank";
+        link.rel = "noreferrer";
+        link.download = attachment.name;
+        link.textContent = `附件：${attachment.name}`;
+        if (attachment.kind === "image") {
+          const image = document.createElement("img");
+          image.src = link.href;
+          image.alt = attachment.name;
+          image.loading = "lazy";
+          link.append(image);
+        }
+        bubble.append(link);
+      }
       messages.append(bubble);
       messages.scrollTop = messages.scrollHeight;
       if (message.from !== "human") status.textContent = "在线";
@@ -147,6 +179,21 @@
       input.focus();
     }
 
+    function showSelectedFiles() {
+      pendingFiles.classList.toggle("hidden", !selectedFiles.length);
+      pendingFiles.querySelector("span").textContent = selectedFiles.map(file => file.name).join("、");
+    }
+
+    async function upload(file) {
+      const response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
+        method: "POST",
+        headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
+        body: file,
+      });
+      if (!response.ok) throw new Error(String(response.status));
+      return response.json();
+    }
+
     document.querySelector("#loginForm").addEventListener("submit", async event => {
       event.preventDefault();
       secret = document.querySelector("#secret").value.trim();
@@ -160,16 +207,21 @@
     document.querySelector("#composer").addEventListener("submit", async event => {
       event.preventDefault();
       const text = input.value.trim();
-      if (!text) return;
+      if (!text && !selectedFiles.length) return;
       send.disabled = true;
       try {
+        status.textContent = selectedFiles.length ? "上传中" : "发送中";
+        const attachments = await Promise.all(selectedFiles.map(upload));
         const response = await fetch(`${API}/app/send`, {
           method: "POST",
           headers: { ...auth(), "Content-Type": "application/json" },
-          body: JSON.stringify({ text, conversation_id: conversationId, sender_id: SENDER_ID }),
+          body: JSON.stringify({ text, attachments, conversation_id: conversationId, sender_id: SENDER_ID }),
         });
         if (!response.ok) throw new Error(String(response.status));
         input.value = "";
+        selectedFiles = [];
+        files.value = "";
+        showSelectedFiles();
         status.textContent = "思考中";
       } catch {
         status.textContent = "发送失败";
@@ -181,6 +233,15 @@
 
     newChat.addEventListener("click", () => switchConversation(`chat-${crypto.randomUUID()}`));
     mainChat.addEventListener("click", () => switchConversation("main"));
+    files.addEventListener("change", () => {
+      selectedFiles = Array.from(files.files).slice(0, 4);
+      showSelectedFiles();
+    });
+    document.querySelector("#clearFiles").addEventListener("click", () => {
+      selectedFiles = [];
+      files.value = "";
+      showSelectedFiles();
+    });
 
     input.addEventListener("keydown", event => {
       if (event.key === "Enter" && !event.shiftKey) {
