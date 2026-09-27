@@ -5,6 +5,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import webpush from "web-push";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CODEX_INTRO = "You are Lucien in a private one-to-one text chat with Sienna. Reply directly in Chinese unless she uses another language. Do not inspect files or run tools unless she explicitly asks.\n\n";
@@ -238,6 +239,8 @@ export function createRelay({
   webDir = join(ROOT, "web"),
   uploadDir = join(ROOT, "backend", "uploads"),
   maxUploadBytes = 10 * 1024 * 1024,
+  pushPublicKey = "",
+  sendPush = async () => {},
   reply = runCodex,
   readXinchao = async () => "",
   writeXinchao = async () => {},
@@ -265,6 +268,13 @@ export function createRelay({
       codex_thread_id TEXT NOT NULL,
       memory_loaded INTEGER NOT NULL DEFAULT 0
     );
+    CREATE TABLE IF NOT EXISTS push_subscriptions (
+      endpoint TEXT PRIMARY KEY,
+      p256dh TEXT NOT NULL,
+      auth TEXT NOT NULL,
+      user_agent TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
   `);
   if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "memory_loaded")) {
     db.exec("ALTER TABLE conversations ADD COLUMN memory_loaded INTEGER NOT NULL DEFAULT 0");
@@ -288,6 +298,16 @@ export function createRelay({
     INSERT INTO conversations (id, codex_thread_id, memory_loaded) VALUES (?, ?, 1)
     ON CONFLICT(id) DO UPDATE SET codex_thread_id = excluded.codex_thread_id, memory_loaded = 1
   `);
+  const saveSubscription = db.prepare(`
+    INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
+    VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(endpoint) DO UPDATE SET
+      p256dh = excluded.p256dh,
+      auth = excluded.auth,
+      user_agent = excluded.user_agent
+  `);
+  const deleteSubscription = db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?");
+  const listSubscriptions = db.prepare("SELECT endpoint, p256dh, auth FROM push_subscriptions");
   const subscribers = new Set();
   const pending = new Map();
 
@@ -321,6 +341,27 @@ export function createRelay({
     for (const client of subscribers) {
       if (client.conversationId === payload.meta?.conversation_id) client.res.write(frame);
     }
+  }
+
+  async function pushToAll(payload) {
+    if (!pushPublicKey) return { sent: 0, dead: 0, skipped: "not configured" };
+    let sent = 0;
+    let dead = 0;
+    await Promise.all(listSubscriptions.all().map(async row => {
+      try {
+        await sendPush({ endpoint: row.endpoint, keys: { p256dh: row.p256dh, auth: row.auth } }, payload);
+        sent++;
+      } catch (error) {
+        const status = error.statusCode || error.status;
+        if (status === 404 || status === 410) {
+          deleteSubscription.run(row.endpoint);
+          dead++;
+        } else {
+          console.warn(`Web Push failed: ${error.message}`);
+        }
+      }
+    }));
+    return { sent, dead };
   }
 
   function enqueueReply(conversationId, text, messageId, attachments = []) {
@@ -359,7 +400,13 @@ export function createRelay({
         const prompt = context ? `${context}\n\nSienna's current message:\n${text}` : text;
         const result = await reply(prompt, currentThreadId, injectMemory, obMemory, attachments);
         saveConversation.run(conversationId, result.threadId);
-        broadcast(save(conversationId, "lucien", "assistant", result.text));
+        const assistantMessage = save(conversationId, "lucien", "assistant", result.text);
+        broadcast(assistantMessage);
+        if (!subscribers.size) {
+          pushToAll({ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: assistantMessage.id }).catch(error => {
+            console.warn(`Web Push failed: ${error.message}`);
+          });
+        }
         try {
           await writeXinchao({
             eventId: `pwa-${conversationId}-${messageId}`,
@@ -416,6 +463,44 @@ export function createRelay({
         subscribers.add(client);
         req.on("close", () => subscribers.delete(client));
         return;
+      }
+
+      if (req.method === "GET" && url.pathname === "/relay/app/vapid_public") {
+        return json(res, 200, { key: pushPublicKey });
+      }
+
+      if (req.method === "POST" && url.pathname === "/relay/app/subscribe") {
+        const body = await readJson(req);
+        const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+        const p256dh = typeof body.keys?.p256dh === "string" ? body.keys.p256dh.trim() : "";
+        const auth = typeof body.keys?.auth === "string" ? body.keys.auth.trim() : "";
+        let endpointUrl;
+        try {
+          endpointUrl = new URL(endpoint);
+        } catch {
+          return json(res, 400, { error: "invalid subscription" });
+        }
+        if (endpointUrl.protocol !== "https:" || !p256dh || !auth || endpoint.length > 2048 || p256dh.length > 512 || auth.length > 512) {
+          return json(res, 400, { error: "invalid subscription" });
+        }
+        saveSubscription.run(endpoint, p256dh, auth, String(req.headers["user-agent"] || "").slice(0, 200), new Date().toISOString());
+        return json(res, 200, { ok: true });
+      }
+
+      if (req.method === "POST" && url.pathname === "/relay/app/unsubscribe") {
+        const body = await readJson(req);
+        const endpoint = typeof body.endpoint === "string" ? body.endpoint.trim() : "";
+        if (endpoint) deleteSubscription.run(endpoint);
+        return json(res, 200, { ok: true });
+      }
+
+      if (req.method === "POST" && url.pathname === "/relay/app/push_test") {
+        return json(res, 200, { ok: true, ...(await pushToAll({
+          title: "Lucien",
+          body: "Lucien 发来一条新消息",
+          url: "/",
+          id: 0,
+        })) });
       }
 
       if (req.method === "POST" && url.pathname === "/relay/app/upload") {
@@ -513,10 +598,22 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     console.error("Set RELAY_SECRET and DYNAMIC_MIND_TOKEN before starting the relay.");
     process.exit(1);
   }
+  const pushEnabled = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
+  if (pushEnabled) {
+    webpush.setVapidDetails(
+      process.env.VAPID_SUBJECT || "mailto:sienna@local.invalid",
+      process.env.VAPID_PUBLIC_KEY,
+      process.env.VAPID_PRIVATE_KEY,
+    );
+  }
   const server = createRelay({
     secret,
     dbPath: process.env.RELAY_DB,
     uploadDir: process.env.RELAY_UPLOAD_DIR,
+    pushPublicKey: pushEnabled ? process.env.VAPID_PUBLIC_KEY : "",
+    sendPush: pushEnabled
+      ? (subscription, payload) => webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 60 })
+      : async () => {},
     readXinchao: readXinchaoNow,
     writeXinchao: writeXinchaoInteraction,
     readOb: readObMemory,

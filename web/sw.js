@@ -1,4 +1,4 @@
-const CACHE = "sienna-ai-v5";
+const CACHE = "sienna-ai-v6";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
@@ -22,4 +22,25 @@ self.addEventListener("fetch", event => {
   if (event.request.method === "GET") {
     event.respondWith(caches.match(event.request).then(cached => cached || fetch(event.request)));
   }
+});
+
+self.addEventListener("push", event => {
+  let data = {};
+  try { data = event.data?.json() || {}; } catch {}
+  event.waitUntil(self.registration.showNotification("Lucien", {
+    body: "Lucien 发来一条新消息",
+    tag: data.id ? `sienna-${data.id}` : "sienna-message",
+    icon: "/icon-192.png",
+    badge: "/icon-192.png",
+    data: { url: data.url || "/" },
+  }));
+});
+
+self.addEventListener("notificationclick", event => {
+  event.notification.close();
+  const target = event.notification.data?.url || "/";
+  event.waitUntil(self.clients.matchAll({ type: "window", includeUncontrolled: true }).then(clients => {
+    const client = clients[0];
+    return client ? client.focus() : self.clients.openWindow(target);
+  }));
 });
