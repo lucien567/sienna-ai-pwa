@@ -54,7 +54,7 @@
 - 已预留并持久化 `conversation_id`、`sender_id`。
 - 自动测试已验证：发送文字、SQLite 落库、SSE 收到用户消息与固定回复。
 - 真实浏览器已验证登录、发送和固定回复显示，390 × 844 手机视口布局正常。
-- Tailscale Serve 已验证：`https://desktop-qlk367t.tailcd0880.ts.net/` 仅在当前 Tailnet 内可用，并转发至 `127.0.0.1:8787`。
+- Tailscale Funnel 已验证：`https://desktop-qlk367t.tailcd0880.ts.net/` 可从公网访问，并转发至 `127.0.0.1:8787`；relay 密码仍是聊天接口的访问保护。
 
 本机启动：
 
@@ -62,11 +62,11 @@
 npm start
 ```
 
-`npm start` 会读取本机 `.env` 中的 relay 密钥。电脑本机可打开 `http://127.0.0.1:8787`；同一 Tailnet 内的手机使用上面的 HTTPS 地址。
+`npm start` 会读取本机 `.env` 中的 relay 密钥。电脑本机可打开 `http://127.0.0.1:8787`；手机无需安装 Tailscale，直接使用上面的 HTTPS 地址并输入 relay 密码。
 
 #### Windows 自动启动
 
-已注册 Windows 计划任务 `Sienna AI Relay`：当前用户登录 Windows 后，以普通用户权限自动启动 relay，不使用管理员或 SYSTEM 权限。Tailscale 自身作为 Windows 服务自动启动，Serve 配置会继续转发到本地 `8787` 端口。
+已注册 Windows 计划任务 `Sienna AI Relay`：当前用户登录 Windows 后，以普通用户权限自动启动 relay，不使用管理员或 SYSTEM 权限。Tailscale 自身作为 Windows 服务自动启动，Funnel 配置会继续转发到本地 `8787` 端口。
 
 需要手动检查时，在 PowerShell 运行：
 
@@ -112,6 +112,100 @@ SQLite 的 `conversations.memory_loaded` 记录是否已经注入，后续 `resu
 当前每条消息都会启动一个新的 `codex.exe` 进程，再恢复已有 thread。relay 使用 `--ignore-user-config` 跳过聊天不需要的个人 CLI 配置、插件和技能加载；真实基准从原先约 22–23 秒降到约 12–13 秒，最终 Tailnet HTTPS 端到端实测为 12.24 秒。SSE 目前仍只发送完整回复，没有逐 token 展示，因此体感会比复用温热连接并实时流式显示的 Codex 客户端慢。Tailscale 的网络开销不是主要瓶颈。
 
 官方稳定的 `codex exec --json` 只提供完整 `agent_message`；逐段文本事件属于仍为 experimental 的 `app-server` 协议，因此当前不为追求流式效果切换生产链路。
+
+## 长期架构方向
+
+这个项目不是只做第一阶段。长期保持以下边界：
+
+```text
+手机 PWA
+  -> relay（消息、历史、SSE、附件）
+  -> AI adapter（Codex / Claude / API / 本地模型）
+  -> 当前 AI 的私人 Xinchao + Ombre Brain
+  -> shared memory（所有 AI 可读的少量共同事实）
+```
+
+- 前端继续复用 Tidal Echo `web/`，只做必要调整，不从零重写 UI。
+- 后端先运行在 Windows；需要 24 小时在线时再迁到 VPS，迁移不改变前端协议。
+- API Key、模型调用、错误处理和记忆路由只放后端，不暴露给 PWA。
+- Codex 与 Claude 如果都长期使用，各自拥有独立的 Xinchao + Ombre Brain，绝不共享完整私人心智。
+- `shared memory` 只保存用户稳定偏好、项目事实和共同决定；第一版使用简单 Markdown，不另建向量数据库。
+- 群聊拥有自己的 conversation / room context，但不会把整段群聊自动复制进每个 AI 的私人记忆。
+- 数据层只提前保留 `conversation_id` 与 `sender_id`；现在不建立完整多 Agent 框架。
+
+## 后续路线图
+
+### Phase 2：接入现有心潮·念
+
+目标：让 PWA 中的 Codex 不只读静态 Obsidian 文件，也能接上当前动态状态。
+
+成功标准：
+
+1. 每轮调用 Codex 前，后端从心潮读取一次适量的当前上下文。
+2. Codex 回复完成后，后端把本轮互动回传给心潮。
+3. 心潮或 OB 暂时不可用时，基础文字聊天仍可降级运行。
+4. 心潮 Token 只存在后端环境变量中，日志与前端都看不到。
+5. 先验证一条完整链路，不在本阶段增加自动长期记忆写入。
+
+开始 Phase 2 前先初始化 Git，并提交一份 Phase 1 可回退基线。
+
+#### 实测结果（2026-09-27）
+
+- **Phase 2 最小闭环已通过。** Git 基线提交为 `fde5f77`。
+- 每轮回复前通过本机鉴权接口 `GET /v1/now` 读取心潮“此刻”，作为参考上下文附给 Codex。
+- Codex 成功回复后，通过 `POST /v1/conversation-event` 回传本轮“她说 / 他回”，由心潮自行分类、节流和结算。
+- 心潮读取或回传失败时只记录警告，基础聊天继续运行；Token 只来自后端用户环境变量，不进入前端、日志或 Git。
+- 真实独立会话返回了 `PHASE2_XINCHAO_OK` 并准确复述“平静偏暖”等当前情绪；心潮 revision 从 429 增至 431，确认读取与回传均生效。
+- Windows 计划任务通过 `start-relay.ps1` 读取用户级心潮 Token，重启后任务保持 `Running`，本地页面返回 200。
+
+### Phase 3：恢复现成的实用能力
+
+按真实需要逐项恢复 Tidal Echo 已有能力：
+
+1. 图片与附件。
+2. 锁屏通知。
+3. 普通语音消息或回复朗读。
+
+每项独立验收；不用为了“功能齐全”一次全部打开。
+
+### Phase 4：第二个 AI 与共享记忆
+
+目标：加入 Claude 或其他长期 AI，同时保持身份和私人心智隔离。
+
+成功标准：
+
+1. 后端可以按会话选择 AI adapter，模型密钥仍只在后端。
+2. Claude 拥有独立的 Xinchao + Ombre Brain、端口、Token 与数据目录。
+3. Codex 和 Claude 都可读取同一份只读 `shared memory`。
+4. 私聊会话绑定明确的 `agent_id`，不会把两个 AI 的记忆写串。
+
+DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，不提前做重型模型管理系统。
+
+### Phase 5：多 AI 群聊
+
+目标：实现真正的 `Sienna + Codex + Claude` 房间，而不是把同一句话分别复制给两个模型。
+
+需要单独设计并验收：
+
+- 房间消息顺序与发言者身份。
+- AI 能看见其他 AI 刚刚说过的话。
+- 发言轮次、超时、失败与防止无限互聊。
+- room context、shared memory 与各自 private memory 的边界。
+- 群聊结束后只允许选择性沉淀，不自动复制整段记录。
+
+这一阶段属于后端编排层的明显改造，不作为前面阶段的顺手功能。
+
+### Phase 6：PaiVoice 实时通话
+
+拿到 PaiVoice 真正源码后再评估接入 Tidal Echo 的电话入口。目标能力包括 ASR、TTS、实时字幕、打断、播放状态与 WebSocket 通信。
+
+成本顺序：优先本地 Whisper / whisper.cpp 与本地或低成本 TTS；效果不足时再逐环节替换为付费云服务。实时语音不得阻塞文字聊天主链路。
+
+## 当前唯一下一步
+
+1. 初始化 Git，保存 Phase 1 基线。
+2. 只实施 Phase 2 的“读取心潮 -> 调用 Codex -> 回传互动”最小闭环。
+3. 验证失败时回退，不顺手开启 Phase 3 以后的功能。
 
 ## 第一版明确不做
 

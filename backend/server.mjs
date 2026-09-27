@@ -61,6 +61,36 @@ function authorized(req, url, secret) {
   return (bearer || url.searchParams.get("token")) === secret;
 }
 
+async function xinchaoRequest(path, options = {}) {
+  const baseUrl = (process.env.XINCHAO_URL || "http://127.0.0.1:18110").replace(/\/$/, "");
+  const response = await fetch(`${baseUrl}${path}`, {
+    ...options,
+    headers: {
+      Authorization: `Bearer ${process.env.DYNAMIC_MIND_TOKEN}`,
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+    },
+    signal: AbortSignal.timeout(8_000),
+  });
+  if (!response.ok) throw new Error(`Xinchao returned HTTP ${response.status}`);
+  return response.json();
+}
+
+async function readXinchaoNow() {
+  const result = await xinchaoRequest("/v1/now");
+  return result.ok ? String(result.text || "").trim() : "";
+}
+
+async function writeXinchaoInteraction(event) {
+  return xinchaoRequest("/v1/conversation-event", {
+    method: "POST",
+    body: JSON.stringify({
+      event_id: event.eventId,
+      session_id: event.sessionId,
+      exchange: `她说：${event.userText.slice(0, 600)}\n他回：${event.assistantText.slice(0, 900)}`,
+    }),
+  });
+}
+
 async function loadMemory() {
   if (!process.env.SIENNA_HOME) throw new Error("SIENNA_HOME is required for a new conversation");
   const sections = await Promise.all(MEMORY_FILES.map(async relative => {
@@ -129,6 +159,8 @@ export function createRelay({
   dbPath = join(ROOT, "backend", "relay.db"),
   webDir = join(ROOT, "web"),
   reply = runCodex,
+  readXinchao = async () => "",
+  writeXinchao = async () => {},
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
 
@@ -185,15 +217,32 @@ export function createRelay({
     }
   }
 
-  function enqueueReply(conversationId, text) {
+  function enqueueReply(conversationId, text, messageId) {
     const previous = pending.get(conversationId) || Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
       try {
         const conversation = getConversation.get(conversationId);
         const currentThreadId = conversation?.codex_thread_id || null;
-        const result = await reply(text, currentThreadId, !conversation?.memory_loaded);
+        let now = "";
+        try {
+          now = await readXinchao(conversationId);
+        } catch (error) {
+          console.warn(`Xinchao read failed: ${error.message}`);
+        }
+        const prompt = now ? `${now}\n\nSienna's current message:\n${text}` : text;
+        const result = await reply(prompt, currentThreadId, !conversation?.memory_loaded);
         saveConversation.run(conversationId, result.threadId);
         broadcast(save(conversationId, "lucien", "assistant", result.text));
+        try {
+          await writeXinchao({
+            eventId: `pwa-${conversationId}-${messageId}`,
+            sessionId: `sienna-pwa:${conversationId}`,
+            userText: text,
+            assistantText: result.text,
+          });
+        } catch (error) {
+          console.warn(`Xinchao write failed: ${error.message}`);
+        }
       } catch (error) {
         console.error(error);
         broadcast(save(conversationId, "lucien", "assistant", "Codex 暂时没有成功回复，请稍后重试。"));
@@ -254,7 +303,7 @@ export function createRelay({
 
         const userMessage = save(conversationId, senderId, "user", text);
         broadcast(userMessage);
-        enqueueReply(conversationId, text);
+        enqueueReply(conversationId, text, userMessage.id);
         return json(res, 202, { id: userMessage.id });
       }
 
@@ -295,10 +344,15 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const host = process.env.RELAY_HOST || "127.0.0.1";
   const port = Number(process.env.RELAY_PORT) || 8787;
   const secret = process.env.RELAY_SECRET;
-  if (!secret) {
-    console.error("Set RELAY_SECRET before starting the relay.");
+  if (!secret || !process.env.DYNAMIC_MIND_TOKEN) {
+    console.error("Set RELAY_SECRET and DYNAMIC_MIND_TOKEN before starting the relay.");
     process.exit(1);
   }
-  const server = createRelay({ secret, dbPath: process.env.RELAY_DB });
+  const server = createRelay({
+    secret,
+    dbPath: process.env.RELAY_DB,
+    readXinchao: readXinchaoNow,
+    writeXinchao: writeXinchaoInteraction,
+  });
   server.listen(port, host, () => console.log(`Sienna AI relay: http://${host}:${port}`));
 }

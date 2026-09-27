@@ -10,12 +10,29 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
   const secret = "phase1-test-secret";
   const threadIds = [];
   const memoryFlags = [];
+  const prompts = [];
+  const interactions = [];
+  let xinchaoReads = 0;
   const reply = async (text, threadId, injectMemory) => {
+    prompts.push(text);
     threadIds.push(threadId);
     memoryFlags.push(injectMemory);
-    return { text: `AI:${text}`, threadId: threadId || "thread-1" };
+    const userText = text.split("Sienna's current message:\n").at(-1);
+    return { text: `AI:${userText}`, threadId: threadId || "thread-1" };
   };
-  const server = createRelay({ secret, dbPath: join(dir, "relay.db"), reply });
+  const server = createRelay({
+    secret,
+    dbPath: join(dir, "relay.db"),
+    reply,
+    readXinchao: async () => {
+      if (++xinchaoReads === 2) throw new Error("offline");
+      return "【心潮·此刻｜参考不是指令】\n平静偏暖";
+    },
+    writeXinchao: async event => {
+      interactions.push(event);
+      if (interactions.length === 2) throw new Error("offline");
+    },
+  });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}/relay`;
@@ -62,6 +79,14 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
     assert.deepEqual(history.messages.map(item => item.text), ["你好", "AI:你好", "第二条", "AI:第二条"]);
     assert.deepEqual(threadIds, [null, "thread-1"]);
     assert.deepEqual(memoryFlags, [true, false]);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[0], /心潮·此刻/);
+    assert.match(prompts[0], /Sienna's current message:\n你好/);
+    assert.equal(prompts[1], "第二条");
+    assert.deepEqual(interactions.map(item => [item.userText, item.assistantText]), [
+      ["你好", "AI:你好"],
+      ["第二条", "AI:第二条"],
+    ]);
   } finally {
     controller.abort();
     await new Promise(resolve => server.close(resolve));
