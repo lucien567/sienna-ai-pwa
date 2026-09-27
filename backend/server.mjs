@@ -1,0 +1,304 @@
+import { createServer } from "node:http";
+import { spawn } from "node:child_process";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join, normalize } from "node:path";
+import { fileURLToPath } from "node:url";
+import { DatabaseSync } from "node:sqlite";
+
+const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
+const CODEX_INTRO = "You are Lucien in a private one-to-one text chat with Sienna. Reply directly in Chinese unless she uses another language. Do not inspect files or run tools unless she explicitly asks.\n\n";
+const MEMORY_FILES = [
+  "01 记忆/短期记忆.md",
+  "01 记忆/我们.md",
+  "01 记忆/关于她.md",
+  "01 记忆/我们是怎么相处的.md",
+];
+const MIME = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".webmanifest": "application/manifest+json; charset=utf-8",
+};
+
+function message(row) {
+  return {
+    id: row.id,
+    ts: row.created_at,
+    from: row.role === "user" ? "human" : "ai",
+    kind: row.role === "user" ? "user" : "reply",
+    text: row.text,
+    meta: {
+      conversation_id: row.conversation_id,
+      sender_id: row.sender_id,
+    },
+  };
+}
+
+function json(res, status, body) {
+  const data = JSON.stringify(body);
+  res.writeHead(status, {
+    "Content-Type": "application/json; charset=utf-8",
+    "Content-Length": Buffer.byteLength(data),
+    "Cache-Control": "no-store",
+  });
+  res.end(data);
+}
+
+async function readJson(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > 64 * 1024) throw new Error("body too large");
+    chunks.push(chunk);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+}
+
+function authorized(req, url, secret) {
+  const bearer = req.headers.authorization?.replace(/^Bearer\s+/i, "");
+  return (bearer || url.searchParams.get("token")) === secret;
+}
+
+async function loadMemory() {
+  if (!process.env.SIENNA_HOME) throw new Error("SIENNA_HOME is required for a new conversation");
+  const sections = await Promise.all(MEMORY_FILES.map(async relative => {
+    const content = await readFile(join(process.env.SIENNA_HOME, relative), "utf8");
+    return `## ${relative}\n${content}`;
+  }));
+  return sections.join("\n\n");
+}
+
+async function runCodex(text, threadId, injectMemory, timeoutMs = 120_000) {
+  const prompt = injectMemory
+    ? `${CODEX_INTRO}The following local home records are read-only recovered memory. Use them naturally, never invent missing history, and do not write to any memory files.\n\n<home_memory>\n${await loadMemory()}\n</home_memory>\n\nSienna's current message:\n${text}`
+    : text;
+  return new Promise((resolve, reject) => {
+    const args = threadId
+      ? ["exec", "resume", threadId, "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--json", prompt]
+      : ["exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ignore-user-config", "--ignore-rules", "--json", prompt];
+    const child = spawn(process.env.CODEX_BIN || "codex", args, {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "pipe"],
+      windowsHide: true,
+    });
+    let buffer = "";
+    let errorText = "";
+    let reply = "";
+    let nextThreadId = threadId;
+    let timedOut = false;
+
+    const parseLine = line => {
+      if (!line.trim()) return;
+      try {
+        const event = JSON.parse(line);
+        if (event.type === "thread.started") nextThreadId = event.thread_id;
+        if (event.type === "item.completed" && event.item?.type === "agent_message") reply = event.item.text;
+      } catch {
+        // Codex warnings go to stderr; ignore any non-JSON stdout noise.
+      }
+    };
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => {
+      buffer += chunk;
+      const lines = buffer.split("\n");
+      buffer = lines.pop();
+      lines.forEach(parseLine);
+    });
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", chunk => errorText += chunk);
+    child.on("error", reject);
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill();
+    }, timeoutMs);
+    child.on("close", code => {
+      clearTimeout(timer);
+      parseLine(buffer);
+      if (timedOut) return reject(new Error("Codex timed out"));
+      if (code !== 0) return reject(new Error(`Codex exited with ${code}: ${errorText.trim()}`));
+      if (!reply || !nextThreadId) return reject(new Error("Codex returned no reply or thread id"));
+      resolve({ text: reply, threadId: nextThreadId });
+    });
+  });
+}
+
+export function createRelay({
+  secret,
+  dbPath = join(ROOT, "backend", "relay.db"),
+  webDir = join(ROOT, "web"),
+  reply = runCodex,
+} = {}) {
+  if (!secret) throw new Error("RELAY_SECRET is required");
+
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    PRAGMA journal_mode = WAL;
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+      text TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS messages_conversation_id_id
+      ON messages (conversation_id, id);
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY,
+      codex_thread_id TEXT NOT NULL,
+      memory_loaded INTEGER NOT NULL DEFAULT 0
+    );
+  `);
+  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "memory_loaded")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN memory_loaded INTEGER NOT NULL DEFAULT 0");
+  }
+  const insert = db.prepare(`
+    INSERT INTO messages (conversation_id, sender_id, role, text, created_at)
+    VALUES (?, ?, ?, ?, ?)
+  `);
+  const getById = db.prepare("SELECT * FROM messages WHERE id = ?");
+  const history = db.prepare(`
+    SELECT * FROM messages
+    WHERE conversation_id = ? AND id > ?
+    ORDER BY id ASC
+    LIMIT ?
+  `);
+  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded FROM conversations WHERE id = ?");
+  const saveConversation = db.prepare(`
+    INSERT INTO conversations (id, codex_thread_id, memory_loaded) VALUES (?, ?, 1)
+    ON CONFLICT(id) DO UPDATE SET codex_thread_id = excluded.codex_thread_id, memory_loaded = 1
+  `);
+  const subscribers = new Set();
+  const pending = new Map();
+
+  function save(conversationId, senderId, role, text) {
+    const result = insert.run(conversationId, senderId, role, text, new Date().toISOString());
+    return message(getById.get(result.lastInsertRowid));
+  }
+
+  function broadcast(payload) {
+    const frame = `data: ${JSON.stringify(payload)}\n\n`;
+    for (const client of subscribers) {
+      if (client.conversationId === payload.meta?.conversation_id) client.res.write(frame);
+    }
+  }
+
+  function enqueueReply(conversationId, text) {
+    const previous = pending.get(conversationId) || Promise.resolve();
+    const next = previous.catch(() => {}).then(async () => {
+      try {
+        const conversation = getConversation.get(conversationId);
+        const currentThreadId = conversation?.codex_thread_id || null;
+        const result = await reply(text, currentThreadId, !conversation?.memory_loaded);
+        saveConversation.run(conversationId, result.threadId);
+        broadcast(save(conversationId, "lucien", "assistant", result.text));
+      } catch (error) {
+        console.error(error);
+        broadcast(save(conversationId, "lucien", "assistant", "Codex 暂时没有成功回复，请稍后重试。"));
+      }
+    }).finally(() => {
+      if (pending.get(conversationId) === next) pending.delete(conversationId);
+    });
+    pending.set(conversationId, next);
+  }
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, "http://localhost");
+      const apiPath = url.pathname.startsWith("/relay/");
+
+      if (apiPath && !authorized(req, url, secret)) {
+        return json(res, 401, { error: "unauthorized" });
+      }
+
+      if (req.method === "GET" && url.pathname === "/relay/healthz") {
+        return json(res, 200, { ok: true });
+      }
+
+      if (req.method === "GET" && url.pathname === "/relay/app/history") {
+        const conversationId = url.searchParams.get("conversation_id") || "main";
+        const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
+        const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
+        return json(res, 200, {
+          messages: history.all(conversationId, since, limit).map(message),
+        });
+      }
+
+      if (req.method === "GET" && url.pathname === "/relay/app/stream") {
+        const conversationId = url.searchParams.get("conversation_id") || "main";
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache, no-transform",
+          Connection: "keep-alive",
+          "X-Accel-Buffering": "no",
+        });
+        res.flushHeaders();
+        res.write("event: ping\ndata: {}\n\n");
+        const client = { conversationId, res };
+        subscribers.add(client);
+        req.on("close", () => subscribers.delete(client));
+        return;
+      }
+
+      if (req.method === "POST" && url.pathname === "/relay/app/send") {
+        const body = await readJson(req);
+        const text = typeof body.text === "string" ? body.text.trim() : "";
+        const conversationId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "main";
+        const senderId = typeof body.sender_id === "string" ? body.sender_id.trim() : "sienna";
+        if (!text) return json(res, 400, { error: "text is required" });
+        if (!conversationId || conversationId.length > 100 || !senderId || senderId.length > 100) {
+          return json(res, 400, { error: "invalid conversation_id or sender_id" });
+        }
+
+        const userMessage = save(conversationId, senderId, "user", text);
+        broadcast(userMessage);
+        enqueueReply(conversationId, text);
+        return json(res, 202, { id: userMessage.id });
+      }
+
+      if (req.method !== "GET") return json(res, 404, { error: "not found" });
+      const requested = url.pathname === "/" ? "index.html" : url.pathname.slice(1);
+      const safePath = normalize(requested).replace(/^(\.\.[/\\])+/, "");
+      const filePath = join(webDir, safePath);
+      if (!filePath.startsWith(webDir)) return json(res, 404, { error: "not found" });
+      const data = await readFile(filePath);
+      res.writeHead(200, {
+        "Content-Type": MIME[extname(filePath)] || "application/octet-stream",
+        "Cache-Control": safePath === "sw.js" || safePath === "index.html" ? "no-cache" : "public, max-age=86400",
+      });
+      res.end(data);
+    } catch (error) {
+      if (error.code === "ENOENT") return json(res, 404, { error: "not found" });
+      if (error instanceof SyntaxError) return json(res, 400, { error: "invalid JSON" });
+      console.error(error);
+      if (!res.headersSent) json(res, 500, { error: "internal error" });
+      else res.end();
+    }
+  });
+
+  const heartbeat = setInterval(() => {
+    for (const client of subscribers) client.res.write("event: ping\ndata: {}\n\n");
+  }, 20_000);
+  heartbeat.unref();
+
+  server.on("close", () => {
+    clearInterval(heartbeat);
+    for (const client of subscribers) client.res.end();
+    db.close();
+  });
+  return server;
+}
+
+if (process.argv[1] === fileURLToPath(import.meta.url)) {
+  const host = process.env.RELAY_HOST || "127.0.0.1";
+  const port = Number(process.env.RELAY_PORT) || 8787;
+  const secret = process.env.RELAY_SECRET;
+  if (!secret) {
+    console.error("Set RELAY_SECRET before starting the relay.");
+    process.exit(1);
+  }
+  const server = createRelay({ secret, dbPath: process.env.RELAY_DB });
+  server.listen(port, host, () => console.log(`Sienna AI relay: http://${host}:${port}`));
+}

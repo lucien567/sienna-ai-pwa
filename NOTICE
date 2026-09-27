@@ -1,0 +1,5 @@
+This project adapts the PWA structure, relay protocol, and icon assets from Tidal Echo:
+https://github.com/anhe2021212-spec/Tidal_Echo
+
+Tidal Echo is licensed under the GNU Affero General Public License v3.0.
+The Phase 1 adaptation intentionally retains only the text chat, SQLite, and SSE path.
