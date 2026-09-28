@@ -1,5 +1,6 @@
 backend/relay.db*
 backend/uploads/
 .env
+backend/provider-settings.json*
 node_modules/
 output/

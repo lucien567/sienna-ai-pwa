@@ -1,11 +1,13 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { randomUUID, createHmac, timingSafeEqual } from "node:crypto";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { existsSync, unlinkSync } from "node:fs";
 import { basename, dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import webpush from "web-push";
+import { createProviderSettings } from "./provider-settings.mjs";
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CODEX_INTRO = "You are Lucien in a private one-to-one text chat with Sienna. Reply directly in Chinese unless she uses another language. Do not inspect files or run tools unless she explicitly asks.\n\n";
@@ -91,7 +93,13 @@ async function readJson(req) {
 
 function authorized(req, url, secret) {
   const bearer = req.headers.authorization?.replace(/^Bearer\s+/i, "");
-  return (bearer || url.searchParams.get("token")) === secret;
+  if (bearer === secret) return true;
+  const token = req.headers.cookie?.split(";").map(item => item.trim()).find(item => item.startsWith("sienna_session="))?.slice("sienna_session=".length);
+  if (!token) return false;
+  const [expiry, nonce, signature] = token.split(".");
+  if (!/^\d+$/.test(expiry || "") || !nonce || !/^[a-f0-9]{64}$/.test(signature || "") || Number(expiry) < Date.now()) return false;
+  const expected = createHmac("sha256", secret).update(`${expiry}.${nonce}`).digest("hex");
+  return signature.length === expected.length && timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
 }
 
 function createMindAdapter({ baseUrl, token, replyLabel, memoryMeaning }) {
@@ -179,7 +187,7 @@ async function loadSharedMemory() {
     : "";
 }
 
-async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", timeoutMs = 120_000) {
+export async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", _context = {}, timeoutMs = 120_000) {
   const homeBlock = injectMemory
     ? `The following local home records are your private read-only continuity. Use them naturally, never invent missing history, and do not write to them.\n\n<home_memory>\n${await loadMemory()}\n</home_memory>`
     : "";
@@ -410,6 +418,7 @@ export function createRelay({
   writeOb = async () => {},
   readShared = async () => "",
   agents,
+  providerSettings,
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
   const agentAdapters = agents || {
@@ -471,6 +480,9 @@ export function createRelay({
   if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "provider_id")) {
     db.exec("ALTER TABLE conversations ADD COLUMN provider_id TEXT NOT NULL DEFAULT 'codex'");
   }
+  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "title")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN title TEXT");
+  }
   db.exec(`
     INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id)
     SELECT DISTINCT messages.conversation_id, '', 0, 'codex', 'codex'
@@ -499,7 +511,7 @@ export function createRelay({
       conversations.id,
       conversations.agent_id,
       conversations.provider_id,
-      COALESCE((
+      COALESCE(conversations.title, (
         SELECT SUBSTR(REPLACE(REPLACE(messages.text, CHAR(13), ' '), CHAR(10), ' '), 1, 60)
         FROM messages
         WHERE messages.conversation_id = conversations.id AND messages.role = 'user'
@@ -517,7 +529,10 @@ export function createRelay({
     WHERE EXISTS (SELECT 1 FROM messages WHERE messages.conversation_id = conversations.id)
     ORDER BY last_message_at DESC, conversations.id ASC
   `);
-  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id, provider_id FROM conversations WHERE id = ?");
+  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title FROM conversations WHERE id = ?");
+  const renameConversation = db.prepare("UPDATE conversations SET title = ? WHERE id = ?");
+  const deleteMessages = db.prepare("DELETE FROM messages WHERE conversation_id = ?");
+  const deleteConversation = db.prepare("DELETE FROM conversations WHERE id = ?");
   const bindConversation = db.prepare(`
     INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id) VALUES (?, '', 0, ?, ?)
     ON CONFLICT(id) DO NOTHING
@@ -588,7 +603,7 @@ export function createRelay({
           deleteSubscription.run(row.endpoint);
           dead++;
         } else {
-          console.warn(`Web Push failed: ${error.message}`);
+          console.warn("Web Push failed");
         }
       }
     }));
@@ -614,18 +629,18 @@ export function createRelay({
         try {
           now = await adapter.readXinchao?.(conversationId) || "";
         } catch (error) {
-          console.warn(`${agentId} Xinchao read failed: ${error.message}`);
+          console.warn(`${agentId} Xinchao read failed`);
         }
         if (includeMemory) {
           try {
             obMemory = await adapter.readOb?.(conversationId) || "";
           } catch (error) {
-            console.warn(`${agentId} Ombre Brain read failed: ${error.message}`);
+            console.warn(`${agentId} Ombre Brain read failed`);
           }
           try {
             sharedMemory = await readShared({ agentId, conversationId }) || "";
           } catch (error) {
-            console.warn(`${agentId} shared memory read failed: ${error.message}`);
+            console.warn(`${agentId} shared memory read failed`);
           }
         }
         const memory = explicitMemory(text);
@@ -635,7 +650,7 @@ export function createRelay({
             await adapter.writeOb({ content: memory, conversationId, agentId });
             memoryStatus = "The user's explicit memory request was saved to Ombre Brain successfully.";
           } catch (error) {
-            console.warn(`${agentId} Ombre Brain write failed: ${error.message}`);
+            console.warn(`${agentId} Ombre Brain write failed`);
             memoryStatus = "Ombre Brain was unavailable, so the user's explicit memory request was not saved. Tell her plainly.";
           }
         }
@@ -656,7 +671,7 @@ export function createRelay({
         broadcast(assistantMessage);
         if (!subscribers.size) {
           pushToAll({ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: assistantMessage.id }).catch(error => {
-            console.warn(`Web Push failed: ${error.message}`);
+            console.warn("Web Push failed");
           });
         }
         try {
@@ -668,10 +683,10 @@ export function createRelay({
             agentId,
           });
         } catch (error) {
-          console.warn(`${agentId} Xinchao write failed: ${error.message}`);
+          console.warn(`${agentId} Xinchao write failed`);
         }
       } catch (error) {
-        console.error(error);
+        console.error(`${agentId} reply failed`);
         const name = adapter?.name || agentId;
         broadcast(save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
       }
@@ -685,6 +700,11 @@ export function createRelay({
     try {
       const url = new URL(req.url, "http://localhost");
       const apiPath = url.pathname.startsWith("/relay/");
+      res.setHeader("Referrer-Policy", "no-referrer");
+
+      if (!["GET", "HEAD"].includes(req.method) && req.headers["sec-fetch-site"] === "cross-site") {
+        return json(res, 403, { error: "cross-site request denied" });
+      }
 
       if (apiPath && !authorized(req, url, secret)) {
         return json(res, 401, { error: "unauthorized" });
@@ -694,8 +714,84 @@ export function createRelay({
         return json(res, 200, { ok: true });
       }
 
+      if (req.method === "POST" && url.pathname === "/relay/app/session") {
+        const value = `${Date.now() + 30 * 86400_000}.${randomUUID()}`;
+        const signature = createHmac("sha256", secret).update(value).digest("hex");
+        const secure = req.socket.encrypted || req.headers["x-forwarded-proto"] === "https" || !/^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.headers.host || "");
+        res.setHeader("Set-Cookie", `sienna_session=${value}.${signature}; HttpOnly; SameSite=Strict; Path=/relay/; Max-Age=2592000${secure ? "; Secure" : ""}`);
+        return json(res, 200, { ok: true });
+      }
+
+      if (url.pathname === "/relay/app/settings" && req.method === "GET") {
+        return json(res, 200, { claude: providerSettings?.get() || [] });
+      }
+      const settingsPath = url.pathname.match(/^\/relay\/app\/settings\/claude\/([^/]+)$/);
+      if (settingsPath && req.method === "PUT") {
+        if (!providerSettings) return json(res, 503, { error: "settings unavailable" });
+        const body = await readJson(req);
+        if (pending.size) return json(res, 409, { error: "wait for replies before changing settings" });
+        try { return json(res, 200, { claude: providerSettings.update(settingsPath[1], body) }); }
+        catch (error) {
+          return json(res, error.status === 400 ? 400 : 500, { error: error.status === 400 ? error.message : "settings could not be saved" });
+        }
+      }
+
       if (req.method === "GET" && url.pathname === "/relay/app/conversations") {
         return json(res, 200, { conversations: listConversations.all() });
+      }
+
+      const conversationPath = url.pathname.match(/^\/relay\/app\/conversations\/([^/]+)$/);
+      if (conversationPath && (req.method === "PATCH" || req.method === "DELETE")) {
+        const id = decodeURIComponent(conversationPath[1]);
+        const body = req.method === "PATCH" ? await readJson(req) : null;
+        if (!getConversation.get(id)) return json(res, 404, { error: "conversation not found" });
+        if (req.method === "PATCH") {
+          if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return json(res, 400, { error: "supply title or provider_id" });
+          if (Object.hasOwn(body, "provider_id")) {
+            const conversation = getConversation.get(id);
+            const allowed = conversation.agent_id === "claude" ? CLAUDE_PROVIDERS : ["codex"];
+            if (!allowed.includes(body.provider_id)) return json(res, 400, { error: "invalid provider_id" });
+            if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
+            if (conversation.provider_id !== body.provider_id) {
+              db.prepare("UPDATE conversations SET provider_id = ?, codex_thread_id = '', memory_loaded = 0 WHERE id = ?").run(body.provider_id, id);
+            }
+            return json(res, 200, { ok: true });
+          }
+          const title = typeof body.title === "string" ? body.title.trim() : "";
+          if (!title || title.length > 120) return json(res, 400, { error: "title must be 1-120 characters" });
+          renameConversation.run(title, id);
+          return json(res, 200, { ok: true });
+        }
+        if (id === "main") return json(res, 409, { error: "main cannot be deleted" });
+        if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
+        const urls = new Set(db.prepare("SELECT * FROM messages WHERE conversation_id = ?").all(id)
+          .flatMap(row => message(row).meta.attachments || []).map(item => item.url));
+        db.exec("BEGIN IMMEDIATE");
+        try {
+          deleteMessages.run(id);
+          deleteConversation.run(id);
+          db.exec("COMMIT");
+        } catch (error) {
+          db.exec("ROLLBACK");
+          throw error;
+        }
+        const retained = new Set(db.prepare("SELECT * FROM messages WHERE attachments != '[]'").all()
+          .flatMap(row => message(row).meta.attachments || []).map(item => item.url));
+        for (const url of urls) {
+          const storedName = typeof url === "string" && url.match(/^\/relay\/uploads\/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$/i)?.[1];
+          if (storedName && !retained.has(url)) {
+            try { unlinkSync(join(uploadDir, storedName)); }
+            catch (error) { if (error.code !== "ENOENT") console.warn("Conversation attachment cleanup failed"); }
+          }
+        }
+        for (const client of subscribers) {
+          if (client.conversationId === id) {
+            client.res.write("event: conversation_deleted\ndata: {}\n\n");
+            client.res.end();
+            subscribers.delete(client);
+          }
+        }
+        return json(res, 200, { ok: true });
       }
 
       if (req.method === "GET" && url.pathname === "/relay/app/history") {
@@ -822,9 +918,17 @@ export function createRelay({
           return json(res, 400, { error: "provider_id is not configured" });
         }
         const attachments = await resolveAttachments(body.attachments);
+        // Deletion can finish while attachment validation is awaiting disk I/O.
+        if (existingConversation && !getConversation.get(conversationId)) {
+          return json(res, 409, { error: "conversation not found" });
+        }
+        if (attachments.some(item => !existsSync(item.path))) return json(res, 400, { error: "attachment not found" });
         const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
         if (!text) return json(res, 400, { error: "text is required" });
         bindConversation.run(conversationId, agentId, providerId);
+        if (getConversation.get(conversationId).agent_id !== agentId) {
+          return json(res, 409, { error: "conversation is bound to another agent" });
+        }
 
         const publicAttachments = attachments.map(({ path, ...attachment }) => attachment);
         const userMessage = save(conversationId, senderId, agentId, "user", text, publicAttachments);
@@ -848,7 +952,7 @@ export function createRelay({
       if (error.code === "ENOENT") return json(res, 404, { error: "not found" });
       if (error instanceof SyntaxError) return json(res, 400, { error: "invalid JSON" });
       if (error instanceof HttpError) return json(res, error.status, { error: error.message });
-      console.error(error);
+      console.error("Relay request failed");
       if (!res.headersSent) json(res, 500, { error: "internal error" });
       else res.end();
     }
@@ -915,30 +1019,25 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       model: process.env.CLAUDE_OPENAI_MODEL,
     },
   };
-  const configuredClaudeProviders = CLAUDE_PROVIDERS.filter(provider =>
-    provider === claudeProvider || Object.values(claudeConfigs[provider]).some(Boolean));
   agents.claude = {
     name: "Claude",
     senderId: "claude",
     defaultProvider: claudeProvider || "claude_code_cli",
     providers: {},
   };
-  if (configuredClaudeProviders.length) {
-    if (!process.env.CLAUDE_XINCHAO_URL || !process.env.CLAUDE_DYNAMIC_MIND_TOKEN) {
-      console.error("Set CLAUDE_XINCHAO_URL and CLAUDE_DYNAMIC_MIND_TOKEN before enabling Claude.");
-      process.exit(1);
-    }
-    const claudeMind = createMindAdapter({
+  const claudeMind = process.env.CLAUDE_XINCHAO_URL && process.env.CLAUDE_DYNAMIC_MIND_TOKEN
+    ? createMindAdapter({
       baseUrl: process.env.CLAUDE_XINCHAO_URL,
       token: process.env.CLAUDE_DYNAMIC_MIND_TOKEN,
       replyLabel: "Claude 回",
       memoryMeaning: "Sienna explicitly asked Claude to remember this in their private PWA.",
-    });
-    agents.claude.providers = Object.fromEntries(configuredClaudeProviders.map(provider => [
-      provider,
-      { ...createClaudeAdapter({ provider, ...claudeConfigs[provider] }), ...claudeMind },
-    ]));
-  }
+    }) : null;
+  // Explicitly selected environment configurations still fail clearly if incomplete.
+  const providerSettings = createProviderSettings({
+    filePath: join(ROOT, "backend", "provider-settings.json"),
+    configs: claudeConfigs, agent: agents.claude, mind: claudeMind, createAdapter: createClaudeAdapter,
+    requiredProvider: claudeProvider,
+  });
   const server = createRelay({
     secret,
     dbPath: process.env.RELAY_DB,
@@ -948,6 +1047,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       ? (subscription, payload) => webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 60 })
       : async () => {},
     agents,
+    providerSettings,
     readShared: loadSharedMemory,
   });
   server.listen(port, host, () => console.log(`Sienna AI relay: http://${host}:${port}`));

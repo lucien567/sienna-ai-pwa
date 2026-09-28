@@ -27,9 +27,6 @@
     .app { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; max-width: 760px; margin: auto; background: #f9f7f2cc; box-shadow: 0 0 70px #655b4d1f; }
     header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; border-bottom: 1px solid #768a9a2b; background: #faf8f2d9; backdrop-filter: blur(14px); }
     .route-controls, .header-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
-    .route-controls select { min-width: 0; border: 1px solid #768a9a44; border-radius: 12px; padding: 7px 8px; background: #fffdf9; color: #344b60; }
-    #agentSelect { width: 84px; }
-    #providerSelect { flex: 1; }
     .header-actions { justify-content: flex-end; }
     .new-chat { padding: 8px 10px; border: 1px solid #768a9a44; border-radius: 12px; background: transparent; color: #344b60; }
     #status { grid-column: 1 / -1; font-size: .8rem; color: #768693; }
@@ -39,16 +36,34 @@
     .dialog-head strong { font-weight: 500; }
     .dialog-head button { padding: 6px 10px; background: transparent; color: #344b60; }
     .conversation-list { padding: 8px; overflow-y: auto; }
-    .conversation-item { display: block; width: 100%; margin-bottom: 6px; padding: 12px; text-align: left; border: 1px solid transparent; background: transparent; color: inherit; }
+    .conversation-row { display: flex; align-items: flex-start; position: relative; }
+    .conversation-item { display: block; flex: 1; min-width: 0; margin-bottom: 6px; padding: 12px; text-align: left; border: 1px solid transparent; background: transparent; color: inherit; }
+    .conversation-actions summary { cursor: pointer; list-style: none; padding: 12px; }
+    .conversation-actions summary::-webkit-details-marker { display: none; }
+    .conversation-actions nav { position: absolute; z-index: 1; right: 0; padding: 6px; background: #fffdf9; border: 1px solid #768a9a44; border-radius: 12px; box-shadow: 0 6px 18px #28313a22; }
+    .conversation-actions button { display: block; padding: 10px; width: 100%; background: transparent; color: #344b60; text-align: left; }
     .conversation-item[aria-current="true"] { border-color: #71889c55; background: #dce5ed88; }
     .conversation-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .conversation-meta { display: block; margin-top: 5px; color: #71808b; font-size: .78rem; }
-    @media (max-width: 520px) { .header-actions { grid-column: 1 / -1; } }
+    @media (max-width: 350px) { .header-actions { grid-column: 1 / -1; } }
+    .dialog-body { padding: 16px; }
+    .dialog-footer { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid #768a9a2b; }
+    .agent-options { display: flex; gap: 10px; }
+    .agent-options button { padding: 12px 18px; }
+    .agent-options button[aria-pressed="true"] { outline: 2px solid #71889c; outline-offset: 3px; }
+    #settingsForm { display: grid; gap: 12px; }
+    #settingsForm label { display: grid; gap: 6px; }
+    #settingsForm select { width: 100%; padding: 10px; border: 1px solid #768a9a44; border-radius: 12px; background: #fffdf9; color: inherit; }
+    #apiFields { display: grid; gap: 12px; border: 0; padding: 0; margin: 0; min-width: 0; }
+    #settingsMessage { margin: 0; font-size: .85rem; overflow-wrap: anywhere; }
     #messages { overflow-y: auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 12px; }
     .empty { margin: auto; text-align: center; color: #77848e; line-height: 1.8; }
     .message { max-width: 78%; padding: 11px 15px; border-radius: 19px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 7px 22px #53677912; }
     .human { align-self: flex-end; background: #dce5ed; border-bottom-right-radius: 6px; }
     .ai { align-self: flex-start; background: #fffdf9; border-bottom-left-radius: 6px; }
+    .ai-reply { max-width: 78%; align-self: flex-start; min-width: 0; }
+    .ai-reply .message { max-width: 100%; }
+    .speak-message { display: block; margin: 5px 0 0 auto; padding: 7px 10px; background: transparent; color: #64798b; font-size: 1rem; }
     .attachment { display: block; margin-top: 8px; color: #344b60; font-size: .9rem; white-space: normal; }
     .attachment img { display: block; width: min(280px, 100%); max-height: 320px; margin-top: 6px; border-radius: 12px; object-fit: contain; background: #ffffff88; }
     .pending-upload { opacity: .78; }
@@ -82,14 +97,9 @@
     <header>
       <div class="route-controls">
         <button id="conversationsButton" class="new-chat" type="button">☰ 会话</button>
-        <select id="agentSelect" aria-label="Agent">
-          <option value="codex">Lucien</option>
-          <option value="claude">Claude</option>
-        </select>
-        <select id="providerSelect" aria-label="Provider"></select>
+        <button id="agentButton" class="new-chat" type="button">Lucien ▾</button>
       </div>
       <div class="header-actions">
-        <button id="speakButton" class="new-chat" type="button" aria-pressed="false">朗读</button>
         <button id="pushButton" class="new-chat" type="button">通知</button>
         <button id="newChat" class="new-chat" type="button">新对话</button>
       </div>
@@ -111,6 +121,32 @@
   <dialog id="conversationDialog">
     <div class="dialog-head"><strong>会话</strong><button id="closeConversations" type="button">关闭</button></div>
     <div id="conversationList" class="conversation-list"></div>
+    <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
+  </dialog>
+
+  <dialog id="agentDialog" aria-label="选择 Agent">
+    <div class="dialog-head"><strong>Agent</strong><button type="button" data-close="agentDialog">关闭</button></div>
+    <div class="dialog-body agent-options">
+      <button type="button" data-agent="codex">ChatGPT</button>
+      <button type="button" data-agent="claude">Claude</button>
+    </div>
+    <div class="dialog-footer"><button id="settingsButton" class="new-chat" type="button">Agent / API 设置</button></div>
+  </dialog>
+
+  <dialog id="settingsDialog" aria-label="Agent / API 设置">
+    <div class="dialog-head"><strong>Agent / API 设置</strong><button type="button" data-close="settingsDialog">关闭</button></div>
+    <form id="settingsForm" class="dialog-body" autocomplete="off">
+      <label>Agent<select id="settingsAgent"><option value="codex">ChatGPT</option><option value="claude">Claude</option></select></label>
+      <label>接入方式<select id="settingsProvider"></select></label>
+      <fieldset id="apiFields" class="hidden">
+        <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
+        <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
+        <label>Model<input id="apiModel" maxlength="200" autocomplete="off"></label>
+        <button id="saveSettings" class="new-chat" type="submit">保存配置</button>
+      </fieldset>
+      <p id="settingsMessage" class="muted" role="status"></p>
+      <button id="useProvider" class="new-chat" type="button">使用此接入方式</button>
+    </form>
   </dialog>
 
   <script type="module">
@@ -118,9 +154,8 @@
     const SENDER_ID = "sienna";
     const SECRET_KEY = "sienna_relay_secret";
     const CONVERSATION_KEY = "sienna_conversation_id";
-    const SPEAK_KEY = "sienna_speak_replies";
     const PROVIDERS = {
-      codex: [["codex", "Codex"]],
+      codex: [["codex", "Codex / 本地 CLI"]],
       claude: [
         ["claude_code_cli", "Claude Code"],
         ["anthropic_compatible", "Anthropic Compatible"],
@@ -137,44 +172,38 @@
     const files = document.querySelector("#files");
     const pendingFiles = document.querySelector("#pending");
     const clearFiles = document.querySelector("#clearFiles");
-    const speakButton = document.querySelector("#speakButton");
     const pushButton = document.querySelector("#pushButton");
     const newChat = document.querySelector("#newChat");
-    const agentSelect = document.querySelector("#agentSelect");
-    const providerSelect = document.querySelector("#providerSelect");
+    const agentDialog = document.querySelector("#agentDialog");
+    const settingsDialog = document.querySelector("#settingsDialog");
+    const settingsAgent = document.querySelector("#settingsAgent");
+    const settingsProvider = document.querySelector("#settingsProvider");
+    const settingsMessage = document.querySelector("#settingsMessage");
+    const apiKey = document.querySelector("#apiKey");
+    let settingsData = [];
     const conversationsButton = document.querySelector("#conversationsButton");
     const conversationDialog = document.querySelector("#conversationDialog");
     const conversationList = document.querySelector("#conversationList");
     const seen = new Set();
-    const spokenIds = new Set();
-    let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
     let agentId = "codex";
     let providerId = "codex";
     let conversationBound = false;
     let selectedFiles = [];
-    let speakReplies = localStorage.getItem(SPEAK_KEY) === "1";
     let voices = [];
     let uploadFeedback;
     let stream;
+    let leavingDeleted = false;
 
-    const auth = () => ({ Authorization: `Bearer ${secret}` });
+    // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
+    const auth = () => ({});
 
     function setRoute(nextAgent = "codex", nextProvider, bound = false) {
       agentId = PROVIDERS[nextAgent] ? nextAgent : "codex";
       const options = PROVIDERS[agentId];
       providerId = options.some(([id]) => id === nextProvider) ? nextProvider : options[0][0];
       conversationBound = bound;
-      agentSelect.value = agentId;
-      agentSelect.disabled = bound;
-      providerSelect.replaceChildren(...options.map(([id, label]) => {
-        const option = document.createElement("option");
-        option.value = id;
-        option.textContent = label;
-        option.selected = id === providerId;
-        return option;
-      }));
-      providerSelect.disabled = agentId === "codex";
+      document.querySelectorAll("[data-agent]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.agent === agentId)));
       empty.replaceChildren(
         "文字通道已准备好。",
         document.createElement("br"),
@@ -182,16 +211,108 @@
       );
     }
 
-    const providerLabel = id => Object.values(PROVIDERS).flat().find(([value]) => value === id)?.[1] || id;
+    function showSettingsProviders() {
+      settingsProvider.replaceChildren(...PROVIDERS[settingsAgent.value].map(([id, label]) => {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = label;
+        return option;
+      }));
+      if (settingsAgent.value === agentId) settingsProvider.value = providerId;
+      showProviderFields();
+    }
+
+    function showProviderFields() {
+      apiKey.value = "";
+      const provider = settingsProvider.value;
+      const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
+      document.querySelector("#apiFields").classList.toggle("hidden", !api);
+      const config = settingsData.find(item => item.provider_id === provider);
+      document.querySelector("#baseUrl").value = config?.base_url || "";
+      document.querySelector("#apiModel").value = config?.model || "";
+      apiKey.placeholder = config?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
+      settingsMessage.textContent = provider === "codex"
+        ? "使用这台电脑已有的 Codex 登录。"
+        : !config?.memory_configured
+          ? "Claude 的独立心潮 / OB 尚未配置。API 配置可先保存，暂时不能聊天。"
+          : provider === "claude_code_cli"
+            ? "使用这台电脑的 Claude Code 登录；需先安装并登录 CLI。"
+            : config?.ready ? "配置已保存；实际可用性取决于服务、Key 和模型权限。" : "请填写 Base URL、API Key 和 Model。";
+    }
+
+    document.querySelector("#settingsButton").addEventListener("click", async () => {
+      agentDialog.close();
+      settingsDialog.showModal();
+      document.querySelector("#useProvider").disabled = true;
+      document.querySelector("#saveSettings").disabled = true;
+      settingsAgent.disabled = settingsProvider.disabled = true;
+      settingsMessage.textContent = "加载中…";
+      try {
+        const response = await fetch(`${API}/app/settings`);
+        if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
+        settingsData = (await response.json()).claude;
+        settingsAgent.value = agentId;
+        showSettingsProviders();
+        document.querySelector("#useProvider").disabled = false;
+        document.querySelector("#saveSettings").disabled = false;
+        settingsAgent.disabled = settingsProvider.disabled = false;
+      } catch (error) { settingsMessage.textContent = error.message; }
+    });
+    settingsAgent.addEventListener("change", showSettingsProviders);
+    settingsProvider.addEventListener("change", showProviderFields);
+    settingsDialog.addEventListener("close", () => { apiKey.value = ""; });
+    document.querySelector("#settingsForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const save = document.querySelector("#saveSettings");
+      save.disabled = true;
+      settingsAgent.disabled = settingsProvider.disabled = true;
+      document.querySelector("#useProvider").disabled = true;
+      try {
+        const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
+          method: "PUT", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value }),
+        });
+        apiKey.value = "";
+        const response = await request;
+        const result = await response.json();
+        if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
+        settingsData = result.claude;
+        showProviderFields();
+        settingsMessage.textContent = `已保存到本机后端。${settingsMessage.textContent}`;
+      } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
+      finally {
+        apiKey.value = "";
+        save.disabled = false;
+        settingsAgent.disabled = settingsProvider.disabled = false;
+        document.querySelector("#useProvider").disabled = false;
+      }
+    });
+    document.querySelector("#useProvider").addEventListener("click", async () => {
+      const nextAgent = settingsAgent.value;
+      const nextProvider = settingsProvider.value;
+      try {
+        if (nextAgent !== agentId && conversationBound) await startConversation(nextAgent);
+        if (conversationBound) {
+          const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
+            method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: nextProvider }),
+          });
+          if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
+        }
+        setRoute(nextAgent, nextProvider, conversationBound);
+        settingsDialog.close();
+      } catch (error) { settingsMessage.textContent = error.message; }
+    });
 
     async function openConversations() {
       conversationList.textContent = "加载中…";
-      conversationDialog.showModal();
+      if (!conversationDialog.open) conversationDialog.showModal();
       try {
         const response = await fetch(`${API}/app/conversations`, { headers: auth() });
         if (!response.ok) throw new Error(String(response.status));
         const items = (await response.json()).conversations;
         conversationList.replaceChildren(...items.map(item => {
+          const row = document.createElement("div");
+          row.className = "conversation-row";
           const button = document.createElement("button");
           const title = document.createElement("span");
           const meta = document.createElement("span");
@@ -202,14 +323,30 @@
           title.textContent = item.title || item.id;
           meta.className = "conversation-meta";
           const time = item.last_message_at ? new Date(item.last_message_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "暂无消息";
-          meta.textContent = `${item.agent_id === "claude" ? "Claude" : "Lucien"} · ${providerLabel(item.provider_id)} · ${time}`;
+          meta.textContent = `${item.agent_id === "claude" ? "Claude" : "ChatGPT"} · ${time}`;
           button.append(title, meta);
           button.addEventListener("click", () => {
             setRoute(item.agent_id, item.provider_id, true);
             conversationDialog.close();
             switchConversation(item.id);
           });
-          return button;
+          const actions = document.createElement("details");
+          actions.className = "conversation-actions";
+          const summary = document.createElement("summary");
+          summary.textContent = "⋯";
+          summary.setAttribute("aria-label", `${item.title}的操作`);
+          const menu = document.createElement("nav");
+          for (const [label, method] of [["重命名", "PATCH"], ["删除对话", "DELETE"]]) {
+            const action = document.createElement("button");
+            action.type = "button";
+            action.textContent = label;
+            action.disabled = method === "DELETE" && item.id === "main";
+            action.addEventListener("click", () => manageConversation(item, method));
+            menu.append(action);
+          }
+          actions.append(summary, menu);
+          row.append(button, actions);
+          return row;
         }));
         if (!items.length) conversationList.textContent = "还没有历史会话。";
       } catch {
@@ -217,18 +354,42 @@
       }
     }
 
-    setRoute();
-
-    function refreshSpeakButton() {
-      if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
-        speakButton.disabled = true;
-        speakButton.title = "这台设备不支持回复朗读";
-        return;
-      }
-      speakButton.textContent = speakReplies ? "朗读✓" : "朗读";
-      speakButton.title = speakReplies ? "关闭回复朗读" : "开启回复朗读";
-      speakButton.setAttribute("aria-pressed", String(speakReplies));
+    async function manageConversation(item, method) {
+      const title = method === "PATCH" ? prompt("会话名称", item.title) : null;
+      if (method === "PATCH" && title === null) return;
+      if (method === "DELETE" && !confirm(`删除“${item.title}”？聊天记录将被删除。`)) return;
+      try {
+        const response = await fetch(`${API}/app/conversations/${encodeURIComponent(item.id)}`, {
+          method,
+          headers: { ...auth(), "Content-Type": "application/json" },
+          ...(method === "PATCH" ? { body: JSON.stringify({ title }) } : {}),
+        });
+        if (!response.ok) {
+          const result = await response.json();
+          throw new Error(result.error === "conversation is busy" ? "正在回复，请等回复结束后再删除。" : "操作失败，请检查名称或刷新后重试。");
+        }
+        if (method === "DELETE" && conversationId === item.id) await leaveDeletedConversation();
+        await openConversations();
+      } catch (error) { alert(error.message); }
     }
+
+    async function leaveDeletedConversation() {
+      if (leavingDeleted) return;
+      leavingDeleted = true;
+      try {
+        stream?.close();
+        setRoute("codex", "codex", false);
+        // Drop the deleted ID immediately, even if fetching the list fails.
+        conversationId = `chat-${crypto.randomUUID()}`;
+        localStorage.setItem(CONVERSATION_KEY, conversationId);
+        messages.replaceChildren(empty);
+        const response = await fetch(`${API}/app/conversations`).catch(() => null);
+        const items = response?.ok ? (await response.json()).conversations : [];
+        await switchConversation(items[0]?.id || conversationId);
+      } finally { leavingDeleted = false; }
+    }
+
+    setRoute();
 
     function refreshVoices() {
       voices = speechSynthesis.getVoices();
@@ -247,7 +408,7 @@
     }
 
     function speak(text) {
-      if (!speakReplies || document.hidden) return;
+      if (!("speechSynthesis" in window) || document.hidden) return;
       const spokenText = cleanForSpeech(text);
       if (!spokenText) return;
       speechSynthesis.cancel();
@@ -257,21 +418,6 @@
       const voice = voices.find(item => /^zh(?:-|_)/i.test(item.lang));
       if (voice) utterance.voice = voice;
       speechSynthesis.speak(utterance);
-    }
-
-    function speakReply(message) {
-      if (message.from !== "ai" || message.kind !== "reply" || message.id == null || spokenIds.has(message.id)) return;
-      spokenIds.add(message.id);
-      speak(message.text);
-    }
-
-    function toggleSpeak() {
-      speakReplies = !speakReplies;
-      localStorage.setItem(SPEAK_KEY, speakReplies ? "1" : "0");
-      refreshSpeakButton();
-      if (speakReplies) speak("朗读已开启");
-      else speechSynthesis.cancel();
-      status.textContent = speakReplies ? "朗读已开启" : "朗读已关闭";
     }
 
     function appendAttachment(bubble, attachment, url) {
@@ -292,7 +438,8 @@
       bubble.append(link);
     }
 
-    function render(message, readAloud = false) {
+    function render(message) {
+      if (message.meta?.conversation_id !== conversationId) return;
       if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null || seen.has(message.id)) return;
       seen.add(message.id);
       empty.remove();
@@ -300,39 +447,50 @@
       bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
       bubble.textContent = message.text;
       for (const attachment of message.meta?.attachments || []) {
-        const separator = attachment.url.includes("?") ? "&" : "?";
-        appendAttachment(bubble, attachment, `${attachment.url}${separator}token=${encodeURIComponent(secret)}`);
+        appendAttachment(bubble, attachment, attachment.url);
       }
-      messages.append(bubble);
+      if (message.from === "ai" && message.kind === "reply") {
+        const reply = document.createElement("div");
+        reply.className = "ai-reply";
+        const speaker = document.createElement("button");
+        speaker.type = "button";
+        speaker.className = "speak-message";
+        speaker.textContent = "🔊";
+        speaker.setAttribute("aria-label", "朗读这条回复");
+        speaker.disabled = !("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window);
+        speaker.addEventListener("click", () => speak(message.text));
+        reply.append(bubble, speaker);
+        messages.append(reply);
+      } else messages.append(bubble);
       messages.scrollTop = messages.scrollHeight;
       if (message.from !== "human") status.textContent = "在线";
-      if (readAloud) speakReply(message);
     }
 
     async function history() {
+      const requestedId = conversationId;
       const params = new URLSearchParams({ conversation_id: conversationId });
       const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
       if (!response.ok) throw new Error(String(response.status));
       const result = await response.json();
+      if (requestedId !== conversationId) return;
       for (const message of result.messages) render(message);
       return result.conversation;
     }
 
     function connectStream() {
       stream?.close();
-      const params = new URLSearchParams({ token: secret, conversation_id: conversationId });
+      const params = new URLSearchParams({ conversation_id: conversationId });
       stream = new EventSource(`${API}/app/stream?${params}`);
       stream.onopen = () => status.textContent = "在线";
-      stream.onmessage = event => render(JSON.parse(event.data), true);
+      stream.onmessage = event => render(JSON.parse(event.data));
       stream.onerror = () => status.textContent = "重连中";
+      stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "会话已删除，请刷新"));
     }
 
     async function enter() {
       await loadConversation();
-      localStorage.setItem(SECRET_KEY, secret);
       login.classList.add("hidden");
       app.classList.remove("hidden");
-      refreshSpeakButton();
       refreshPushButton().catch(() => {
         pushButton.disabled = true;
         pushButton.title = "通知状态读取失败";
@@ -341,13 +499,19 @@
     }
 
     async function loadConversation() {
+      const requestedId = conversationId;
+      send.disabled = true;
       stream?.close();
+      if ("speechSynthesis" in window) speechSynthesis.cancel();
       seen.clear();
       messages.replaceChildren(empty);
       status.textContent = "连接中";
-      const conversation = await history();
-      if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
-      connectStream();
+      try {
+        const conversation = await history();
+        if (requestedId !== conversationId) return;
+        if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
+        connectStream();
+      } finally { if (requestedId === conversationId) send.disabled = false; }
     }
 
     async function switchConversation(id) {
@@ -471,8 +635,12 @@
 
     document.querySelector("#loginForm").addEventListener("submit", async event => {
       event.preventDefault();
-      secret = document.querySelector("#secret").value.trim();
       try {
+        const response = await fetch(`${API}/app/session`, {
+          method: "POST", headers: { Authorization: `Bearer ${document.querySelector("#secret").value.trim()}` },
+        });
+        document.querySelector("#secret").value = "";
+        if (!response.ok) throw new Error("login failed");
         await enter();
       } catch {
         document.querySelector("#loginError").textContent = "密钥不对，或 relay 尚未启动。";
@@ -481,10 +649,13 @@
 
     document.querySelector("#composer").addEventListener("submit", async event => {
       event.preventDefault();
+      if (send.disabled) return;
       const text = input.value.trim();
       if (!text && !selectedFiles.length) return;
       const filesToSend = [...selectedFiles];
       send.disabled = true;
+      input.readOnly = true;
+      for (const button of [newChat, conversationsButton, document.querySelector("#agentButton")]) button.disabled = true;
       files.disabled = true;
       clearFiles.disabled = true;
       send.setAttribute("aria-busy", "true");
@@ -513,13 +684,14 @@
         files.value = "";
         showSelectedFiles();
         conversationBound = true;
-        agentSelect.disabled = true;
         status.textContent = "思考中";
       } catch (error) {
         uploadFeedback?.fail();
         status.textContent = error.message === "provider_id is not configured" ? "该 Provider 尚未配置" : "发送失败";
       } finally {
         send.disabled = false;
+        input.readOnly = false;
+        for (const button of [newChat, conversationsButton, document.querySelector("#agentButton")]) button.disabled = false;
         files.disabled = false;
         clearFiles.disabled = false;
         send.removeAttribute("aria-busy");
@@ -528,15 +700,25 @@
       }
     });
 
-    newChat.addEventListener("click", () => {
-      setRoute("codex", "codex", false);
-      switchConversation(`chat-${crypto.randomUUID()}`);
-    });
+    function startConversation(nextAgent = agentId) {
+      setRoute(nextAgent, nextAgent === agentId ? providerId : undefined, false);
+      conversationDialog.close();
+      return switchConversation(`chat-${crypto.randomUUID()}`);
+    }
+    newChat.addEventListener("click", () => startConversation());
+    document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
     conversationsButton.addEventListener("click", openConversations);
     document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
-    agentSelect.addEventListener("change", () => setRoute(agentSelect.value, undefined, conversationBound));
-    providerSelect.addEventListener("change", () => providerId = providerSelect.value);
-    speakButton.addEventListener("click", toggleSpeak);
+    document.querySelector("#agentButton").addEventListener("click", () => agentDialog.showModal());
+    document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+    document.querySelectorAll("[data-agent]").forEach(button => button.addEventListener("click", () => {
+      const nextAgent = button.dataset.agent;
+      if (nextAgent !== agentId) {
+        if (conversationBound) startConversation(nextAgent);
+        else setRoute(nextAgent);
+      }
+      agentDialog.close();
+    }));
     pushButton.addEventListener("click", togglePush);
     files.addEventListener("change", () => {
       selectedFiles = Array.from(files.files).slice(0, 4);
@@ -566,7 +748,14 @@
       speechSynthesis.addEventListener("voiceschanged", refreshVoices);
     }
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
-    if (secret) enter().catch(() => localStorage.removeItem(SECRET_KEY));
+    // One-time migration from the old browser-stored relay password.
+    const oldSecret = localStorage.getItem(SECRET_KEY);
+    localStorage.removeItem(SECRET_KEY);
+    localStorage.removeItem("sienna_speak_replies");
+    if (oldSecret) {
+      fetch(`${API}/app/session`, { method: "POST", headers: { Authorization: `Bearer ${oldSecret}` } })
+        .then(response => { if (!response.ok) throw new Error("login failed"); return enter(); }).catch(() => {});
+    } else enter().catch(() => {});
   </script>
 </body>
 </html>

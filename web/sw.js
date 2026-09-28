@@ -1,4 +1,4 @@
-const CACHE = "sienna-ai-v8";
+const CACHE = "sienna-ai-v9";
 const SHELL = ["/", "/index.html", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {

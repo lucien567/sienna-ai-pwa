@@ -48,7 +48,8 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
   const controller = new AbortController();
 
   try {
-    const stream = await fetch(`${base}/app/stream?token=${secret}&conversation_id=main`, {
+    const stream = await fetch(`${base}/app/stream?conversation_id=main`, {
+      headers: { Authorization: `Bearer ${secret}` },
       signal: controller.signal,
     });
     assert.equal(stream.status, 200);
@@ -74,7 +75,7 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
     assert.equal(uploaded.name, "tiny.png");
     assert.equal(uploaded.kind, "image");
     assert.deepEqual(
-      new Uint8Array(await fetch(`http://127.0.0.1:${port}${uploaded.url}?token=${secret}`).then(response => response.arrayBuffer())),
+      new Uint8Array(await fetch(`http://127.0.0.1:${port}${uploaded.url}`, { headers: { Authorization: `Bearer ${secret}` } }).then(response => response.arrayBuffer())),
       imageBytes,
     );
 
@@ -205,7 +206,8 @@ test("Web Push subscriptions receive generic notifications only when no app stre
     assert.doesNotMatch(JSON.stringify(pushes[0].payload), /私密/);
 
     const streamController = new AbortController();
-    const stream = await fetch(`${base}/app/stream?token=${secret}&conversation_id=push`, {
+    const stream = await fetch(`${base}/app/stream?conversation_id=push`, {
+      headers: { Authorization: `Bearer ${secret}` },
       signal: streamController.signal,
     });
     assert.equal(stream.status, 200);

@@ -277,7 +277,42 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 - 后端按 `agent -> provider` 解析统一 adapter。Claude provider 可在同一身份下切换，切换时不会沿用其他 provider 的 opaque thread/session；Codex 继续使用独立 state key。
 - 390 × 844 Playwright 实测：现有 7 个 Codex 会话全部可见，旧会话消息可恢复，新会话能选择 Claude 及三个 provider；附件、通知、朗读和输入区无横向溢出。
 
+#### 4.4 会话管理与轻量设置收尾（2026-09-28）
+
+本节是当前行为，替代 4.3 的常驻 Agent / Provider 下拉和 3.3 的自动朗读入口。继续沿用原生 HTML/JS、SQLite 与统一 adapter，没有新增前端依赖。
+
+Step 1：会话管理
+
+- 启动时最小迁移：`conversations.title TEXT`，默认 NULL。显示标题优先用自定义 title，否则仍取首条用户消息；回复保存不更新 title。
+- `PATCH /relay/app/conversations/:id` 的 `{ "title": "名称" }` 只改标题（去除首尾空格后 1–120 字符），不改身份、provider、thread/session、记忆标志。
+- `DELETE /relay/app/conversations/:id` 在事务内删除该会话 messages 和 conversation 行（含 relay 的 thread/session 映射）。只清理该会话引用且没有其他会话引用的上传文件；不删除其他会话、全局登录态、推送订阅、心潮/OB，也不请求上游平台删除历史。
+- `main` 暂不允许删除。回复仍在队列内时返回 409，等待回复结束再删；防止迟到回复复活已删除会话。
+- 会话项右侧 `⋯` 提供重命名、删除；删除前二次确认。删除当前会话时切换到最新剩余会话，列表为空则生成新的空 conversation_id。其他已打开窗口会通过 SSE `conversation_deleted` 同步离开。
+- Step 1 独立测试时 13/13 通过，覆盖重启持久化、继续回复不覆盖标题、Codex thread 续接、A/B 隔离、共享附件保护、busy/main 保护。390×844 浏览器在真实数据库副本中验证 7 个旧会话逐一进入、改名/刷新/继续聊天、删除当前和非当前临时会话；未删除原有 7 个会话。
+
+Step 2：界面、接入设置与手动朗读
+
+- 顶部为 `☰ 会话 | Lucien ▾ | 通知 | 新对话`。Lucien 是界面名称；Agent 菜单显示 ChatGPT（仍是 `agent_id=codex`）与 Claude。已绑定会话切换 Agent 会开启新会话，原会话保留；同一个 Claude 会话切换 provider 保留本地历史和标题。
+- `Lucien ▾ → Agent / API 设置` 中选择接入方式。ChatGPT 本轮只有 Codex / 本地 CLI；Claude 有 Claude Code CLI、Anthropic Compatible、OpenAI Compatible。
+- 使用接入方式时通过 `{ "provider_id": "..." }` PATCH 当前会话；更换 provider 清空旧 opaque thread/session 与注入标志，下轮由选中的 provider 建立自己的状态，不传递其他 provider 或 Codex 的 thread。仍在回复时禁止切换。
+- 两类 Claude API 可填写 Base URL、API Key、Model。专用接口 `PUT /relay/app/settings/claude/:provider_id` 接收 `base_url/api_key/model`；仅接受 HTTPS 或本机 HTTP，URL 不允许内嵌凭据/query/fragment。更换 Base URL 必须重填 Key，Key 留空只在地址不变时保留原 Key。
+- 后端保存位置：`backend/provider-settings.json`，临时写入后原子替换；与 `.env` 同为本机明文配置，依赖本机文件权限，未做系统级加密。文件及临时文件被 Git 忽略，不在 web 静态目录内。已保存项优先于环境变量，重启继续加载，保存成功后立即更新 adapter。CLI 路径与心潮/OB Token 仍只由后端环境管理。
+- 只有专用设置响应返回 Base URL、Model、`api_key_configured`、`memory_configured`、`ready`，不会回传完整 Key。输入框在提交/关闭后清空，凭据不进入聊天请求、历史、SSE、浏览器存储或日志。Claude 私有心潮/OB 未配置时可以先保存 API 配置，但聊天仍明确拒绝，不 fallback 到 Codex。
+- 浏览器登录改为 HttpOnly、SameSite=Strict 会话 Cookie，公网 HTTPS 下加 Secure；有效期 30 天。旧 localStorage relay 密钥会一次性兑换 Cookie 后移除，SSE 和附件 URL 不再携带 token。登录请求仍需要提交 relay 密钥，API 设置请求仍需要提交用户输入的 Key；它们仅出现在各自的专用请求中，这是认证/配置的必要传输，不代表浏览器长期保存。
+- 每条完整 assistant 回复右下方、气泡外提供喇叭；点击只念对应文本，用户消息没有喇叭。取消自动朗读及原开关；复用 `speak(text)`、Markdown/URL 清理、voiceschanged 和取消前次播放。历史、SSE 重连与页面刷新不会自行朗读。
+- 修复验收发现的既有 Codex 参数错位：统一 adapter 的第七个上下文参数不再被误当作 timeout，仍保持默认 120 秒；新增延迟模拟回复及超时测试。
+
+验收与边界：
+
+1. 自动测试 `npm test`：15/15，通过配置缺失、自定义两类接口、Key 不回传、持久化、Cookie 鉴权、会话隔离、Codex、附件、通知和心潮/OB fail-open 回归。
+2. 浏览器 390×844：验证手动单条朗读、重复 SSE 不重复渲染/朗读、延迟 voiceschanged、取消前段、喇叭位置、Agent 名称、三种 provider 切换、配置保存/重新打开、手机布局。语音调用使用可记录的 speechSynthesis 测试替身；真实手机最终音频仍需用户试听。
+3. 使用假 Key 检查浏览器 storage、DOM、请求 URL/header/body、已完成响应：Key 只出现在专用配置提交，未进入聊天或回传响应；前端无构建 bundle，源码检查覆盖 HTML 与 Service Worker。
+4. API 调用验收使用模拟兼容服务，Claude CLI 使用模拟进程。当前没有真实 Claude Key / 可用 CLI 登录和第二套 Claude 心潮/OB，尚不能声称真实 Claude 全链路验收完成。
+5. 下一步仍是 Phase 4 的真实手机使用反馈及 Claude 独立心潮/OB、真实 provider 联调；未进入 Phase 5。
+
 ### Phase 5：多 AI 群聊
+
+> 当前仍在 Phase 4；下方 Phase 5 只是路线图，尚未开始。
 
 目标：实现真正的 `Sienna + Codex + Claude` 房间，而不是把同一句话分别复制给两个模型。
 
