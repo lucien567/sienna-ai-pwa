@@ -110,10 +110,12 @@
     const mainChat = document.querySelector("#mainChat");
     const newChat = document.querySelector("#newChat");
     const seen = new Set();
+    const spokenIds = new Set();
     let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
     let selectedFiles = [];
     let speakReplies = localStorage.getItem(SPEAK_KEY) === "1";
+    let voices = [];
     let uploadFeedback;
     let stream;
 
@@ -130,13 +132,39 @@
       speakButton.setAttribute("aria-pressed", String(speakReplies));
     }
 
+    function refreshVoices() {
+      voices = speechSynthesis.getVoices();
+    }
+
+    function cleanForSpeech(text) {
+      return text
+        .replace(/```[\s\S]*?```/g, " 代码块 ")
+        .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+        .replace(/https?:\/\/\S+/g, "链接")
+        .replace(/[`*_~>#|]/g, "")
+        .replace(/^\s*(?:[-+]|\d+[.)])\s+/gm, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
     function speak(text) {
-      if (!speakReplies || document.hidden || !text.trim()) return;
+      if (!speakReplies || document.hidden) return;
+      const spokenText = cleanForSpeech(text);
+      if (!spokenText) return;
       speechSynthesis.cancel();
-      const utterance = new SpeechSynthesisUtterance(text);
+      const utterance = new SpeechSynthesisUtterance(spokenText);
       utterance.lang = "zh-CN";
       utterance.rate = 0.95;
+      const voice = voices.find(item => /^zh(?:-|_)/i.test(item.lang));
+      if (voice) utterance.voice = voice;
       speechSynthesis.speak(utterance);
+    }
+
+    function speakReply(message) {
+      if (message.from !== "ai" || message.kind !== "reply" || message.id == null || spokenIds.has(message.id)) return;
+      spokenIds.add(message.id);
+      speak(message.text);
     }
 
     function toggleSpeak() {
@@ -167,7 +195,7 @@
     }
 
     function render(message, readAloud = false) {
-      if (seen.has(message.id)) return;
+      if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null || seen.has(message.id)) return;
       seen.add(message.id);
       empty.remove();
       const bubble = document.createElement("div");
@@ -180,7 +208,7 @@
       messages.append(bubble);
       messages.scrollTop = messages.scrollHeight;
       if (message.from !== "human") status.textContent = "在线";
-      if (readAloud && message.from !== "human") speak(message.text);
+      if (readAloud) speakReply(message);
     }
 
     async function history() {
@@ -418,6 +446,10 @@
       else history().then(connectStream).catch(() => status.textContent = "重连失败");
     });
 
+    if ("speechSynthesis" in window) {
+      refreshVoices();
+      speechSynthesis.addEventListener("voiceschanged", refreshVoices);
+    }
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
     if (secret) enter().catch(() => localStorage.removeItem(SECRET_KEY));
   </script>
