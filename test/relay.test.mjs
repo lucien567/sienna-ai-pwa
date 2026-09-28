@@ -289,6 +289,7 @@ test("conversations bind to isolated agent adapters with shared read-only memory
   const makeAgent = id => ({
     name: id === "codex" ? "Codex" : "Claude",
     senderId: id,
+    memoryPerReply: id === "claude",
     readXinchao: async () => `NOW:${id}`,
     writeXinchao: async event => calls[id].interactions.push(event),
     readOb: async () => {
@@ -296,8 +297,8 @@ test("conversations bind to isolated agent adapters with shared read-only memory
       return `PRIVATE:${id}`;
     },
     writeOb: async memory => calls[id].obWrites.push(memory),
-    reply: async (text, threadId, injectMemory, privateMemory, attachments, sharedMemory) => {
-      calls[id].replies.push({ text, threadId, injectMemory, privateMemory, attachments, sharedMemory });
+    reply: async (text, threadId, injectMemory, privateMemory, attachments, sharedMemory, context) => {
+      calls[id].replies.push({ text, threadId, injectMemory, privateMemory, attachments, sharedMemory, context });
       return { text: `${id.toUpperCase()}:ok`, threadId: `${id}-thread` };
     },
   });
@@ -347,6 +348,18 @@ test("conversations bind to isolated agent adapters with shared read-only memory
     assert.deepEqual(sharedReads.map(item => item.agentId).sort(), ["claude", "codex"]);
     assert.equal(calls.codex.interactions[0].agentId, "codex");
     assert.equal(calls.claude.interactions[0].agentId, "claude");
+
+    assert.equal((await send("claude-chat", "claude", "继续 Claude 会话")).status, 202);
+    for (let i = 0; i < 30 && claudeHistory.length < 4; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      claudeHistory = await getHistory("claude-chat");
+    }
+    assert.deepEqual(claudeHistory.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok", "继续 Claude 会话", "CLAUDE:ok"]);
+    assert.equal(calls.claude.obReads, 2);
+    assert.equal(calls.claude.replies[1].injectMemory, true);
+    assert.equal(calls.claude.replies[1].privateMemory, "PRIVATE:claude");
+    assert.equal(calls.claude.replies[1].sharedMemory, "SHARED:readonly");
+    assert.deepEqual(calls.claude.replies[1].context.history.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok"]);
 
     assert.equal((await send("codex-chat", "claude", "不能换绑")).status, 409);
     assert.equal((await send("unknown-chat", "unknown", "不能路由")).status, 400);
