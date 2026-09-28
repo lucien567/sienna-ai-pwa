@@ -280,7 +280,7 @@ test("Ombre Brain failures do not block chat", async () => {
   }
 });
 
-test("conversations bind to isolated agent adapters with shared read-only memory", async () => {
+test("legacy agent adapters share Lucien memory and no longer bind a conversation to one route family", async () => {
   const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
   const secret = "phase4-agent-secret";
   const calls = {
@@ -288,17 +288,21 @@ test("conversations bind to isolated agent adapters with shared read-only memory
     claude: { replies: [], obReads: 0, obWrites: [], interactions: [] },
   };
   const sharedReads = [];
-  const makeAgent = id => ({
-    name: id === "codex" ? "Codex" : "Claude",
-    senderId: id,
-    memoryPerReply: id === "claude",
-    readXinchao: async () => `NOW:${id}`,
-    writeXinchao: async event => calls[id].interactions.push(event),
+  const lucienMemory = {
+    readHome: async () => "HOME:lucien",
+    readXinchao: async () => "NOW:lucien",
+    writeXinchao: async event => calls[event.agentId].interactions.push(event),
     readOb: async () => {
-      calls[id].obReads++;
-      return `PRIVATE:${id}`;
+      calls.codex.obReads++;
+      return "PRIVATE:lucien";
     },
-    writeOb: async memory => calls[id].obWrites.push(memory),
+    writeOb: async memory => calls.codex.obWrites.push(memory),
+  };
+  const makeAgent = id => ({
+    name: "Lucien",
+    senderId: "lucien",
+    memoryPerReply: id === "claude",
+    ...lucienMemory,
     reply: async (text, threadId, injectMemory, privateMemory, attachments, sharedMemory, context) => {
       calls[id].replies.push({ text, threadId, injectMemory, privateMemory, attachments, sharedMemory, context });
       return { text: `${id.toUpperCase()}:ok`, threadId: `${id}-thread` };
@@ -317,10 +321,10 @@ test("conversations bind to isolated agent adapters with shared read-only memory
   const { port } = server.address();
   const base = `http://127.0.0.1:${port}/relay`;
   const headers = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
-  const send = (conversationId, agentId, text) => fetch(`${base}/app/send`, {
+  const send = (conversationId, agentId, text, providerId) => fetch(`${base}/app/send`, {
     method: "POST",
     headers,
-    body: JSON.stringify({ text, conversation_id: conversationId, sender_id: "sienna", agent_id: agentId }),
+    body: JSON.stringify({ text, conversation_id: conversationId, sender_id: "sienna", agent_id: agentId, ...(providerId ? { provider_id: providerId } : {}) }),
   });
   const getHistory = conversationId => fetch(`${base}/app/history?conversation_id=${conversationId}`, { headers })
     .then(response => response.json()).then(result => result.messages);
@@ -341,12 +345,14 @@ test("conversations bind to isolated agent adapters with shared read-only memory
     assert.deepEqual(claudeHistory.map(item => item.meta.agent_id), ["claude", "claude"]);
     assert.deepEqual(codexHistory.map(item => item.text), ["记住这个：Codex 私有记忆", "CODEX:ok"]);
     assert.deepEqual(claudeHistory.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok"]);
-    assert.equal(calls.codex.replies[0].privateMemory, "PRIVATE:codex");
-    assert.equal(calls.claude.replies[0].privateMemory, "PRIVATE:claude");
+    assert.equal(calls.codex.replies[0].privateMemory, "PRIVATE:lucien");
+    assert.equal(calls.claude.replies[0].privateMemory, "PRIVATE:lucien");
+    assert.equal(calls.codex.replies[0].context.homeMemory, "HOME:lucien");
+    assert.equal(calls.claude.replies[0].context.homeMemory, "HOME:lucien");
     assert.equal(calls.codex.replies[0].sharedMemory, "SHARED:readonly");
     assert.equal(calls.claude.replies[0].sharedMemory, "SHARED:readonly");
-    assert.deepEqual(calls.codex.obWrites.map(item => item.content), ["Codex 私有记忆"]);
-    assert.deepEqual(calls.claude.obWrites.map(item => item.content), ["Claude 私有记忆"]);
+    assert.deepEqual(calls.codex.obWrites.map(item => item.content), ["Codex 私有记忆", "Claude 私有记忆"]);
+    assert.deepEqual(calls.claude.obWrites, []);
     assert.deepEqual(sharedReads.map(item => item.agentId).sort(), ["claude", "codex"]);
     assert.equal(calls.codex.interactions[0].agentId, "codex");
     assert.equal(calls.claude.interactions[0].agentId, "claude");
@@ -357,15 +363,18 @@ test("conversations bind to isolated agent adapters with shared read-only memory
       claudeHistory = await getHistory("claude-chat");
     }
     assert.deepEqual(claudeHistory.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok", "继续 Claude 会话", "CLAUDE:ok"]);
-    assert.equal(calls.claude.obReads, 2);
+    assert.equal(calls.codex.obReads, 3);
     assert.equal(calls.claude.replies[1].injectMemory, true);
-    assert.equal(calls.claude.replies[1].privateMemory, "PRIVATE:claude");
+    assert.equal(calls.claude.replies[1].privateMemory, "PRIVATE:lucien");
     assert.equal(calls.claude.replies[1].sharedMemory, "SHARED:readonly");
     assert.deepEqual(calls.claude.replies[1].context.history.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok"]);
 
-    assert.equal((await send("codex-chat", "claude", "不能换绑")).status, 409);
+    assert.equal((await send("codex-chat", "codex", "切到旧 Claude 路由", "claude")).status, 202);
     assert.equal((await send("unknown-chat", "unknown", "不能路由")).status, 400);
-    assert.equal((await getHistory("codex-chat")).length, 2);
+    for (let i = 0; i < 30 && (await getHistory("codex-chat")).length < 4; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal((await getHistory("codex-chat")).length, 4);
+    assert.equal(calls.claude.replies.at(-1).threadId, null);
+    assert.deepEqual(calls.claude.replies.at(-1).context.history.map(item => item.text), ["记住这个：Codex 私有记忆", "CODEX:ok"]);
     assert.equal((await getHistory("unknown-chat")).length, 0);
   } finally {
     await new Promise(resolve => server.close(resolve));
@@ -373,7 +382,7 @@ test("conversations bind to isolated agent adapters with shared read-only memory
   }
 });
 
-test("Claude provider switches reset opaque provider state without changing agent identity", async () => {
+test("one conversation switches Lucien model routes without mixing opaque state or losing canonical history", async () => {
   const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
   const secret = "provider-state-secret";
   const calls = [];
@@ -381,8 +390,8 @@ test("Claude provider switches reset opaque provider state without changing agen
     name: "Claude",
     senderId: "claude",
     stateKey,
-    reply: async (_text, threadId, includeMemory) => {
-      calls.push({ stateKey, threadId, includeMemory });
+    reply: async (_text, threadId, includeMemory, _ob, _attachments, _shared, context) => {
+      calls.push({ stateKey, threadId, includeMemory, history: context.history.map(item => item.text) });
       return { text: `${stateKey}:ok`, threadId: `${stateKey}:thread` };
     },
   });
@@ -390,7 +399,7 @@ test("Claude provider switches reset opaque provider state without changing agen
     secret,
     dbPath: join(dir, "relay.db"),
     agents: {
-      codex: { stateKey: "codex", reply: async () => ({ text: "codex", threadId: "codex-thread" }) },
+      codex: provider("codex"),
       claude: {
         defaultProvider: "anthropic_compatible",
         providers: {
@@ -409,9 +418,9 @@ test("Claude provider switches reset opaque provider state without changing agen
     headers,
     body: JSON.stringify({
       text,
-      conversation_id: "claude-provider-chat",
+      conversation_id: "model-route-chat",
       sender_id: "sienna",
-      agent_id: "claude",
+      agent_id: "codex",
       provider_id: providerId,
     }),
   });
@@ -419,26 +428,44 @@ test("Claude provider switches reset opaque provider state without changing agen
     let messages = [];
     for (let i = 0; i < 30 && messages.length < count; i++) {
       await new Promise(resolve => setTimeout(resolve, 10));
-      messages = await fetch(`${base}/app/history?conversation_id=claude-provider-chat`, { headers })
+      messages = await fetch(`${base}/app/history?conversation_id=model-route-chat`, { headers })
         .then(response => response.json()).then(result => result.messages);
     }
     return messages;
   };
 
   try {
-    assert.equal((await send("Anthropic 路径", "anthropic_compatible")).status, 202);
+    assert.equal((await send("Codex 路径", "codex")).status, 202);
     await waitFor(2);
-    assert.equal((await send("OpenAI 路径", "openai_compatible")).status, 202);
+    assert.equal((await fetch(`${base}/app/conversations/model-route-chat`, {
+      method: "PATCH", headers, body: JSON.stringify({ title: "保留的标题" }),
+    })).status, 200);
+    assert.equal((await fetch(`${base}/app/conversations/model-route-chat`, {
+      method: "PATCH", headers, body: JSON.stringify({ provider_id: "anthropic_compatible" }),
+    })).status, 200);
+    assert.equal((await send("Anthropic 路径", "anthropic_compatible")).status, 202);
     await waitFor(4);
+    assert.equal((await fetch(`${base}/app/conversations/model-route-chat`, {
+      method: "PATCH", headers, body: JSON.stringify({ provider_id: "openai_compatible" }),
+    })).status, 200);
+    assert.equal((await send("OpenAI 路径", "openai_compatible")).status, 202);
+    await waitFor(6);
     assert.equal((await send("继续 OpenAI 路径", "openai_compatible")).status, 202);
-    const messages = await waitFor(6);
+    await waitFor(8);
+    assert.equal((await fetch(`${base}/app/conversations/model-route-chat`, {
+      method: "PATCH", headers, body: JSON.stringify({ provider_id: "codex" }),
+    })).status, 200);
+    assert.equal((await send("切回 Codex", "codex")).status, 202);
+    const messages = await waitFor(10);
 
     assert.deepEqual(calls, [
-      { stateKey: "anthropic_compatible", threadId: null, includeMemory: true },
-      { stateKey: "openai_compatible", threadId: null, includeMemory: true },
-      { stateKey: "openai_compatible", threadId: "openai_compatible:thread", includeMemory: false },
+      { stateKey: "codex", threadId: null, includeMemory: true, history: [] },
+      { stateKey: "anthropic_compatible", threadId: null, includeMemory: true, history: ["Codex 路径", "codex:ok"] },
+      { stateKey: "openai_compatible", threadId: null, includeMemory: true, history: ["Codex 路径", "codex:ok", "Anthropic 路径", "anthropic_compatible:ok"] },
+      { stateKey: "openai_compatible", threadId: "openai_compatible:thread", includeMemory: false, history: ["Codex 路径", "codex:ok", "Anthropic 路径", "anthropic_compatible:ok", "OpenAI 路径", "openai_compatible:ok"] },
+      { stateKey: "codex", threadId: null, includeMemory: true, history: ["Codex 路径", "codex:ok", "Anthropic 路径", "anthropic_compatible:ok", "OpenAI 路径", "openai_compatible:ok", "继续 OpenAI 路径", "openai_compatible:ok"] },
     ]);
-    assert.deepEqual([...new Set(messages.map(item => item.meta.agent_id))], ["claude"]);
+    assert.deepEqual(messages.map(item => item.meta.agent_id), ["codex", "codex", "claude", "claude", "claude", "claude", "claude", "claude", "codex", "codex"]);
     const listed = await fetch(`${base}/app/conversations`, { headers }).then(response => response.json());
     assert.deepEqual(listed.conversations.map(item => ({
       id: item.id,
@@ -446,14 +473,14 @@ test("Claude provider switches reset opaque provider state without changing agen
       agent_id: item.agent_id,
       provider_id: item.provider_id,
     })), [{
-      id: "claude-provider-chat",
-      title: "Anthropic 路径",
-      agent_id: "claude",
-      provider_id: "openai_compatible",
+      id: "model-route-chat",
+      title: "保留的标题",
+      agent_id: "codex",
+      provider_id: "codex",
     }]);
     assert.ok(listed.conversations[0].last_message_at);
     assert.equal((await send("未配置路径", "claude_code_cli")).status, 400);
-    assert.equal((await waitFor(6)).length, 6);
+    assert.equal((await waitFor(10)).length, 10);
   } finally {
     await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
@@ -490,6 +517,7 @@ test("existing conversations migrate to the Codex agent", async () => {
 
   const secret = "phase4-migration-secret";
   const threadIds = [];
+  const claudeCalls = [];
   const server = createRelay({
     secret,
     dbPath,
@@ -498,7 +526,10 @@ test("existing conversations migrate to the Codex agent", async () => {
         threadIds.push(threadId);
         return { text: "迁移后回复", threadId };
       } },
-      claude: { reply: async () => ({ text: "不应调用", threadId: "claude-thread" }) },
+      claude: { reply: async (_text, threadId, _memory, _ob, _files, _shared, context) => {
+        claudeCalls.push({ threadId, history: context.history.map(item => item.text) });
+        return { text: "旧会话已切换通道", threadId: "claude-thread" };
+      } },
     },
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
@@ -527,8 +558,16 @@ test("existing conversations migrate to the Codex agent", async () => {
     assert.equal((await fetch(`${base}/app/send`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text: "不能改成 Claude", conversation_id: "orphan", sender_id: "sienna", agent_id: "claude" }),
-    })).status, 409);
+      body: JSON.stringify({ text: "切换模型通道", conversation_id: "orphan", sender_id: "sienna", agent_id: "codex", provider_id: "claude" }),
+    })).status, 202);
+    let orphan = [];
+    for (let i = 0; i < 20 && orphan.length < 3; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      orphan = await fetch(`${base}/app/history?conversation_id=orphan`, { headers })
+        .then(response => response.json()).then(result => result.messages);
+    }
+    assert.deepEqual(orphan.map(item => item.text), ["回复失败留下的旧消息", "切换模型通道", "旧会话已切换通道"]);
+    assert.deepEqual(claudeCalls, [{ threadId: null, history: ["回复失败留下的旧消息"] }]);
   } finally {
     await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true });

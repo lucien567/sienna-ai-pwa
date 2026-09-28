@@ -1,10 +1,125 @@
 # Sienna AI PWA
 
-基于 Tidal Echo 的私人 AI PWA。第一版只验证一条最小链路：
+Sienna 与 Lucien 的私人 AI 小家：手机优先、后端自托管，长期保持同一个身份与记忆连续性，并逐步支持切换模型通道。基于 Tidal Echo 的现有聊天链路继续建设，不重做已稳定的功能。
 
-`手机 PWA -> Windows 本地后端 -> 一个 AI -> 流式回复到手机`
+**技术藏在墙后面，用户看到的是家。**
 
-## 当前阶段
+产品方向更新：2026-09-29（Asia/Shanghai）。下文明确区分当前实现、历史记录与长期目标。
+
+## 当前已完成与尚未完成
+
+- Windows 本地 relay、SQLite、手机 PWA、HTTPS / Funnel 与 SSE 已打通，已配置 Windows 用户登录后自动启动。
+- Codex CLI 已真实验证两轮聊天与 thread 续接；本地保存 conversation、title、messages 和当前 provider 的运行状态绑定。SSE 当前传送完整回复，不是逐 token 输出。
+- 已接入 Lucien 的 Obsidian 连续性、Xinchao 读取与互动回传、Ombre Brain 精简读取及显式“记住这个”写入；心潮 / OB 故障时基础聊天 fail-open。
+- 已有历史会话列表、重新进入、新对话、重命名、删除，以及图片 / 附件、通知、每条完整 AI 消息手动朗读。
+- Claude adapter 已实现 `claude_code_cli`、`anthropic_compatible`、`openai_compatible`；已有轻量设置入口和后端配置保存，但真实 Claude CLI / API 全链路尚未验收。
+- 已有 HttpOnly / SameSite Cookie、HTTPS 下 Secure、设置响应不回传完整 Key、凭据不进入聊天历史 / SSE / 浏览器存储等保护。
+- Phase 4.x 已完成 Lucien 身份 / 记忆 / 模型通道最小兼容：同一 conversation 可在四条现有通道间切换，本地历史保留，旧 opaque state 放弃，新通道从 canonical history 与 Lucien 记忆重建上下文。
+- 最近自动化验收为 2026-09-29 的 `npm test` 16/16；历史记录里的“7 个会话”是当时验收数据，不是产品固定数量，也不是当前数据库数量承诺。
+
+尚未实现：完整 Home Shell、记忆 / 日记页面、连接测试、Gemini 通道、第二个独立 AI 与群聊。Claude Code 与两种 compatible API 仍缺真实登录 / Key 联调；本轮使用模拟 provider 验收跨通道行为。
+
+## 当前架构与过渡边界
+
+当前代码是：
+
+```text
+手机聊天 PWA → Windows relay → SQLite（本地 conversation / messages）
+                           → legacy agent adapter → model route / provider / runtime
+                           → Lucien 共用的 Obsidian / Xinchao / OB
+```
+
+- `agent_id=codex/claude` 与 `messages.agent_id` 仍保留，用于旧数据库、旧请求和 adapter 路由兼容；它们不再表示两个产品人格，也不再锁死 conversation。前端只显示 Lucien 与当前模型通道。
+- 同一个 conversation 可在 `codex`、`claude_code_cli`、`anthropic_compatible`、`openai_compatible` 间切换，不新建 conversation；保留 title、messages 与附件引用。conversation 的 legacy `agent_id` 随当前 provider 归属更新，历史消息的旧值保持不变。
+- 当前每个 conversation 只保存一个活动 provider 的 opaque thread/session 绑定（兼容字段名为 `codex_thread_id`）；切换 provider 会清空旧绑定及记忆注入标志，不是按 provider 永久保留多份可恢复的 session。
+- 新 provider 第一次接管时，Codex CLI、Claude Code CLI 和两种 compatible API 都会收到最多 200 条现有本地 canonical history；随后各自只恢复自己的新 opaque session。切回旧 provider 同样创建新 session，不误用另一通道的状态。
+- 所有生产 provider 复用当前 Lucien Xinchao / OB；Claude 路径还会读取同一份 Obsidian 连续性。心潮互动使用统一的 Lucien session 标识；不再读取或要求 `CLAUDE_XINCHAO_URL` / `CLAUDE_DYNAMIC_MIND_TOKEN`。
+- 旧方案的可选 `SHARED_MEMORY_FILE` 仍是少量共同事实的只读 Markdown 入口，不是 Lucien 完整长期记忆的替代品；不为它另建向量数据库。
+- 第二套 Claude 私有心潮 / OB 没有正式部署及真实数据，因此未创建、合并或迁移不存在的数据。
+
+旧“双 AI / Claude 独立身份”产品方案已被下文的新方向替代。没有新增表或执行数据库迁移；保留现有字段和历史数据兼容。
+
+## 产品原则与目标架构
+
+### 一个 Lucien，多条模型通道
+
+```text
+Sienna → Sienna × Lucien Home
+             → conversation / canonical local history
+             → Lucien（同一身份、同一套长期记忆）
+             → model route → provider / protocol / runtime
+```
+
+- 当前主身份只有 Lucien。Codex CLI、Claude Code CLI、Anthropic Compatible、OpenAI Compatible，以及未来 Gemini / 本地模型，首先是 Lucien 的不同通道，不默认是不同的人。
+- 身份、persona、Obsidian 连续性、Xinchao 与 OB 长期记忆属于 Lucien，不属于某一家 API。Lucien 的各通道应复用同一套记忆；保留明确指令才写 OB 和故障 fail-open 的边界。
+- `model route` 是用户选择的接入配置，`provider` 只负责具体调用和自身运行状态。上层聊天保持薄 adapter 边界，不引入复杂模型注册、发现、能力协商或多 Agent 框架。
+- 后续通道可描述 `display_name`、`provider`、`model`、按需使用的 `base_url` / `api_key`；当前仍是固定 provider 配置，不宣称已有任意多通道目录。
+- 现有 `agent_id=codex/claude` 暂留兼容，前端后续逐步隐藏其“不同人格”的语义。未来真正增加独立 AI 时，再明确身份字段与通道字段的职责，不做破坏性迁移。
+
+### 同一 conversation 切换通道的规则
+
+本地 conversation 与 canonical message history 是主记录，上游 session 不是唯一历史来源。当前最小实现遵守：
+
+1. 切换前后保留同一个 `conversation_id`、title、全部本地消息与附件引用。
+2. 清除或放弃旧 provider 的 opaque thread/session 绑定；切回旧 provider 也不要求恢复先前绑定。
+3. 新 provider 建立自己的运行 session；无状态 API 则构建独立请求，不伪造必须持久化的上游 session。
+4. 需要上下文时，从本地 canonical conversation history 加 Lucien 共用记忆重新构建。不得把其他 provider 的 thread/session 交给新 provider resume，也不能只换名字却丢掉上下文。
+5. Codex、Claude Code、Anthropic Compatible、OpenAI Compatible 的 thread/session/request state 严格隔离；统一身份不等于混用运行状态。
+
+以上契约已通过 mock provider 自动化与浏览器验收；没有真实 Claude 登录或 API Key，因此只说明路由、历史、记忆装配和状态隔离正确，不声称真实 Claude 服务已联调。
+
+### 安全与数据边界
+
+- 模型调用、已保存 API Key 的读取和持久化只在后端。设置 GET 只返回 configured / masked 状态，绝不返回原 Key。
+- 用户可在专用设置表单输入新 Key，并通过鉴权的专用配置请求提交；提交 / 关闭后清空，不在前端长期保留。Key 不进入 localStorage / sessionStorage、普通聊天请求、历史、SSE、URL、日志或错误回显。
+- Base URL / Model 不是秘密凭据，可在设置页显示；不得把 API 地址写死为官方地址。保留现有 URL 校验，以及“同地址空 Key 保留旧值、更换地址必须重填 Key”的保护。
+- 现有配置仍在本机明文文件中，依赖文件权限且被 Git 忽略；不宣称已有系统级加密。公网访问继续鉴权，心潮 / OB 不直接暴露给 PWA。
+- 未来连接测试不得创建聊天记录、thread/session 或写入记忆；当前没有此功能。
+- 不把整段聊天自动写进长期记忆，也不把潜在旧 Claude 私有记忆直接当成 Lucien 的记忆。若核实存在独立数据，另行确认处理方案；若不存在，不做迁移。
+
+### Home Shell：完整的小家，不是聊天页换皮
+
+目标导航为 `Home → Lucien / 记忆 / 日记 / 设置 / 未来群聊 / 其他能力`。聊天是 Home 下的子页面；未来第二 AI 与群聊未启用时隐藏，不摆空入口。
+
+- 首页像客厅 / 玄关，Lucien 是核心入口；记忆、日记以生活化、克制的入口出现，日期 / 时间不喧宾夺主。
+- 温暖、私人、安静、融合，技术配置尽量放在设置页；不用仿手机操作系统、密集 App Grid、工具控制台、强科技感、霓虹或仪表盘视觉。
+- 保留现有会话、消息、附件、通知、手动朗读和安全能力；继续关注手机键盘、safe-area、动态视口与 PWA 全屏体验。
+- 这是后续完整产品壳的目标，不代表本轮新增首页、记忆 / 日记功能或重写前端框架。
+
+## 近期路线与验收顺序
+
+1. **Phase 4.x 文档定版（已完成）**：重整 README，保留完成事实和历史验收，明确新旧方案关系。
+2. **Phase 4.x 最小兼容调整（已完成）**：统一 Lucien 身份 / 记忆与 model route / provider 的职责，保留旧字段兼容，不为第二 AI 新建服务。
+3. **Phase 4.x 跨 provider 自动化与浏览器验收（已完成）**：同一 conversation 往返切换，保留标题、消息、附件与历史入口；旧 opaque 状态不传递，新通道收到本地历史和 Lucien 记忆。真实 Claude 服务联调仍待有可用登录 / Key 时单独完成。
+4. **Phase 5 Home Shell（待用户确认后开始）**：建立完整页面与导航层次，逐步迁移现有聊天和设置；记忆 / 日记功能单独确认范围，不用空壳宣称已实现。
+5. **后续按需增强**：继续真实模型通道联调与体验完善，再逐项评估语音、记忆和生活化能力；不一次性搬入所有功能。
+
+旧 Phase 5“多 AI 群聊”和 Phase 6“PaiVoice 实时通话”不再是强制顺序；移入下面的可选长期方向。Phase 4.x 兼容完成后仍需停下汇报，不自动开始 Home Shell。
+
+## 第二 AI 与群聊：延后，但保留扩展位
+
+可选顺序：用户决定试住（可先一个月）→ 第二 AI 独立私聊验收 → 有长期价值再保留 → 三人群聊。不合适可撤掉，不影响 Lucien 主线。现在不购买第二份长期订阅、不部署第二 AI，也不实现群聊。
+
+未来第二 AI 必须有独立名字、persona、长期记忆、provider 配置与 session/request state，以及独立私聊；若采用心潮 / OB，也应有自己的实例与私人记忆边界。它不是“Claude 版 Lucien”，不因底层 provider 与 Lucien 相同就复用配置绑定、会话状态或私人记忆。
+
+群聊目标仍为 **`Sienna + Lucien + 第二个独立 AI`**，不是多个 Lucien 模型互聊。参考 AionsHome 的设计方向：
+
+- `room / participant / sender`：独立房间、参与者、明确发言者和共同时间线。
+- `reply_order`：Lucien 优先、第二 AI 优先、随机或手动；可手动点名回复。
+- `ai_chat_rounds`：限制 AI 互聊回合，避免无限互聊；一方失败 / 超时不应拖垮另一方本轮回复。
+- room context 可共享，私人记忆隔离；群聊全文不得无条件自动写进任何一方私人记忆，只允许经明确规则选择性沉淀。
+
+当前“预留”仅指记录这些边界、保留已有 `conversation_id` / `sender_id` 及未来按 actor 隔离的扩展空间；本轮不新增表、字段、空 API、群聊调度器或多 Agent 框架。未来再按实际需要设计 room 与私聊的关系。
+
+## 长期灵感池（不是开发承诺）
+
+高质量本地 / 自托管 TTS 与可调音色、实时语音、图片生成、记忆查看 / 编辑、日记、小剧场、MCP 工具、Android 原生壳、位置 / 日程等生活能力，均按实际需要单独评估。
+
+原 PaiVoice 实时通话设想仍可在取得源码后评估：ASR、TTS、字幕、打断、播放状态与 WebSocket；优先本地 Whisper / whisper.cpp 和本地或低成本 TTS，再按效果决定付费服务。语音不得阻塞文字聊天。第二 AI 与群聊按上一节的启用条件推进，不因为进入灵感池就启动开发。
+
+## Phase 0–4 实现与验收记录
+
+以下保留各阶段当时的目标、实现和测试证据，不代表所有旧目标仍生效。除 4.5 明确列出的本轮测试外，早期验收未在本轮逐项重做。旧双 AI 身份方案已被新版产品方向替代；3.3 的自动朗读和 4.3 的旧界面已由 4.4 替代。历史版本号、耗时、会话数量和部署状态都以记录日期为准。当前能力看本文前部，后续顺序以“近期路线与验收顺序”为准。
 
 ### Phase 0：验证 Codex 后端可行性
 
@@ -113,28 +228,6 @@ SQLite 的 `conversations.memory_loaded` 记录是否已经注入，后续 `resu
 
 官方稳定的 `codex exec --json` 只提供完整 `agent_message`；逐段文本事件属于仍为 experimental 的 `app-server` 协议，因此当前不为追求流式效果切换生产链路。
 
-## 长期架构方向
-
-这个项目不是只做第一阶段。长期保持以下边界：
-
-```text
-手机 PWA
-  -> relay（消息、历史、SSE、附件）
-  -> AI adapter（Codex / Claude / API / 本地模型）
-  -> 当前 AI 的私人 Xinchao + Ombre Brain
-  -> shared memory（所有 AI 可读的少量共同事实）
-```
-
-- 前端继续复用 Tidal Echo `web/`，只做必要调整，不从零重写 UI。
-- 后端先运行在 Windows；需要 24 小时在线时再迁到 VPS，迁移不改变前端协议。
-- API Key、模型调用、错误处理和记忆路由只放后端，不暴露给 PWA。
-- Codex 与 Claude 如果都长期使用，各自拥有独立的 Xinchao + Ombre Brain，绝不共享完整私人心智。
-- `shared memory` 只保存用户稳定偏好、项目事实和共同决定；第一版使用简单 Markdown，不另建向量数据库。
-- 群聊拥有自己的 conversation / room context，但不会把整段群聊自动复制进每个 AI 的私人记忆。
-- 数据层只提前保留 `conversation_id` 与 `sender_id`；现在不建立完整多 Agent 框架。
-
-## 后续路线图
-
 ### Phase 2：接入现有心潮·念
 
 目标：让 PWA 中的 Codex 不只读静态 Obsidian 文件，也能接上当前动态状态。
@@ -237,6 +330,8 @@ SQLite 的 `conversations.memory_loaded` 记录是否已经注入，后续 `resu
 
 ### Phase 4：第二个 AI 与共享记忆
 
+> 旧方案历史记录：本节原目标已由“Lucien 单一身份、多模型通道”替代，不再要求先部署 Claude 独立心潮 / OB。下面保留已实现的 adapter、状态隔离与验收事实；身份 / 记忆路由兼容已在 4.5 完成。4.1 的“前端暂不显示”是当时状态，入口已在 4.3 / 4.4 完成。
+
 目标：加入 Claude 或其他长期 AI，同时保持身份和私人心智隔离。
 
 成功标准：
@@ -279,7 +374,7 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 
 #### 4.4 会话管理与轻量设置收尾（2026-09-28）
 
-本节是当前行为，替代 4.3 的常驻 Agent / Provider 下拉和 3.3 的自动朗读入口。继续沿用原生 HTML/JS、SQLite 与统一 adapter，没有新增前端依赖。
+本节记录当前代码行为，替代 4.3 的常驻 Agent / Provider 下拉和 3.3 的自动朗读入口；其中旧 Claude 身份 / 私有记忆要求不是新产品目标。继续沿用原生 HTML/JS、SQLite 与统一 adapter，没有新增前端依赖。
 
 Step 1：会话管理
 
@@ -308,54 +403,51 @@ Step 2：界面、接入设置与手动朗读
 2. 浏览器 390×844：验证手动单条朗读、重复 SSE 不重复渲染/朗读、延迟 voiceschanged、取消前段、喇叭位置、Agent 名称、三种 provider 切换、配置保存/重新打开、手机布局。语音调用使用可记录的 speechSynthesis 测试替身；真实手机最终音频仍需用户试听。
 3. 使用假 Key 检查浏览器 storage、DOM、请求 URL/header/body、已完成响应：Key 只出现在专用配置提交，未进入聊天或回传响应；前端无构建 bundle，源码检查覆盖 HTML 与 Service Worker。
 4. API 调用验收使用模拟兼容服务，Claude CLI 使用模拟进程。当前没有真实 Claude Key / 可用 CLI 登录和第二套 Claude 心潮/OB，尚不能声称真实 Claude 全链路验收完成。
-5. 下一步仍是 Phase 4 的真实手机使用反馈及 Claude 独立心潮/OB、真实 provider 联调；未进入 Phase 5。
+5. 当时尚未进入 Phase 5。原计划继续部署 Claude 独立心潮/OB 的步骤现已被新版方向替代；手机反馈和真实 provider 联调仍需按新路线完成，不将模拟验收当成真实上线。
 
-### Phase 5：多 AI 群聊
+#### 4.5 Lucien 身份 / 记忆 / 模型通道最小兼容（2026-09-29）
 
-> 当前仍在 Phase 4；下方 Phase 5 只是路线图，尚未开始。
+- 将 Codex 与三种 Claude adapter 的 system identity 统一为 Lucien；Claude adapter 的消息 sender 也改为 `lucien`。旧 `agent_id` 字段继续保存 route family 兼容值，不作为人格或 conversation 锁。
+- provider 选择改为跨 legacy agent 的全局路由。同一 conversation 切换时同时更新当前兼容 `agent_id/provider_id`，清空单个 `codex_thread_id` 与 `memory_loaded`；不删除 title、messages 或附件，不新增状态表。
+- Codex / Claude Code 新建运行 session 时，把切换前最多 200 条本地消息格式化为 Sienna / Lucien canonical transcript；两种 compatible API 继续用同一份本地 history 构造请求。任何通道都不 resume 其他 provider 的 opaque state。
+- 三种 Claude 路径不再要求第二套心潮 / OB，改用现有 Lucien Xinchao / OB，并在首次接管时读取同一 `SIENNA_HOME`。`.env.example` 删除未部署的第二套记忆配置；API Key 保存、遮蔽和专用请求边界不变。
+- UI 删除 ChatGPT / Claude 人格选择，改成一个“Lucien 模型通道”列表。已绑定 conversation 切换通道时原地 PATCH，顶部和会话列表显示当前通道名称，不自动新建 conversation。
 
-目标：实现真正的 `Sienna + Codex + Claude` 房间，而不是把同一句话分别复制给两个模型。
+验收：`npm test` 16/16。覆盖旧 conversation 读取与切换、Codex → Anthropic Compatible → OpenAI Compatible → Codex、同 provider resume、跨 provider thread 为 null、canonical history 逐段增长、共用 Lucien 记忆、重命名 / 删除、附件 / SSE / Push / 手动朗读及 API Key 安全回归。隔离 mock relay 的 390 × 844 浏览器实测保留同一旧会话历史，并在原会话切换至 OpenAI Compatible 后得到新通道回复。没有真实 Claude 登录 / API Key，本节不声称上游服务已真实联调。
 
-需要单独设计并验收：
+边界与后续验证备忘：
 
-- 房间消息顺序与发言者身份。
-- AI 能看见其他 AI 刚刚说过的话。
-- 发言轮次、超时、失败与防止无限互聊。
-- room context、shared memory 与各自 private memory 的边界。
-- 群聊结束后只允许选择性沉淀，不自动复制整段记录。
-
-这一阶段属于后端编排层的明显改造，不作为前面阶段的顺手功能。
-
-### Phase 6：PaiVoice 实时通话
-
-拿到 PaiVoice 真正源码后再评估接入 Tidal Echo 的电话入口。目标能力包括 ASR、TTS、实时字幕、打断、播放状态与 WebSocket 通信。
-
-成本顺序：优先本地 Whisper / whisper.cpp 与本地或低成本 TTS；效果不足时再逐环节替换为付费云服务。实时语音不得阻塞文字聊天主链路。
-
-## 当前唯一下一步
-
-1. 复制现有 Docker 部署为独立的 Claude 心潮/OB 实例，使用不同端口、Token 和命名卷，并先验收存储隔离。
-2. 取得可用 API Key 后，配置 `CLAUDE_PROVIDER=anthropic_compatible` 或 `openai_compatible` 与对应的 base URL/model，做真实两轮 API 联调；CLI provider 保留但暂不启用。
-3. 两项通过后才在 PWA 暴露私聊 agent 选择；不顺手进入 Phase 5 群聊。
+- 当前跨 provider 接管 conversation 时，canonical local history 最多注入 200 条。这只是当前上下文重建策略，不代表 Lucien 的长期记忆容量。若未来长会话连续性出现明显下降，再考虑升级为“近期原文 + 更早历史摘要 + Lucien 长期记忆”的分层上下文；本阶段不实现摘要或新的记忆系统。
+- 当前 Claude 路径仅通过模拟 provider 完成自动化验证，尚未使用真实 Claude Code 登录或真实 Anthropic / OpenAI-compatible API Key 做端到端验收。未来具备真实凭据后，需要补做 real E2E，并确认 session 隔离、history 重建、Xinchao / OB 共用与错误处理均正常；本阶段不购买、配置或联调真实凭据。
 
 ## 当前仍不做
 
+- 为 Lucien 的不同模型通道建立不同人格或第二套记忆
 - 语音输入与实时通话
 - 复杂模型管理、模型发现与能力协商
-- 多 AI 群聊
+- 第二 AI、长期订阅采购与多 AI 群聊实现（保留未来扩展位）
 - shared memory 自动写入
 - 第二套 Xinchao + Ombre Brain
 
-## 约束
+## 开发、验证与交接
 
-- 模型密钥只保存在后端。
-- 公网地址、端口、路径和密钥全部配置化。
-- 心潮与 Ombre Brain 不直接暴露给 PWA。
-- 优先使用 Tailscale Serve；确需公网访问时再使用 Funnel。
-- 第一版只预留 `conversation_id` 与 `sender_id`，不建立完整多 Agent 系统。
+- 运行环境：Node.js >= 24；本机配置沿用 `.env.example`、`.env` 和后端 provider 设置。不要提交真实密钥、数据库或上传文件。
+- 启动命令为 `npm start`；自动化测试为 `npm test`。涉及 UI 时另做手机尺寸浏览器验证；真实通知到达、实际语音和真实 provider 调用应分别注明是否验证。
+- 文档修改核对 `git diff --check` 和改动文件范围，不把历史测试成绩写成本轮结果。后续代码修改必须跑相关测试及必要回归，报告未验证项。
+- Codex 与 Claude Code 可以轮流开发同一 Git 项目；开发工具不等于产品里的第二个聊天身份。每轮限定范围、完成验证、形成提交后再交接，不让两个 coding agent 在同一目录无序同时修改。
+- 交接时阅读 README 与 Git 历史，区分当前实现、目标设计、历史验收和待办；保留用户已有改动，不因换开发工具推翻架构。
+- 继续保持轻量原生前端和薄 relay / adapter；后端当前在 Windows，需要 24 小时在线时再评估 VPS，不预先改变前端协议。公网地址、端口和服务路径由配置管理；不扩大心潮 / OB 暴露范围。
+- 网络部署优先使用 Tailscale Serve，确需公网访问时使用 Funnel 并保留 relay 鉴权；现有手机无 Tailscale 客户端的访问方案不因文档更新而变更。
 
-## 上游项目
+Phase 4.x 最小兼容完成后停下汇报；Home Shell 必须等用户单独确认再开始。
 
-- Tidal Echo: https://github.com/anhe2021212-spec/Tidal_Echo
-- Xinchao Nian: https://github.com/tianyupaipai-cmd/xinchao-nian
+## 参考项目与借鉴边界
+
+- [Tidal Echo](https://github.com/anhe2021212-spec/Tidal_Echo)：现有 PWA、relay 协议和聊天链路的基础。
+- [Xinchao Nian](https://github.com/tianyupaipai-cmd/xinchao-nian) 与现有 Ombre Brain：动态状态、互动回传和长期记忆；继续以实际部署接口为准，不猜测接口。
+- [AionsHome](https://github.com/death34018-hue/AionsHome)：用户指定的 Home Shell、页面分层、移动端组织、模型通道和群聊编排参考；只借结构和导航思路，不照搬工程、仿手机 OS / 工具控制台视觉，也不复制任何回传完整 API Key 的做法。
+
+后续按需核对 AionsHome 的参考入口（来自产品说明，本轮未拉取或审查上游代码）：`aion-chat/static/home.html`，`chat.html` / `chat.css`，`chatroom.html` / `chatroom.js`，以及 `aion-chat/chatroom.py`、`aion-chat/routes/chatroom.py`、`aion-chat/config.py`、`aion-chat/routes/settings.py`。实际借用前再确认文件、实现与许可证；若复制或改造实质代码，保留适用的版权和许可声明，不把说明中的许可描述当作已核验事实。
+
+判断新增能力时先问：它是否帮助 Lucien 更连续、更自然、更像家？它属于身份、模型通道还是未来第二 AI？应出现在 Home 还是设置？现在就需要，还是先留在灵感池？
 

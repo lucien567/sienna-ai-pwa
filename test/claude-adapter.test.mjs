@@ -27,7 +27,10 @@ test("Claude CLI provider starts and resumes one Claude Code session", async () 
     model: "sonnet",
   }, { spawnProcess });
 
-  const first = await adapter.reply("第一条", null, true, "PRIVATE", [], "SHARED");
+  const first = await adapter.reply("第一条", null, true, "PRIVATE", [], "SHARED", {
+    homeMemory: "HOME",
+    history: [{ from: "human", text: "旧问题" }, { from: "ai", text: "旧回答" }],
+  });
   const second = await adapter.reply("第二条", first.threadId, false);
 
   assert.deepEqual(first, { text: "第一条回复", threadId: "claude-session-1" });
@@ -37,7 +40,12 @@ test("Claude CLI provider starts and resumes one Claude Code session", async () 
   assert.ok(calls[0].args.includes("--append-system-prompt"));
   assert.match(calls[0].args.at(-2), /PRIVATE/);
   assert.match(calls[0].args.at(-2), /SHARED/);
-  assert.equal(calls[0].args.at(-1), "第一条");
+  assert.match(calls[0].args.at(-2), /HOME/);
+  assert.match(calls[0].args.at(-2), /You are Lucien/);
+  assert.doesNotMatch(calls[0].args.at(-2), /separate AI/);
+  assert.match(calls[0].args.at(-1), /Sienna: 旧问题/);
+  assert.match(calls[0].args.at(-1), /Lucien: 旧回答/);
+  assert.match(calls[0].args.at(-1), /Sienna's current message:\n第一条/);
   assert.deepEqual(calls[1].args.slice(calls[1].args.indexOf("--resume"), -1), ["--resume", "claude-session-1"]);
   assert.equal(calls[1].args.at(-1), "第二条");
 });
@@ -59,6 +67,7 @@ test("anthropic_compatible uses configured endpoint, key, model, and history", a
 
   const result = await adapter.reply("现在的问题", null, true, "PRIVATE", [], "SHARED", {
     conversationId: "api-chat",
+    homeMemory: "HOME",
     history: [
       { from: "human", text: "之前的问题" },
       { from: "ai", text: "之前的回答" },
@@ -74,6 +83,8 @@ test("anthropic_compatible uses configured endpoint, key, model, and history", a
   assert.equal(request.body.model, "third-party-claude-model");
   assert.match(request.body.system, /PRIVATE/);
   assert.match(request.body.system, /SHARED/);
+  assert.match(request.body.system, /HOME/);
+  assert.match(request.body.system, /You are Lucien/);
   assert.deepEqual(request.body.messages, [
     { role: "user", content: "之前的问题" },
     { role: "assistant", content: "之前的回答" },
@@ -98,6 +109,7 @@ test("openai_compatible uses configured endpoint, key, model, and history", asyn
 
   const result = await adapter.reply("现在的问题", null, true, "PRIVATE", [], "SHARED", {
     conversationId: "openai-chat",
+    homeMemory: "HOME",
     history: [{ from: "human", text: "之前的问题" }, { from: "ai", text: "之前的回答" }],
   });
 
@@ -108,6 +120,8 @@ test("openai_compatible uses configured endpoint, key, model, and history", asyn
   assert.equal(request.body.model, "third-party-chat-model");
   assert.match(request.body.messages[0].content, /PRIVATE/);
   assert.match(request.body.messages[0].content, /SHARED/);
+  assert.match(request.body.messages[0].content, /HOME/);
+  assert.match(request.body.messages[0].content, /You are Lucien/);
   assert.deepEqual(request.body.messages.slice(1), [
     { role: "user", content: "之前的问题" },
     { role: "assistant", content: "之前的回答" },

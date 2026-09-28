@@ -48,9 +48,6 @@
     @media (max-width: 350px) { .header-actions { grid-column: 1 / -1; } }
     .dialog-body { padding: 16px; }
     .dialog-footer { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid #768a9a2b; }
-    .agent-options { display: flex; gap: 10px; }
-    .agent-options button { padding: 12px 18px; }
-    .agent-options button[aria-pressed="true"] { outline: 2px solid #71889c; outline-offset: 3px; }
     #settingsForm { display: grid; gap: 12px; }
     #settingsForm label { display: grid; gap: 6px; }
     #settingsForm select { width: 100%; padding: 10px; border: 1px solid #768a9a44; border-radius: 12px; background: #fffdf9; color: inherit; }
@@ -124,20 +121,10 @@
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
   </dialog>
 
-  <dialog id="agentDialog" aria-label="选择 Agent">
-    <div class="dialog-head"><strong>Agent</strong><button type="button" data-close="agentDialog">关闭</button></div>
-    <div class="dialog-body agent-options">
-      <button type="button" data-agent="codex">ChatGPT</button>
-      <button type="button" data-agent="claude">Claude</button>
-    </div>
-    <div class="dialog-footer"><button id="settingsButton" class="new-chat" type="button">Agent / API 设置</button></div>
-  </dialog>
-
-  <dialog id="settingsDialog" aria-label="Agent / API 设置">
-    <div class="dialog-head"><strong>Agent / API 设置</strong><button type="button" data-close="settingsDialog">关闭</button></div>
+  <dialog id="settingsDialog" aria-label="Lucien 模型通道设置">
+    <div class="dialog-head"><strong>Lucien 模型通道</strong><button type="button" data-close="settingsDialog">关闭</button></div>
     <form id="settingsForm" class="dialog-body" autocomplete="off">
-      <label>Agent<select id="settingsAgent"><option value="codex">ChatGPT</option><option value="claude">Claude</option></select></label>
-      <label>接入方式<select id="settingsProvider"></select></label>
+      <label>模型通道<select id="settingsProvider"></select></label>
       <fieldset id="apiFields" class="hidden">
         <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
         <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
@@ -154,14 +141,12 @@
     const SENDER_ID = "sienna";
     const SECRET_KEY = "sienna_relay_secret";
     const CONVERSATION_KEY = "sienna_conversation_id";
-    const PROVIDERS = {
-      codex: [["codex", "Codex / 本地 CLI"]],
-      claude: [
-        ["claude_code_cli", "Claude Code"],
-        ["anthropic_compatible", "Anthropic Compatible"],
-        ["openai_compatible", "OpenAI Compatible"],
-      ],
-    };
+    const ROUTES = [
+      ["codex", "Codex / 本地 CLI", "codex"],
+      ["claude_code_cli", "Claude Code CLI", "claude"],
+      ["anthropic_compatible", "Anthropic Compatible", "claude"],
+      ["openai_compatible", "OpenAI Compatible", "claude"],
+    ];
     const login = document.querySelector("#login");
     const app = document.querySelector("#app");
     const messages = document.querySelector("#messages");
@@ -174,9 +159,7 @@
     const clearFiles = document.querySelector("#clearFiles");
     const pushButton = document.querySelector("#pushButton");
     const newChat = document.querySelector("#newChat");
-    const agentDialog = document.querySelector("#agentDialog");
     const settingsDialog = document.querySelector("#settingsDialog");
-    const settingsAgent = document.querySelector("#settingsAgent");
     const settingsProvider = document.querySelector("#settingsProvider");
     const settingsMessage = document.querySelector("#settingsMessage");
     const apiKey = document.querySelector("#apiKey");
@@ -199,26 +182,25 @@
     const auth = () => ({});
 
     function setRoute(nextAgent = "codex", nextProvider, bound = false) {
-      agentId = PROVIDERS[nextAgent] ? nextAgent : "codex";
-      const options = PROVIDERS[agentId];
-      providerId = options.some(([id]) => id === nextProvider) ? nextProvider : options[0][0];
+      const route = ROUTES.find(([id]) => id === nextProvider) || ROUTES.find(([, , owner]) => owner === nextAgent) || ROUTES[0];
+      [providerId, , agentId] = route;
       conversationBound = bound;
-      document.querySelectorAll("[data-agent]").forEach(button => button.setAttribute("aria-pressed", String(button.dataset.agent === agentId)));
+      document.querySelector("#agentButton").textContent = `Lucien · ${route[1]} ▾`;
       empty.replaceChildren(
         "文字通道已准备好。",
         document.createElement("br"),
-        `发给 ${agentId === "claude" ? "Claude" : "Lucien"} 的第一句话吧。`,
+        "发给 Lucien 的第一句话吧。",
       );
     }
 
     function showSettingsProviders() {
-      settingsProvider.replaceChildren(...PROVIDERS[settingsAgent.value].map(([id, label]) => {
+      settingsProvider.replaceChildren(...ROUTES.map(([id, label]) => {
         const option = document.createElement("option");
         option.value = id;
         option.textContent = label;
         return option;
       }));
-      if (settingsAgent.value === agentId) settingsProvider.value = providerId;
+      settingsProvider.value = providerId;
       showProviderFields();
     }
 
@@ -234,38 +216,35 @@
       settingsMessage.textContent = provider === "codex"
         ? "使用这台电脑已有的 Codex 登录。"
         : !config?.memory_configured
-          ? "Claude 的独立心潮 / OB 尚未配置。API 配置可先保存，暂时不能聊天。"
+          ? "Lucien 的心潮 / OB 尚未配置。API 配置可先保存，暂时不能聊天。"
           : provider === "claude_code_cli"
             ? "使用这台电脑的 Claude Code 登录；需先安装并登录 CLI。"
             : config?.ready ? "配置已保存；实际可用性取决于服务、Key 和模型权限。" : "请填写 Base URL、API Key 和 Model。";
     }
 
-    document.querySelector("#settingsButton").addEventListener("click", async () => {
-      agentDialog.close();
+    document.querySelector("#agentButton").addEventListener("click", async () => {
       settingsDialog.showModal();
       document.querySelector("#useProvider").disabled = true;
       document.querySelector("#saveSettings").disabled = true;
-      settingsAgent.disabled = settingsProvider.disabled = true;
+      settingsProvider.disabled = true;
       settingsMessage.textContent = "加载中…";
       try {
         const response = await fetch(`${API}/app/settings`);
         if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
         settingsData = (await response.json()).claude;
-        settingsAgent.value = agentId;
         showSettingsProviders();
         document.querySelector("#useProvider").disabled = false;
         document.querySelector("#saveSettings").disabled = false;
-        settingsAgent.disabled = settingsProvider.disabled = false;
+        settingsProvider.disabled = false;
       } catch (error) { settingsMessage.textContent = error.message; }
     });
-    settingsAgent.addEventListener("change", showSettingsProviders);
     settingsProvider.addEventListener("change", showProviderFields);
     settingsDialog.addEventListener("close", () => { apiKey.value = ""; });
     document.querySelector("#settingsForm").addEventListener("submit", async event => {
       event.preventDefault();
       const save = document.querySelector("#saveSettings");
       save.disabled = true;
-      settingsAgent.disabled = settingsProvider.disabled = true;
+      settingsProvider.disabled = true;
       document.querySelector("#useProvider").disabled = true;
       try {
         const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
@@ -283,15 +262,14 @@
       finally {
         apiKey.value = "";
         save.disabled = false;
-        settingsAgent.disabled = settingsProvider.disabled = false;
+        settingsProvider.disabled = false;
         document.querySelector("#useProvider").disabled = false;
       }
     });
     document.querySelector("#useProvider").addEventListener("click", async () => {
-      const nextAgent = settingsAgent.value;
       const nextProvider = settingsProvider.value;
+      const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
       try {
-        if (nextAgent !== agentId && conversationBound) await startConversation(nextAgent);
         if (conversationBound) {
           const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
             method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: nextProvider }),
@@ -323,7 +301,7 @@
           title.textContent = item.title || item.id;
           meta.className = "conversation-meta";
           const time = item.last_message_at ? new Date(item.last_message_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "暂无消息";
-          meta.textContent = `${item.agent_id === "claude" ? "Claude" : "ChatGPT"} · ${time}`;
+          meta.textContent = `${ROUTES.find(([id]) => id === item.provider_id)?.[1] || item.provider_id} · ${time}`;
           button.append(title, meta);
           button.addEventListener("click", () => {
             setRoute(item.agent_id, item.provider_id, true);
@@ -700,8 +678,8 @@
       }
     });
 
-    function startConversation(nextAgent = agentId) {
-      setRoute(nextAgent, nextAgent === agentId ? providerId : undefined, false);
+    function startConversation() {
+      setRoute(agentId, providerId, false);
       conversationDialog.close();
       return switchConversation(`chat-${crypto.randomUUID()}`);
     }
@@ -709,16 +687,7 @@
     document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
     conversationsButton.addEventListener("click", openConversations);
     document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
-    document.querySelector("#agentButton").addEventListener("click", () => agentDialog.showModal());
     document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
-    document.querySelectorAll("[data-agent]").forEach(button => button.addEventListener("click", () => {
-      const nextAgent = button.dataset.agent;
-      if (nextAgent !== agentId) {
-        if (conversationBound) startConversation(nextAgent);
-        else setRoute(nextAgent);
-      }
-      agentDialog.close();
-    }));
     pushButton.addEventListener("click", togglePush);
     files.addEventListener("change", () => {
       selectedFiles = Array.from(files.files).slice(0, 4);
