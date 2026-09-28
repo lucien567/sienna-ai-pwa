@@ -256,16 +256,17 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 - 自动测试用 Codex/Claude 两个 adapter 验证私有记忆不串写、共享入口内容一致。当前正式运行仍只注册 Codex，且尚未配置 shared memory 文件。
 - 本机尚无 Claude CLI，也没有第二套心潮/OB 实例，因此 Phase 4 尚未完成，前端也暂不显示模型选择器。
 
-#### 4.2 Claude 双 provider adapter（2026-09-28）
+#### 4.2 Claude provider adapter（2026-09-28）
 
-- Claude adapter 同时保留 `cli` 与 `api` 两种 provider，通过后端 `CLAUDE_PROVIDER=cli|api` 切换；relay 始终只调用统一的 `adapter.reply(...)`，不感知具体 provider。
-- `cli` 使用 Claude Code 自己的登录态：首轮以非交互 JSON 模式创建 session，后续按 `session_id` resume；聊天模式禁用内置工具，避免 Claude Code 自行读取或修改项目文件。
-- `api` 使用 Anthropic Messages 兼容协议，`CLAUDE_API_BASE_URL`、`CLAUDE_API_KEY`、`CLAUDE_API_MODEL` 全部由后端配置。base URL 没有写死官方地址，可配置为官方服务或兼容协议的第三方入口。
-- API provider 是无状态调用：relay 通过统一 adapter 上下文提供既有消息，adapter 每轮重新带入 Claude 私有 OB 与只读 shared memory；CLI provider 则继续使用 session 自身的上下文。
+- Claude adapter 支持 `claude_code_cli`、`anthropic_compatible`、`openai_compatible`，通过后端 `CLAUDE_PROVIDER` 切换；relay 始终只调用统一的 `adapter.reply(...)`，不感知具体协议。
+- `claude_code_cli` 使用 Claude Code 自己的登录态：首轮以非交互 JSON 模式创建 session，后续按 `session_id` resume；聊天模式禁用内置工具，避免 Claude Code 自行读取或修改项目文件。
+- `anthropic_compatible` 使用 Anthropic Messages 兼容协议；`openai_compatible` 只实现常见 Chat Completions 协议。两者分别从后端读取自己的 base URL、API key 与 model，不设置官方地址默认值，也不向前端传递凭据。
+- 三种 provider 都属于同一个 `agent_id=claude`，继续使用 Claude 私有心潮/OB 和 shared memory。provider 名称作为独立 state key；切换 provider 时不会把旧 provider 的 thread/session 交给新 provider，也不会复用 Codex 的 thread。
+- 两个 API provider 都是无状态调用：relay 通过统一 adapter 上下文提供 Claude 会话历史，并在每轮重新带入 Claude 私有 OB 与只读 shared memory；CLI provider 则继续使用自己的 session。
 - 启用 Claude 时还必须配置独立的 `CLAUDE_XINCHAO_URL` 与 `CLAUDE_DYNAMIC_MIND_TOKEN`，避免误接 Codex 的私人心智实例。
-- 自动测试覆盖 CLI 首轮/session resume、API 自定义 endpoint/key/model/历史请求、API 配置缺失，以及无状态 adapter 每轮重载私有/共享记忆。
+- 自动测试覆盖三种 provider、自定义 endpoint/key/model、逐项配置缺失、未知 provider 不 fallback、provider state 隔离，以及聊天、附件、推送和朗读回归。
 
-当前边界：两条 provider 都已进入代码并可配置切换。当前账号没有可用的 Claude Code 订阅，因此 CLI 只保留实现、不做真实登录验收；API provider 也尚未使用真实 Key 联调。前端 agent 选择继续隐藏，第二套心潮/OB 未部署前不会正式启用 Claude。
+当前边界：三种 provider 都已进入代码并可配置切换。当前账号没有可用的 Claude Code 订阅，因此 CLI 只保留实现、不做真实登录验收；两个 API provider 也尚未使用真实 Key 联调。前端 agent 选择继续隐藏，第二套心潮/OB 未部署前不会正式启用 Claude。
 
 ### Phase 5：多 AI 群聊
 
@@ -290,7 +291,7 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 ## 当前唯一下一步
 
 1. 复制现有 Docker 部署为独立的 Claude 心潮/OB 实例，使用不同端口、Token 和命名卷，并先验收存储隔离。
-2. 取得可用 API Key 后，配置 `CLAUDE_PROVIDER=api` 与自定义 base URL/model，做真实两轮 API 联调；CLI provider 保留但暂不启用。
+2. 取得可用 API Key 后，配置 `CLAUDE_PROVIDER=anthropic_compatible` 或 `openai_compatible` 与对应的 base URL/model，做真实两轮 API 联调；CLI provider 保留但暂不启用。
 3. 两项通过后才在 PWA 暴露私聊 agent 选择；不顺手进入 Phase 5 群聊。
 
 ## 当前仍不做

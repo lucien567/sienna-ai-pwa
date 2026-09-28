@@ -371,6 +371,67 @@ test("conversations bind to isolated agent adapters with shared read-only memory
   }
 });
 
+test("Claude provider switches reset opaque provider state without changing agent identity", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
+  const secret = "provider-state-secret";
+  const calls = [];
+  const claude = {
+    name: "Claude",
+    senderId: "claude",
+    stateKey: "anthropic_compatible",
+    reply: async (_text, threadId, includeMemory) => {
+      calls.push({ stateKey: claude.stateKey, threadId, includeMemory });
+      return { text: `${claude.stateKey}:ok`, threadId: `${claude.stateKey}:thread` };
+    },
+  };
+  const server = createRelay({
+    secret,
+    dbPath: join(dir, "relay.db"),
+    agents: {
+      codex: { stateKey: "codex", reply: async () => ({ text: "codex", threadId: "codex-thread" }) },
+      claude,
+    },
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}/relay`;
+  const headers = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+  const send = text => fetch(`${base}/app/send`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text, conversation_id: "claude-provider-chat", sender_id: "sienna", agent_id: "claude" }),
+  });
+  const waitFor = async count => {
+    let messages = [];
+    for (let i = 0; i < 30 && messages.length < count; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      messages = await fetch(`${base}/app/history?conversation_id=claude-provider-chat`, { headers })
+        .then(response => response.json()).then(result => result.messages);
+    }
+    return messages;
+  };
+
+  try {
+    assert.equal((await send("Anthropic 路径")).status, 202);
+    await waitFor(2);
+    claude.stateKey = "openai_compatible";
+    assert.equal((await send("OpenAI 路径")).status, 202);
+    await waitFor(4);
+    assert.equal((await send("继续 OpenAI 路径")).status, 202);
+    const messages = await waitFor(6);
+
+    assert.deepEqual(calls, [
+      { stateKey: "anthropic_compatible", threadId: null, includeMemory: true },
+      { stateKey: "openai_compatible", threadId: null, includeMemory: true },
+      { stateKey: "openai_compatible", threadId: "openai_compatible:thread", includeMemory: false },
+    ]);
+    assert.deepEqual([...new Set(messages.map(item => item.meta.agent_id))], ["claude"]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("existing conversations migrate to the Codex agent", async () => {
   const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
   const dbPath = join(dir, "relay.db");

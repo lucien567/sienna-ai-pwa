@@ -22,7 +22,7 @@ test("Claude CLI provider starts and resumes one Claude Code session", async () 
     return child;
   };
   const adapter = createClaudeAdapter({
-    provider: "cli",
+    provider: "claude_code_cli",
     bin: "claude-test",
     model: "sonnet",
   }, { spawnProcess });
@@ -42,7 +42,7 @@ test("Claude CLI provider starts and resumes one Claude Code session", async () 
   assert.equal(calls[1].args.at(-1), "第二条");
 });
 
-test("Claude API provider uses configured endpoint, key, model, and history", async () => {
+test("anthropic_compatible uses configured endpoint, key, model, and history", async () => {
   let request;
   const fetchImpl = async (url, options) => {
     request = { url, options, body: JSON.parse(options.body) };
@@ -51,7 +51,7 @@ test("Claude API provider uses configured endpoint, key, model, and history", as
     }), { status: 200, headers: { "content-type": "application/json" } });
   };
   const adapter = createClaudeAdapter({
-    provider: "api",
+    provider: "anthropic_compatible",
     baseUrl: "https://gateway.example.test/anthropic/v1/",
     apiKey: "private-test-key",
     model: "third-party-claude-model",
@@ -66,7 +66,8 @@ test("Claude API provider uses configured endpoint, key, model, and history", as
   });
 
   assert.equal(adapter.memoryPerReply, true);
-  assert.deepEqual(result, { text: "API 回复", threadId: "claude-api:api-chat" });
+  assert.equal(adapter.stateKey, "anthropic_compatible");
+  assert.deepEqual(result, { text: "API 回复", threadId: "claude:anthropic_compatible:api-chat" });
   assert.equal(request.url, "https://gateway.example.test/anthropic/v1/messages");
   assert.equal(request.options.headers.Authorization, "Bearer private-test-key");
   assert.equal(request.options.headers["x-api-key"], "private-test-key");
@@ -80,9 +81,50 @@ test("Claude API provider uses configured endpoint, key, model, and history", as
   ]);
 });
 
-test("Claude API provider requires explicit base URL, key, and model", () => {
+test("openai_compatible uses configured endpoint, key, model, and history", async () => {
+  let request;
+  const fetchImpl = async (url, options) => {
+    request = { url, options, body: JSON.parse(options.body) };
+    return new Response(JSON.stringify({
+      choices: [{ message: { role: "assistant", content: "OpenAI-compatible 回复" } }],
+    }), { status: 200, headers: { "content-type": "application/json" } });
+  };
+  const adapter = createClaudeAdapter({
+    provider: "openai_compatible",
+    baseUrl: "https://openai-gateway.example.test/custom/v1/",
+    apiKey: "openai-compatible-key",
+    model: "third-party-chat-model",
+  }, { fetchImpl });
+
+  const result = await adapter.reply("现在的问题", null, true, "PRIVATE", [], "SHARED", {
+    conversationId: "openai-chat",
+    history: [{ from: "human", text: "之前的问题" }, { from: "ai", text: "之前的回答" }],
+  });
+
+  assert.equal(adapter.stateKey, "openai_compatible");
+  assert.deepEqual(result, { text: "OpenAI-compatible 回复", threadId: "claude:openai_compatible:openai-chat" });
+  assert.equal(request.url, "https://openai-gateway.example.test/custom/v1/chat/completions");
+  assert.equal(request.options.headers.Authorization, "Bearer openai-compatible-key");
+  assert.equal(request.body.model, "third-party-chat-model");
+  assert.match(request.body.messages[0].content, /PRIVATE/);
+  assert.match(request.body.messages[0].content, /SHARED/);
+  assert.deepEqual(request.body.messages.slice(1), [
+    { role: "user", content: "之前的问题" },
+    { role: "assistant", content: "之前的回答" },
+    { role: "user", content: "现在的问题" },
+  ]);
+});
+
+test("compatible providers report every missing required setting without fallback", () => {
+  for (const provider of ["anthropic_compatible", "openai_compatible"]) {
+    for (const [property, label] of [["baseUrl", "base_url"], ["apiKey", "api_key"], ["model", "model"]]) {
+      const config = { provider, baseUrl: "https://example.test", apiKey: "key", model: "model" };
+      delete config[property];
+      assert.throws(() => createClaudeAdapter(config), new RegExp(`${provider}.*${label}`));
+    }
+  }
   assert.throws(
-    () => createClaudeAdapter({ provider: "api", apiKey: "key", model: "model" }),
-    /requires baseUrl, apiKey, and model/,
+    () => createClaudeAdapter({ provider: "api", baseUrl: "https://example.test", apiKey: "key", model: "model" }),
+    /must be claude_code_cli, anthropic_compatible, or openai_compatible/,
   );
 });

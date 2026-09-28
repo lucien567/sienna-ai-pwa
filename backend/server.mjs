@@ -271,6 +271,13 @@ function claudeMessagesUrl(baseUrl) {
   return `${base}/v1/messages`;
 }
 
+function openAiChatUrl(baseUrl) {
+  const base = baseUrl.replace(/\/+$/, "");
+  if (base.endsWith("/chat/completions")) return base;
+  if (base.endsWith("/v1")) return `${base}/chat/completions`;
+  return `${base}/v1/chat/completions`;
+}
+
 function claudeHistory(messages) {
   return messages
     .filter(item => typeof item?.text === "string" && item.text.trim())
@@ -282,41 +289,52 @@ function claudeHistory(messages) {
 
 export function createClaudeAdapter(config = {}, { spawnProcess = spawn, fetchImpl = fetch } = {}) {
   const provider = String(config.provider || "").trim().toLowerCase();
-  if (!new Set(["cli", "api"]).has(provider)) throw new Error("CLAUDE_PROVIDER must be cli or api");
+  const providers = new Set(["claude_code_cli", "anthropic_compatible", "openai_compatible"]);
+  if (!providers.has(provider)) {
+    throw new Error("CLAUDE_PROVIDER must be claude_code_cli, anthropic_compatible, or openai_compatible");
+  }
 
-  if (provider === "api") {
-    if (!config.baseUrl || !config.apiKey || !config.model) {
-      throw new Error("Claude API provider requires baseUrl, apiKey, and model");
+  if (provider !== "claude_code_cli") {
+    const missing = [["baseUrl", "base_url"], ["apiKey", "api_key"], ["model", "model"]]
+      .filter(([name]) => !config[name])
+      .map(([, label]) => label);
+    if (missing.length) {
+      throw new Error(`${provider} is missing required config: ${missing.join(", ")}`);
     }
     return {
       name: "Claude",
       senderId: "claude",
+      stateKey: provider,
       memoryPerReply: true,
       async reply(text, threadId, includeMemory, obMemory = "", attachments = [], sharedMemory = "", context = {}) {
-        const response = await fetchImpl(claudeMessagesUrl(config.baseUrl), {
+        const system = claudeSystemPrompt(includeMemory, obMemory, sharedMemory);
+        const messages = [
+          ...claudeHistory(context.history || []),
+          { role: "user", content: claudePrompt(text, attachments) },
+        ];
+        const anthropic = provider === "anthropic_compatible";
+        const response = await fetchImpl(anthropic ? claudeMessagesUrl(config.baseUrl) : openAiChatUrl(config.baseUrl), {
           method: "POST",
-          headers: {
-            Authorization: `Bearer ${config.apiKey}`,
-            "x-api-key": config.apiKey,
-            "anthropic-version": "2023-06-01",
-            "content-type": "application/json",
-          },
+          headers: anthropic
+            ? {
+                Authorization: `Bearer ${config.apiKey}`,
+                "x-api-key": config.apiKey,
+                "anthropic-version": "2023-06-01",
+                "content-type": "application/json",
+              }
+            : { Authorization: `Bearer ${config.apiKey}`, "content-type": "application/json" },
           signal: AbortSignal.timeout(config.timeoutMs || 120_000),
-          body: JSON.stringify({
-            model: config.model,
-            max_tokens: config.maxTokens || 2_048,
-            system: claudeSystemPrompt(includeMemory, obMemory, sharedMemory),
-            messages: [
-              ...claudeHistory(context.history || []),
-              { role: "user", content: claudePrompt(text, attachments) },
-            ],
-          }),
+          body: JSON.stringify(anthropic
+            ? { model: config.model, max_tokens: config.maxTokens || 2_048, system, messages }
+            : { model: config.model, messages: [{ role: "system", content: system }, ...messages] }),
         });
-        if (!response.ok) throw new Error(`Claude API returned HTTP ${response.status}`);
+        if (!response.ok) throw new Error(`${provider} returned HTTP ${response.status}`);
         const result = await response.json();
-        const reply = result.content?.filter(item => item.type === "text").map(item => item.text).join("\n").trim();
-        if (!reply) throw new Error("Claude API returned no text reply");
-        return { text: reply, threadId: threadId || `claude-api:${context.conversationId || randomUUID()}` };
+        const reply = String(anthropic
+          ? result.content?.filter(item => item.type === "text").map(item => item.text).join("\n") || ""
+          : result.choices?.[0]?.message?.content || "").trim();
+        if (!reply) throw new Error(`${provider} returned no text reply`);
+        return { text: reply, threadId: threadId || `claude:${provider}:${context.conversationId || randomUUID()}` };
       },
     };
   }
@@ -324,6 +342,7 @@ export function createClaudeAdapter(config = {}, { spawnProcess = spawn, fetchIm
   return {
     name: "Claude",
     senderId: "claude",
+    stateKey: provider,
     memoryPerReply: false,
     reply(text, threadId, includeMemory, obMemory = "", attachments = [], sharedMemory = "") {
       return new Promise((resolve, reject) => {
@@ -394,7 +413,7 @@ export function createRelay({
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
   const agentAdapters = agents || {
-    codex: { name: "Codex", senderId: "lucien", reply, readXinchao, writeXinchao, readOb, writeOb },
+    codex: { name: "Codex", senderId: "lucien", stateKey: "codex", reply, readXinchao, writeXinchao, readOb, writeOb },
   };
 
   const db = new DatabaseSync(dbPath);
@@ -416,7 +435,8 @@ export function createRelay({
       id TEXT PRIMARY KEY,
       codex_thread_id TEXT NOT NULL,
       memory_loaded INTEGER NOT NULL DEFAULT 0,
-      agent_id TEXT NOT NULL DEFAULT 'codex'
+      agent_id TEXT NOT NULL DEFAULT 'codex',
+      provider_id TEXT NOT NULL DEFAULT 'codex'
     );
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint TEXT PRIMARY KEY,
@@ -438,9 +458,12 @@ export function createRelay({
   if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "agent_id")) {
     db.exec("ALTER TABLE conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'codex'");
   }
+  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "provider_id")) {
+    db.exec("ALTER TABLE conversations ADD COLUMN provider_id TEXT NOT NULL DEFAULT 'codex'");
+  }
   db.exec(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id)
-    SELECT DISTINCT messages.conversation_id, '', 0, 'codex'
+    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id)
+    SELECT DISTINCT messages.conversation_id, '', 0, 'codex', 'codex'
     FROM messages
     WHERE NOT EXISTS (SELECT 1 FROM conversations WHERE conversations.id = messages.conversation_id)
   `);
@@ -461,14 +484,17 @@ export function createRelay({
     ORDER BY id ASC
     LIMIT ?
   `);
-  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id FROM conversations WHERE id = ?");
+  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id, provider_id FROM conversations WHERE id = ?");
   const bindConversation = db.prepare(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id) VALUES (?, '', 0, ?)
+    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id) VALUES (?, '', 0, ?, ?)
     ON CONFLICT(id) DO NOTHING
   `);
   const saveConversation = db.prepare(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id) VALUES (?, ?, 1, ?)
-    ON CONFLICT(id) DO UPDATE SET codex_thread_id = excluded.codex_thread_id, memory_loaded = 1
+    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id) VALUES (?, ?, 1, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      codex_thread_id = excluded.codex_thread_id,
+      memory_loaded = 1,
+      provider_id = excluded.provider_id
   `);
   const saveSubscription = db.prepare(`
     INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
@@ -542,8 +568,10 @@ export function createRelay({
       const adapter = agentAdapters[agentId];
       try {
         const conversation = getConversation.get(conversationId);
-        const currentThreadId = conversation?.codex_thread_id || null;
-        const injectMemory = !conversation?.memory_loaded;
+        const stateKey = adapter.stateKey || agentId;
+        const sameProvider = conversation?.provider_id === stateKey;
+        const currentThreadId = sameProvider ? conversation?.codex_thread_id || null : null;
+        const injectMemory = !sameProvider || !conversation?.memory_loaded;
         const includeMemory = injectMemory || adapter.memoryPerReply === true;
         let now = "";
         let obMemory = "";
@@ -589,7 +617,7 @@ export function createRelay({
           sharedMemory,
           { conversationId, history: priorMessages },
         );
-        saveConversation.run(conversationId, result.threadId, agentId);
+        saveConversation.run(conversationId, result.threadId, agentId, stateKey);
         const assistantMessage = save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);
         broadcast(assistantMessage);
         if (!subscribers.size) {
@@ -742,7 +770,7 @@ export function createRelay({
         const attachments = await resolveAttachments(body.attachments);
         const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
         if (!text) return json(res, 400, { error: "text is required" });
-        bindConversation.run(conversationId, agentId);
+        bindConversation.run(conversationId, agentId, agentAdapters[agentId].stateKey || agentId);
         if (getConversation.get(conversationId).agent_id !== agentId) {
           return json(res, 409, { error: "conversation is bound to another agent" });
         }
@@ -814,12 +842,30 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     codex: {
       name: "Codex",
       senderId: "lucien",
+      stateKey: "codex",
       reply: runCodex,
       ...codexMind,
     },
   };
   const claudeProvider = String(process.env.CLAUDE_PROVIDER || "").trim().toLowerCase();
   if (claudeProvider) {
+    const providerConfig = {
+      claude_code_cli: {
+        bin: process.env.CLAUDE_BIN,
+        model: process.env.CLAUDE_CLI_MODEL,
+      },
+      anthropic_compatible: {
+        baseUrl: process.env.CLAUDE_ANTHROPIC_BASE_URL,
+        apiKey: process.env.CLAUDE_ANTHROPIC_API_KEY,
+        model: process.env.CLAUDE_ANTHROPIC_MODEL,
+      },
+      openai_compatible: {
+        baseUrl: process.env.CLAUDE_OPENAI_BASE_URL,
+        apiKey: process.env.CLAUDE_OPENAI_API_KEY,
+        model: process.env.CLAUDE_OPENAI_MODEL,
+      },
+    }[claudeProvider] || {};
+    const claudeAdapter = createClaudeAdapter({ provider: claudeProvider, ...providerConfig });
     if (!process.env.CLAUDE_XINCHAO_URL || !process.env.CLAUDE_DYNAMIC_MIND_TOKEN) {
       console.error("Set CLAUDE_XINCHAO_URL and CLAUDE_DYNAMIC_MIND_TOKEN before enabling Claude.");
       process.exit(1);
@@ -831,13 +877,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       memoryMeaning: "Sienna explicitly asked Claude to remember this in their private PWA.",
     });
     agents.claude = {
-      ...createClaudeAdapter({
-        provider: claudeProvider,
-        bin: process.env.CLAUDE_BIN,
-        model: claudeProvider === "api" ? process.env.CLAUDE_API_MODEL : process.env.CLAUDE_CLI_MODEL,
-        baseUrl: process.env.CLAUDE_API_BASE_URL,
-        apiKey: process.env.CLAUDE_API_KEY,
-      }),
+      ...claudeAdapter,
       ...claudeMind,
     };
   }
