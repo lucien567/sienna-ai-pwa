@@ -12,7 +12,7 @@
     :root { color-scheme: light; font-family: Georgia, "Songti SC", serif; background: #f3eee7; color: #28313a; }
     * { box-sizing: border-box; }
     body { margin: 0; min-height: 100dvh; background: radial-gradient(circle at top, #faf8f4, #e9e1d7); }
-    button, textarea, input { font: inherit; }
+    button, textarea, input, select { font: inherit; }
     .hidden { display: none !important; }
     .login { min-height: 100dvh; display: grid; place-items: center; padding: 24px; }
     .card { width: min(420px, 100%); padding: 32px; border: 1px solid #ffffff99; border-radius: 28px; background: #ffffffb8; box-shadow: 0 24px 70px #655b4d22; backdrop-filter: blur(18px); }
@@ -25,12 +25,25 @@
     button:disabled { opacity: .55; cursor: default; }
     .error { min-height: 1.4em; margin: 10px 0 0; color: #a14c45; }
     .app { height: 100dvh; display: grid; grid-template-rows: auto 1fr auto; max-width: 760px; margin: auto; background: #f9f7f2cc; box-shadow: 0 0 70px #655b4d1f; }
-    header { display: flex; align-items: center; gap: 12px; padding: calc(12px + env(safe-area-inset-top)) 18px 12px; border-bottom: 1px solid #768a9a2b; background: #faf8f2d9; backdrop-filter: blur(14px); }
-    header img { width: 42px; height: 42px; border-radius: 50%; }
-    header strong { display: block; font-weight: 500; font-size: 1.08rem; }
-    .header-actions { margin-left: auto; display: flex; gap: 6px; }
+    header { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: calc(10px + env(safe-area-inset-top)) 12px 10px; border-bottom: 1px solid #768a9a2b; background: #faf8f2d9; backdrop-filter: blur(14px); }
+    .route-controls, .header-actions { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .route-controls select { min-width: 0; border: 1px solid #768a9a44; border-radius: 12px; padding: 7px 8px; background: #fffdf9; color: #344b60; }
+    #agentSelect { width: 84px; }
+    #providerSelect { flex: 1; }
+    .header-actions { justify-content: flex-end; }
     .new-chat { padding: 8px 10px; border: 1px solid #768a9a44; border-radius: 12px; background: transparent; color: #344b60; }
-    #status { font-size: .8rem; color: #768693; }
+    #status { grid-column: 1 / -1; font-size: .8rem; color: #768693; }
+    dialog { width: min(430px, calc(100% - 28px)); max-height: min(78dvh, 680px); padding: 0; border: 0; border-radius: 22px; background: #faf8f4; color: inherit; box-shadow: 0 24px 70px #28313a44; }
+    dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
+    .dialog-head { position: sticky; top: 0; display: flex; align-items: center; justify-content: space-between; padding: 16px; border-bottom: 1px solid #768a9a2b; background: #faf8f4; }
+    .dialog-head strong { font-weight: 500; }
+    .dialog-head button { padding: 6px 10px; background: transparent; color: #344b60; }
+    .conversation-list { padding: 8px; overflow-y: auto; }
+    .conversation-item { display: block; width: 100%; margin-bottom: 6px; padding: 12px; text-align: left; border: 1px solid transparent; background: transparent; color: inherit; }
+    .conversation-item[aria-current="true"] { border-color: #71889c55; background: #dce5ed88; }
+    .conversation-title { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .conversation-meta { display: block; margin-top: 5px; color: #71808b; font-size: .78rem; }
+    @media (max-width: 520px) { .header-actions { grid-column: 1 / -1; } }
     #messages { overflow-y: auto; padding: 24px 16px; display: flex; flex-direction: column; gap: 12px; }
     .empty { margin: auto; text-align: center; color: #77848e; line-height: 1.8; }
     .message { max-width: 78%; padding: 11px 15px; border-radius: 19px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 7px 22px #53677912; }
@@ -67,14 +80,20 @@
 
   <main id="app" class="app hidden">
     <header>
-      <img src="icon-192.png" alt="">
-      <div><strong>Lucien</strong><span id="status">连接中</span></div>
+      <div class="route-controls">
+        <button id="conversationsButton" class="new-chat" type="button">☰ 会话</button>
+        <select id="agentSelect" aria-label="Agent">
+          <option value="codex">Lucien</option>
+          <option value="claude">Claude</option>
+        </select>
+        <select id="providerSelect" aria-label="Provider"></select>
+      </div>
       <div class="header-actions">
         <button id="speakButton" class="new-chat" type="button" aria-pressed="false">朗读</button>
         <button id="pushButton" class="new-chat" type="button">通知</button>
-        <button id="mainChat" class="new-chat hidden" type="button">主对话</button>
         <button id="newChat" class="new-chat" type="button">新对话</button>
       </div>
+      <span id="status">连接中</span>
     </header>
     <section id="messages" aria-live="polite">
       <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
@@ -89,12 +108,25 @@
     </form>
   </main>
 
+  <dialog id="conversationDialog">
+    <div class="dialog-head"><strong>会话</strong><button id="closeConversations" type="button">关闭</button></div>
+    <div id="conversationList" class="conversation-list"></div>
+  </dialog>
+
   <script type="module">
     const API = "/relay";
     const SENDER_ID = "sienna";
     const SECRET_KEY = "sienna_relay_secret";
     const CONVERSATION_KEY = "sienna_conversation_id";
     const SPEAK_KEY = "sienna_speak_replies";
+    const PROVIDERS = {
+      codex: [["codex", "Codex"]],
+      claude: [
+        ["claude_code_cli", "Claude Code"],
+        ["anthropic_compatible", "Anthropic Compatible"],
+        ["openai_compatible", "OpenAI Compatible"],
+      ],
+    };
     const login = document.querySelector("#login");
     const app = document.querySelector("#app");
     const messages = document.querySelector("#messages");
@@ -107,12 +139,19 @@
     const clearFiles = document.querySelector("#clearFiles");
     const speakButton = document.querySelector("#speakButton");
     const pushButton = document.querySelector("#pushButton");
-    const mainChat = document.querySelector("#mainChat");
     const newChat = document.querySelector("#newChat");
+    const agentSelect = document.querySelector("#agentSelect");
+    const providerSelect = document.querySelector("#providerSelect");
+    const conversationsButton = document.querySelector("#conversationsButton");
+    const conversationDialog = document.querySelector("#conversationDialog");
+    const conversationList = document.querySelector("#conversationList");
     const seen = new Set();
     const spokenIds = new Set();
     let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
+    let agentId = "codex";
+    let providerId = "codex";
+    let conversationBound = false;
     let selectedFiles = [];
     let speakReplies = localStorage.getItem(SPEAK_KEY) === "1";
     let voices = [];
@@ -120,6 +159,65 @@
     let stream;
 
     const auth = () => ({ Authorization: `Bearer ${secret}` });
+
+    function setRoute(nextAgent = "codex", nextProvider, bound = false) {
+      agentId = PROVIDERS[nextAgent] ? nextAgent : "codex";
+      const options = PROVIDERS[agentId];
+      providerId = options.some(([id]) => id === nextProvider) ? nextProvider : options[0][0];
+      conversationBound = bound;
+      agentSelect.value = agentId;
+      agentSelect.disabled = bound;
+      providerSelect.replaceChildren(...options.map(([id, label]) => {
+        const option = document.createElement("option");
+        option.value = id;
+        option.textContent = label;
+        option.selected = id === providerId;
+        return option;
+      }));
+      providerSelect.disabled = agentId === "codex";
+      empty.replaceChildren(
+        "文字通道已准备好。",
+        document.createElement("br"),
+        `发给 ${agentId === "claude" ? "Claude" : "Lucien"} 的第一句话吧。`,
+      );
+    }
+
+    const providerLabel = id => Object.values(PROVIDERS).flat().find(([value]) => value === id)?.[1] || id;
+
+    async function openConversations() {
+      conversationList.textContent = "加载中…";
+      conversationDialog.showModal();
+      try {
+        const response = await fetch(`${API}/app/conversations`, { headers: auth() });
+        if (!response.ok) throw new Error(String(response.status));
+        const items = (await response.json()).conversations;
+        conversationList.replaceChildren(...items.map(item => {
+          const button = document.createElement("button");
+          const title = document.createElement("span");
+          const meta = document.createElement("span");
+          button.type = "button";
+          button.className = "conversation-item";
+          button.setAttribute("aria-current", String(item.id === conversationId));
+          title.className = "conversation-title";
+          title.textContent = item.title || item.id;
+          meta.className = "conversation-meta";
+          const time = item.last_message_at ? new Date(item.last_message_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "暂无消息";
+          meta.textContent = `${item.agent_id === "claude" ? "Claude" : "Lucien"} · ${providerLabel(item.provider_id)} · ${time}`;
+          button.append(title, meta);
+          button.addEventListener("click", () => {
+            setRoute(item.agent_id, item.provider_id, true);
+            conversationDialog.close();
+            switchConversation(item.id);
+          });
+          return button;
+        }));
+        if (!items.length) conversationList.textContent = "还没有历史会话。";
+      } catch {
+        conversationList.textContent = "会话列表加载失败。";
+      }
+    }
+
+    setRoute();
 
     function refreshSpeakButton() {
       if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
@@ -215,7 +313,9 @@
       const params = new URLSearchParams({ conversation_id: conversationId });
       const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
       if (!response.ok) throw new Error(String(response.status));
-      for (const message of (await response.json()).messages) render(message);
+      const result = await response.json();
+      for (const message of result.messages) render(message);
+      return result.conversation;
     }
 
     function connectStream() {
@@ -245,8 +345,8 @@
       seen.clear();
       messages.replaceChildren(empty);
       status.textContent = "连接中";
-      mainChat.classList.toggle("hidden", conversationId === "main");
-      await history();
+      const conversation = await history();
+      if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
       connectStream();
     }
 
@@ -396,19 +496,28 @@
         const response = await fetch(`${API}/app/send`, {
           method: "POST",
           headers: { ...auth(), "Content-Type": "application/json" },
-          body: JSON.stringify({ text, attachments, conversation_id: conversationId, sender_id: SENDER_ID }),
+          body: JSON.stringify({
+            text,
+            attachments,
+            conversation_id: conversationId,
+            sender_id: SENDER_ID,
+            agent_id: agentId,
+            provider_id: providerId,
+          }),
         });
-        if (!response.ok) throw new Error(String(response.status));
+        if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || String(response.status));
         uploadFeedback?.remove();
         uploadFeedback = null;
         input.value = "";
         selectedFiles = [];
         files.value = "";
         showSelectedFiles();
+        conversationBound = true;
+        agentSelect.disabled = true;
         status.textContent = "思考中";
-      } catch {
+      } catch (error) {
         uploadFeedback?.fail();
-        status.textContent = "发送失败";
+        status.textContent = error.message === "provider_id is not configured" ? "该 Provider 尚未配置" : "发送失败";
       } finally {
         send.disabled = false;
         files.disabled = false;
@@ -419,8 +528,14 @@
       }
     });
 
-    newChat.addEventListener("click", () => switchConversation(`chat-${crypto.randomUUID()}`));
-    mainChat.addEventListener("click", () => switchConversation("main"));
+    newChat.addEventListener("click", () => {
+      setRoute("codex", "codex", false);
+      switchConversation(`chat-${crypto.randomUUID()}`);
+    });
+    conversationsButton.addEventListener("click", openConversations);
+    document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
+    agentSelect.addEventListener("change", () => setRoute(agentSelect.value, undefined, conversationBound));
+    providerSelect.addEventListener("change", () => providerId = providerSelect.value);
     speakButton.addEventListener("click", toggleSpeak);
     pushButton.addEventListener("click", togglePush);
     files.addEventListener("change", () => {

@@ -8,8 +8,15 @@ test("PWA keeps upload, notification, and speech paths without provider credenti
 
   assert.match(html, /\/app\/upload/);
   assert.match(html, /\/app\/push_test/);
+  assert.match(html, /\/app\/conversations/);
+  assert.match(html, /agent_id: agentId/);
+  assert.match(html, /provider_id: providerId/);
+  assert.match(html, /claude_code_cli/);
+  assert.match(html, /anthropic_compatible/);
+  assert.match(html, /openai_compatible/);
   assert.match(html, /speechSynthesis\.speak/);
   assert.match(html, /voiceschanged/);
   assert.match(serviceWorker, /showNotification/);
   assert.doesNotMatch(`${html}\n${serviceWorker}`, /CLAUDE_(?:ANTHROPIC|OPENAI)_(?:API_KEY|BASE_URL|MODEL)/);
+  assert.doesNotMatch(html, /localStorage\.(?:setItem|getItem)\([^)]*(?:api.?key|base.?url|model)/i);
 });

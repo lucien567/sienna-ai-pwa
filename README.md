@@ -266,7 +266,16 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 - 启用 Claude 时还必须配置独立的 `CLAUDE_XINCHAO_URL` 与 `CLAUDE_DYNAMIC_MIND_TOKEN`，避免误接 Codex 的私人心智实例。
 - 自动测试覆盖三种 provider、自定义 endpoint/key/model、逐项配置缺失、未知 provider 不 fallback、provider state 隔离，以及聊天、附件、推送和朗读回归。
 
-当前边界：三种 provider 都已进入代码并可配置切换。当前账号没有可用的 Claude Code 订阅，因此 CLI 只保留实现、不做真实登录验收；两个 API provider 也尚未使用真实 Key 联调。前端 agent 选择继续隐藏，第二套心潮/OB 未部署前不会正式启用 Claude。
+当前边界：三种 provider 都已进入代码并可配置切换。当前账号没有可用的 Claude Code 订阅，因此 CLI 只保留实现、不做真实登录验收；两个 API provider 也尚未使用真实 Key 联调。第二套心潮/OB 未部署前，Claude 入口可选择但不会正式调用。
+
+#### 4.3 手机端会话与 Agent / Provider 入口（2026-09-28）
+
+- 新增 `GET /relay/app/conversations`，按最后消息时间返回会话标题、时间、`agent_id` 与 `provider_id`；标题轻量取首条用户消息，不新增标题生成模型或数据表。
+- 顶部改为轻量两行工具栏：`会话 | Agent | Provider` 与原有 `朗读 | 通知 | 新对话`。原生 dialog 显示历史会话，点击后恢复对应 `conversation_id` 和消息。
+- 已绑定历史会话不能更换 agent；新会话可以选择 Lucien 或 Claude。Claude 下可选择 Claude Code、Anthropic Compatible、OpenAI Compatible，当前 provider 始终显示在下拉框中。
+- 前端发送的新增字段只有非敏感 `agent_id` 与 `provider_id`。API base URL、key、model 仍只在后端环境变量中；前端源码和 localStorage 都没有对应字段。
+- 后端按 `agent -> provider` 解析统一 adapter。Claude provider 可在同一身份下切换，切换时不会沿用其他 provider 的 opaque thread/session；Codex 继续使用独立 state key。
+- 390 × 844 Playwright 实测：现有 7 个 Codex 会话全部可见，旧会话消息可恢复，新会话能选择 Claude 及三个 provider；附件、通知、朗读和输入区无横向溢出。
 
 ### Phase 5：多 AI 群聊
 
@@ -297,7 +306,7 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 ## 当前仍不做
 
 - 语音输入与实时通话
-- 多模型选择
+- 复杂模型管理、模型发现与能力协商
 - 多 AI 群聊
 - shared memory 自动写入
 - 第二套 Xinchao + Ombre Brain

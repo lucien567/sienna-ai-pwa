@@ -11,6 +11,7 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const CODEX_INTRO = "You are Lucien in a private one-to-one text chat with Sienna. Reply directly in Chinese unless she uses another language. Do not inspect files or run tools unless she explicitly asks.\n\n";
 const CLAUDE_INTRO = "You are Claude in a private one-to-one text chat with Sienna. You are a separate AI from Lucien/Codex. Reply directly in Chinese unless she uses another language. Treat private and shared memory exactly as labeled. Do not inspect files or run tools unless she explicitly asks.";
 const CLAUDE_DISALLOWED_TOOLS = "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write";
+const CLAUDE_PROVIDERS = ["claude_code_cli", "anthropic_compatible", "openai_compatible"];
 const MEMORY_FILES = [
   "01 记忆/短期记忆.md",
   "01 记忆/我们.md",
@@ -289,8 +290,7 @@ function claudeHistory(messages) {
 
 export function createClaudeAdapter(config = {}, { spawnProcess = spawn, fetchImpl = fetch } = {}) {
   const provider = String(config.provider || "").trim().toLowerCase();
-  const providers = new Set(["claude_code_cli", "anthropic_compatible", "openai_compatible"]);
-  if (!providers.has(provider)) {
+  if (!CLAUDE_PROVIDERS.includes(provider)) {
     throw new Error("CLAUDE_PROVIDER must be claude_code_cli, anthropic_compatible, or openai_compatible");
   }
 
@@ -415,6 +415,16 @@ export function createRelay({
   const agentAdapters = agents || {
     codex: { name: "Codex", senderId: "lucien", stateKey: "codex", reply, readXinchao, writeXinchao, readOb, writeOb },
   };
+  const resolveAdapter = (agentId, providerId) => {
+    const agent = agentAdapters[agentId];
+    if (!agent) return null;
+    if (agent.providers) return agent.providers[providerId] || null;
+    return (agent.stateKey || agentId) === providerId ? agent : null;
+  };
+  const defaultProvider = agentId => {
+    const agent = agentAdapters[agentId];
+    return agent?.defaultProvider || agent?.stateKey || agentId;
+  };
 
   const db = new DatabaseSync(dbPath);
   db.exec(`
@@ -483,6 +493,29 @@ export function createRelay({
     WHERE conversation_id = ? AND id < ?
     ORDER BY id ASC
     LIMIT ?
+  `);
+  const listConversations = db.prepare(`
+    SELECT
+      conversations.id,
+      conversations.agent_id,
+      conversations.provider_id,
+      COALESCE((
+        SELECT SUBSTR(REPLACE(REPLACE(messages.text, CHAR(13), ' '), CHAR(10), ' '), 1, 60)
+        FROM messages
+        WHERE messages.conversation_id = conversations.id AND messages.role = 'user'
+        ORDER BY messages.id ASC
+        LIMIT 1
+      ), conversations.id) AS title,
+      (
+        SELECT messages.created_at
+        FROM messages
+        WHERE messages.conversation_id = conversations.id
+        ORDER BY messages.id DESC
+        LIMIT 1
+      ) AS last_message_at
+    FROM conversations
+    WHERE EXISTS (SELECT 1 FROM messages WHERE messages.conversation_id = conversations.id)
+    ORDER BY last_message_at DESC, conversations.id ASC
   `);
   const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id, provider_id FROM conversations WHERE id = ?");
   const bindConversation = db.prepare(`
@@ -562,11 +595,12 @@ export function createRelay({
     return { sent, dead };
   }
 
-  function enqueueReply(conversationId, agentId, text, messageId, attachments = []) {
+  function enqueueReply(conversationId, agentId, providerId, text, messageId, attachments = []) {
     const previous = pending.get(conversationId) || Promise.resolve();
     const next = previous.catch(() => {}).then(async () => {
-      const adapter = agentAdapters[agentId];
+      const adapter = resolveAdapter(agentId, providerId);
       try {
+        if (!adapter) throw new Error(`${agentId}/${providerId} is not configured`);
         const conversation = getConversation.get(conversationId);
         const stateKey = adapter.stateKey || agentId;
         const sameProvider = conversation?.provider_id === stateKey;
@@ -660,12 +694,20 @@ export function createRelay({
         return json(res, 200, { ok: true });
       }
 
+      if (req.method === "GET" && url.pathname === "/relay/app/conversations") {
+        return json(res, 200, { conversations: listConversations.all() });
+      }
+
       if (req.method === "GET" && url.pathname === "/relay/app/history") {
         const conversationId = url.searchParams.get("conversation_id") || "main";
         const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
+        const conversation = getConversation.get(conversationId);
         return json(res, 200, {
           messages: history.all(conversationId, since, limit).map(message),
+          conversation: conversation
+            ? { id: conversationId, agent_id: conversation.agent_id, provider_id: conversation.provider_id }
+            : null,
         });
       }
 
@@ -763,22 +805,31 @@ export function createRelay({
         const conversationId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "main";
         const senderId = typeof body.sender_id === "string" ? body.sender_id.trim() : "sienna";
         const agentId = typeof body.agent_id === "string" ? body.agent_id.trim() : "codex";
+        const requestedProviderId = typeof body.provider_id === "string" ? body.provider_id.trim() : "";
         if (!conversationId || conversationId.length > 100 || !senderId || senderId.length > 100 || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(agentId)) {
           return json(res, 400, { error: "invalid conversation_id, sender_id, or agent_id" });
         }
-        if (typeof agentAdapters[agentId]?.reply !== "function") return json(res, 400, { error: "unknown agent_id" });
+        if (!agentAdapters[agentId]) return json(res, 400, { error: "unknown agent_id" });
+        const existingConversation = getConversation.get(conversationId);
+        if (existingConversation?.agent_id !== undefined && existingConversation.agent_id !== agentId) {
+          return json(res, 409, { error: "conversation is bound to another agent" });
+        }
+        const providerId = requestedProviderId || existingConversation?.provider_id || defaultProvider(agentId);
+        if (!providerId || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(providerId)) {
+          return json(res, 400, { error: "invalid provider_id" });
+        }
+        if (typeof resolveAdapter(agentId, providerId)?.reply !== "function") {
+          return json(res, 400, { error: "provider_id is not configured" });
+        }
         const attachments = await resolveAttachments(body.attachments);
         const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
         if (!text) return json(res, 400, { error: "text is required" });
-        bindConversation.run(conversationId, agentId, agentAdapters[agentId].stateKey || agentId);
-        if (getConversation.get(conversationId).agent_id !== agentId) {
-          return json(res, 409, { error: "conversation is bound to another agent" });
-        }
+        bindConversation.run(conversationId, agentId, providerId);
 
         const publicAttachments = attachments.map(({ path, ...attachment }) => attachment);
         const userMessage = save(conversationId, senderId, agentId, "user", text, publicAttachments);
         broadcast(userMessage);
-        enqueueReply(conversationId, agentId, text, userMessage.id, attachments);
+        enqueueReply(conversationId, agentId, providerId, text, userMessage.id, attachments);
         return json(res, 202, { id: userMessage.id });
       }
 
@@ -848,24 +899,31 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     },
   };
   const claudeProvider = String(process.env.CLAUDE_PROVIDER || "").trim().toLowerCase();
-  if (claudeProvider) {
-    const providerConfig = {
-      claude_code_cli: {
-        bin: process.env.CLAUDE_BIN,
-        model: process.env.CLAUDE_CLI_MODEL,
-      },
-      anthropic_compatible: {
-        baseUrl: process.env.CLAUDE_ANTHROPIC_BASE_URL,
-        apiKey: process.env.CLAUDE_ANTHROPIC_API_KEY,
-        model: process.env.CLAUDE_ANTHROPIC_MODEL,
-      },
-      openai_compatible: {
-        baseUrl: process.env.CLAUDE_OPENAI_BASE_URL,
-        apiKey: process.env.CLAUDE_OPENAI_API_KEY,
-        model: process.env.CLAUDE_OPENAI_MODEL,
-      },
-    }[claudeProvider] || {};
-    const claudeAdapter = createClaudeAdapter({ provider: claudeProvider, ...providerConfig });
+  if (claudeProvider && !CLAUDE_PROVIDERS.includes(claudeProvider)) {
+    createClaudeAdapter({ provider: claudeProvider });
+  }
+  const claudeConfigs = {
+    claude_code_cli: { bin: process.env.CLAUDE_BIN, model: process.env.CLAUDE_CLI_MODEL },
+    anthropic_compatible: {
+      baseUrl: process.env.CLAUDE_ANTHROPIC_BASE_URL,
+      apiKey: process.env.CLAUDE_ANTHROPIC_API_KEY,
+      model: process.env.CLAUDE_ANTHROPIC_MODEL,
+    },
+    openai_compatible: {
+      baseUrl: process.env.CLAUDE_OPENAI_BASE_URL,
+      apiKey: process.env.CLAUDE_OPENAI_API_KEY,
+      model: process.env.CLAUDE_OPENAI_MODEL,
+    },
+  };
+  const configuredClaudeProviders = CLAUDE_PROVIDERS.filter(provider =>
+    provider === claudeProvider || Object.values(claudeConfigs[provider]).some(Boolean));
+  agents.claude = {
+    name: "Claude",
+    senderId: "claude",
+    defaultProvider: claudeProvider || "claude_code_cli",
+    providers: {},
+  };
+  if (configuredClaudeProviders.length) {
     if (!process.env.CLAUDE_XINCHAO_URL || !process.env.CLAUDE_DYNAMIC_MIND_TOKEN) {
       console.error("Set CLAUDE_XINCHAO_URL and CLAUDE_DYNAMIC_MIND_TOKEN before enabling Claude.");
       process.exit(1);
@@ -876,10 +934,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       replyLabel: "Claude 回",
       memoryMeaning: "Sienna explicitly asked Claude to remember this in their private PWA.",
     });
-    agents.claude = {
-      ...claudeAdapter,
-      ...claudeMind,
-    };
+    agents.claude.providers = Object.fromEntries(configuredClaudeProviders.map(provider => [
+      provider,
+      { ...createClaudeAdapter({ provider, ...claudeConfigs[provider] }), ...claudeMind },
+    ]));
   }
   const server = createRelay({
     secret,
