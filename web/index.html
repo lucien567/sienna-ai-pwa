@@ -70,6 +70,7 @@
       <img src="icon-192.png" alt="">
       <div><strong>Lucien</strong><span id="status">连接中</span></div>
       <div class="header-actions">
+        <button id="speakButton" class="new-chat" type="button" aria-pressed="false">朗读</button>
         <button id="pushButton" class="new-chat" type="button">通知</button>
         <button id="mainChat" class="new-chat hidden" type="button">主对话</button>
         <button id="newChat" class="new-chat" type="button">新对话</button>
@@ -93,6 +94,7 @@
     const SENDER_ID = "sienna";
     const SECRET_KEY = "sienna_relay_secret";
     const CONVERSATION_KEY = "sienna_conversation_id";
+    const SPEAK_KEY = "sienna_speak_replies";
     const login = document.querySelector("#login");
     const app = document.querySelector("#app");
     const messages = document.querySelector("#messages");
@@ -103,6 +105,7 @@
     const files = document.querySelector("#files");
     const pendingFiles = document.querySelector("#pending");
     const clearFiles = document.querySelector("#clearFiles");
+    const speakButton = document.querySelector("#speakButton");
     const pushButton = document.querySelector("#pushButton");
     const mainChat = document.querySelector("#mainChat");
     const newChat = document.querySelector("#newChat");
@@ -110,10 +113,40 @@
     let secret = localStorage.getItem(SECRET_KEY) || "";
     let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
     let selectedFiles = [];
+    let speakReplies = localStorage.getItem(SPEAK_KEY) === "1";
     let uploadFeedback;
     let stream;
 
     const auth = () => ({ Authorization: `Bearer ${secret}` });
+
+    function refreshSpeakButton() {
+      if (!("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window)) {
+        speakButton.disabled = true;
+        speakButton.title = "这台设备不支持回复朗读";
+        return;
+      }
+      speakButton.textContent = speakReplies ? "朗读✓" : "朗读";
+      speakButton.title = speakReplies ? "关闭回复朗读" : "开启回复朗读";
+      speakButton.setAttribute("aria-pressed", String(speakReplies));
+    }
+
+    function speak(text) {
+      if (!speakReplies || document.hidden || !text.trim()) return;
+      speechSynthesis.cancel();
+      const utterance = new SpeechSynthesisUtterance(text);
+      utterance.lang = "zh-CN";
+      utterance.rate = 0.95;
+      speechSynthesis.speak(utterance);
+    }
+
+    function toggleSpeak() {
+      speakReplies = !speakReplies;
+      localStorage.setItem(SPEAK_KEY, speakReplies ? "1" : "0");
+      refreshSpeakButton();
+      if (speakReplies) speak("朗读已开启");
+      else speechSynthesis.cancel();
+      status.textContent = speakReplies ? "朗读已开启" : "朗读已关闭";
+    }
 
     function appendAttachment(bubble, attachment, url) {
       const link = document.createElement("a");
@@ -133,7 +166,7 @@
       bubble.append(link);
     }
 
-    function render(message) {
+    function render(message, readAloud = false) {
       if (seen.has(message.id)) return;
       seen.add(message.id);
       empty.remove();
@@ -147,6 +180,7 @@
       messages.append(bubble);
       messages.scrollTop = messages.scrollHeight;
       if (message.from !== "human") status.textContent = "在线";
+      if (readAloud && message.from !== "human") speak(message.text);
     }
 
     async function history() {
@@ -161,7 +195,7 @@
       const params = new URLSearchParams({ token: secret, conversation_id: conversationId });
       stream = new EventSource(`${API}/app/stream?${params}`);
       stream.onopen = () => status.textContent = "在线";
-      stream.onmessage = event => render(JSON.parse(event.data));
+      stream.onmessage = event => render(JSON.parse(event.data), true);
       stream.onerror = () => status.textContent = "重连中";
     }
 
@@ -170,6 +204,7 @@
       localStorage.setItem(SECRET_KEY, secret);
       login.classList.add("hidden");
       app.classList.remove("hidden");
+      refreshSpeakButton();
       refreshPushButton().catch(() => {
         pushButton.disabled = true;
         pushButton.title = "通知状态读取失败";
@@ -358,6 +393,7 @@
 
     newChat.addEventListener("click", () => switchConversation(`chat-${crypto.randomUUID()}`));
     mainChat.addEventListener("click", () => switchConversation("main"));
+    speakButton.addEventListener("click", toggleSpeak);
     pushButton.addEventListener("click", togglePush);
     files.addEventListener("change", () => {
       selectedFiles = Array.from(files.files).slice(0, 4);
