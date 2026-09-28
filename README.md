@@ -248,6 +248,14 @@ SQLite 的 `conversations.memory_loaded` 记录是否已经注入，后续 `resu
 
 DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，不提前做重型模型管理系统。
 
+#### 4.1 Adapter 与身份隔离基线（2026-09-28）
+
+- **后端基线完成。** `messages` 与 `conversations` 都持久化 `agent_id`；旧数据库启动时自动归属 `codex`，原 Codex thread 可继续恢复。
+- 首条消息立即绑定 `conversation_id + agent_id`。未知 agent 返回 400，已绑定会话尝试换 agent 返回 409，不会先保存消息或写错记忆。
+- 每个 adapter 各自提供 reply、Xinchao 和 Ombre Brain 读写函数；新会话可同时接收独立 `SHARED_MEMORY_FILE` 的只读内容。Codex 原有 `SIENNA_HOME` 仍是其私人连续性，不会被误当作共享记忆。
+- 自动测试用 Codex/Claude 两个 adapter 验证私有记忆不串写、共享入口内容一致。当前正式运行仍只注册 Codex，且尚未配置 shared memory 文件。
+- 本机尚无 Claude CLI，也没有第二套心潮/OB 实例，因此 Phase 4 尚未完成，前端也暂不显示模型选择器。
+
 ### Phase 5：多 AI 群聊
 
 目标：实现真正的 `Sienna + Codex + Claude` 房间，而不是把同一句话分别复制给两个模型。
@@ -270,8 +278,9 @@ DeepSeek 和其他兼容 API 只在实际需要时作为轻量 adapter 添加，
 
 ## 当前唯一下一步
 
-1. 单独决定是否进入 Phase 4：第二个 AI 与共享记忆。
-2. 在明确选择前，不提前接语音输入、开源声线模型、实时通话、多模型、群聊或自动长期记忆。
+1. 确定真实 Claude adapter 使用 Claude CLI 登录还是 Anthropic API key；当前本机两者都未配置。
+2. 复制现有 Docker 部署为独立的 Claude 心潮/OB 实例，使用不同端口、Token 和命名卷，并先验收存储隔离。
+3. 两项通过后才在 PWA 暴露私聊 agent 选择；不顺手进入 Phase 5 群聊。
 
 ## 当前仍不做
 

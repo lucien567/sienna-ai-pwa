@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { DatabaseSync } from "node:sqlite";
 import { createRelay } from "../backend/server.mjs";
 
 test("Codex replies are persisted, streamed, and resumed", async () => {
@@ -271,6 +272,161 @@ test("Ombre Brain failures do not block chat", async () => {
       }).then(response => response.json()).then(result => result.messages);
     }
     assert.deepEqual(messages.map(item => item.text), ["记住这个：离线也要回复", "AI:记住这个：离线也要回复"]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("conversations bind to isolated agent adapters with shared read-only memory", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
+  const secret = "phase4-agent-secret";
+  const calls = {
+    codex: { replies: [], obReads: 0, obWrites: [], interactions: [] },
+    claude: { replies: [], obReads: 0, obWrites: [], interactions: [] },
+  };
+  const sharedReads = [];
+  const makeAgent = id => ({
+    name: id === "codex" ? "Codex" : "Claude",
+    senderId: id,
+    readXinchao: async () => `NOW:${id}`,
+    writeXinchao: async event => calls[id].interactions.push(event),
+    readOb: async () => {
+      calls[id].obReads++;
+      return `PRIVATE:${id}`;
+    },
+    writeOb: async memory => calls[id].obWrites.push(memory),
+    reply: async (text, threadId, injectMemory, privateMemory, attachments, sharedMemory) => {
+      calls[id].replies.push({ text, threadId, injectMemory, privateMemory, attachments, sharedMemory });
+      return { text: `${id.toUpperCase()}:ok`, threadId: `${id}-thread` };
+    },
+  });
+  const server = createRelay({
+    secret,
+    dbPath: join(dir, "relay.db"),
+    agents: { codex: makeAgent("codex"), claude: makeAgent("claude") },
+    readShared: async context => {
+      sharedReads.push(context);
+      return "SHARED:readonly";
+    },
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}/relay`;
+  const headers = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+  const send = (conversationId, agentId, text) => fetch(`${base}/app/send`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({ text, conversation_id: conversationId, sender_id: "sienna", agent_id: agentId }),
+  });
+  const getHistory = conversationId => fetch(`${base}/app/history?conversation_id=${conversationId}`, { headers })
+    .then(response => response.json()).then(result => result.messages);
+
+  try {
+    assert.equal((await send("codex-chat", "codex", "记住这个：Codex 私有记忆")).status, 202);
+    assert.equal((await send("claude-chat", "claude", "记住这个：Claude 私有记忆")).status, 202);
+
+    let codexHistory = [];
+    let claudeHistory = [];
+    for (let i = 0; i < 30 && (codexHistory.length < 2 || claudeHistory.length < 2); i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      codexHistory = await getHistory("codex-chat");
+      claudeHistory = await getHistory("claude-chat");
+    }
+
+    assert.deepEqual(codexHistory.map(item => item.meta.agent_id), ["codex", "codex"]);
+    assert.deepEqual(claudeHistory.map(item => item.meta.agent_id), ["claude", "claude"]);
+    assert.deepEqual(codexHistory.map(item => item.text), ["记住这个：Codex 私有记忆", "CODEX:ok"]);
+    assert.deepEqual(claudeHistory.map(item => item.text), ["记住这个：Claude 私有记忆", "CLAUDE:ok"]);
+    assert.equal(calls.codex.replies[0].privateMemory, "PRIVATE:codex");
+    assert.equal(calls.claude.replies[0].privateMemory, "PRIVATE:claude");
+    assert.equal(calls.codex.replies[0].sharedMemory, "SHARED:readonly");
+    assert.equal(calls.claude.replies[0].sharedMemory, "SHARED:readonly");
+    assert.deepEqual(calls.codex.obWrites.map(item => item.content), ["Codex 私有记忆"]);
+    assert.deepEqual(calls.claude.obWrites.map(item => item.content), ["Claude 私有记忆"]);
+    assert.deepEqual(sharedReads.map(item => item.agentId).sort(), ["claude", "codex"]);
+    assert.equal(calls.codex.interactions[0].agentId, "codex");
+    assert.equal(calls.claude.interactions[0].agentId, "claude");
+
+    assert.equal((await send("codex-chat", "claude", "不能换绑")).status, 409);
+    assert.equal((await send("unknown-chat", "unknown", "不能路由")).status, 400);
+    assert.equal((await getHistory("codex-chat")).length, 2);
+    assert.equal((await getHistory("unknown-chat")).length, 0);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("existing conversations migrate to the Codex agent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "sienna-relay-"));
+  const dbPath = join(dir, "relay.db");
+  const db = new DatabaseSync(dbPath);
+  db.exec(`
+    CREATE TABLE messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      conversation_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      text TEXT NOT NULL,
+      attachments TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE conversations (
+      id TEXT PRIMARY KEY,
+      codex_thread_id TEXT NOT NULL,
+      memory_loaded INTEGER NOT NULL DEFAULT 0
+    );
+    INSERT INTO messages (conversation_id, sender_id, role, text, created_at)
+      VALUES ('legacy', 'sienna', 'user', '旧消息', '2026-09-28T00:00:00.000Z');
+    INSERT INTO messages (conversation_id, sender_id, role, text, created_at)
+      VALUES ('orphan', 'sienna', 'user', '回复失败留下的旧消息', '2026-09-28T00:01:00.000Z');
+    INSERT INTO conversations (id, codex_thread_id, memory_loaded)
+      VALUES ('legacy', 'legacy-thread', 1);
+  `);
+  db.close();
+
+  const secret = "phase4-migration-secret";
+  const threadIds = [];
+  const server = createRelay({
+    secret,
+    dbPath,
+    agents: {
+      codex: { reply: async (_text, threadId) => {
+        threadIds.push(threadId);
+        return { text: "迁移后回复", threadId };
+      } },
+      claude: { reply: async () => ({ text: "不应调用", threadId: "claude-thread" }) },
+    },
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address();
+  const base = `http://127.0.0.1:${port}/relay`;
+  const headers = { Authorization: `Bearer ${secret}`, "Content-Type": "application/json" };
+
+  try {
+    const before = await fetch(`${base}/app/history?conversation_id=legacy`, { headers })
+      .then(response => response.json()).then(result => result.messages);
+    assert.equal(before[0].meta.agent_id, "codex");
+    assert.equal((await fetch(`${base}/app/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "继续", conversation_id: "legacy", sender_id: "sienna" }),
+    })).status, 202);
+
+    let after = [];
+    for (let i = 0; i < 20 && after.length < 3; i++) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      after = await fetch(`${base}/app/history?conversation_id=legacy`, { headers })
+        .then(response => response.json()).then(result => result.messages);
+    }
+    assert.deepEqual(after.map(item => item.meta.agent_id), ["codex", "codex", "codex"]);
+    assert.deepEqual(threadIds, ["legacy-thread"]);
+    assert.equal((await fetch(`${base}/app/send`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "不能改成 Claude", conversation_id: "orphan", sender_id: "sienna", agent_id: "claude" }),
+    })).status, 409);
   } finally {
     await new Promise(resolve => server.close(resolve));
     await rm(dir, { recursive: true, force: true });
