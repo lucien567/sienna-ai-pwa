@@ -66,6 +66,55 @@ function message(row) {
   };
 }
 
+export function createFastApiStorage(baseUrl, fetchImpl = fetch) {
+  const base = String(baseUrl || "").replace(/\/+$/, "");
+  if (!base) throw new Error("FastAPI storage URL is required");
+  const request = async (path, { method = "GET", body, allowMissing = false } = {}) => {
+    const response = await fetchImpl(`${base}${path}`, {
+      method,
+      ...(body === undefined ? {} : {
+        headers: { "Content-Type": "application/json; charset=utf-8" },
+        body: JSON.stringify(body),
+      }),
+    });
+    if (allowMissing && response.status === 404) return null;
+    if (!response.ok) throw new Error(`FastAPI storage returned ${response.status}`);
+    return response.json();
+  };
+  const conversationPath = id => `/conversations/${encodeURIComponent(id)}`;
+  const query = values => new URLSearchParams(Object.entries(values).map(([key, value]) => [key, String(value)])).toString();
+  return {
+    listConversations: () => request("/conversations"),
+    getConversation: id => request(conversationPath(id), { allowMissing: true }),
+    bindConversation: (id, agentId, providerId) => request(`${conversationPath(id)}/bind`, {
+      method: "POST", body: { agent_id: agentId, provider_id: providerId },
+    }),
+    renameConversation: (id, title) => request(`${conversationPath(id)}/title`, {
+      method: "PUT", body: { title },
+    }),
+    switchConversationProvider: (id, agentId, providerId) => request(`${conversationPath(id)}/provider`, {
+      method: "PUT", body: { agent_id: agentId, provider_id: providerId },
+    }),
+    saveConversation: (id, threadId, agentId, providerId) => request(`${conversationPath(id)}/state`, {
+      method: "PUT", body: { thread_id: threadId, agent_id: agentId, provider_id: providerId },
+    }),
+    deleteConversation: async id => (await request(conversationPath(id), { method: "DELETE" })).orphan_attachment_urls || [],
+    history: (id, since, limit) => request(`/messages?${query({ conversation_id: id, since, limit })}`),
+    historyBefore: (id, beforeId, limit) => request(`/messages/before?${query({ conversation_id: id, before_id: beforeId, limit })}`),
+    saveMessage: (conversationId, senderId, agentId, role, text, attachments) => request("/messages", {
+      method: "POST",
+      body: {
+        conversation_id: conversationId,
+        sender_id: senderId,
+        agent_id: agentId,
+        role,
+        text,
+        attachments,
+      },
+    }),
+  };
+}
+
 function json(res, status, body) {
   const data = JSON.stringify(body);
   res.writeHead(status, {
@@ -466,6 +515,7 @@ export function createRelay({
   readShared = async () => "",
   agents,
   providerSettings,
+  storage,
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
   const agentAdapters = agents || {
@@ -493,25 +543,6 @@ export function createRelay({
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA journal_mode = WAL;
-    CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      conversation_id TEXT NOT NULL,
-      sender_id TEXT NOT NULL,
-      agent_id TEXT NOT NULL DEFAULT 'codex',
-      role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
-      text TEXT NOT NULL,
-      attachments TEXT NOT NULL DEFAULT '[]',
-      created_at TEXT NOT NULL
-    );
-    CREATE INDEX IF NOT EXISTS messages_conversation_id_id
-      ON messages (conversation_id, id);
-    CREATE TABLE IF NOT EXISTS conversations (
-      id TEXT PRIMARY KEY,
-      codex_thread_id TEXT NOT NULL,
-      memory_loaded INTEGER NOT NULL DEFAULT 0,
-      agent_id TEXT NOT NULL DEFAULT 'codex',
-      provider_id TEXT NOT NULL DEFAULT 'codex'
-    );
     CREATE TABLE IF NOT EXISTS push_subscriptions (
       endpoint TEXT PRIMARY KEY,
       p256dh TEXT NOT NULL,
@@ -520,86 +551,7 @@ export function createRelay({
       created_at TEXT NOT NULL
     );
   `);
-  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "memory_loaded")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN memory_loaded INTEGER NOT NULL DEFAULT 0");
-  }
-  if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "attachments")) {
-    db.exec("ALTER TABLE messages ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
-  }
-  if (!db.prepare("PRAGMA table_info(messages)").all().some(column => column.name === "agent_id")) {
-    db.exec("ALTER TABLE messages ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'codex'");
-  }
-  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "agent_id")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN agent_id TEXT NOT NULL DEFAULT 'codex'");
-  }
-  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "provider_id")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN provider_id TEXT NOT NULL DEFAULT 'codex'");
-  }
-  if (!db.prepare("PRAGMA table_info(conversations)").all().some(column => column.name === "title")) {
-    db.exec("ALTER TABLE conversations ADD COLUMN title TEXT");
-  }
-  db.exec(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id)
-    SELECT DISTINCT messages.conversation_id, '', 0, 'codex', 'codex'
-    FROM messages
-    WHERE NOT EXISTS (SELECT 1 FROM conversations WHERE conversations.id = messages.conversation_id)
-  `);
-  const insert = db.prepare(`
-    INSERT INTO messages (conversation_id, sender_id, agent_id, role, text, attachments, created_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `);
-  const getById = db.prepare("SELECT * FROM messages WHERE id = ?");
-  const history = db.prepare(`
-    SELECT * FROM messages
-    WHERE conversation_id = ? AND id > ?
-    ORDER BY id ASC
-    LIMIT ?
-  `);
-  const historyBefore = db.prepare(`
-    SELECT * FROM messages
-    WHERE conversation_id = ? AND id < ?
-    ORDER BY id ASC
-    LIMIT ?
-  `);
-  const listConversations = db.prepare(`
-    SELECT
-      conversations.id,
-      conversations.agent_id,
-      conversations.provider_id,
-      COALESCE(conversations.title, (
-        SELECT SUBSTR(REPLACE(REPLACE(messages.text, CHAR(13), ' '), CHAR(10), ' '), 1, 60)
-        FROM messages
-        WHERE messages.conversation_id = conversations.id AND messages.role = 'user'
-        ORDER BY messages.id ASC
-        LIMIT 1
-      ), conversations.id) AS title,
-      (
-        SELECT messages.created_at
-        FROM messages
-        WHERE messages.conversation_id = conversations.id
-        ORDER BY messages.id DESC
-        LIMIT 1
-      ) AS last_message_at
-    FROM conversations
-    WHERE EXISTS (SELECT 1 FROM messages WHERE messages.conversation_id = conversations.id)
-    ORDER BY last_message_at DESC, conversations.id ASC
-  `);
-  const getConversation = db.prepare("SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title FROM conversations WHERE id = ?");
-  const renameConversation = db.prepare("UPDATE conversations SET title = ? WHERE id = ?");
-  const switchConversationProvider = db.prepare("UPDATE conversations SET agent_id = ?, provider_id = ?, codex_thread_id = '', memory_loaded = 0 WHERE id = ?");
-  const deleteMessages = db.prepare("DELETE FROM messages WHERE conversation_id = ?");
-  const deleteConversation = db.prepare("DELETE FROM conversations WHERE id = ?");
-  const bindConversation = db.prepare(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id) VALUES (?, '', 0, ?, ?)
-    ON CONFLICT(id) DO NOTHING
-  `);
-  const saveConversation = db.prepare(`
-    INSERT INTO conversations (id, codex_thread_id, memory_loaded, agent_id, provider_id) VALUES (?, ?, 1, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET
-      codex_thread_id = excluded.codex_thread_id,
-      memory_loaded = 1,
-      provider_id = excluded.provider_id
-  `);
+  if (!storage) throw new Error("storage is required");
   const saveSubscription = db.prepare(`
     INSERT INTO push_subscriptions (endpoint, p256dh, auth, user_agent, created_at)
     VALUES (?, ?, ?, ?, ?)
@@ -610,12 +562,12 @@ export function createRelay({
   `);
   const deleteSubscription = db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?");
   const listSubscriptions = db.prepare("SELECT endpoint, p256dh, auth FROM push_subscriptions");
+  const chatStorage = storage;
   const subscribers = new Set();
   const pending = new Map();
 
-  function save(conversationId, senderId, agentId, role, text, attachments = []) {
-    const result = insert.run(conversationId, senderId, agentId, role, text, JSON.stringify(attachments), new Date().toISOString());
-    return message(getById.get(result.lastInsertRowid));
+  async function save(conversationId, senderId, agentId, role, text, attachments = []) {
+    return message(await chatStorage.saveMessage(conversationId, senderId, agentId, role, text, attachments));
   }
 
   async function resolveAttachments(items) {
@@ -672,7 +624,7 @@ export function createRelay({
       const adapter = resolveAdapter(agentId, providerId);
       try {
         if (!adapter) throw new Error(`${agentId}/${providerId} is not configured`);
-        const conversation = getConversation.get(conversationId);
+        const conversation = await chatStorage.getConversation(conversationId);
         const stateKey = adapter.stateKey || agentId;
         const sameProvider = conversation?.provider_id === stateKey;
         const currentThreadId = sameProvider ? conversation?.codex_thread_id || null : null;
@@ -718,7 +670,7 @@ export function createRelay({
         }
         const context = [now, memoryStatus].filter(Boolean).join("\n\n");
         const prompt = context ? `${context}\n\nSienna's current message:\n${text}` : text;
-        const priorMessages = historyBefore.all(conversationId, messageId, 200).map(message);
+        const priorMessages = (await chatStorage.historyBefore(conversationId, messageId, 200)).map(message);
         const result = await adapter.reply(
           prompt,
           currentThreadId,
@@ -728,8 +680,8 @@ export function createRelay({
           sharedMemory,
           { conversationId, history: priorMessages, homeMemory },
         );
-        saveConversation.run(conversationId, result.threadId, agentId, stateKey);
-        const assistantMessage = save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);
+        await chatStorage.saveConversation(conversationId, result.threadId, agentId, stateKey);
+        const assistantMessage = await save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);
         broadcast(assistantMessage);
         if (!subscribers.size) {
           pushToAll({ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: assistantMessage.id }).catch(error => {
@@ -750,7 +702,7 @@ export function createRelay({
       } catch (error) {
         console.error(`${agentId} reply failed`);
         const name = adapter?.name || agentId;
-        broadcast(save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
+        broadcast(await save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
       }
     }).finally(() => {
       if (pending.get(conversationId) === next) pending.delete(conversationId);
@@ -799,49 +751,36 @@ export function createRelay({
       }
 
       if (req.method === "GET" && url.pathname === "/relay/app/conversations") {
-        return json(res, 200, { conversations: listConversations.all() });
+        return json(res, 200, { conversations: await chatStorage.listConversations() });
       }
 
       const conversationPath = url.pathname.match(/^\/relay\/app\/conversations\/([^/]+)$/);
       if (conversationPath && (req.method === "PATCH" || req.method === "DELETE")) {
         const id = decodeURIComponent(conversationPath[1]);
         const body = req.method === "PATCH" ? await readJson(req) : null;
-        if (!getConversation.get(id)) return json(res, 404, { error: "conversation not found" });
+        if (!await chatStorage.getConversation(id)) return json(res, 404, { error: "conversation not found" });
         if (req.method === "PATCH") {
           if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return json(res, 400, { error: "supply title or provider_id" });
           if (Object.hasOwn(body, "provider_id")) {
-            const conversation = getConversation.get(id);
+            const conversation = await chatStorage.getConversation(id);
             const nextAgentId = providerOwner(body.provider_id);
             if (!nextAgentId) return json(res, 400, { error: "invalid provider_id" });
             if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
             if (conversation.provider_id !== body.provider_id || conversation.agent_id !== nextAgentId) {
-              switchConversationProvider.run(nextAgentId, body.provider_id, id);
+              await chatStorage.switchConversationProvider(id, nextAgentId, body.provider_id);
             }
             return json(res, 200, { ok: true });
           }
           const title = typeof body.title === "string" ? body.title.trim() : "";
           if (!title || title.length > 120) return json(res, 400, { error: "title must be 1-120 characters" });
-          renameConversation.run(title, id);
+          await chatStorage.renameConversation(id, title);
           return json(res, 200, { ok: true });
         }
         if (id === "main") return json(res, 409, { error: "main cannot be deleted" });
         if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
-        const urls = new Set(db.prepare("SELECT * FROM messages WHERE conversation_id = ?").all(id)
-          .flatMap(row => message(row).meta.attachments || []).map(item => item.url));
-        db.exec("BEGIN IMMEDIATE");
-        try {
-          deleteMessages.run(id);
-          deleteConversation.run(id);
-          db.exec("COMMIT");
-        } catch (error) {
-          db.exec("ROLLBACK");
-          throw error;
-        }
-        const retained = new Set(db.prepare("SELECT * FROM messages WHERE attachments != '[]'").all()
-          .flatMap(row => message(row).meta.attachments || []).map(item => item.url));
-        for (const url of urls) {
+        for (const url of await chatStorage.deleteConversation(id)) {
           const storedName = typeof url === "string" && url.match(/^\/relay\/uploads\/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$/i)?.[1];
-          if (storedName && !retained.has(url)) {
+          if (storedName) {
             try { unlinkSync(join(uploadDir, storedName)); }
             catch (error) { if (error.code !== "ENOENT") console.warn("Conversation attachment cleanup failed"); }
           }
@@ -860,9 +799,9 @@ export function createRelay({
         const conversationId = url.searchParams.get("conversation_id") || "main";
         const since = Math.max(0, Number(url.searchParams.get("since")) || 0);
         const limit = Math.min(500, Math.max(1, Number(url.searchParams.get("limit")) || 200));
-        const conversation = getConversation.get(conversationId);
+        const conversation = await chatStorage.getConversation(conversationId);
         return json(res, 200, {
-          messages: history.all(conversationId, since, limit).map(message),
+          messages: (await chatStorage.history(conversationId, since, limit)).map(message),
           conversation: conversation
             ? { id: conversationId, agent_id: conversation.agent_id, provider_id: conversation.provider_id }
             : null,
@@ -967,7 +906,7 @@ export function createRelay({
         if (!conversationId || conversationId.length > 100 || !senderId || senderId.length > 100 || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(requestedAgentId)) {
           return json(res, 400, { error: "invalid conversation_id, sender_id, or agent_id" });
         }
-        const existingConversation = getConversation.get(conversationId);
+        const existingConversation = await chatStorage.getConversation(conversationId);
         const providerId = requestedProviderId || existingConversation?.provider_id || defaultProvider(requestedAgentId);
         if (!providerId || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(providerId)) {
           return json(res, 400, { error: "invalid provider_id" });
@@ -982,20 +921,20 @@ export function createRelay({
         }
         const attachments = await resolveAttachments(body.attachments);
         // Deletion can finish while attachment validation is awaiting disk I/O.
-        if (existingConversation && !getConversation.get(conversationId)) {
+        if (existingConversation && !await chatStorage.getConversation(conversationId)) {
           return json(res, 409, { error: "conversation not found" });
         }
         if (attachments.some(item => !existsSync(item.path))) return json(res, 400, { error: "attachment not found" });
         const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
         if (!text) return json(res, 400, { error: "text is required" });
-        bindConversation.run(conversationId, agentId, providerId);
-        const boundConversation = getConversation.get(conversationId);
+        await chatStorage.bindConversation(conversationId, agentId, providerId);
+        const boundConversation = await chatStorage.getConversation(conversationId);
         if (boundConversation.agent_id !== agentId || boundConversation.provider_id !== providerId) {
-          switchConversationProvider.run(agentId, providerId, conversationId);
+          await chatStorage.switchConversationProvider(conversationId, agentId, providerId);
         }
 
         const publicAttachments = attachments.map(({ path, ...attachment }) => attachment);
-        const userMessage = save(conversationId, senderId, agentId, "user", text, publicAttachments);
+        const userMessage = await save(conversationId, senderId, agentId, "user", text, publicAttachments);
         broadcast(userMessage);
         enqueueReply(conversationId, agentId, providerId, text, userMessage.id, attachments);
         return json(res, 202, { id: userMessage.id });
@@ -1030,6 +969,7 @@ export function createRelay({
   server.on("close", () => {
     clearInterval(heartbeat);
     for (const client of subscribers) client.res.end();
+    chatStorage.close?.();
     db.close();
   });
   return server;
@@ -1108,6 +1048,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     agents,
     providerSettings,
     readShared: loadSharedMemory,
+    storage: process.env.SIENNA_PYTHON_STORAGE_URL
+      ? createFastApiStorage(process.env.SIENNA_PYTHON_STORAGE_URL)
+      : undefined,
   });
   server.listen(port, host, () => console.log(`Sienna AI relay: http://${host}:${port}`));
 }

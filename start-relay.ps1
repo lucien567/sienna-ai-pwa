@@ -1,6 +1,8 @@
 $ErrorActionPreference = 'Stop'
 $env:DYNAMIC_MIND_TOKEN = [Environment]::GetEnvironmentVariable('DYNAMIC_MIND_TOKEN', 'User')
 $env:SIENNA_PYTHON_CHAT_URL = 'http://127.0.0.1:8091/api/chat/stream'
+$env:SIENNA_PYTHON_STORAGE_URL = 'http://127.0.0.1:8091/internal/storage'
+$env:SIENNA_DB_PATH = if ($env:RELAY_DB) { $env:RELAY_DB } else { "$PSScriptRoot\backend\relay.db" }
 $python = Start-Process `
   -FilePath "$PSScriptRoot\.venv\Scripts\python.exe" `
   -ArgumentList @('-m', 'uvicorn', 'server.main:app', '--host', '127.0.0.1', '--port', '8091') `

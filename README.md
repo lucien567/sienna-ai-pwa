@@ -12,10 +12,9 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 
 ```text
 手机 PWA
-  -> Windows Node relay
-  -> SQLite 会话与消息
-  -> Python FastAPI（纯文字）
-  -> Codex App Server
+  -> Windows Node relay（登录、上传、推送、SSE）
+  -> Python FastAPI（文字聊天、会话与消息）
+  -> 原有 SQLite + Codex App Server
   -> Lucien 的 Obsidian / Xinchao / Ombre Brain
 ```
 
@@ -29,8 +28,9 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - Lucien 共用的 Obsidian 连续性、Xinchao 与 Ombre Brain。
 - HttpOnly Cookie 鉴权与后端保存 API Key。
 - 原小家界面已接通 FastAPI 文字聊天；真实界面测试收到“`小家迁移成功`”。
+- 会话列表、历史、消息写入、改名、模型状态和删除已由 FastAPI 操作原来的 `relay.db`；没有复制或重建历史库。
 - 项目自己的 `.venv`、FastAPI 健康检查和一键联合启动。
-- 自动化测试最近一次记录为 Node 18/18、Python 11/11（2026-09-30）。
+- 自动化测试最近一次记录为 Node 20/20、Python 13/13（2026-09-30）。
 
 仍未完成：
 
@@ -38,7 +38,7 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - Gemini 通道。
 - 记忆与日记页面。
 - 语音输入和实时通话。
-- SQLite、鉴权、附件和推送仍由 Node relay 负责；附件暂时走旧 Codex CLI 路径。
+- 鉴权、附件文件、推送、浏览器 SSE 和回复队列仍由 Node relay 负责；附件暂时走旧 Codex CLI 路径。
 
 第二 AI 和群聊不属于当前迁移范围。先把 `Sienna + Lucien` 的单人小家完整做好，最后再单独决定是否需要。
 
@@ -63,7 +63,7 @@ Sienna × Lucien Home
 
 1. **基线（完成）**：保留当前可运行提交，确认数据、启动项与测试基线。
 2. **FastAPI 与真实文字聊天（完成）**：现有小家界面已调用迁入的 Codex App Server 代码。
-3. **数据层**：逐步把 SQLite、会话、鉴权、附件和推送从 Node 迁入 FastAPI。
+3. **数据层（进行中）**：会话与消息已迁入 FastAPI；下一步迁移鉴权、附件和推送，再删除对应 Node 代码。
 4. **上下文与记忆**：迁入上下文压缩等成组能力，接入 Lucien 现有记忆，不复制第二套重复世界书。
 5. **收尾**：功能与数据验收通过后，删除 Node relay、旧 adapter、重复配置和临时运行副本。
 
@@ -104,11 +104,12 @@ Sienna × Lucien Home
 
 ## 开发与验证
 
-当前 Node 版本：
+当前联合启动与测试：
 
 ```powershell
 npm start
 npm test
+.\.venv\Scripts\python.exe -m unittest discover -s server -p 'test_*.py'
 ```
 
 要求 Node.js 24 或更高版本。真实密钥、数据库、上传文件和本机运行数据不得提交到 Git。
