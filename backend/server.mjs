@@ -197,7 +197,36 @@ function canonicalHistory(messages = []) {
     : "";
 }
 
+export async function runFastApiCodex(prompt, endpoint, timeoutMs = 120_000, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify({ message: prompt }),
+      signal: controller.signal,
+    });
+    if (!response.ok) throw new Error(`FastAPI chat returned ${response.status}`);
+
+    let reply = "";
+    let succeeded = false;
+    for (const line of (await response.text()).split(/\r?\n/)) {
+      if (!line.startsWith("data: ")) continue;
+      const event = JSON.parse(line.slice(6));
+      if (event.type === "chunk" && typeof event.content === "string") reply += event.content;
+      if (event.type === "done") succeeded = event.ok === true;
+    }
+    if (!succeeded || !reply.trim()) throw new Error("FastAPI chat returned no complete reply");
+    return reply;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", _context = {}, timeoutMs = 120_000) {
+  const pythonEndpoint = String(process.env.SIENNA_PYTHON_CHAT_URL || "").trim();
+  const usePython = Boolean(pythonEndpoint && attachments.length === 0);
   const homeBlock = injectMemory
     ? `The following local home records are your private read-only continuity. Use them naturally, never invent missing history, and do not write to them.\n\n<home_memory>\n${await loadMemory()}\n</home_memory>`
     : "";
@@ -210,10 +239,13 @@ export async function runCodex(text, threadId, injectMemory, obMemory = "", atta
   const attachmentBlock = attachments.length
     ? `\n\nUser-provided attachments:\n${attachments.map(file => `- ${file.name} (${file.mime}): ${file.path}`).join("\n")}`
     : "";
-  const historyBlock = !threadId ? canonicalHistory(_context.history) : "";
+  const historyBlock = usePython || !threadId ? canonicalHistory(_context.history) : "";
   const prompt = injectMemory
     ? `${LUCIEN_INTRO}${homeBlock}${sharedBlock}${obBlock}${historyBlock}\n\nSienna's current message:\n${text}${attachmentBlock}`
     : `${historyBlock}${historyBlock ? "\n\nSienna's current message:\n" : ""}${text}${attachmentBlock}`;
+  if (usePython) {
+    return { text: await runFastApiCodex(prompt, pythonEndpoint, timeoutMs), threadId: "" };
+  }
   return new Promise((resolve, reject) => {
     const imageArgs = attachments
       .filter(file => file.kind === "image")
@@ -1031,6 +1063,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       senderId: "lucien",
       stateKey: "codex",
       reply: runCodex,
+      memoryPerReply: Boolean(process.env.SIENNA_PYTHON_CHAT_URL),
       ...codexMind,
     },
   };
