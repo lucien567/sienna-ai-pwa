@@ -117,7 +117,7 @@ Compression must never block a chat reply or corrupt state.
 
 - Invalid JSON, timeout, model failure, invalid source IDs, an empty result, or a capsule over 2,000 estimated tokens causes the candidate to be discarded.
 - Existing capsule state and `covered_through_message_id` remain unchanged.
-- If a valid capsule already exists, the current turn uses that capsule plus the newest 12,000 tokens of raw messages.
+- If a valid capsule already exists, the current turn uses that capsule plus the newest 12,000 tokens selected only from raw messages after `covered_through_message_id`. Messages already represented by the capsule must never re-enter the model input verbatim during fallback.
 - If no capsule exists yet, the current turn uses the newest 24,000 tokens of raw messages.
 - The original SQLite history remains available for the next retry.
 - Failures are logged server-side without exposing private capsule contents.
@@ -156,6 +156,7 @@ Automated checks must prove:
 - external injected blocks never enter summarizer input;
 - the third completed incremental cycle causes the next rotation to rebuild from SQLite raw history without the old capsule;
 - summary failure leaves stored state unchanged and selects the documented fallback tail;
+- failure fallback never selects raw messages at or before `covered_through_message_id`;
 - all raw messages and attachment metadata remain unchanged;
 - the Node bridge contains no capsule, token, cut, summary, or rebuild logic;
 - existing Node and Python suites remain green;
