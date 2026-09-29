@@ -1,9 +1,8 @@
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
 import { randomUUID, createHmac, timingSafeEqual } from "node:crypto";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
-import { existsSync, unlinkSync } from "node:fs";
-import { basename, dirname, extname, join, normalize } from "node:path";
+import { readFile } from "node:fs/promises";
+import { dirname, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import webpush from "web-push";
@@ -34,7 +33,6 @@ const MIME = {
   ".md": "text/markdown; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
 };
-const CODEX_IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
 
 class HttpError extends Error {
   constructor(status, message) {
@@ -69,6 +67,9 @@ function message(row) {
 export function createFastApiStorage(baseUrl, fetchImpl = fetch) {
   const base = String(baseUrl || "").replace(/\/+$/, "");
   if (!base) throw new Error("FastAPI storage URL is required");
+  const attachmentBase = base.endsWith("/internal/storage")
+    ? `${base.slice(0, -"/internal/storage".length)}/internal/attachments`
+    : `${base}/attachments`;
   const request = async (path, { method = "GET", body, allowMissing = false } = {}) => {
     const response = await fetchImpl(`${base}${path}`, {
       method,
@@ -80,6 +81,14 @@ export function createFastApiStorage(baseUrl, fetchImpl = fetch) {
     if (allowMissing && response.status === 404) return null;
     if (!response.ok) throw new Error(`FastAPI storage returned ${response.status}`);
     return response.json();
+  };
+  const attachmentRequest = async (path, options = {}) => {
+    const response = await fetchImpl(`${attachmentBase}${path}`, options);
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      throw new HttpError(response.status, body.detail || `FastAPI attachments returned ${response.status}`);
+    }
+    return response;
   };
   const conversationPath = id => `/conversations/${encodeURIComponent(id)}`;
   const query = values => new URLSearchParams(Object.entries(values).map(([key, value]) => [key, String(value)])).toString();
@@ -112,6 +121,25 @@ export function createFastApiStorage(baseUrl, fetchImpl = fetch) {
         attachments,
       },
     }),
+    uploadAttachment: async (name, contentType, data) => (await attachmentRequest(`/upload?name=${encodeURIComponent(name)}`, {
+      method: "POST",
+      headers: { "Content-Type": contentType },
+      body: data,
+    })).json(),
+    downloadAttachment: async storedName => {
+      const response = await fetchImpl(`${attachmentBase}/files/${encodeURIComponent(storedName)}`);
+      if (response.status === 404) return null;
+      if (!response.ok) throw new HttpError(response.status, `FastAPI attachments returned ${response.status}`);
+      return {
+        data: Buffer.from(await response.arrayBuffer()),
+        contentType: response.headers.get("content-type") || "application/octet-stream",
+      };
+    },
+    resolveAttachments: async items => (await attachmentRequest("/resolve", {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(Array.isArray(items) ? items : []),
+    })).json(),
   };
 }
 
@@ -503,7 +531,6 @@ export function createRelay({
   secret,
   dbPath = join(ROOT, "backend", "relay.db"),
   webDir = join(ROOT, "web"),
-  uploadDir = join(ROOT, "backend", "uploads"),
   maxUploadBytes = 10 * 1024 * 1024,
   pushPublicKey = "",
   sendPush = async () => {},
@@ -571,23 +598,8 @@ export function createRelay({
   }
 
   async function resolveAttachments(items) {
-    if (!Array.isArray(items)) return [];
-    if (items.length > 4) throw new HttpError(400, "too many attachments");
-    return Promise.all(items.map(async item => {
-      const url = typeof item?.url === "string" ? item.url : "";
-      const storedName = url.startsWith("/relay/uploads/") ? url.slice("/relay/uploads/".length) : "";
-      if (!storedName || storedName !== basename(storedName) || !/^[a-f0-9-]+(?:\.[a-z0-9]{1,10})?$/i.test(storedName)) {
-        throw new HttpError(400, "invalid attachment");
-      }
-      const path = join(uploadDir, storedName);
-      const info = await stat(path).catch(() => null);
-      if (!info?.isFile()) throw new HttpError(400, "attachment not found");
-      const extension = extname(storedName).toLowerCase();
-      const name = basename(String(item.name || "attachment")).slice(0, 120) || "attachment";
-      const mime = MIME[extension]?.split(";")[0] || "application/octet-stream";
-      const kind = CODEX_IMAGE_EXTENSIONS.has(extension) ? "image" : "file";
-      return { url, name, size: info.size, mime, kind, path };
-    }));
+    if (!Array.isArray(items) || !items.length) return [];
+    return chatStorage.resolveAttachments(items);
   }
 
   function broadcast(payload) {
@@ -778,13 +790,7 @@ export function createRelay({
         }
         if (id === "main") return json(res, 409, { error: "main cannot be deleted" });
         if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
-        for (const url of await chatStorage.deleteConversation(id)) {
-          const storedName = typeof url === "string" && url.match(/^\/relay\/uploads\/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$/i)?.[1];
-          if (storedName) {
-            try { unlinkSync(join(uploadDir, storedName)); }
-            catch (error) { if (error.code !== "ENOENT") console.warn("Conversation attachment cleanup failed"); }
-          }
-        }
+        await chatStorage.deleteConversation(id);
         for (const client of subscribers) {
           if (client.conversationId === id) {
             client.res.write("event: conversation_deleted\ndata: {}\n\n");
@@ -863,38 +869,22 @@ export function createRelay({
       }
 
       if (req.method === "POST" && url.pathname === "/relay/app/upload") {
-        const originalName = basename(url.searchParams.get("name") || "").slice(0, 120);
-        if (!originalName) return json(res, 400, { error: "name is required" });
+        const originalName = url.searchParams.get("name") || "";
         const contentType = String(req.headers["content-type"] || "application/octet-stream").split(";")[0].toLowerCase();
-        const imageExtension = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" }[contentType];
-        const originalExtension = /^\.[a-z0-9]{1,10}$/i.test(extname(originalName)) ? extname(originalName).toLowerCase() : "";
-        const storedName = `${randomUUID()}${imageExtension || (CODEX_IMAGE_EXTENSIONS.has(originalExtension) ? "" : originalExtension)}`;
         const data = await readBody(req, maxUploadBytes);
-        if (!data.length) return json(res, 400, { error: "file is empty" });
-        await mkdir(uploadDir, { recursive: true });
-        await writeFile(join(uploadDir, storedName), data, { flag: "wx" });
-        const extension = extname(storedName).toLowerCase();
-        return json(res, 201, {
-          url: `/relay/uploads/${storedName}`,
-          name: originalName,
-          size: data.length,
-          mime: MIME[extension]?.split(";")[0] || "application/octet-stream",
-          kind: CODEX_IMAGE_EXTENSIONS.has(extension) ? "image" : "file",
-        });
+        return json(res, 201, await chatStorage.uploadAttachment(originalName, contentType, data));
       }
 
       if (req.method === "GET" && url.pathname.startsWith("/relay/uploads/")) {
         const storedName = url.pathname.slice("/relay/uploads/".length);
-        if (!storedName || storedName !== basename(storedName) || !/^[a-f0-9-]+(?:\.[a-z0-9]{1,10})?$/i.test(storedName)) {
-          return json(res, 404, { error: "not found" });
-        }
-        const data = await readFile(join(uploadDir, storedName));
+        const attachment = await chatStorage.downloadAttachment(storedName);
+        if (!attachment) return json(res, 404, { error: "not found" });
         res.writeHead(200, {
-          "Content-Type": MIME[extname(storedName).toLowerCase()] || "application/octet-stream",
-          "Content-Length": data.length,
+          "Content-Type": attachment.contentType,
+          "Content-Length": attachment.data.length,
           "Cache-Control": "private, max-age=86400",
         });
-        return res.end(data);
+        return res.end(attachment.data);
       }
 
       if (req.method === "POST" && url.pathname === "/relay/app/send") {
@@ -924,7 +914,6 @@ export function createRelay({
         if (existingConversation && !await chatStorage.getConversation(conversationId)) {
           return json(res, 409, { error: "conversation not found" });
         }
-        if (attachments.some(item => !existsSync(item.path))) return json(res, 400, { error: "attachment not found" });
         const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
         if (!text) return json(res, 400, { error: "text is required" });
         await chatStorage.bindConversation(conversationId, agentId, providerId);
@@ -1040,7 +1029,6 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const server = createRelay({
     secret,
     dbPath: process.env.RELAY_DB,
-    uploadDir: process.env.RELAY_UPLOAD_DIR,
     pushPublicKey: pushEnabled ? process.env.VAPID_PUBLIC_KEY : "",
     sendPush: pushEnabled
       ? (subscription, payload) => webpush.sendNotification(subscription, JSON.stringify(payload), { TTL: 60 })

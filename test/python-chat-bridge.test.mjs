@@ -63,3 +63,29 @@ test("FastAPI storage bridge keeps conversation ids encoded and message payloads
     attachments: [],
   });
 });
+
+test("FastAPI storage bridge proxies attachment bytes and resolution", async () => {
+  const requests = [];
+  const uploaded = { url: "/relay/uploads/file.txt", name: "file.txt", size: 4, mime: "text/plain", kind: "file" };
+  const fakeFetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    if (url.endsWith("/files/file.txt")) {
+      return new Response("data", { status: 200, headers: { "Content-Type": "text/plain" } });
+    }
+    return new Response(JSON.stringify(url.endsWith("/resolve") ? [{ ...uploaded, path: "D:\\uploads\\file.txt" }] : uploaded), {
+      status: url.includes("/upload?") ? 201 : 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+  const storage = createFastApiStorage("http://127.0.0.1:8091/internal/storage", fakeFetch);
+
+  assert.deepEqual(await storage.uploadAttachment("file.txt", "text/plain", Buffer.from("data")), uploaded);
+  const downloaded = await storage.downloadAttachment("file.txt");
+  assert.equal(downloaded.data.toString(), "data");
+  assert.equal(downloaded.contentType, "text/plain");
+  assert.equal((await storage.resolveAttachments([uploaded]))[0].path, "D:\\uploads\\file.txt");
+
+  assert.equal(requests[0].url, "http://127.0.0.1:8091/internal/attachments/upload?name=file.txt");
+  assert.equal(requests[0].options.body.toString(), "data");
+  assert.equal(requests[2].url, "http://127.0.0.1:8091/internal/attachments/resolve");
+});

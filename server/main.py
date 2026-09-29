@@ -1,21 +1,29 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
+from server.attachments import AttachmentStore
 from server.codex_chat import stream_chat_events
 from server.storage import ChatStorage
 
 
+_LOG = logging.getLogger(__name__)
+_ROOT = Path(__file__).resolve().parents[1]
 app = FastAPI(title="Sienna × Lucien Home")
 storage = ChatStorage(
-    Path(os.environ.get("SIENNA_DB_PATH") or Path(__file__).resolve().parents[1] / "backend" / "relay.db")
+    Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
+)
+attachment_store = AttachmentStore(
+    Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads"),
+    int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
 
 
@@ -114,7 +122,32 @@ async def rename_conversation(conversation_id: str, body: ConversationTitle) -> 
 
 @app.delete("/internal/storage/conversations/{conversation_id}")
 async def delete_conversation(conversation_id: str) -> dict[str, object]:
-    return {"ok": True, "orphan_attachment_urls": storage.delete_conversation(conversation_id)}
+    orphan_urls = storage.delete_conversation(conversation_id)
+    try:
+        attachment_store.delete_urls(orphan_urls)
+    except OSError:
+        _LOG.warning("Conversation attachment cleanup failed", exc_info=True)
+    return {"ok": True}
+
+
+@app.post("/internal/attachments/upload", status_code=201)
+async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
+    return attachment_store.upload(
+        name,
+        request.headers.get("content-type", "application/octet-stream"),
+        await request.body(),
+    )
+
+
+@app.get("/internal/attachments/files/{stored_name}")
+def download_attachment(stored_name: str) -> FileResponse:
+    path, mime = attachment_store.read(stored_name)
+    return FileResponse(path, media_type=mime)
+
+
+@app.post("/internal/attachments/resolve")
+def resolve_attachments(items: list[dict[str, object]]) -> list[dict[str, object]]:
+    return attachment_store.resolve(items)
 
 
 @app.get("/internal/storage/messages")

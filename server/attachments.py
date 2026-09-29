@@ -1,0 +1,103 @@
+"""Local attachment ownership for the FastAPI backend."""
+
+from pathlib import Path
+import re
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+
+MIME = {
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".webp": "image/webp",
+    ".gif": "image/gif",
+    ".pdf": "application/pdf",
+    ".txt": "text/plain",
+    ".md": "text/markdown",
+}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+STORED_NAME = re.compile(r"^[a-f0-9-]+(?:\.[a-z0-9]{1,10})?$", re.IGNORECASE)
+UPLOAD_URL = re.compile(r"^/relay/uploads/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$", re.IGNORECASE)
+
+
+class AttachmentStore:
+    def __init__(self, root: str | Path, max_bytes: int = 10 * 1024 * 1024):
+        self.root = Path(root)
+        self.max_bytes = max_bytes
+
+    def upload(self, original_name: str, content_type: str, data: bytes) -> dict[str, object]:
+        name = Path(original_name).name[:120]
+        if not name:
+            raise HTTPException(status_code=400, detail="name is required")
+        if not data:
+            raise HTTPException(status_code=400, detail="file is empty")
+        if len(data) > self.max_bytes:
+            raise HTTPException(status_code=413, detail="body too large")
+
+        content_type = content_type.split(";", 1)[0].lower()
+        image_extension = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/webp": ".webp",
+        }.get(content_type)
+        original_extension = Path(name).suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,10}", original_extension, re.IGNORECASE):
+            original_extension = ""
+        extension = image_extension or ("" if original_extension in IMAGE_EXTENSIONS else original_extension)
+        stored_name = f"{uuid4()}{extension}"
+
+        self.root.mkdir(parents=True, exist_ok=True)
+        path = self.root / stored_name
+        with path.open("xb") as file:
+            file.write(data)
+        stored_extension = path.suffix.lower()
+        return {
+            "url": f"/relay/uploads/{stored_name}",
+            "name": name,
+            "size": len(data),
+            "mime": MIME.get(stored_extension, "application/octet-stream"),
+            "kind": "image" if stored_extension in IMAGE_EXTENSIONS else "file",
+        }
+
+    def read(self, stored_name: str) -> tuple[Path, str]:
+        if not STORED_NAME.fullmatch(stored_name):
+            raise HTTPException(status_code=404, detail="not found")
+        path = self.root / stored_name
+        if not path.is_file():
+            raise HTTPException(status_code=404, detail="not found")
+        return path, MIME.get(path.suffix.lower(), "application/octet-stream")
+
+    def resolve(self, items: object) -> list[dict[str, object]]:
+        if not isinstance(items, list):
+            return []
+        if len(items) > 4:
+            raise HTTPException(status_code=400, detail="too many attachments")
+
+        resolved = []
+        for item in items:
+            match = UPLOAD_URL.fullmatch(item.get("url", "")) if isinstance(item, dict) else None
+            if not match:
+                raise HTTPException(status_code=400, detail="invalid attachment")
+            try:
+                path, mime = self.read(match.group(1))
+            except HTTPException as error:
+                raise HTTPException(status_code=400, detail="attachment not found") from error
+            name = Path(str(item.get("name") or "attachment")).name[:120] or "attachment"
+            resolved.append({
+                "url": item["url"],
+                "name": name,
+                "size": path.stat().st_size,
+                "mime": mime,
+                "kind": "image" if path.suffix.lower() in IMAGE_EXTENSIONS else "file",
+                "path": str(path),
+            })
+        return resolved
+
+    def delete_urls(self, urls: list[str]) -> None:
+        for url in urls:
+            match = UPLOAD_URL.fullmatch(url) if isinstance(url, str) else None
+            if not match:
+                continue
+            (self.root / match.group(1)).unlink(missing_ok=True)

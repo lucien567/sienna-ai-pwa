@@ -1,4 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
+import { randomUUID } from "node:crypto";
+import { mkdir, readFile, stat, unlink, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, join } from "node:path";
 
 
 function attachmentUrls(rows) {
@@ -13,6 +16,7 @@ function attachmentUrls(rows) {
 }
 
 export function createTestStorage(path) {
+  const uploadDir = join(dirname(path), "uploads");
   const db = new DatabaseSync(path);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -97,7 +101,7 @@ export function createTestStorage(path) {
       `).run(conversationId, senderId, agentId, role, text, JSON.stringify(attachments), new Date().toISOString());
       return getMessage.get(result.lastInsertRowid);
     },
-    deleteConversation: id => {
+    deleteConversation: async id => {
       const removed = attachmentUrls(db.prepare("SELECT attachments FROM messages WHERE conversation_id = ?").all(id));
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -109,8 +113,44 @@ export function createTestStorage(path) {
         throw error;
       }
       const retained = attachmentUrls(db.prepare("SELECT attachments FROM messages WHERE attachments != '[]'").all());
-      return [...removed].filter(url => !retained.has(url));
+      for (const url of [...removed].filter(item => !retained.has(item))) {
+        const storedName = url.match(/^\/relay\/uploads\/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$/i)?.[1];
+        if (storedName) await unlink(join(uploadDir, storedName)).catch(error => {
+          if (error.code !== "ENOENT") throw error;
+        });
+      }
     },
+    uploadAttachment: async (name, contentType, data) => {
+      const originalName = basename(name).slice(0, 120);
+      if (!originalName) throw new Error("name is required");
+      const imageExtension = { "image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp" }[contentType];
+      const originalExtension = /^\.[a-z0-9]{1,10}$/i.test(extname(originalName)) ? extname(originalName).toLowerCase() : "";
+      const storedName = `${randomUUID()}${imageExtension || ([".png", ".jpg", ".jpeg", ".webp"].includes(originalExtension) ? "" : originalExtension)}`;
+      await mkdir(uploadDir, { recursive: true });
+      await writeFile(join(uploadDir, storedName), data, { flag: "wx" });
+      const extension = extname(storedName).toLowerCase();
+      const mime = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".txt": "text/plain" }[extension] || "application/octet-stream";
+      return { url: `/relay/uploads/${storedName}`, name: originalName, size: data.length, mime, kind: [".png", ".jpg", ".jpeg", ".webp"].includes(extension) ? "image" : "file" };
+    },
+    downloadAttachment: async storedName => {
+      if (storedName !== basename(storedName) || !/^[a-f0-9-]+(?:\.[a-z0-9]{1,10})?$/i.test(storedName)) return null;
+      const data = await readFile(join(uploadDir, storedName)).catch(error => {
+        if (error.code === "ENOENT") return null;
+        throw error;
+      });
+      if (!data) return null;
+      const contentType = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".txt": "text/plain" }[extname(storedName).toLowerCase()] || "application/octet-stream";
+      return { data, contentType };
+    },
+    resolveAttachments: async items => Promise.all(items.map(async item => {
+      const storedName = item.url?.match(/^\/relay\/uploads\/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$/i)?.[1];
+      if (!storedName) throw new Error("invalid attachment");
+      const path = join(uploadDir, storedName);
+      const info = await stat(path);
+      const extension = extname(storedName).toLowerCase();
+      const mime = { ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp", ".txt": "text/plain" }[extension] || "application/octet-stream";
+      return { url: item.url, name: basename(item.name || "attachment").slice(0, 120), size: info.size, mime, kind: [".png", ".jpg", ".jpeg", ".webp"].includes(extension) ? "image" : "file", path };
+    })),
     close: () => db.close(),
   };
 }
