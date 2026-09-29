@@ -48,6 +48,9 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
   const controller = new AbortController();
 
   try {
+    const stylesheet = await fetch(`http://127.0.0.1:${port}/app.css`);
+    assert.equal(stylesheet.headers.get("content-type"), "text/css; charset=utf-8");
+
     const stream = await fetch(`${base}/app/stream?conversation_id=main`, {
       headers: { Authorization: `Bearer ${secret}` },
       signal: controller.signal,

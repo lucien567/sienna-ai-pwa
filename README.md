@@ -17,7 +17,7 @@ Sienna 与 Lucien 的私人 AI 小家：手机优先、后端自托管，长期�
 - Phase 4.x 已完成 Lucien 身份 / 记忆 / 模型通道最小兼容：同一 conversation 可在四条现有通道间切换，本地历史保留，旧 opaque state 放弃，新通道从 canonical history 与 Lucien 记忆重建上下文。
 - 最近自动化验收为 2026-09-29 的 `npm test` 16/16；历史记录里的“7 个会话”是当时验收数据，不是产品固定数量，也不是当前数据库数量承诺。
 
-尚未实现：完整 Home Shell、记忆 / 日记页面、连接测试、Gemini 通道、第二个独立 AI 与群聊。Claude Code 与两种 compatible API 仍缺真实登录 / Key 联调；本轮使用模拟 provider 验收跨通道行为。
+Home Shell 第一版已实现；尚未实现记忆 / 日记页面、连接测试、Gemini 通道、第二个独立 AI 与群聊。Claude Code 与两种 compatible API 仍缺真实登录 / Key 联调；本轮使用模拟 provider 验收跨通道行为。
 
 ## 当前架构与过渡边界
 
@@ -77,24 +77,25 @@ Sienna → Sienna × Lucien Home
 - 未来连接测试不得创建聊天记录、thread/session 或写入记忆；当前没有此功能。
 - 不把整段聊天自动写进长期记忆，也不把潜在旧 Claude 私有记忆直接当成 Lucien 的记忆。若核实存在独立数据，另行确认处理方案；若不存在，不做迁移。
 
-### Home Shell：完整的小家，不是聊天页换皮
+### Home Shell：第一版已完成
 
-目标导航为 `Home → Lucien / 记忆 / 日记 / 设置 / 未来群聊 / 其他能力`。聊天是 Home 下的子页面；未来第二 AI 与群聊未启用时隐藏，不摆空入口。
+当前使用同页 hash route：`#/home`、`#/chat`、`#/settings`。登录后默认进入 Home；聊天是 Home 下的子页面，技术配置进入 Settings。Chat DOM 始终保持挂载，页面切换只改变可见状态，因此 SSE、输入草稿、附件选择、滚动位置和当前 conversation 不会因回家而重新初始化。
 
-- 首页像客厅 / 玄关，Lucien 是核心入口；记忆、日记以生活化、克制的入口出现，日期 / 时间不喧宾夺主。
+- 首页像客厅 / 玄关，使用客户端本地日期、时间和简单时段问候，Lucien 是唯一核心入口。
 - 温暖、私人、安静、融合，技术配置尽量放在设置页；不用仿手机操作系统、密集 App Grid、工具控制台、强科技感、霓虹或仪表盘视觉。
 - 保留现有会话、消息、附件、通知、手动朗读和安全能力；继续关注手机键盘、safe-area、动态视口与 PWA 全屏体验。
-- 这是后续完整产品壳的目标，不代表本轮新增首页、记忆 / 日记功能或重写前端框架。
+- 记忆、日记、第二 AI 和群聊仍未实现，因此 Home 第一版不显示这些入口，也没有空白占位页。
+- 前端仍为原生 HTML / CSS / JavaScript；CSS 与 JS 已从 `web/index.html` 拆到 `web/app.css` 和 `web/app.js`。Service Worker `sienna-ai-v12` 缓存带版本号的静态文件，避免旧 worker 继续返回拆分前缓存。
 
 ## 近期路线与验收顺序
 
 1. **Phase 4.x 文档定版（已完成）**：重整 README，保留完成事实和历史验收，明确新旧方案关系。
 2. **Phase 4.x 最小兼容调整（已完成）**：统一 Lucien 身份 / 记忆与 model route / provider 的职责，保留旧字段兼容，不为第二 AI 新建服务。
 3. **Phase 4.x 跨 provider 自动化与浏览器验收（已完成）**：同一 conversation 往返切换，保留标题、消息、附件与历史入口；旧 opaque 状态不传递，新通道收到本地历史和 Lucien 记忆。真实 Claude 服务联调仍待有可用登录 / Key 时单独完成。
-4. **Phase 5 Home Shell（待用户确认后开始）**：建立完整页面与导航层次，逐步迁移现有聊天和设置；记忆 / 日记功能单独确认范围，不用空壳宣称已实现。
+4. **Phase 5 Home Shell 第一版（已完成）**：建立 Home / Chat / Settings 页面与 hash 导航，复用现有聊天和设置，保持 Chat DOM 常驻；记忆 / 日记功能仍需单独确认范围。
 5. **后续按需增强**：继续真实模型通道联调与体验完善，再逐项评估语音、记忆和生活化能力；不一次性搬入所有功能。
 
-旧 Phase 5“多 AI 群聊”和 Phase 6“PaiVoice 实时通话”不再是强制顺序；移入下面的可选长期方向。Phase 4.x 兼容完成后仍需停下汇报，不自动开始 Home Shell。
+旧 Phase 5“多 AI 群聊”和 Phase 6“PaiVoice 实时通话”不再是强制顺序；移入下面的可选长期方向。
 
 ## 第二 AI 与群聊：延后，但保留扩展位
 
@@ -439,7 +440,7 @@ Step 2：界面、接入设置与手动朗读
 - 继续保持轻量原生前端和薄 relay / adapter；后端当前在 Windows，需要 24 小时在线时再评估 VPS，不预先改变前端协议。公网地址、端口和服务路径由配置管理；不扩大心潮 / OB 暴露范围。
 - 网络部署优先使用 Tailscale Serve，确需公网访问时使用 Funnel 并保留 relay 鉴权；现有手机无 Tailscale 客户端的访问方案不因文档更新而变更。
 
-Phase 4.x 最小兼容完成后停下汇报；Home Shell 必须等用户单独确认再开始。
+Home Shell 第一版完成后停下汇报；记忆、日记、第二 AI、群聊和语音仍需用户单独确认再开始。
 
 ## 参考项目与借鉴边界
 
