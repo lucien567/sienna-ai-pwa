@@ -43,9 +43,65 @@ class ChatStorageTest(unittest.TestCase):
 
         conversation = self.storage.get_conversation("old")
         messages = self.storage.history("old", 0, 20)
+        with closing(sqlite3.connect(self.path)) as db:
+            conversation_columns = {row[1] for row in db.execute("PRAGMA table_info(conversations)")}
         self.assertEqual(conversation["provider_id"], "codex")
         self.assertEqual(messages[0]["text"], "旧消息")
         self.assertEqual(messages[0]["attachments"], "[]")
+        self.assertIn("context_state", conversation_columns)
+
+    def test_migrates_and_round_trips_context_state_without_changing_messages(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        original_attachments = json.dumps(
+            [{"url": "/relay/uploads/reference.png", "name": "reference.png"}],
+            ensure_ascii=False,
+        )
+        first = self.storage.save_message(
+            "main",
+            "sienna",
+            "codex",
+            "user",
+            "第一条",
+            json.loads(original_attachments),
+        )
+        self.storage.save_message("main", "lucien", "codex", "assistant", "收到", [])
+        current = self.storage.save_message("main", "sienna", "codex", "user", "现在这条", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "不应加载", [])
+        state = {
+            "version": 1,
+            "capsule": {"items": [], "bridge": ""},
+            "covered_through_message_id": first["id"],
+            "rotations_since_rebuild": 1,
+            "updated_at": "2026-09-30T10:00:00Z",
+        }
+
+        self.storage.save_context_state("main", state)
+        messages, loaded_state = self.storage.load_projection_inputs("main", current["id"])
+
+        self.assertEqual([row["id"] for row in messages], [first["id"], first["id"] + 1, current["id"]])
+        self.assertEqual(loaded_state, state)
+        self.assertEqual(messages[0]["attachments"], original_attachments)
+        self.assertEqual(len(self.storage.history("main", 0, 20)), 4)
+
+    def test_projection_load_rejects_wrong_current_message_and_ignores_bad_state(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        user = self.storage.save_message("main", "sienna", "codex", "user", "你好", [])
+        assistant = self.storage.save_message("main", "lucien", "codex", "assistant", "我在", [])
+        self.storage.bind_conversation("other", "codex", "codex")
+        other_user = self.storage.save_message("other", "sienna", "codex", "user", "别处", [])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE conversations SET context_state = 'not-json' WHERE id = 'main'")
+
+        messages, state = self.storage.load_projection_inputs("main", user["id"])
+
+        self.assertEqual([row["id"] for row in messages], [user["id"]])
+        self.assertIsNone(state)
+        with self.assertRaises(LookupError):
+            self.storage.load_projection_inputs("main", 999_999)
+        with self.assertRaises(LookupError):
+            self.storage.load_projection_inputs("main", other_user["id"])
+        with self.assertRaises(ValueError):
+            self.storage.load_projection_inputs("main", assistant["id"])
 
     def test_conversation_message_and_attachment_lifecycle(self):
         self.storage.bind_conversation("main", "codex", "codex")

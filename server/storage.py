@@ -66,7 +66,8 @@ class ChatStorage:
                       memory_loaded INTEGER NOT NULL DEFAULT 0,
                       agent_id TEXT NOT NULL DEFAULT 'codex',
                       provider_id TEXT NOT NULL DEFAULT 'codex',
-                      title TEXT
+                      title TEXT,
+                      context_state TEXT
                     );
                     """
                 )
@@ -98,6 +99,7 @@ class ChatStorage:
             "agent_id": "TEXT NOT NULL DEFAULT 'codex'",
             "provider_id": "TEXT NOT NULL DEFAULT 'codex'",
             "title": "TEXT",
+            "context_state": "TEXT",
         }.items():
             if name not in conversation_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
@@ -259,6 +261,55 @@ class ChatStorage:
                 (conversation_id, before_id, limit),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def load_projection_inputs(
+        self,
+        conversation_id: str,
+        through_message_id: int,
+    ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
+        self.initialize()
+        with self._database() as db:
+            current = db.execute(
+                "SELECT role FROM messages WHERE conversation_id = ? AND id = ?",
+                (conversation_id, through_message_id),
+            ).fetchone()
+            if current is None:
+                raise LookupError("current message not found in conversation")
+            if current["role"] != "user":
+                raise ValueError("current message must be user-authored")
+            rows = db.execute(
+                """
+                SELECT * FROM messages
+                WHERE conversation_id = ? AND id <= ?
+                ORDER BY id ASC
+                """,
+                (conversation_id, through_message_id),
+            ).fetchall()
+            state_row = db.execute(
+                "SELECT context_state FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()
+
+        state = None
+        if state_row and state_row["context_state"]:
+            try:
+                parsed = json.loads(state_row["context_state"])
+                if isinstance(parsed, dict):
+                    state = parsed
+            except (TypeError, json.JSONDecodeError):
+                pass
+        return [dict(row) for row in rows], state
+
+    def save_context_state(self, conversation_id: str, state: dict[str, object]) -> None:
+        self.initialize()
+        encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        with self._database() as db:
+            cursor = db.execute(
+                "UPDATE conversations SET context_state = ? WHERE id = ?",
+                (encoded, conversation_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError("conversation not found")
 
     def delete_conversation(self, conversation_id: str) -> list[str]:
         self.initialize()
