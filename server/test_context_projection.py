@@ -1,0 +1,277 @@
+import json
+import unittest
+
+from server.context_projection import estimate_text_tokens, project_context
+
+
+def message(
+    message_id: int,
+    role: str,
+    text: str,
+    *,
+    conversation_id: str = "main",
+    attachments: str = "[]",
+) -> dict[str, object]:
+    return {
+        "id": message_id,
+        "conversation_id": conversation_id,
+        "sender_id": "sienna" if role == "user" else "lucien",
+        "agent_id": "codex",
+        "role": role,
+        "text": text,
+        "attachments": attachments,
+        "created_at": f"2026-09-30T00:00:{message_id:02d}Z",
+    }
+
+
+def history(count: int = 25, chars: int = 2_000) -> list[dict[str, object]]:
+    return [
+        message(index, "user" if index % 2 else "assistant", "界" * chars)
+        for index in range(1, count + 1)
+    ]
+
+
+def capsule(source_id: int, text: str = "keep this") -> dict[str, object]:
+    return {
+        "items": [
+            {
+                "kind": "active",
+                "text": text,
+                "source_message_ids": [source_id],
+            }
+        ],
+        "bridge": "continue",
+    }
+
+
+def state(covered_id: int, *, rotations: int = 0) -> dict[str, object]:
+    return {
+        "version": 1,
+        "capsule": capsule(1),
+        "covered_through_message_id": covered_id,
+        "rotations_since_rebuild": rotations,
+        "updated_at": "2026-09-30T10:00:00Z",
+    }
+
+
+def candidate(source_id: int, *, text: str = "needed state") -> str:
+    return json.dumps(capsule(source_id, text), ensure_ascii=False)
+
+
+class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_estimator_and_plain_projection_keep_only_uncovered_raw_messages(self):
+        self.assertEqual(estimate_text_tokens("abcd你"), 2)
+        messages = [
+            message(1, "user", "old"),
+            message(2, "assistant", "reply"),
+            message(3, "user", "current", attachments='[{"name":"note.txt"}]'),
+        ]
+        calls = 0
+
+        async def summarize(_request):
+            nonlocal calls
+            calls += 1
+            return ""
+
+        result = await project_context(messages, state(1), summarize)
+
+        self.assertEqual(result.mode, "plain")
+        self.assertEqual(result.capsule, state(1)["capsule"])
+        self.assertEqual([row["id"] for row in result.tail], [2, 3])
+        self.assertEqual(result.tail[-1]["attachments"], '[{"name":"note.txt"}]')
+        self.assertIsNone(result.state_to_persist)
+        self.assertEqual(calls, 0)
+
+    async def test_incremental_rotation_replaces_state_at_a_user_bounded_tail(self):
+        messages = history()
+        previous = state(1, rotations=1)
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            source_id = next(row["id"] for row in request.messages if row["role"] == "user")
+            return candidate(source_id)
+
+        result = await project_context(messages, previous, summarize)
+
+        self.assertEqual(result.mode, "incremental")
+        self.assertEqual(len(requests), 1)
+        request = requests[0]
+        self.assertEqual(request.previous_capsule, previous["capsule"])
+        self.assertFalse(request.rebuild)
+        self.assertTrue(all(1 < row["id"] < result.tail[0]["id"] for row in request.messages))
+        self.assertEqual(request.proposed_covered_through_message_id, request.messages[-1]["id"])
+        self.assertEqual(result.tail[0]["role"], "user")
+        self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
+        self.assertEqual(result.state_to_persist["version"], 1)
+        self.assertEqual(result.state_to_persist["covered_through_message_id"], request.messages[-1]["id"])
+        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 2)
+        self.assertRegex(result.state_to_persist["updated_at"], r"Z$")
+
+    async def test_invalid_stored_state_degrades_to_raw_history(self):
+        messages = [message(1, "user", "old"), message(2, "user", "current")]
+        stale = state(1)
+        stale["version"] = 2
+        called = False
+
+        async def summarize(_request):
+            nonlocal called
+            called = True
+            return ""
+
+        result = await project_context(messages, stale, summarize)
+
+        self.assertEqual(result.mode, "plain")
+        self.assertIsNone(result.capsule)
+        self.assertEqual([row["id"] for row in result.tail], [1, 2])
+        self.assertFalse(called)
+
+    async def test_candidate_validation_rejects_the_entire_rotation(self):
+        messages = [message(1, "user", "foreign", conversation_id="other"), *[
+            message(index, "user" if index % 2 else "assistant", "界" * 2_000)
+            for index in range(2, 26)
+        ]]
+        valid_user_id = 3
+        assistant_id = 2
+
+        invalid_candidates = {
+            "duplicate source": {
+                "items": [{"kind": "active", "text": "x", "source_message_ids": [valid_user_id, valid_user_id]}],
+                "bridge": "",
+            },
+            "foreign source": capsule(1),
+            "missing source": capsule(999_999),
+            "assistant only": capsule(assistant_id),
+            "post coverage": capsule(messages[-1]["id"]),
+            "bad kind": {
+                "items": [{"kind": "memory", "text": "x", "source_message_ids": [valid_user_id]}],
+                "bridge": "",
+            },
+            "empty text": {
+                "items": [{"kind": "active", "text": "", "source_message_ids": [valid_user_id]}],
+                "bridge": "",
+            },
+            "empty sources": {
+                "items": [{"kind": "active", "text": "x", "source_message_ids": []}],
+                "bridge": "",
+            },
+            "too many items": {
+                "items": [
+                    {"kind": "active", "text": str(index), "source_message_ids": [valid_user_id]}
+                    for index in range(13)
+                ],
+                "bridge": "",
+            },
+        }
+
+        for label, output in invalid_candidates.items():
+            with self.subTest(label=label):
+                async def summarize(_request, value=output):
+                    return json.dumps(value, ensure_ascii=False)
+
+                with self.assertLogs("server.context_projection", level="WARNING"):
+                    result = await project_context(messages, None, summarize)
+                self.assertEqual(result.mode, "fallback")
+                self.assertIsNone(result.capsule)
+                self.assertIsNone(result.state_to_persist)
+
+    async def test_rebuild_uses_raw_history_and_resets_rotation_count(self):
+        messages = history()
+        previous = state(1, rotations=3)
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            source_id = next(row["id"] for row in request.messages if row["role"] == "user")
+            return candidate(source_id)
+
+        result = await project_context(messages, previous, summarize)
+
+        self.assertEqual(result.mode, "rebuild")
+        self.assertEqual(len(requests), 1)
+        self.assertTrue(requests[0].rebuild)
+        self.assertIsNone(requests[0].previous_capsule)
+        self.assertEqual(requests[0].messages[0]["id"], 1)
+        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 0)
+
+    async def test_oversized_rebuild_uses_existing_capsule_fallback_without_calling_model(self):
+        messages = history(count=45, chars=5_000)
+        previous = state(1, rotations=3)
+        calls = 0
+
+        async def summarize(_request):
+            nonlocal calls
+            calls += 1
+            return candidate(3)
+
+        with self.assertLogs("server.context_projection", level="WARNING") as logs:
+            result = await project_context(messages, previous, summarize)
+
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertTrue(all(row["id"] > previous["covered_through_message_id"] for row in result.tail))
+        self.assertIsNone(result.state_to_persist)
+        self.assertEqual(calls, 0)
+        self.assertNotIn("keep this", "\n".join(logs.output))
+
+    async def test_summary_failures_fall_back_without_persisting(self):
+        messages = history()
+        valid_source = 1
+        outcomes = [
+            "",
+            "not-json",
+            candidate(valid_source, text="界" * 2_001),
+            TimeoutError("late"),
+        ]
+
+        for output in outcomes:
+            with self.subTest(output=type(output).__name__):
+                async def summarize(_request, value=output):
+                    if isinstance(value, Exception):
+                        raise value
+                    return value
+
+                with self.assertLogs("server.context_projection", level="WARNING"):
+                    result = await project_context(messages, None, summarize)
+                tail_tokens = sum(estimate_text_tokens(str(row["text"])) + 8 for row in result.tail)
+                self.assertEqual(result.mode, "fallback")
+                self.assertIsNone(result.state_to_persist)
+                self.assertGreaterEqual(tail_tokens, 24_000)
+                self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
+
+    async def test_existing_capsule_fallback_never_reintroduces_covered_raw_messages(self):
+        messages = history()
+        previous = state(5)
+
+        async def summarize(_request):
+            raise TimeoutError("late")
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, previous, summarize)
+
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertTrue(all(row["id"] > 5 for row in result.tail))
+        self.assertEqual(result.tail[-1]["id"], messages[-1]["id"])
+        self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
+        self.assertIsNone(result.state_to_persist)
+
+    async def test_oversized_current_message_stays_whole_without_empty_summary(self):
+        messages = [message(1, "user", "界" * 45_000)]
+        calls = 0
+
+        async def summarize(_request):
+            nonlocal calls
+            calls += 1
+            return ""
+
+        result = await project_context(messages, None, summarize)
+
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual([row["id"] for row in result.tail], [1])
+        self.assertEqual(result.tail[0]["text"], "界" * 45_000)
+        self.assertEqual(calls, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
