@@ -1,5 +1,7 @@
+import asyncio
 import json
 import unittest
+from unittest.mock import patch
 
 from server.context_projection import estimate_text_tokens, project_context
 
@@ -126,6 +128,38 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in result.tail], [1, 2])
         self.assertFalse(called)
 
+    async def test_unhashable_kind_in_stored_state_degrades_to_raw_history(self):
+        messages = [message(1, "user", "old"), message(2, "user", "current")]
+        malformed = state(1)
+        malformed["capsule"]["items"][0]["kind"] = []
+
+        async def summarize(_request):
+            self.fail("malformed state below the trigger must not call the summarizer")
+
+        result = await project_context(messages, malformed, summarize)
+
+        self.assertEqual(result.mode, "plain")
+        self.assertIsNone(result.capsule)
+        self.assertEqual([row["id"] for row in result.tail], [1, 2])
+
+    async def test_stored_state_cannot_cover_the_current_user_message(self):
+        messages = [
+            message(1, "user", "old"),
+            message(2, "assistant", "reply"),
+            message(3, "user", "current"),
+        ]
+        invalid_coverage = state(3)
+
+        async def summarize(_request):
+            self.fail("small raw history must not call the summarizer")
+
+        result = await project_context(messages, invalid_coverage, summarize)
+
+        self.assertEqual(result.mode, "plain")
+        self.assertIsNone(result.capsule)
+        self.assertEqual([row["id"] for row in result.tail], [1, 2, 3])
+        self.assertEqual([row["id"] for row in result.tail].count(3), 1)
+
     async def test_candidate_validation_rejects_the_entire_rotation(self):
         messages = [message(1, "user", "foreign", conversation_id="other"), *[
             message(index, "user" if index % 2 else "assistant", "界" * 2_000)
@@ -238,6 +272,25 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(result.state_to_persist)
                 self.assertGreaterEqual(tail_tokens, 24_000)
                 self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
+
+    async def test_stalled_summary_times_out_to_fallback(self):
+        messages = history()
+
+        async def never_finishes(_request):
+            await asyncio.Event().wait()
+
+        with (
+            patch("server.context_projection._SUMMARY_TIMEOUT_SECONDS", 0.01, create=True),
+            self.assertLogs("server.context_projection", level="WARNING"),
+        ):
+            result = await asyncio.wait_for(
+                project_context(messages, None, never_finishes),
+                timeout=0.2,
+            )
+
+        self.assertEqual(result.mode, "fallback")
+        self.assertIsNone(result.state_to_persist)
+        self.assertEqual(result.tail[-1]["id"], messages[-1]["id"])
 
     async def test_existing_capsule_fallback_never_reintroduces_covered_raw_messages(self):
         messages = history()

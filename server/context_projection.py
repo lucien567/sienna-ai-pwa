@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -19,6 +20,7 @@ _FALLBACK_TOKENS = 24_000
 _MAX_CAPSULE_TOKENS = 2_000
 _MAX_REBUILD_TOKENS = 200_000
 _MESSAGE_OVERHEAD = 8
+_SUMMARY_TIMEOUT_SECONDS = 45
 
 
 @dataclass(frozen=True)
@@ -83,7 +85,9 @@ def _valid_capsule(
         kind = item.get("kind")
         text = item.get("text")
         source_ids = item.get("source_message_ids")
-        if kind not in _ALLOWED_KINDS or not isinstance(text, str) or not text.strip():
+        if not isinstance(kind, str) or kind not in _ALLOWED_KINDS:
+            return None
+        if not isinstance(text, str) or not text.strip():
             return None
         if (
             not isinstance(source_ids, list)
@@ -109,6 +113,7 @@ def _valid_state(
     value: object,
     messages_by_id: dict[int, dict[str, object]],
     conversation_id: str,
+    current_message_id: int,
 ) -> dict[str, object] | None:
     if not isinstance(value, dict) or value.get("version") != 1:
         return None
@@ -117,6 +122,7 @@ def _valid_state(
     if (
         not isinstance(covered, int)
         or covered not in messages_by_id
+        or covered >= current_message_id
         or messages_by_id[covered].get("conversation_id") != conversation_id
         or not isinstance(rotations, int)
         or rotations < 0
@@ -167,7 +173,12 @@ async def project_context(
 
     conversation_id = str(messages[-1]["conversation_id"])
     messages_by_id = {int(item["id"]): item for item in messages}
-    current_state = _valid_state(stored_state, messages_by_id, conversation_id)
+    current_state = _valid_state(
+        stored_state,
+        messages_by_id,
+        conversation_id,
+        int(messages[-1]["id"]),
+    )
     covered = int(current_state["covered_through_message_id"]) if current_state else 0
     uncovered = [item for item in messages if int(item["id"]) > covered]
     current_capsule = current_state["capsule"] if current_state else None
@@ -202,7 +213,8 @@ async def project_context(
     )
     mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
     try:
-        raw_candidate = await summarize(request)
+        async with asyncio.timeout(_SUMMARY_TIMEOUT_SECONDS):
+            raw_candidate = await summarize(request)
         parsed_candidate = json.loads(raw_candidate)
         validated_capsule = _valid_capsule(
             parsed_candidate,
