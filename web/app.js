@@ -236,7 +236,7 @@ async function manageConversation(item, method) {
     });
     if (!response.ok) {
       const result = await response.json();
-      throw new Error(result.error === "conversation is busy" ? "正在回复，请等回复结束后再删除。" : "操作失败，请检查名称或刷新后重试。");
+      throw new Error((result.error || result.detail) === "conversation is busy" ? "正在回复，请等回复结束后再删除。" : "操作失败，请检查名称或刷新后重试。");
     }
     if (method === "DELETE" && conversationId === item.id) await leaveDeletedConversation();
     await openConversations();
@@ -547,7 +547,10 @@ document.querySelector("#composer").addEventListener("submit", async event => {
         provider_id: providerId,
       }),
     });
-    if (!response.ok) throw new Error((await response.json().catch(() => null))?.error || String(response.status));
+    if (!response.ok) {
+      const result = await response.json().catch(() => null);
+      throw new Error(result?.error || result?.detail || String(response.status));
+    }
     uploadFeedback?.remove();
     uploadFeedback = null;
     input.value = "";

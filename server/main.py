@@ -1,6 +1,5 @@
 """FastAPI host for the incremental AionsHome migration."""
 
-import json
 import logging
 import os
 from pathlib import Path
@@ -14,6 +13,8 @@ from server.attachments import AttachmentStore
 from server.codex_chat import build_model_input, stream_chat_events, summarize_context
 from server.context_projection import project_context
 from server.events import EventHub
+from server.integrations import MemoryService, NodeExecutor
+from server.replies import ReplyCoordinator, ReplyError
 from server.storage import ChatStorage
 
 
@@ -28,6 +29,25 @@ attachment_store = AttachmentStore(
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
 event_hub = EventHub()
+_HOME_ROOT = os.environ.get("SIENNA_HOME")
+memory_service = MemoryService(
+    os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
+    os.environ.get("DYNAMIC_MIND_TOKEN", ""),
+    [
+        Path(_HOME_ROOT) / relative
+        for relative in (
+            "01 记忆/短期记忆.md",
+            "01 记忆/我们.md",
+            "01 记忆/关于她.md",
+            "01 记忆/我们是怎么相处的.md",
+        )
+    ] if _HOME_ROOT else [],
+    Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
+)
+node_executor = NodeExecutor(
+    os.environ.get("SIENNA_NODE_INTERNAL_URL", "http://127.0.0.1:8787/internal"),
+    os.environ.get("SIENNA_INTERNAL_SECRET", ""),
+)
 
 
 @app.get("/health")
@@ -66,25 +86,18 @@ class MessageCreate(BaseModel):
     attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
 
 
-class EventPublish(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=100)
-    event: Literal["message", "conversation_deleted"] = "message"
-    data: dict[str, object] = Field(default_factory=dict)
+class ReplySend(BaseModel):
+    conversation_id: str = Field(default="main", min_length=1, max_length=100)
+    sender_id: str = Field(default="sienna", min_length=1, max_length=100)
+    agent_id: str = Field(default="codex", min_length=1, max_length=50)
+    provider_id: str = Field(default="", max_length=50)
+    text: str = Field(default="", max_length=100_000)
+    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
 
 
-@app.post("/api/chat/stream")
-async def chat(body: ChatRequest) -> StreamingResponse:
-    prompt = await prepare_chat_prompt(body)
-
-    async def generate():
-        async for event in stream_chat_events(prompt):
-            yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-
-    return StreamingResponse(
-        generate(),
-        media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache"},
-    )
+class ConversationMutation(BaseModel):
+    title: str | None = None
+    provider_id: str | None = None
 
 
 async def prepare_chat_prompt(body: ChatRequest) -> str:
@@ -112,6 +125,43 @@ async def prepare_chat_prompt(body: ChatRequest) -> str:
     )
 
 
+async def collect_codex_reply(
+    conversation_id: str,
+    message_id: int,
+    external: dict[str, str],
+) -> str:
+    prompt = await prepare_chat_prompt(
+        ChatRequest(
+            conversation_id=conversation_id,
+            current_message_id=message_id,
+            home_memory=external["home_memory"],
+            ob_memory=external["ob_memory"],
+            shared_memory=external["shared_memory"],
+            request_context=external["request_context"],
+        )
+    )
+    reply = ""
+    succeeded = False
+    async for event in stream_chat_events(prompt):
+        if event.get("type") == "chunk" and isinstance(event.get("content"), str):
+            reply += str(event["content"])
+        elif event.get("type") == "done":
+            succeeded = event.get("ok") is True
+    if not succeeded or not reply.strip():
+        raise RuntimeError("Codex returned no complete reply")
+    return reply
+
+
+reply_coordinator = ReplyCoordinator(
+    storage,
+    attachment_store,
+    event_hub,
+    memory_service,
+    node_executor,
+    collect_codex_reply,
+)
+
+
 @app.get("/internal/events/stream")
 async def stream_events(conversation_id: str = Query(min_length=1, max_length=100)) -> StreamingResponse:
     return StreamingResponse(
@@ -124,11 +174,51 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
     )
 
 
-@app.post("/internal/events/publish")
-async def publish_event(body: EventPublish) -> dict[str, int]:
-    if body.event == "conversation_deleted":
-        return event_hub.close_conversation(body.conversation_id)
-    return event_hub.publish_message(body.conversation_id, body.data)
+@app.post("/internal/replies/send", status_code=202)
+async def send_reply(body: ReplySend) -> dict[str, object]:
+    try:
+        message = await reply_coordinator.submit(
+            body.conversation_id,
+            body.sender_id,
+            body.agent_id,
+            body.provider_id,
+            body.text,
+            body.attachments,
+        )
+    except ReplyError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    return {"id": message["id"]}
+
+
+@app.get("/internal/replies/busy")
+async def reply_busy() -> dict[str, bool]:
+    return {"busy": reply_coordinator.any_busy}
+
+
+@app.patch("/internal/replies/conversations/{conversation_id}")
+async def mutate_reply_conversation(
+    conversation_id: str,
+    body: ConversationMutation,
+) -> dict[str, bool]:
+    if (body.title is None) == (body.provider_id is None):
+        raise HTTPException(status_code=400, detail="supply title or provider_id")
+    try:
+        if body.provider_id is not None:
+            await reply_coordinator.switch_provider(conversation_id, body.provider_id)
+        else:
+            await reply_coordinator.rename_conversation(conversation_id, body.title or "")
+    except ReplyError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    return {"ok": True}
+
+
+@app.delete("/internal/replies/conversations/{conversation_id}")
+async def delete_reply_conversation(conversation_id: str) -> dict[str, bool]:
+    try:
+        await reply_coordinator.delete_conversation(conversation_id)
+    except ReplyError as error:
+        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+    return {"ok": True}
 
 
 @app.get("/internal/storage/conversations")

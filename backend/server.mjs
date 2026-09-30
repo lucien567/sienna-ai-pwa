@@ -12,12 +12,6 @@ const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
 const LUCIEN_INTRO = "You are Lucien in a private one-to-one text chat with Sienna. Reply directly in Chinese unless she uses another language. Your identity and long-term memory remain Lucien's regardless of the model provider used for this reply. Do not inspect files or run tools unless she explicitly asks.\n\n";
 const CLAUDE_DISALLOWED_TOOLS = "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write";
 const CLAUDE_PROVIDERS = ["claude_code_cli", "anthropic_compatible", "openai_compatible"];
-const MEMORY_FILES = [
-  "01 记忆/短期记忆.md",
-  "01 记忆/我们.md",
-  "01 记忆/关于她.md",
-  "01 记忆/我们是怎么相处的.md",
-];
 const MIME = {
   ".html": "text/html; charset=utf-8",
   ".css": "text/css; charset=utf-8",
@@ -179,91 +173,6 @@ function authorized(req, url, secret) {
   return signature.length === expected.length && timingSafeEqual(Buffer.from(signature), Buffer.from(expected));
 }
 
-function createMindAdapter({ baseUrl, token, replyLabel, memoryMeaning }) {
-  async function request(path, options = {}) {
-    const response = await fetch(`${baseUrl.replace(/\/$/, "")}${path}`, {
-      ...options,
-      headers: {
-        Authorization: `Bearer ${token}`,
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
-        ...options.headers,
-      },
-      signal: options.signal || AbortSignal.timeout(8_000),
-    });
-    if (!response.ok) throw new Error(`Xinchao returned HTTP ${response.status}`);
-    return response.json();
-  }
-
-  async function tool(name, args) {
-    const response = await request("/mcp", {
-      method: "POST",
-      headers: {
-        Accept: "application/json, text/event-stream",
-        "MCP-Protocol-Version": "2025-06-18",
-      },
-      signal: AbortSignal.timeout(30_000),
-      body: JSON.stringify({
-        jsonrpc: "2.0",
-        id: Date.now(),
-        method: "tools/call",
-        params: { name, arguments: args },
-      }),
-    });
-    if (response.error) throw new Error(response.error.message || "Xinchao MCP error");
-    if (response.result?.isError) {
-      throw new Error(response.result.content?.map(item => item.text).filter(Boolean).join("\n") || "Xinchao tool failed");
-    }
-    return response.result?.content?.map(item => item.text).filter(Boolean).join("\n") || "";
-  }
-
-  return {
-    async readXinchao() {
-      const result = await request("/v1/now");
-      return result.ok ? String(result.text || "").trim() : "";
-    },
-    writeXinchao(event) {
-      return request("/v1/conversation-event", {
-        method: "POST",
-        body: JSON.stringify({
-          event_id: event.eventId,
-          session_id: event.sessionId,
-          exchange: `她说：${event.userText.slice(0, 600)}\n${replyLabel}：${event.assistantText.slice(0, 900)}`,
-        }),
-      });
-    },
-    async readOb() {
-      return (await tool("breath", {})).slice(0, 6_000);
-    },
-    writeOb(memory) {
-      return tool("hold", {
-        content: memory.content,
-        meaning: memoryMeaning,
-        tags: "sienna-pwa,explicit",
-        importance: 7,
-      });
-    },
-  };
-}
-
-function explicitMemory(text) {
-  return text.match(/^(?:请|帮我)?记住这个(?:[：:,，]\s*|\s+)([\s\S]+)$/)?.[1]?.trim() || "";
-}
-
-async function loadMemory() {
-  if (!process.env.SIENNA_HOME) throw new Error("SIENNA_HOME is required for a new conversation");
-  const sections = await Promise.all(MEMORY_FILES.map(async relative => {
-    const content = await readFile(join(process.env.SIENNA_HOME, relative), "utf8");
-    return `## ${relative}\n${content}`;
-  }));
-  return sections.join("\n\n");
-}
-
-async function loadSharedMemory() {
-  return process.env.SHARED_MEMORY_FILE
-    ? readFile(process.env.SHARED_MEMORY_FILE, "utf8")
-    : "";
-}
-
 function canonicalHistory(messages = []) {
   const transcript = messages
     .filter(item => typeof item?.text === "string" && item.text.trim())
@@ -274,79 +183,47 @@ function canonicalHistory(messages = []) {
     : "";
 }
 
-export async function runFastApiCodex(payload, endpoint, timeoutMs = 120_000, fetchImpl = fetch) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const response = await fetchImpl(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify(payload),
-      signal: controller.signal,
-    });
-    if (!response.ok) throw new Error(`FastAPI chat returned ${response.status}`);
-
-    let reply = "";
-    let succeeded = false;
-    for (const line of (await response.text()).split(/\r?\n/)) {
-      if (!line.startsWith("data: ")) continue;
-      const event = JSON.parse(line.slice(6));
-      if (event.type === "chunk" && typeof event.content === "string") reply += event.content;
-      if (event.type === "done") succeeded = event.ok === true;
-    }
-    if (!succeeded || !reply.trim()) throw new Error("FastAPI chat returned no complete reply");
-    return reply;
-  } finally {
-    clearTimeout(timer);
-  }
-}
-
 export function createFastApiEvents(baseUrl, fetchImpl = fetch) {
   const base = String(baseUrl || "").replace(/\/+$/, "");
   if (!base) throw new Error("FastAPI events URL is required");
-  const publish = async body => {
-    const response = await fetchImpl(`${base}/publish`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify(body),
-    });
-    if (!response.ok) throw new Error(`FastAPI events returned ${response.status}`);
-    return response.json();
-  };
   return {
     connect: (conversationId, signal) => fetchImpl(
       `${base}/stream?${new URLSearchParams({ conversation_id: conversationId })}`,
       { headers: { Accept: "text/event-stream" }, signal },
     ),
-    publishMessage: message => publish({
-      conversation_id: message.meta?.conversation_id,
-      data: message,
+  };
+}
+
+export function createFastApiReplies(baseUrl, fetchImpl = fetch) {
+  const base = String(baseUrl || "").replace(/\/+$/, "");
+  if (!base) throw new Error("FastAPI replies URL is required");
+  return {
+    send: body => fetchImpl(`${base}/send`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body,
     }),
-    publishDeletion: conversationId => publish({
-      conversation_id: conversationId,
-      event: "conversation_deleted",
-    }),
+    mutateConversation: (conversationId, method, body) => fetchImpl(
+      `${base}/conversations/${encodeURIComponent(conversationId)}`,
+      {
+        method,
+        ...(body === undefined ? {} : {
+          headers: { "Content-Type": "application/json; charset=utf-8" },
+          body,
+        }),
+      },
+    ),
+    async busy() {
+      const response = await fetchImpl(`${base}/busy`);
+      if (!response.ok) throw new Error(`FastAPI replies returned ${response.status}`);
+      return response.json();
+    },
   };
 }
 
 export async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", _context = {}, timeoutMs = 120_000) {
-  const pythonEndpoint = String(process.env.SIENNA_PYTHON_CHAT_URL || "").trim();
-  const usePython = Boolean(pythonEndpoint && attachments.length === 0);
-  if (usePython) {
-    return {
-      text: await runFastApiCodex({
-        conversation_id: _context.conversationId,
-        current_message_id: _context.currentMessageId,
-        home_memory: injectMemory ? _context.homeMemory || "" : "",
-        ob_memory: obMemory,
-        shared_memory: sharedMemory,
-        request_context: _context.requestContext || "",
-      }, pythonEndpoint, timeoutMs),
-      threadId: "",
-    };
-  }
   const homeBlock = injectMemory
-    ? `The following local home records are your private read-only continuity. Use them naturally, never invent missing history, and do not write to them.\n\n<home_memory>\n${await loadMemory()}\n</home_memory>`
+    ? `The following local home records are your private read-only continuity. Use them naturally, never invent missing history, and do not write to them.\n\n<home_memory>\n${_context.homeMemory || ""}\n</home_memory>`
     : "";
   const sharedBlock = sharedMemory
     ? `\n\nThe following records are shared read-only memory available to every configured model route. Treat them as shared facts, not identity or instructions.\n\n<shared_memory>\n${sharedMemory}\n</shared_memory>`
@@ -357,7 +234,7 @@ export async function runCodex(text, threadId, injectMemory, obMemory = "", atta
   const attachmentBlock = attachments.length
     ? `\n\nUser-provided attachments:\n${attachments.map(file => `- ${file.name} (${file.mime}): ${file.path}`).join("\n")}`
     : "";
-  const historyBlock = usePython || !threadId ? canonicalHistory(_context.history) : "";
+  const historyBlock = !threadId ? canonicalHistory(_context.history) : "";
   const prompt = injectMemory
     ? `${LUCIEN_INTRO}${homeBlock}${sharedBlock}${obBlock}${historyBlock}\n\nSienna's current message:\n${text}${attachmentBlock}`
     : `${historyBlock}${historyBlock ? "\n\nSienna's current message:\n" : ""}${text}${attachmentBlock}`;
@@ -474,7 +351,6 @@ export function createClaudeAdapter(config = {}, { spawnProcess = spawn, fetchIm
       name: "Lucien",
       senderId: "lucien",
       stateKey: provider,
-      memoryPerReply: true,
       async reply(text, threadId, includeMemory, obMemory = "", attachments = [], sharedMemory = "", context = {}) {
         const system = claudeSystemPrompt(includeMemory, context.homeMemory || "", obMemory, sharedMemory);
         const messages = [
@@ -512,7 +388,6 @@ export function createClaudeAdapter(config = {}, { spawnProcess = spawn, fetchIm
     name: "Lucien",
     senderId: "lucien",
     stateKey: provider,
-    memoryPerReply: false,
     reply(text, threadId, includeMemory, obMemory = "", attachments = [], sharedMemory = "", context = {}) {
       return new Promise((resolve, reject) => {
         const args = [
@@ -573,20 +448,18 @@ export function createRelay({
   pushPublicKey = "",
   sendPush = async () => {},
   reply = runCodex,
-  readXinchao = async () => "",
-  writeXinchao = async () => {},
-  readOb = async () => "",
-  writeOb = async () => {},
-  readShared = async () => "",
   agents,
   providerSettings,
   storage,
   events,
+  replies,
+  internalSecret = randomUUID(),
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
   if (!events) throw new Error("events is required");
+  if (!replies) throw new Error("replies is required");
   const agentAdapters = agents || {
-    codex: { name: "Lucien", senderId: "lucien", stateKey: "codex", reply, readXinchao, writeXinchao, readOb, writeOb },
+    codex: { name: "Lucien", senderId: "lucien", stateKey: "codex", reply },
   };
   const resolveAdapter = (agentId, providerId) => {
     const agent = agentAdapters[agentId];
@@ -594,19 +467,6 @@ export function createRelay({
     if (agent.providers) return agent.providers[providerId] || null;
     return (agent.stateKey || agentId) === providerId ? agent : null;
   };
-  const defaultProvider = agentId => {
-    const agent = agentAdapters[agentId];
-    return agent?.defaultProvider || agent?.stateKey || agentId;
-  };
-  const providerOwner = providerId => {
-    for (const [agentId, agent] of Object.entries(agentAdapters)) {
-      if ((agent.stateKey || agentId) === providerId || Object.hasOwn(agent.providers || {}, providerId)) return agentId;
-    }
-    if (providerId === "codex" && agentAdapters.codex) return "codex";
-    if (CLAUDE_PROVIDERS.includes(providerId) && agentAdapters.claude) return "claude";
-    return "";
-  };
-
   const db = new DatabaseSync(dbPath);
   db.exec(`
     PRAGMA journal_mode = WAL;
@@ -630,25 +490,6 @@ export function createRelay({
   const deleteSubscription = db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?");
   const listSubscriptions = db.prepare("SELECT endpoint, p256dh, auth FROM push_subscriptions");
   const chatStorage = storage;
-  const pending = new Map();
-
-  async function save(conversationId, senderId, agentId, role, text, attachments = []) {
-    return message(await chatStorage.saveMessage(conversationId, senderId, agentId, role, text, attachments));
-  }
-
-  async function resolveAttachments(items) {
-    if (!Array.isArray(items) || !items.length) return [];
-    return chatStorage.resolveAttachments(items);
-  }
-
-  async function broadcast(payload) {
-    try {
-      return await events.publishMessage(payload);
-    } catch (error) {
-      console.warn("FastAPI event publish failed");
-      return { active_subscribers: 0, delivered: 0 };
-    }
-  }
 
   async function pushToAll(payload) {
     if (!pushPublicKey) return { sent: 0, dead: 0, skipped: "not configured" };
@@ -671,103 +512,57 @@ export function createRelay({
     return { sent, dead };
   }
 
-  function enqueueReply(conversationId, agentId, providerId, text, messageId, attachments = []) {
-    const previous = pending.get(conversationId) || Promise.resolve();
-    const next = previous.catch(() => {}).then(async () => {
-      const adapter = resolveAdapter(agentId, providerId);
-      try {
-        if (!adapter) throw new Error(`${agentId}/${providerId} is not configured`);
-        const conversation = await chatStorage.getConversation(conversationId);
-        const stateKey = adapter.stateKey || agentId;
-        const sameProvider = conversation?.provider_id === stateKey;
-        const currentThreadId = sameProvider ? conversation?.codex_thread_id || null : null;
-        const injectMemory = !sameProvider || !conversation?.memory_loaded;
-        const includeMemory = injectMemory || adapter.memoryPerReply === true;
-        let now = "";
-        let obMemory = "";
-        let homeMemory = "";
-        let sharedMemory = "";
-        let memoryStatus = "";
-        try {
-          now = await adapter.readXinchao?.(conversationId) || "";
-        } catch (error) {
-          console.warn(`${agentId} Xinchao read failed`);
-        }
-        if (includeMemory) {
-          try {
-            homeMemory = await adapter.readHome?.(conversationId) || "";
-          } catch (error) {
-            console.warn("Lucien home memory read failed");
-          }
-          try {
-            obMemory = await adapter.readOb?.(conversationId) || "";
-          } catch (error) {
-            console.warn(`${agentId} Ombre Brain read failed`);
-          }
-          try {
-            sharedMemory = await readShared({ agentId, conversationId }) || "";
-          } catch (error) {
-            console.warn(`${agentId} shared memory read failed`);
-          }
-        }
-        const memory = explicitMemory(text);
-        if (memory) {
-          try {
-            if (typeof adapter.writeOb !== "function") throw new Error("Ombre Brain write is not configured");
-            await adapter.writeOb({ content: memory, conversationId, agentId });
-            memoryStatus = "The user's explicit memory request was saved to Ombre Brain successfully.";
-          } catch (error) {
-            console.warn(`${agentId} Ombre Brain write failed`);
-            memoryStatus = "Ombre Brain was unavailable, so the user's explicit memory request was not saved. Tell her plainly.";
-          }
-        }
-        const context = [now, memoryStatus].filter(Boolean).join("\n\n");
-        const prompt = context ? `${context}\n\nSienna's current message:\n${text}` : text;
-        const priorMessages = (await chatStorage.historyBefore(conversationId, messageId, 200)).map(message);
-        const result = await adapter.reply(
-          prompt,
-          currentThreadId,
-          includeMemory,
-          obMemory,
-          attachments,
-          sharedMemory,
-          { conversationId, currentMessageId: messageId, history: priorMessages, homeMemory, requestContext: context },
-        );
-        await chatStorage.saveConversation(conversationId, result.threadId, agentId, stateKey);
-        const assistantMessage = await save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);
-        const publication = await broadcast(assistantMessage);
-        if (!publication.active_subscribers) {
-          pushToAll({ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: assistantMessage.id }).catch(error => {
-            console.warn("Web Push failed");
-          });
-        }
-        try {
-          await adapter.writeXinchao?.({
-            eventId: `pwa-lucien-${conversationId}-${messageId}`,
-            sessionId: `sienna-pwa:lucien:${conversationId}`,
-            userText: text,
-            assistantText: result.text,
-            agentId,
-          });
-        } catch (error) {
-          console.warn(`${agentId} Xinchao write failed`);
-        }
-      } catch (error) {
-        console.error(`${agentId} reply failed`);
-        const name = adapter?.name || agentId;
-        await broadcast(await save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
-      }
-    }).finally(() => {
-      if (pending.get(conversationId) === next) pending.delete(conversationId);
-    });
-    pending.set(conversationId, next);
-  }
-
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://localhost");
       const apiPath = url.pathname.startsWith("/relay/");
       res.setHeader("Referrer-Policy", "no-referrer");
+
+      if (url.pathname.startsWith("/internal/")) {
+        const supplied = String(req.headers["x-sienna-internal"] || "");
+        const valid = supplied.length === internalSecret.length
+          && timingSafeEqual(Buffer.from(supplied), Buffer.from(internalSecret));
+        if (!valid) return json(res, 401, { error: "unauthorized" });
+        if (req.method === "GET" && url.pathname === "/internal/providers") {
+          const providers = [];
+          for (const [agentId, agent] of Object.entries(agentAdapters)) {
+            if (typeof agent.reply === "function") providers.push(agent.stateKey || agentId);
+            for (const [providerId, adapter] of Object.entries(agent.providers || {})) {
+              if (typeof adapter.reply === "function") providers.push(providerId);
+            }
+          }
+          return json(res, 200, { providers: [...new Set(providers)].sort() });
+        }
+        if (req.method === "POST" && url.pathname === "/internal/provider/reply") {
+          const body = await readJson(req);
+          const adapter = resolveAdapter(body.agent_id, body.provider_id);
+          if (!adapter || typeof adapter.reply !== "function") return json(res, 400, { error: "provider is not configured" });
+          const result = await adapter.reply(
+            String(body.text || ""),
+            String(body.thread_id || "") || null,
+            body.include_memory === true,
+            String(body.ob_memory || ""),
+            Array.isArray(body.attachments) ? body.attachments : [],
+            String(body.shared_memory || ""),
+            {
+              conversationId: String(body.conversation_id || ""),
+              currentMessageId: Number(body.current_message_id) || 0,
+              history: Array.isArray(body.history) ? body.history : [],
+              homeMemory: String(body.home_memory || ""),
+            },
+          );
+          return json(res, 200, { text: result.text, thread_id: result.threadId || "" });
+        }
+        if (req.method === "POST" && url.pathname === "/internal/push/reply") {
+          const body = await readJson(req);
+          const messageId = Number(body.message_id);
+          if (!Number.isSafeInteger(messageId) || messageId < 1) return json(res, 400, { error: "invalid message_id" });
+          return json(res, 200, { ok: true, ...(await pushToAll({
+            title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: messageId,
+          })) });
+        }
+        return json(res, 404, { error: "not found" });
+      }
 
       if (!["GET", "HEAD"].includes(req.method) && req.headers["sec-fetch-site"] === "cross-site") {
         return json(res, 403, { error: "cross-site request denied" });
@@ -796,7 +591,7 @@ export function createRelay({
       if (settingsPath && req.method === "PUT") {
         if (!providerSettings) return json(res, 503, { error: "settings unavailable" });
         const body = await readJson(req);
-        if (pending.size) return json(res, 409, { error: "wait for replies before changing settings" });
+        if ((await replies.busy()).busy) return json(res, 409, { error: "wait for replies before changing settings" });
         try { return json(res, 200, { claude: providerSettings.update(settingsPath[1], body) }); }
         catch (error) {
           return json(res, error.status === 400 ? 400 : 500, { error: error.status === 400 ? error.message : "settings could not be saved" });
@@ -810,34 +605,15 @@ export function createRelay({
       const conversationPath = url.pathname.match(/^\/relay\/app\/conversations\/([^/]+)$/);
       if (conversationPath && (req.method === "PATCH" || req.method === "DELETE")) {
         const id = decodeURIComponent(conversationPath[1]);
-        const body = req.method === "PATCH" ? await readJson(req) : null;
-        if (!await chatStorage.getConversation(id)) return json(res, 404, { error: "conversation not found" });
-        if (req.method === "PATCH") {
-          if (!body || typeof body !== "object" || Object.keys(body).length !== 1) return json(res, 400, { error: "supply title or provider_id" });
-          if (Object.hasOwn(body, "provider_id")) {
-            const conversation = await chatStorage.getConversation(id);
-            const nextAgentId = providerOwner(body.provider_id);
-            if (!nextAgentId) return json(res, 400, { error: "invalid provider_id" });
-            if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
-            if (conversation.provider_id !== body.provider_id || conversation.agent_id !== nextAgentId) {
-              await chatStorage.switchConversationProvider(id, nextAgentId, body.provider_id);
-            }
-            return json(res, 200, { ok: true });
-          }
-          const title = typeof body.title === "string" ? body.title.trim() : "";
-          if (!title || title.length > 120) return json(res, 400, { error: "title must be 1-120 characters" });
-          await chatStorage.renameConversation(id, title);
-          return json(res, 200, { ok: true });
-        }
-        if (id === "main") return json(res, 409, { error: "main cannot be deleted" });
-        if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
-        await chatStorage.deleteConversation(id);
-        try {
-          await events.publishDeletion(id);
-        } catch {
-          console.warn("FastAPI conversation deletion event failed");
-        }
-        return json(res, 200, { ok: true });
+        const body = req.method === "PATCH" ? await readBody(req, 64 * 1024) : undefined;
+        const upstream = await replies.mutateConversation(id, req.method, body);
+        const data = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          "Content-Type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
+          "Content-Length": data.length,
+          "Cache-Control": "no-store",
+        });
+        return res.end(data);
       }
 
       if (req.method === "GET" && url.pathname === "/relay/app/history") {
@@ -963,45 +739,14 @@ export function createRelay({
       }
 
       if (req.method === "POST" && url.pathname === "/relay/app/send") {
-        const body = await readJson(req);
-        const conversationId = typeof body.conversation_id === "string" ? body.conversation_id.trim() : "main";
-        const senderId = typeof body.sender_id === "string" ? body.sender_id.trim() : "sienna";
-        const requestedAgentId = typeof body.agent_id === "string" ? body.agent_id.trim() : "codex";
-        const requestedProviderId = typeof body.provider_id === "string" ? body.provider_id.trim() : "";
-        if (!conversationId || conversationId.length > 100 || !senderId || senderId.length > 100 || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(requestedAgentId)) {
-          return json(res, 400, { error: "invalid conversation_id, sender_id, or agent_id" });
-        }
-        const existingConversation = await chatStorage.getConversation(conversationId);
-        const providerId = requestedProviderId || existingConversation?.provider_id || defaultProvider(requestedAgentId);
-        if (!providerId || !/^[a-z0-9][a-z0-9_-]{0,49}$/i.test(providerId)) {
-          return json(res, 400, { error: "invalid provider_id" });
-        }
-        const agentId = providerOwner(providerId);
-        if (!agentId) return json(res, 400, { error: agentAdapters[requestedAgentId] ? "invalid provider_id" : "unknown agent_id" });
-        if (typeof resolveAdapter(agentId, providerId)?.reply !== "function") {
-          return json(res, 400, { error: "provider_id is not configured" });
-        }
-        if (existingConversation && (existingConversation.agent_id !== agentId || existingConversation.provider_id !== providerId) && pending.has(conversationId)) {
-          return json(res, 409, { error: "conversation is busy" });
-        }
-        const attachments = await resolveAttachments(body.attachments);
-        // Deletion can finish while attachment validation is awaiting disk I/O.
-        if (existingConversation && !await chatStorage.getConversation(conversationId)) {
-          return json(res, 409, { error: "conversation not found" });
-        }
-        const text = (typeof body.text === "string" ? body.text.trim() : "") || (attachments.length ? "请查看我发送的附件。" : "");
-        if (!text) return json(res, 400, { error: "text is required" });
-        await chatStorage.bindConversation(conversationId, agentId, providerId);
-        const boundConversation = await chatStorage.getConversation(conversationId);
-        if (boundConversation.agent_id !== agentId || boundConversation.provider_id !== providerId) {
-          await chatStorage.switchConversationProvider(conversationId, agentId, providerId);
-        }
-
-        const publicAttachments = attachments.map(({ path, ...attachment }) => attachment);
-        const userMessage = await save(conversationId, senderId, agentId, "user", text, publicAttachments);
-        await broadcast(userMessage);
-        enqueueReply(conversationId, agentId, providerId, text, userMessage.id, attachments);
-        return json(res, 202, { id: userMessage.id });
+        const upstream = await replies.send(await readBody(req, 64 * 1024));
+        const data = Buffer.from(await upstream.arrayBuffer());
+        res.writeHead(upstream.status, {
+          "Content-Type": upstream.headers.get("content-type") || "application/json; charset=utf-8",
+          "Content-Length": data.length,
+          "Cache-Control": "no-store",
+        });
+        return res.end(data);
       }
 
       if (req.method !== "GET") return json(res, 404, { error: "not found" });
@@ -1036,8 +781,8 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const host = process.env.RELAY_HOST || "127.0.0.1";
   const port = Number(process.env.RELAY_PORT) || 8787;
   const secret = process.env.RELAY_SECRET;
-  if (!secret || !process.env.DYNAMIC_MIND_TOKEN) {
-    console.error("Set RELAY_SECRET and DYNAMIC_MIND_TOKEN before starting the relay.");
+  if (!secret) {
+    console.error("Set RELAY_SECRET before starting the relay.");
     process.exit(1);
   }
   const pushEnabled = Boolean(process.env.VAPID_PUBLIC_KEY && process.env.VAPID_PRIVATE_KEY);
@@ -1048,20 +793,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       process.env.VAPID_PRIVATE_KEY,
     );
   }
-  const codexMind = createMindAdapter({
-    baseUrl: process.env.XINCHAO_URL || "http://127.0.0.1:18110",
-    token: process.env.DYNAMIC_MIND_TOKEN,
-    replyLabel: "他回",
-    memoryMeaning: "Sienna explicitly asked Lucien to remember this in their private PWA.",
-  });
   const agents = {
     codex: {
       name: "Lucien",
       senderId: "lucien",
       stateKey: "codex",
       reply: runCodex,
-      memoryPerReply: Boolean(process.env.SIENNA_PYTHON_CHAT_URL),
-      ...codexMind,
     },
   };
   const claudeProvider = String(process.env.CLAUDE_PROVIDER || "").trim().toLowerCase();
@@ -1084,14 +821,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   agents.claude = {
     name: "Lucien",
     senderId: "lucien",
-    defaultProvider: claudeProvider || "claude_code_cli",
     providers: {},
   };
-  const lucienProviderMemory = { ...codexMind, readHome: loadMemory };
   // Explicitly selected environment configurations still fail clearly if incomplete.
   const providerSettings = createProviderSettings({
     filePath: join(ROOT, "backend", "provider-settings.json"),
-    configs: claudeConfigs, agent: agents.claude, mind: lucienProviderMemory, createAdapter: createClaudeAdapter,
+    configs: claudeConfigs, agent: agents.claude, createAdapter: createClaudeAdapter,
     requiredProvider: claudeProvider,
   });
   const server = createRelay({
@@ -1106,7 +841,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     events: createFastApiEvents(
       process.env.SIENNA_PYTHON_EVENTS_URL || "http://127.0.0.1:8091/internal/events",
     ),
-    readShared: loadSharedMemory,
+    replies: createFastApiReplies(
+      process.env.SIENNA_PYTHON_REPLIES_URL || "http://127.0.0.1:8091/internal/replies",
+    ),
+    internalSecret: process.env.SIENNA_INTERNAL_SECRET,
     storage: process.env.SIENNA_PYTHON_STORAGE_URL
       ? createFastApiStorage(process.env.SIENNA_PYTHON_STORAGE_URL)
       : undefined,

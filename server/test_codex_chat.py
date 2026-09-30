@@ -1,4 +1,3 @@
-import json
 import unittest
 from unittest.mock import patch
 
@@ -10,7 +9,7 @@ from server.codex_chat import (
     summarize_context,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.main import ChatRequest, chat
+from server.main import collect_codex_reply
 
 
 class CodexChatConfigurationTest(unittest.TestCase):
@@ -36,8 +35,8 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("AionsHome", environment["CODEX_HOME"])
 
 
-class ChatRouteTest(unittest.IsolatedAsyncioTestCase):
-    async def test_route_encodes_stream_events_as_sse(self):
+class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_collects_stream_events_inside_fastapi(self):
         async def fake_stream(_message):
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
@@ -46,12 +45,14 @@ class ChatRouteTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.prepare_chat_prompt", return_value="final prompt"),
             patch("server.main.stream_chat_events", new=fake_stream),
         ):
-            response = await chat(ChatRequest(conversation_id="main", current_message_id=7))
-            body = "".join([part async for part in response.body_iterator])
+            reply = await collect_codex_reply("main", 7, {
+                "home_memory": "",
+                "ob_memory": "",
+                "shared_memory": "",
+                "request_context": "",
+            })
 
-        events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
-        self.assertEqual(events[0], {"type": "chunk", "content": "你好"})
-        self.assertEqual(events[-1], {"type": "done", "ok": True})
+        self.assertEqual(reply, "你好")
 
 
 class ContextInputTest(unittest.IsolatedAsyncioTestCase):

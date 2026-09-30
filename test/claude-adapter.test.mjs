@@ -74,7 +74,6 @@ test("anthropic_compatible uses configured endpoint, key, model, and history", a
     ],
   });
 
-  assert.equal(adapter.memoryPerReply, true);
   assert.equal(adapter.stateKey, "anthropic_compatible");
   assert.deepEqual(result, { text: "API 回复", threadId: "claude:anthropic_compatible:api-chat" });
   assert.equal(request.url, "https://gateway.example.test/anthropic/v1/messages");

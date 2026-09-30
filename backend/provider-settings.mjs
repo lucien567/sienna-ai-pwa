@@ -10,7 +10,10 @@ export function createProviderSettings({ filePath, configs, agent, mind, createA
   const install = provider => {
     const config = effective(provider);
     const configured = provider === "claude_code_cli" || (config.baseUrl && config.apiKey && config.model);
-    if (configured && mind) agent.providers[provider] = { ...createAdapter({ provider, ...config }), ...mind };
+    if (configured) {
+      const adapter = createAdapter({ provider, ...config });
+      agent.providers[provider] = mind ? { ...adapter, ...mind } : adapter;
+    }
   };
   for (const provider of Object.keys(configs)) install(provider);
   return {
@@ -55,7 +58,7 @@ export function createProviderSettings({ filePath, configs, agent, mind, createA
       writeFileSync(`${filePath}.tmp`, JSON.stringify(next, null, 2), { mode: 0o600 });
       renameSync(`${filePath}.tmp`, filePath);
       saved = next;
-      if (mind) agent.providers[provider] = { ...adapter, ...mind };
+      agent.providers[provider] = mind ? { ...adapter, ...mind } : adapter;
       return this.get();
     },
   };

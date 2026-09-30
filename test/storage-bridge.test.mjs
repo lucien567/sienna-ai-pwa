@@ -1,0 +1,46 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import { createFastApiStorage } from "../backend/server.mjs";
+
+test("FastAPI storage bridge keeps conversation ids encoded and message payloads structured", async () => {
+  const requests = [];
+  const fakeFetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    return Response.json(url.endsWith("/messages") ? { id: 7 } : {
+      codex_thread_id: "", memory_loaded: 0, agent_id: "codex", provider_id: "codex", title: null,
+    });
+  };
+  const storage = createFastApiStorage("http://127.0.0.1:8091/internal/storage/", fakeFetch);
+
+  await storage.getConversation("带 空格");
+  await storage.saveMessage("main", "sienna", "codex", "user", "你好", []);
+
+  assert.match(requests[0].url, /conversations\/%E5%B8%A6%20%E7%A9%BA%E6%A0%BC$/);
+  assert.deepEqual(JSON.parse(requests[1].options.body), {
+    conversation_id: "main", sender_id: "sienna", agent_id: "codex", role: "user", text: "你好", attachments: [],
+  });
+});
+
+test("FastAPI storage bridge proxies attachment bytes and resolution", async () => {
+  const requests = [];
+  const uploaded = { url: "/relay/uploads/file.txt", name: "file.txt", size: 4, mime: "text/plain", kind: "file" };
+  const fakeFetch = async (url, options = {}) => {
+    requests.push({ url, options });
+    if (url.endsWith("/files/file.txt")) {
+      return new Response("data", { status: 200, headers: { "Content-Type": "text/plain" } });
+    }
+    return Response.json(url.endsWith("/resolve") ? [{ ...uploaded, path: "D:\\uploads\\file.txt" }] : uploaded, {
+      status: url.includes("/upload?") ? 201 : 200,
+    });
+  };
+  const storage = createFastApiStorage("http://127.0.0.1:8091/internal/storage", fakeFetch);
+
+  assert.deepEqual(await storage.uploadAttachment("file.txt", "text/plain", Buffer.from("data")), uploaded);
+  const downloaded = await storage.downloadAttachment("file.txt");
+  assert.equal(downloaded.data.toString(), "data");
+  assert.equal(downloaded.contentType, "text/plain");
+  assert.equal((await storage.resolveAttachments([uploaded]))[0].path, "D:\\uploads\\file.txt");
+  assert.equal(requests[0].url, "http://127.0.0.1:8091/internal/attachments/upload?name=file.txt");
+  assert.equal(requests[2].url, "http://127.0.0.1:8091/internal/attachments/resolve");
+});

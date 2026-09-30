@@ -16,7 +16,10 @@ from server.main import (
     download_attachment,
     health,
     prepare_chat_prompt,
+    reply_busy,
     resolve_attachments,
+    send_reply,
+    ReplySend,
     upload_attachment,
 )
 from server.storage import ChatStorage
@@ -29,6 +32,44 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
             await health(),
             {"ok": True, "service": "sienna-lucien-home"},
         )
+
+
+class FakeCoordinator:
+    def __init__(self):
+        self.calls = []
+        self.any_busy = True
+
+    async def submit(self, *args):
+        self.calls.append(args)
+        return {"id": 17}
+
+
+class ReplyRouteTest(unittest.IsolatedAsyncioTestCase):
+    async def test_send_route_forwards_only_structured_fields_to_coordinator(self):
+        coordinator = FakeCoordinator()
+        body = ReplySend(
+            conversation_id="main",
+            sender_id="sienna",
+            agent_id="codex",
+            provider_id="codex",
+            text="hello",
+            attachments=[{"url": "/relay/uploads/file.txt", "name": "file.txt"}],
+        )
+
+        with patch("server.main.reply_coordinator", coordinator):
+            result = await send_reply(body)
+
+        self.assertEqual(result, {"id": 17})
+        self.assertEqual(coordinator.calls, [(
+            "main",
+            "sienna",
+            "codex",
+            "codex",
+            "hello",
+            [{"url": "/relay/uploads/file.txt", "name": "file.txt"}],
+        )])
+        with patch("server.main.reply_coordinator", coordinator):
+            self.assertEqual(await reply_busy(), {"busy": True})
 
 
 class FakeRequest:

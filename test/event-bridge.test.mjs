@@ -33,6 +33,7 @@ test("relay streams FastAPI SSE without buffering and aborts upstream on disconn
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
     events,
+    replies: { busy: async () => ({ busy: false }) },
   });
   await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
   const controller = new AbortController();

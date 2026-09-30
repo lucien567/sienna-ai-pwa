@@ -12,8 +12,8 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 
 ```text
 手机 PWA
-  -> Windows Node relay（登录、公开路由、推送、SSE）
-  -> Python FastAPI（文字聊天、会话、消息与附件）
+  -> Windows Node relay（登录、公开路由、推送、SSE 流式代理）
+  -> Python FastAPI（文字聊天、回复队列、模型路由、记忆决策、会话、消息与附件）
   -> 原有 SQLite + Codex App Server
   -> Lucien 的 Obsidian / Xinchao / Ombre Brain
 ```
@@ -29,7 +29,8 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - HttpOnly Cookie 鉴权与后端保存 API Key。
 - 原小家界面已接通 FastAPI 文字聊天；真实界面测试收到“`小家迁移成功`”。
 - 会话列表、历史、消息写入、改名、模型状态、删除和附件文件已由 FastAPI 管理；没有复制或重建历史库。
-- FastAPI 已负责 Codex 文字通道的上下文投影与最终模型输入：SQLite 保留完整原始消息，Node 只转发会话标识、当前消息标识和一次性外部上下文。
+- FastAPI 已负责回复队列、模型路由、忙碌状态、消息顺序、记忆注入、SSE 发布，以及 Codex 文字通道的上下文投影与最终模型输入；SQLite 保留完整原始消息。
+- 暂留 Node 的 provider executor 只执行 FastAPI 明确指定的内部任务，不选择 provider、不拼装记忆、不保存消息，也不发布 SSE。
 - 项目自己的 `.venv`、FastAPI 健康检查和一键联合启动。
 - 自动化测试以仓库当前 `npm test` 和 Python `unittest` 全量结果为准。
 
@@ -39,8 +40,8 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - Gemini 通道。
 - 记忆与日记页面。
 - 语音输入和实时通话。
-- 浏览器 SSE 的订阅、心跳和消息发布已由 FastAPI 管理；Node 保留现有鉴权并对 SSE 做不缓冲的流式代理，客户端断开时同步取消上游订阅。
-- 回复队列、推送和公网入口鉴权仍由 Node relay 负责；Node 只代理已鉴权的附件请求，文件存储、校验和清理由 FastAPI 负责。
+- 浏览器 SSE 的订阅、心跳和唯一消息发布方已由 FastAPI 管理；Node 保留现有鉴权并做不缓冲的流式代理，客户端断开时同步取消上游订阅。
+- Web Push 执行和公网入口鉴权仍由 Node relay 负责；是否发送回复通知由 FastAPI 决定。附件公开请求仍经 Node 鉴权，文件存储、校验和清理由 FastAPI 负责。
 
 第二 AI 和群聊不属于当前迁移范围。先把 `Sienna + Lucien` 的单人小家完整做好，最后再单独决定是否需要。
 
@@ -65,7 +66,7 @@ Sienna × Lucien Home
 
 1. **基线（完成）**：保留当前可运行提交，确认数据、启动项与测试基线。
 2. **FastAPI 与真实文字聊天（完成）**：现有小家界面已调用迁入的 Codex App Server 代码。
-3. **数据与实时链路（进行中）**：会话、消息、附件和 SSE Event Hub 已迁入 FastAPI；下一步迁移回复队列。聊天主链路稳定归入 FastAPI 后，再把公网入口与鉴权一起收口；Push 暂缓。
+3. **数据与实时链路（完成当前切片）**：会话、消息、附件、SSE Event Hub、回复队列和聊天决策已迁入 FastAPI。下一步把公网入口与鉴权一起收口到 FastAPI；Push 执行暂留 Node。
 4. **上下文与记忆（进行中）**：Context Projector V1 已进入 FastAPI；长期记忆仍保持独立，不复制第二套重复世界书。
 5. **收尾**：功能与数据验收通过后，删除 Node relay、旧 adapter、重复配置和临时运行副本。
 
@@ -73,7 +74,7 @@ Sienna × Lucien Home
 
 ### Context Projector V1
 
-- 只接入 FastAPI 承载的 Codex 文字通道；仍在 Node 内执行的其他模型通道暂时保持原行为。
+- 只接入 FastAPI 直接执行的 Codex 文字通道；其他模型暂由 Node executor 执行，但路由、队列与记忆决策都在 FastAPI。
 - 40K 估算 token 触发轮换，保留约 12K 原文 tail；capsule 目标约 1.5K，硬上限 2K。
 - 三次成功增量轮换后，下一次从 SQLite 原始历史重建 capsule；原消息和附件元数据始终不删除。
 - Obsidian、Ombre Brain、Xinchao 和临时 recall 只在当前轮注入，不进入摘要证据。
@@ -91,7 +92,7 @@ Sienna × Lucien Home
 
 - 上游：[death34018-hue/AionsHome](https://github.com/death34018-hue/AionsHome)
 - 迁移工作副本：`D:\Codex\AionsHome`
-- 当前工作分支：`codex/lucien-home`
+- 当前工作分支：`main`
 - 当前 Fork：`https://github.com/lucien567/AionsHome.git`
 
 ## 清理规则
