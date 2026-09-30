@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:http";
 import test from "node:test";
 
-import { createFastApiStorage, runFastApiCodex } from "../backend/server.mjs";
+import { createFastApiStorage, runCodex, runFastApiCodex } from "../backend/server.mjs";
 
 
 test("FastAPI chat bridge joins SSE chunks and requires a successful completion", async () => {
@@ -16,11 +17,19 @@ test("FastAPI chat bridge joins SSE chunks and requires a successful completion"
     ].join("\n\n"), { status: 200 });
   };
 
-  const reply = await runFastApiCodex("测试", "http://127.0.0.1:8091/api/chat/stream", 1000, fakeFetch);
+  const payload = {
+    conversation_id: "main",
+    current_message_id: 7,
+    home_memory: "home",
+    ob_memory: "OB",
+    shared_memory: "shared",
+    request_context: "weather",
+  };
+  const reply = await runFastApiCodex(payload, "http://127.0.0.1:8091/api/chat/stream", 1000, fakeFetch);
 
   assert.equal(reply, "你好");
   assert.equal(requests.length, 1);
-  assert.equal(JSON.parse(requests[0].options.body).message, "测试");
+  assert.deepEqual(JSON.parse(requests[0].options.body), payload);
 });
 
 test("FastAPI chat bridge rejects an incomplete stream", async () => {
@@ -31,9 +40,57 @@ test("FastAPI chat bridge rejects an incomplete stream", async () => {
   );
 
   await assert.rejects(
-    runFastApiCodex("测试", "http://127.0.0.1:8091/api/chat/stream", 1000, fakeFetch),
+    runFastApiCodex({ conversation_id: "main" }, "http://127.0.0.1:8091/api/chat/stream", 1000, fakeFetch),
     /no complete reply/,
   );
+});
+
+test("FastAPI Codex route forwards only structured request fields", async () => {
+  let received;
+  const server = createServer(async (request, response) => {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    received = JSON.parse(body);
+    response.writeHead(200, { "Content-Type": "text/event-stream" });
+    response.end('data: {"type":"chunk","content":"好"}\n\ndata: {"type":"done","ok":true}\n\n');
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const endpoint = `http://127.0.0.1:${server.address().port}/api/chat/stream`;
+  const previousEndpoint = process.env.SIENNA_PYTHON_CHAT_URL;
+  process.env.SIENNA_PYTHON_CHAT_URL = endpoint;
+
+  try {
+    const result = await runCodex(
+      "node-built prompt must not cross",
+      null,
+      true,
+      "OB secret",
+      [],
+      "shared secret",
+      {
+        conversationId: "main",
+        currentMessageId: 17,
+        homeMemory: "home secret",
+        requestContext: "weather secret",
+        history: [{ text: "history must not cross" }],
+      },
+      1000,
+    );
+
+    assert.deepEqual(result, { text: "好", threadId: "" });
+    assert.deepEqual(received, {
+      conversation_id: "main",
+      current_message_id: 17,
+      home_memory: "home secret",
+      ob_memory: "OB secret",
+      shared_memory: "shared secret",
+      request_context: "weather secret",
+    });
+  } finally {
+    if (previousEndpoint === undefined) delete process.env.SIENNA_PYTHON_CHAT_URL;
+    else process.env.SIENNA_PYTHON_CHAT_URL = previousEndpoint;
+    await new Promise(resolve => server.close(resolve));
+  }
 });
 
 test("FastAPI storage bridge keeps conversation ids encoded and message payloads structured", async () => {

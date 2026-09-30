@@ -274,14 +274,14 @@ function canonicalHistory(messages = []) {
     : "";
 }
 
-export async function runFastApiCodex(prompt, endpoint, timeoutMs = 120_000, fetchImpl = fetch) {
+export async function runFastApiCodex(payload, endpoint, timeoutMs = 120_000, fetchImpl = fetch) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetchImpl(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/json; charset=utf-8" },
-      body: JSON.stringify({ message: prompt }),
+      body: JSON.stringify(payload),
       signal: controller.signal,
     });
     if (!response.ok) throw new Error(`FastAPI chat returned ${response.status}`);
@@ -304,6 +304,19 @@ export async function runFastApiCodex(prompt, endpoint, timeoutMs = 120_000, fet
 export async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", _context = {}, timeoutMs = 120_000) {
   const pythonEndpoint = String(process.env.SIENNA_PYTHON_CHAT_URL || "").trim();
   const usePython = Boolean(pythonEndpoint && attachments.length === 0);
+  if (usePython) {
+    return {
+      text: await runFastApiCodex({
+        conversation_id: _context.conversationId,
+        current_message_id: _context.currentMessageId,
+        home_memory: injectMemory ? _context.homeMemory || "" : "",
+        ob_memory: obMemory,
+        shared_memory: sharedMemory,
+        request_context: _context.requestContext || "",
+      }, pythonEndpoint, timeoutMs),
+      threadId: "",
+    };
+  }
   const homeBlock = injectMemory
     ? `The following local home records are your private read-only continuity. Use them naturally, never invent missing history, and do not write to them.\n\n<home_memory>\n${await loadMemory()}\n</home_memory>`
     : "";
@@ -320,9 +333,6 @@ export async function runCodex(text, threadId, injectMemory, obMemory = "", atta
   const prompt = injectMemory
     ? `${LUCIEN_INTRO}${homeBlock}${sharedBlock}${obBlock}${historyBlock}\n\nSienna's current message:\n${text}${attachmentBlock}`
     : `${historyBlock}${historyBlock ? "\n\nSienna's current message:\n" : ""}${text}${attachmentBlock}`;
-  if (usePython) {
-    return { text: await runFastApiCodex(prompt, pythonEndpoint, timeoutMs), threadId: "" };
-  }
   return new Promise((resolve, reject) => {
     const imageArgs = attachments
       .filter(file => file.kind === "image")
@@ -690,7 +700,7 @@ export function createRelay({
           obMemory,
           attachments,
           sharedMemory,
-          { conversationId, history: priorMessages, homeMemory },
+          { conversationId, currentMessageId: messageId, history: priorMessages, homeMemory, requestContext: context },
         );
         await chatStorage.saveConversation(conversationId, result.threadId, agentId, stateKey);
         const assistantMessage = await save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);

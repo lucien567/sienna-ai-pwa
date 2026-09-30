@@ -17,13 +17,15 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
   const obMemories = [];
   const savedMemories = [];
   const replyAttachments = [];
+  const replyContexts = [];
   let xinchaoReads = 0;
-  const reply = async (text, threadId, injectMemory, obMemory, attachments) => {
+  const reply = async (text, threadId, injectMemory, obMemory, attachments, _sharedMemory, context) => {
     prompts.push(text);
     threadIds.push(threadId);
     memoryFlags.push(injectMemory);
     obMemories.push(obMemory);
     replyAttachments.push(attachments);
+    replyContexts.push(context);
     const userText = text.split("Sienna's current message:\n").at(-1);
     return { text: `AI:${userText}`, threadId: threadId || "thread-1" };
   };
@@ -126,6 +128,11 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
     assert.equal(replyAttachments[0][0].kind, "image");
     assert.match(replyAttachments[0][0].path, /uploads[/\\][a-f0-9-]+\.png$/i);
     assert.deepEqual(replyAttachments[1], []);
+    assert.equal(replyContexts[0].currentMessageId, history.messages[0].id);
+    assert.equal(replyContexts[1].currentMessageId, history.messages[2].id);
+    assert.match(replyContexts[0].requestContext, /心潮·此刻/);
+    assert.match(replyContexts[0].requestContext, /saved to Ombre Brain successfully/);
+    assert.equal(replyContexts[1].requestContext, "");
     assert.deepEqual(interactions.map(item => [item.userText, item.assistantText]), [
       ["记住这个：我喜欢问题驱动学习", "AI:记住这个：我喜欢问题驱动学习"],
       ["第二条", "AI:第二条"],

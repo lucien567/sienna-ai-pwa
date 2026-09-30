@@ -29,8 +29,9 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - HttpOnly Cookie 鉴权与后端保存 API Key。
 - 原小家界面已接通 FastAPI 文字聊天；真实界面测试收到“`小家迁移成功`”。
 - 会话列表、历史、消息写入、改名、模型状态、删除和附件文件已由 FastAPI 管理；没有复制或重建历史库。
+- FastAPI 已负责 Codex 文字通道的上下文投影与最终模型输入：SQLite 保留完整原始消息，Node 只转发会话标识、当前消息标识和一次性外部上下文。
 - 项目自己的 `.venv`、FastAPI 健康检查和一键联合启动。
-- 自动化测试最近一次记录为 Node 21/21、Python 16/16（2026-09-30）。
+- 自动化测试以仓库当前 `npm test` 和 Python `unittest` 全量结果为准。
 
 仍未完成：
 
@@ -64,10 +65,18 @@ Sienna × Lucien Home
 1. **基线（完成）**：保留当前可运行提交，确认数据、启动项与测试基线。
 2. **FastAPI 与真实文字聊天（完成）**：现有小家界面已调用迁入的 Codex App Server 代码。
 3. **数据层（进行中）**：会话、消息与附件已迁入 FastAPI；下一步迁移鉴权和推送，再删除对应 Node 代码。
-4. **上下文与记忆**：迁入上下文压缩等成组能力，接入 Lucien 现有记忆，不复制第二套重复世界书。
+4. **上下文与记忆（进行中）**：Context Projector V1 已进入 FastAPI；长期记忆仍保持独立，不复制第二套重复世界书。
 5. **收尾**：功能与数据验收通过后，删除 Node relay、旧 adapter、重复配置和临时运行副本。
 
 每一步必须满足：原功能不丢、数据可继续使用、相关测试通过，才删除被替代实现。
+
+### Context Projector V1
+
+- 只接入 FastAPI 承载的 Codex 文字通道；仍在 Node 内执行的其他模型通道暂时保持原行为。
+- 40K 估算 token 触发轮换，保留约 12K 原文 tail；capsule 目标约 1.5K，硬上限 2K。
+- 三次成功增量轮换后，下一次从 SQLite 原始历史重建 capsule；原消息和附件元数据始终不删除。
+- Obsidian、Ombre Brain、Xinchao 和临时 recall 只在当前轮注入，不进入摘要证据。
+- 旧图片衰减不属于 V1；Node 不包含 token、capsule、cut、summary、rebuild 或 fallback 规则。
 
 ## 源码采用规则
 
