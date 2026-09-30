@@ -13,6 +13,10 @@ from urllib.request import Request, urlopen
 RequestJson = Callable[..., Awaitable[dict[str, object]]]
 
 
+class NodeIntegrationError(RuntimeError):
+    pass
+
+
 async def request_json(
     url: str,
     method: str = "GET",
@@ -163,26 +167,78 @@ class NodeExecutor:
         return {"X-Sienna-Internal": self.secret}
 
     async def available_providers(self) -> set[str]:
-        result = await self.request(
-            f"{self.base_url}/providers",
-            headers=self.headers,
-        )
+        result = await self._request("/providers")
         providers = result.get("providers")
         return {str(item) for item in providers} if isinstance(providers, list) else set()
 
     async def execute(self, job: dict[str, object]) -> dict[str, object]:
-        return await self.request(
-            f"{self.base_url}/provider/reply",
+        return await self._request(
+            "/provider/reply",
             method="POST",
             body=job,
-            headers=self.headers,
             timeout=125,
         )
 
+    async def settings(self) -> list[dict[str, object]]:
+        result = await self._request("/settings")
+        settings = result.get("claude")
+        return [item for item in settings if isinstance(item, dict)] if isinstance(settings, list) else []
+
+    async def update_settings(
+        self,
+        provider: str,
+        settings: dict[str, object],
+    ) -> list[dict[str, object]]:
+        result = await self._request(
+            f"/settings/claude/{provider}",
+            method="PUT",
+            body=settings,
+        )
+        updated = result.get("claude")
+        return [item for item in updated if isinstance(item, dict)] if isinstance(updated, list) else []
+
+    async def vapid_public_key(self) -> str:
+        result = await self._request("/push/public-key")
+        return str(result.get("key") or "")
+
+    async def subscribe(self, subscription: dict[str, object], user_agent: str) -> None:
+        await self._request(
+            "/push/subscriptions",
+            method="POST",
+            body={"subscription": subscription, "user_agent": user_agent},
+        )
+
+    async def unsubscribe(self, endpoint: str) -> None:
+        await self._request(
+            "/push/subscriptions",
+            method="DELETE",
+            body={"endpoint": endpoint},
+        )
+
+    async def test_push(self) -> dict[str, object]:
+        return await self._request("/push/test", method="POST", body={})
+
     async def notify_reply(self, message_id: int) -> None:
-        await self.request(
-            f"{self.base_url}/push/reply",
+        await self._request(
+            "/push/reply",
             method="POST",
             body={"message_id": message_id},
-            headers=self.headers,
         )
+
+    async def _request(
+        self,
+        path: str,
+        method: str = "GET",
+        body: dict[str, object] | None = None,
+        timeout: float = 8,
+    ) -> dict[str, object]:
+        try:
+            return await self.request(
+                f"{self.base_url}{path}",
+                method=method,
+                body=body,
+                headers=self.headers,
+                timeout=timeout,
+            )
+        except Exception as error:
+            raise NodeIntegrationError("Node executor unavailable") from error

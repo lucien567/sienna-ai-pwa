@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server.integrations import MemoryService, NodeExecutor
+from server.integrations import MemoryService, NodeExecutor, NodeIntegrationError
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
@@ -58,10 +58,14 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 return {"providers": ["anthropic_compatible"]}
             if path.endswith("/provider/reply"):
                 return {"text": "ok", "thread_id": "thread"}
+            if path.endswith("/settings"):
+                return {"claude": [{"provider_id": "openai_compatible"}]}
+            if path.endswith("/push/public-key"):
+                return {"key": "public-key"}
             return {"ok": True}
 
         executor = NodeExecutor(
-            base_url="http://127.0.0.1:8787/internal",
+            base_url="http://127.0.0.1:8092/internal",
             secret="internal-secret",
             request=request,
         )
@@ -69,11 +73,37 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(await executor.available_providers(), {"anthropic_compatible"})
         self.assertEqual(await executor.execute(job), {"text": "ok", "thread_id": "thread"})
+        self.assertEqual(await executor.settings(), [{"provider_id": "openai_compatible"}])
+        await executor.update_settings("openai_compatible", {"model": "model"})
+        self.assertEqual(await executor.vapid_public_key(), "public-key")
+        await executor.subscribe({"endpoint": "https://push.test", "keys": {}}, "test-agent")
+        await executor.unsubscribe("https://push.test")
+        await executor.test_push()
         await executor.notify_reply(9)
 
         self.assertEqual(calls[1][2], job)
-        self.assertEqual(calls[2][2], {"message_id": 9})
+        self.assertEqual(calls[3][1:3], ("PUT", {"model": "model"}))
+        self.assertEqual(calls[5][2], {
+            "subscription": {"endpoint": "https://push.test", "keys": {}},
+            "user_agent": "test-agent",
+        })
+        self.assertEqual(calls[6][1:3], ("DELETE", {"endpoint": "https://push.test"}))
+        self.assertEqual(calls[8][2], {"message_id": 9})
         self.assertTrue(all(call[3]["X-Sienna-Internal"] == "internal-secret" for call in calls))
+
+    async def test_node_executor_hides_transport_failures(self):
+        async def failing_request(*_args, **_kwargs):
+            raise OSError("http://127.0.0.1:8092 leaked-detail")
+
+        executor = NodeExecutor(
+            base_url="http://127.0.0.1:8092/internal",
+            secret="internal-secret",
+            request=failing_request,
+        )
+        with self.assertRaisesRegex(NodeIntegrationError, "Node executor unavailable") as raised:
+            await executor.settings()
+        self.assertNotIn("8092", str(raised.exception))
+        self.assertNotIn("internal-secret", str(raised.exception))
 
 
 if __name__ == "__main__":

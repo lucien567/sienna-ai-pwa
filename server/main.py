@@ -1,26 +1,64 @@
 """FastAPI host for the incremental AionsHome migration."""
 
-import logging
 import os
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi.exception_handlers import (
+    http_exception_handler,
+    request_validation_exception_handler,
+)
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
+from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import build_model_input, stream_chat_events, summarize_context
 from server.context_projection import project_context
 from server.events import EventHub
-from server.integrations import MemoryService, NodeExecutor
-from server.replies import ReplyCoordinator, ReplyError
+from server.integrations import MemoryService, NodeExecutor, NodeIntegrationError
+from server.replies import ReplyCoordinator, ReplyError, public_message
 from server.storage import ChatStorage
 
 
-_LOG = logging.getLogger(__name__)
 _ROOT = Path(__file__).resolve().parents[1]
+
+
+class PwaStaticFiles(StaticFiles):
+    async def get_response(self, path: str, scope: dict) -> Response:
+        response = await super().get_response(path, scope)
+        if response.status_code == 200:
+            response.headers["Cache-Control"] = (
+                "no-cache"
+                if path in {"", ".", "index.html", "sw.js"}
+                else "public, max-age=86400"
+            )
+        return response
+
+
 app = FastAPI(title="Sienna × Lucien Home")
+relay_auth = RelayAuth(os.environ.get("RELAY_SECRET", ""))
+app.add_middleware(RelayAuthMiddleware, auth=relay_auth)
+
+
+@app.exception_handler(HTTPException)
+async def public_http_error(request: Request, error: HTTPException):
+    if request.url.path == "/relay" or request.url.path.startswith("/relay/"):
+        return JSONResponse({"error": str(error.detail)}, status_code=error.status_code)
+    return await http_exception_handler(request, error)
+
+
+@app.exception_handler(RequestValidationError)
+async def public_validation_error(request: Request, error: RequestValidationError):
+    if request.url.path == "/relay" or request.url.path.startswith("/relay/"):
+        return JSONResponse({"error": "invalid request"}, status_code=422)
+    return await request_validation_exception_handler(request, error)
+
+
 storage = ChatStorage(
     Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
 )
@@ -45,14 +83,26 @@ memory_service = MemoryService(
     Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
 )
 node_executor = NodeExecutor(
-    os.environ.get("SIENNA_NODE_INTERNAL_URL", "http://127.0.0.1:8787/internal"),
+    os.environ.get("SIENNA_NODE_INTERNAL_URL", "http://127.0.0.1:8092/internal"),
     os.environ.get("SIENNA_INTERNAL_SECRET", ""),
 )
 
 
-@app.get("/health")
-async def health() -> dict[str, object]:
-    return {"ok": True, "service": "sienna-lucien-home"}
+@app.on_event("startup")
+async def require_relay_secret() -> None:
+    if not relay_auth.configured:
+        raise RuntimeError("RELAY_SECRET is required")
+
+
+@app.get("/relay/healthz")
+async def relay_health() -> dict[str, bool]:
+    return {"ok": True}
+
+
+@app.post("/relay/app/session")
+async def create_session(request: Request, response: Response) -> dict[str, bool]:
+    relay_auth.set_session_cookie(response, request)
+    return {"ok": True}
 
 
 class ChatRequest(BaseModel):
@@ -62,28 +112,6 @@ class ChatRequest(BaseModel):
     ob_memory: str = Field(default="", max_length=200_000)
     shared_memory: str = Field(default="", max_length=200_000)
     request_context: str = Field(default="", max_length=200_000)
-
-
-class ConversationProvider(BaseModel):
-    agent_id: str = Field(min_length=1, max_length=50)
-    provider_id: str = Field(min_length=1, max_length=50)
-
-
-class ConversationState(ConversationProvider):
-    thread_id: str = Field(max_length=2_000)
-
-
-class ConversationTitle(BaseModel):
-    title: str = Field(min_length=1, max_length=120)
-
-
-class MessageCreate(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=100)
-    sender_id: str = Field(min_length=1, max_length=100)
-    agent_id: str = Field(min_length=1, max_length=50)
-    role: Literal["user", "assistant"]
-    text: str = Field(max_length=100_000)
-    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
 
 
 class ReplySend(BaseModel):
@@ -96,8 +124,28 @@ class ReplySend(BaseModel):
 
 
 class ConversationMutation(BaseModel):
-    title: str | None = None
-    provider_id: str | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    provider_id: str | None = Field(default=None, min_length=1, max_length=50)
+
+
+class ProviderSettingsUpdate(BaseModel):
+    base_url: str = Field(max_length=2_048)
+    api_key: str = Field(max_length=8_192)
+    model: str = Field(max_length=200)
+
+
+class PushKeys(BaseModel):
+    p256dh: str = Field(min_length=1, max_length=512)
+    auth: str = Field(min_length=1, max_length=512)
+
+
+class PushSubscription(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=2_048)
+    keys: PushKeys
+
+
+class PushUnsubscribe(BaseModel):
+    endpoint: str = Field(min_length=1, max_length=2_048)
 
 
 async def prepare_chat_prompt(body: ChatRequest) -> str:
@@ -162,7 +210,7 @@ reply_coordinator = ReplyCoordinator(
 )
 
 
-@app.get("/internal/events/stream")
+@app.get("/relay/app/stream")
 async def stream_events(conversation_id: str = Query(min_length=1, max_length=100)) -> StreamingResponse:
     return StreamingResponse(
         event_hub.stream(conversation_id),
@@ -174,8 +222,8 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
     )
 
 
-@app.post("/internal/replies/send", status_code=202)
-async def send_reply(body: ReplySend) -> dict[str, object]:
+@app.post("/relay/app/send", status_code=202)
+async def send_reply(body: ReplySend):
     try:
         message = await reply_coordinator.submit(
             body.conversation_id,
@@ -186,141 +234,149 @@ async def send_reply(body: ReplySend) -> dict[str, object]:
             body.attachments,
         )
     except ReplyError as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"id": message["id"]}
 
 
-@app.get("/internal/replies/busy")
-async def reply_busy() -> dict[str, bool]:
-    return {"busy": reply_coordinator.any_busy}
-
-
-@app.patch("/internal/replies/conversations/{conversation_id}")
+@app.patch("/relay/app/conversations/{conversation_id}")
 async def mutate_reply_conversation(
     conversation_id: str,
     body: ConversationMutation,
-) -> dict[str, bool]:
+):
     if (body.title is None) == (body.provider_id is None):
-        raise HTTPException(status_code=400, detail="supply title or provider_id")
+        return JSONResponse({"error": "supply title or provider_id"}, status_code=400)
     try:
         if body.provider_id is not None:
             await reply_coordinator.switch_provider(conversation_id, body.provider_id)
         else:
             await reply_coordinator.rename_conversation(conversation_id, body.title or "")
     except ReplyError as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"ok": True}
 
 
-@app.delete("/internal/replies/conversations/{conversation_id}")
-async def delete_reply_conversation(conversation_id: str) -> dict[str, bool]:
+@app.delete("/relay/app/conversations/{conversation_id}")
+async def delete_reply_conversation(conversation_id: str):
     try:
         await reply_coordinator.delete_conversation(conversation_id)
     except ReplyError as error:
-        raise HTTPException(status_code=error.status_code, detail=str(error)) from error
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"ok": True}
 
 
-@app.get("/internal/storage/conversations")
-async def list_conversations() -> list[dict[str, object]]:
-    return storage.list_conversations()
+@app.get("/relay/app/conversations")
+async def list_conversations() -> dict[str, object]:
+    return {"conversations": storage.list_conversations()}
 
 
-@app.get("/internal/storage/conversations/{conversation_id}")
-async def get_conversation(conversation_id: str) -> dict[str, object]:
+@app.get("/relay/app/history")
+async def list_messages(
+    conversation_id: str = Query(default="main", min_length=1, max_length=100),
+    since: int = Query(default=0, ge=0),
+    limit: int = Query(default=200, ge=1, le=500),
+) -> dict[str, object]:
     conversation = storage.get_conversation(conversation_id)
-    if not conversation:
-        raise HTTPException(status_code=404, detail="conversation not found")
-    return conversation
+    return {
+        "messages": [
+            public_message(row)
+            for row in storage.history(conversation_id, since, limit)
+        ],
+        "conversation": (
+            {
+                "id": conversation_id,
+                "agent_id": conversation["agent_id"],
+                "provider_id": conversation["provider_id"],
+            }
+            if conversation else None
+        ),
+    }
 
 
-@app.post("/internal/storage/conversations/{conversation_id}/bind")
-async def bind_conversation(conversation_id: str, body: ConversationProvider) -> dict[str, bool]:
-    storage.bind_conversation(conversation_id, body.agent_id, body.provider_id)
-    return {"ok": True}
-
-
-@app.put("/internal/storage/conversations/{conversation_id}/state")
-async def save_conversation_state(conversation_id: str, body: ConversationState) -> dict[str, bool]:
-    storage.save_conversation_state(
-        conversation_id,
-        body.thread_id,
-        body.agent_id,
-        body.provider_id,
-    )
-    return {"ok": True}
-
-
-@app.put("/internal/storage/conversations/{conversation_id}/provider")
-async def switch_conversation_provider(
-    conversation_id: str,
-    body: ConversationProvider,
-) -> dict[str, bool]:
-    storage.switch_provider(conversation_id, body.agent_id, body.provider_id)
-    return {"ok": True}
-
-
-@app.put("/internal/storage/conversations/{conversation_id}/title")
-async def rename_conversation(conversation_id: str, body: ConversationTitle) -> dict[str, bool]:
-    storage.rename_conversation(conversation_id, body.title)
-    return {"ok": True}
-
-
-@app.delete("/internal/storage/conversations/{conversation_id}")
-async def delete_conversation(conversation_id: str) -> dict[str, object]:
-    orphan_urls = storage.delete_conversation(conversation_id)
-    try:
-        attachment_store.delete_urls(orphan_urls)
-    except OSError:
-        _LOG.warning("Conversation attachment cleanup failed", exc_info=True)
-    return {"ok": True}
-
-
-@app.post("/internal/attachments/upload", status_code=201)
+@app.post("/relay/app/upload", status_code=201)
 async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > attachment_store.max_bytes:
+            raise HTTPException(status_code=413, detail="body too large")
+        content.extend(chunk)
     return attachment_store.upload(
         name,
         request.headers.get("content-type", "application/octet-stream"),
-        await request.body(),
+        bytes(content),
     )
 
 
-@app.get("/internal/attachments/files/{stored_name}")
+@app.get("/relay/uploads/{stored_name}")
 def download_attachment(stored_name: str) -> FileResponse:
     path, mime = attachment_store.read(stored_name)
-    return FileResponse(path, media_type=mime)
-
-
-@app.post("/internal/attachments/resolve")
-def resolve_attachments(items: list[dict[str, object]]) -> list[dict[str, object]]:
-    return attachment_store.resolve(items)
-
-
-@app.get("/internal/storage/messages")
-async def list_messages(
-    conversation_id: str,
-    since: int = Query(default=0, ge=0),
-    limit: int = Query(default=200, ge=1, le=500),
-) -> list[dict[str, object]]:
-    return storage.history(conversation_id, since, limit)
-
-
-@app.get("/internal/storage/messages/before")
-async def list_messages_before(
-    conversation_id: str,
-    before_id: int = Query(ge=1),
-    limit: int = Query(default=200, ge=1, le=500),
-) -> list[dict[str, object]]:
-    return storage.history_before(conversation_id, before_id, limit)
-
-
-@app.post("/internal/storage/messages")
-async def save_message(body: MessageCreate) -> dict[str, object]:
-    return storage.save_message(
-        body.conversation_id,
-        body.sender_id,
-        body.agent_id,
-        body.role,
-        body.text,
-        body.attachments,
+    return FileResponse(
+        path,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=86400"},
     )
+
+
+@app.get("/relay/app/settings")
+async def get_settings():
+    try:
+        return {"claude": await node_executor.settings()}
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.put("/relay/app/settings/claude/{provider}")
+async def update_settings(provider: str, body: ProviderSettingsUpdate):
+    if provider not in {"anthropic_compatible", "openai_compatible"}:
+        return JSONResponse({"error": "unsupported provider_id"}, status_code=400)
+    if reply_coordinator.any_busy:
+        return JSONResponse(
+            {"error": "wait for replies before changing settings"},
+            status_code=409,
+        )
+    try:
+        return {"claude": await node_executor.update_settings(provider, body.model_dump())}
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.get("/relay/app/vapid_public")
+async def get_vapid_public():
+    try:
+        return {"key": await node_executor.vapid_public_key()}
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.post("/relay/app/subscribe")
+async def subscribe_push(body: PushSubscription, request: Request):
+    endpoint = urlsplit(body.endpoint)
+    if endpoint.scheme != "https" or not endpoint.hostname:
+        return JSONResponse({"error": "invalid subscription"}, status_code=400)
+    try:
+        await node_executor.subscribe(
+            body.model_dump(),
+            request.headers.get("user-agent", "")[:200],
+        )
+        return {"ok": True}
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.post("/relay/app/unsubscribe")
+async def unsubscribe_push(body: PushUnsubscribe):
+    try:
+        await node_executor.unsubscribe(body.endpoint)
+        return {"ok": True}
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.post("/relay/app/push_test")
+async def test_push():
+    try:
+        return await node_executor.test_push()
+    except NodeIntegrationError:
+        return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+app.mount("/", PwaStaticFiles(directory=_ROOT / "web", html=True), name="pwa")

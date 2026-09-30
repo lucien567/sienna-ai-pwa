@@ -8,12 +8,12 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 
 ## 当前状态
 
-当前可用版本是迁移中的混合结构：
+当前可用版本已经完成公网入口收口：
 
 ```text
 手机 PWA
-  -> Windows Node relay（登录、公开路由、推送、SSE 流式代理）
-  -> Python FastAPI（文字聊天、回复队列、模型路由、记忆决策、会话、消息与附件）
+  -> Python FastAPI 127.0.0.1:8787（登录、PWA、公开 API、SSE、聊天与数据）
+  -> Node 127.0.0.1:8092（仅执行明确指定的 provider、设置和 Web Push 命令）
   -> 原有 SQLite + Codex App Server
   -> Lucien 的 Obsidian / Xinchao / Ombre Brain
 ```
@@ -31,7 +31,9 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - 会话列表、历史、消息写入、改名、模型状态、删除和附件文件已由 FastAPI 管理；没有复制或重建历史库。
 - FastAPI 已负责回复队列、模型路由、忙碌状态、消息顺序、记忆注入、SSE 发布，以及 Codex 文字通道的上下文投影与最终模型输入；SQLite 保留完整原始消息。
 - 暂留 Node 的 provider executor 只执行 FastAPI 明确指定的内部任务，不选择 provider、不拼装记忆、不保存消息，也不发布 SSE。
-- 项目自己的 `.venv`、FastAPI 健康检查和一键联合启动。
+- Relay Key 的 HMAC Cookie、跨站写请求保护、全部 `/relay/*` 公共路由和静态 PWA 均由 FastAPI 负责。
+- Node 只监听回环地址；每次启动使用临时生成的 32-byte 内部密钥，密钥不落盘、不打印。
+- 项目自己的 `.venv`、受鉴权健康检查和一键联合启动。
 - 自动化测试以仓库当前 `npm test` 和 Python `unittest` 全量结果为准。
 
 仍未完成：
@@ -40,8 +42,7 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - Gemini 通道。
 - 记忆与日记页面。
 - 语音输入和实时通话。
-- 浏览器 SSE 的订阅、心跳和唯一消息发布方已由 FastAPI 管理；Node 保留现有鉴权并做不缓冲的流式代理，客户端断开时同步取消上游订阅。
-- Web Push 执行和公网入口鉴权仍由 Node relay 负责；是否发送回复通知由 FastAPI 决定。附件公开请求仍经 Node 鉴权，文件存储、校验和清理由 FastAPI 负责。
+- 将仍需保留的 provider executor 和 Web Push 执行逐步迁入 Python，最终删除 Node 运行时。
 
 第二 AI 和群聊不属于当前迁移范围。先把 `Sienna + Lucien` 的单人小家完整做好，最后再单独决定是否需要。
 
@@ -66,9 +67,9 @@ Sienna × Lucien Home
 
 1. **基线（完成）**：保留当前可运行提交，确认数据、启动项与测试基线。
 2. **FastAPI 与真实文字聊天（完成）**：现有小家界面已调用迁入的 Codex App Server 代码。
-3. **数据与实时链路（完成当前切片）**：会话、消息、附件、SSE Event Hub、回复队列和聊天决策已迁入 FastAPI。下一步把公网入口与鉴权一起收口到 FastAPI；Push 执行暂留 Node。
+3. **数据、实时链路与公网入口（完成）**：会话、消息、附件、SSE、回复队列、聊天决策、Relay 鉴权和 PWA 静态服务均已迁入 FastAPI；Node 只保留内部 executor 与 Push。
 4. **上下文与记忆（进行中）**：Context Projector V1 已进入 FastAPI；长期记忆仍保持独立，不复制第二套重复世界书。
-5. **收尾**：功能与数据验收通过后，删除 Node relay、旧 adapter、重复配置和临时运行副本。
+5. **收尾**：逐项迁走仍在使用的 provider/Push executor 后删除 Node 运行时；不保留第二套公开后端。
 
 每一步必须满足：原功能不丢、数据可继续使用、相关测试通过，才删除被替代实现。
 
@@ -106,12 +107,7 @@ Sienna × Lucien Home
 - 数据库、上传文件、密钥和运行状态必须先确认迁移成功，不能当作旧代码直接删除。
 - 清理完成后检查引用、依赖、启动项、空目录和忽略文件。
 
-当前不能删除：
-
-- `D:\Codex\AionsHome`：AionsHome 服务仍从这里运行，Windows 计划任务也指向这里。
-- `C:\Users\33047\AppData\Local\AionsHome\codex-chat`：这是正在使用的 Codex 认证、状态、日志与记忆数据，不是重复源码。
-
-它们会在相应能力迁入本仓库并验证后再清理，不会永久保留。
+`C:\Users\33047\AppData\Local\AionsHome\codex-chat` 仍是正在使用的 Codex 认证与状态数据，不属于重复源码，不能作为旧代码删除。
 
 ## 开发与验证
 
@@ -124,6 +120,8 @@ npm test
 ```
 
 要求 Node.js 24 或更高版本。真实密钥、数据库、上传文件和本机运行数据不得提交到 Git。
+
+`start-relay.ps1` 先在 `127.0.0.1:8092` 隐藏启动 Node executor，确认内部鉴权健康后，再以前台 FastAPI 启动 `127.0.0.1:8787`。Node 不可用时，Codex 文字聊天、历史、会话、附件和 SSE 仍可用；非 Codex provider、设置和 Push 返回通用 503。
 
 迁移时每次只完成一个可验证切片：
 

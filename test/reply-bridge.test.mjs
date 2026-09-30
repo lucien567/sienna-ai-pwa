@@ -1,156 +1,160 @@
 import assert from "node:assert/strict";
-import { readFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { createFastApiReplies, createRelay } from "../backend/server.mjs";
-import { createTestEvents } from "./helpers/events.mjs";
-import { createTestStorage } from "./helpers/sqlite-storage.mjs";
+import { createInternalServer } from "../backend/server.mjs";
 
-test("public send and conversation mutations are auth-only FastAPI proxies", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "sienna-replies-"));
-  const calls = [];
-  const fakeFetch = async (url, options = {}) => {
-    calls.push({ url, options });
-    if (url.endsWith("/busy")) return Response.json({ busy: false });
-    return Response.json(url.endsWith("/send") ? { id: 17 } : { ok: true }, {
-      status: url.endsWith("/send") ? 202 : 200,
-    });
+async function startInternalService(overrides = {}) {
+  const directory = await mkdtemp(join(tmpdir(), "sienna-internal-"));
+  const server = createInternalServer({
+    internalSecret: "internal-secret",
+    dbPath: join(directory, "relay.db"),
+    ...overrides,
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  return {
+    server,
+    directory,
+    base: `http://127.0.0.1:${server.address().port}`,
+    async close() {
+      await new Promise(resolve => server.close(resolve));
+      await rm(directory, { recursive: true, force: true });
+    },
   };
-  const replies = createFastApiReplies("http://127.0.0.1:8091/internal/replies", fakeFetch);
-  const server = createRelay({
-    secret: "proxy-secret",
-    dbPath: join(dir, "relay.db"),
-    storage: createTestStorage(join(dir, "relay.db")),
-    events: createTestEvents(),
-    replies,
-  });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const base = `http://127.0.0.1:${server.address().port}/relay/app`;
-  const headers = { Authorization: "Bearer proxy-secret", "Content-Type": "application/json" };
+}
 
+test("internal service health requires the exact internal secret", async () => {
+  const service = await startInternalService();
   try {
-    const body = { conversation_id: "main", text: "hello", provider_id: "codex" };
-    const sent = await fetch(`${base}/send`, { method: "POST", headers, body: JSON.stringify(body) });
-    assert.equal(sent.status, 202);
-    assert.deepEqual(await sent.json(), { id: 17 });
-    assert.deepEqual(JSON.parse(calls[0].options.body), body);
-
-    assert.equal((await fetch(`${base}/conversations/main`, {
-      method: "PATCH", headers, body: JSON.stringify({ provider_id: "anthropic_compatible" }),
-    })).status, 200);
-    assert.equal((await fetch(`${base}/conversations/old`, { method: "DELETE", headers })).status, 200);
-    assert.match(calls[1].url, /conversations\/main$/);
-    assert.match(calls[2].url, /conversations\/old$/);
+    for (const headers of [
+      {},
+      { "X-Sienna-Internal": "wrong-secret" },
+      { "X-Sienna-Internal": "é".repeat("internal-secret".length) },
+    ]) {
+      const response = await fetch(`${service.base}/internal/health`, { headers });
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { error: "unauthorized" });
+    }
+    const response = await fetch(`${service.base}/internal/health`, {
+      headers: { "X-Sienna-Internal": "internal-secret" },
+    });
+    assert.equal(response.status, 200);
+    assert.deepEqual(await response.json(), { ok: true });
   } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
+    await service.close();
   }
 });
 
-test("upload limits remain enforced at the public Node edge", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "sienna-upload-"));
-  const server = createRelay({
-    secret: "upload-secret",
-    dbPath: join(dir, "relay.db"),
-    maxUploadBytes: 4,
-    storage: createTestStorage(join(dir, "relay.db")),
-    events: createTestEvents(),
-    replies: { busy: async () => ({ busy: false }) },
-  });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  try {
-    const response = await fetch(
-      `http://127.0.0.1:${server.address().port}/relay/app/upload?name=large.txt`,
-      {
-        method: "POST",
-        headers: { Authorization: "Bearer upload-secret", "Content-Type": "text/plain" },
-        body: "12345",
-      },
-    );
-    assert.equal(response.status, 413);
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
-test("internal provider endpoint executes only the explicitly named job", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "sienna-executor-"));
+test("internal service exposes only explicit provider, settings, and push actions", async () => {
   const jobs = [];
+  const settingsUpdates = [];
   const pushes = [];
+  const evidence = [];
   const adapter = {
-    stateKey: "anthropic_compatible",
     async reply(text, threadId, includeMemory, obMemory, attachments, sharedMemory, context) {
       jobs.push({ text, threadId, includeMemory, obMemory, attachments, sharedMemory, context });
       return { text: "executed", threadId: "next-thread" };
     },
   };
-  const server = createRelay({
-    secret: "public-secret",
-    internalSecret: "internal-secret",
-    dbPath: join(dir, "relay.db"),
-    storage: createTestStorage(join(dir, "relay.db")),
-    events: createTestEvents(),
-    replies: { busy: async () => ({ busy: false }) },
+  const publicSettings = [{
+    provider_id: "anthropic_compatible",
+    base_url: "https://gateway.example.test/v1",
+    model: "claude-test",
+    api_key_configured: true,
+    ready: true,
+    memory_configured: false,
+  }];
+  const service = await startInternalService({
     agents: { claude: { providers: { anthropic_compatible: adapter } } },
-    pushPublicKey: "public-key",
+    providerSettings: {
+      get: () => publicSettings,
+      update(provider, body) {
+        settingsUpdates.push({ provider, body });
+        return publicSettings;
+      },
+    },
+    pushPublicKey: "vapid-public-key",
     sendPush: async (_subscription, payload) => pushes.push(payload),
   });
-  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
-  const base = `http://127.0.0.1:${server.address().port}`;
-  const job = {
-    conversation_id: "main",
-    current_message_id: 4,
-    agent_id: "claude",
-    provider_id: "anthropic_compatible",
-    text: "already prepared",
-    thread_id: "old-thread",
-    include_memory: true,
-    home_memory: "HOME",
-    ob_memory: "OB",
-    shared_memory: "SHARED",
-    history: [],
-    attachments: [],
+  const headers = {
+    "X-Sienna-Internal": "internal-secret",
+    "Content-Type": "application/json",
   };
+  async function request(path, options = {}) {
+    const response = await fetch(`${service.base}${path}`, { headers, ...options });
+    const text = await response.text();
+    evidence.push(text);
+    return { response, body: JSON.parse(text) };
+  }
 
   try {
-    assert.equal((await fetch(`${base}/internal/providers`)).status, 401);
-    const headers = { "X-Sienna-Internal": "internal-secret", "Content-Type": "application/json" };
-    const providers = await fetch(`${base}/internal/providers`, { headers }).then(response => response.json());
-    assert.deepEqual(providers.providers, ["anthropic_compatible"]);
-    const response = await fetch(`${base}/internal/provider/reply`, {
-      method: "POST", headers, body: JSON.stringify(job),
+    assert.deepEqual((await request("/internal/providers")).body.providers, ["anthropic_compatible"]);
+    const job = {
+      conversation_id: "main", current_message_id: 4,
+      agent_id: "claude", provider_id: "anthropic_compatible",
+      text: "already prepared", thread_id: "old-thread", include_memory: true,
+      home_memory: "HOME", ob_memory: "OB", shared_memory: "SHARED",
+      history: [], attachments: [],
+    };
+    const executed = await request("/internal/provider/reply", {
+      method: "POST", body: JSON.stringify(job),
     });
-    assert.equal(response.status, 200);
-    assert.deepEqual(await response.json(), { text: "executed", thread_id: "next-thread" });
+    assert.equal(executed.response.status, 200);
+    assert.deepEqual(executed.body, { text: "executed", thread_id: "next-thread" });
     assert.equal(jobs.length, 1);
-    assert.equal(jobs[0].text, "already prepared");
     assert.equal(jobs[0].context.homeMemory, "HOME");
+    assert.equal((await request("/internal/provider/reply", {
+      method: "POST", body: JSON.stringify({ ...job, provider_id: "not-configured" }),
+    })).response.status, 400);
+    assert.equal(jobs.length, 1);
 
+    assert.deepEqual((await request("/internal/settings")).body, { claude: publicSettings });
+    const updated = await request("/internal/settings/claude/anthropic_compatible", {
+      method: "PUT",
+      body: JSON.stringify({
+        base_url: "https://gateway.example.test/v1",
+        api_key: "provider-api-key",
+        model: "claude-test",
+      }),
+    });
+    assert.equal(updated.response.status, 200);
+    assert.equal(settingsUpdates.length, 1);
+    assert.equal(JSON.stringify(updated.body).includes("provider-api-key"), false);
+
+    assert.deepEqual((await request("/internal/push/public-key")).body, { key: "vapid-public-key" });
+    assert.equal((await request("/internal/push/subscriptions", {
+      method: "POST", body: JSON.stringify({ endpoint: "http://bad", keys: {} }),
+    })).response.status, 400);
+    assert.equal(pushes.length, 0);
     const subscription = {
       endpoint: "https://push.example.test/subscription-1",
       keys: { p256dh: "p256dh", auth: "auth" },
     };
-    assert.equal((await fetch(`${base}/relay/app/subscribe`, {
-      method: "POST",
-      headers: { Authorization: "Bearer public-secret", "Content-Type": "application/json" },
-      body: JSON.stringify(subscription),
-    })).status, 200);
-    const pushed = await fetch(`${base}/internal/push/reply`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ message_id: 42 }),
+    assert.equal((await request("/internal/push/subscriptions", {
+      method: "POST", body: JSON.stringify({ subscription, user_agent: "test-agent" }),
+    })).response.status, 200);
+    await request("/internal/push/test", { method: "POST", body: "{}" });
+    assert.equal(pushes.at(-1).id, 0);
+    assert.equal((await request("/internal/push/reply", {
+      method: "POST", body: JSON.stringify({ message_id: 0 }),
+    })).response.status, 400);
+    const pushCount = pushes.length;
+    await request("/internal/push/reply", {
+      method: "POST", body: JSON.stringify({ message_id: 42 }),
     });
-    assert.equal(pushed.status, 200);
-    assert.deepEqual(pushes, [{ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: 42 }]);
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+    assert.equal(pushes.length, pushCount + 1);
+    assert.deepEqual(Object.keys(pushes.at(-1)).sort(), ["body", "id", "title", "url"]);
+    assert.equal((await request("/internal/push/subscriptions", {
+      method: "DELETE", body: JSON.stringify({ endpoint: subscription.endpoint }),
+    })).response.status, 200);
+    const afterUnsubscribe = pushes.length;
+    await request("/internal/push/test", { method: "POST", body: "{}" });
+    assert.equal(pushes.length, afterUnsubscribe);
 
-test("Node contains no reply queue or temporary FastAPI publication path", async () => {
-  const source = await readFile(new URL("../backend/server.mjs", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /const pending = new Map|function enqueueReply|publishMessage|publishDeletion|function broadcast|createMindAdapter|loadMemory|\/internal\/events\/publish/);
+    assert.equal(evidence.join("\n").includes("internal-secret"), false);
+    assert.equal(evidence.join("\n").includes("provider-api-key"), false);
+  } finally {
+    await service.close();
+  }
 });
