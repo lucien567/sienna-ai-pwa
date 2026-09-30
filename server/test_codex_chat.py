@@ -2,9 +2,14 @@ import json
 import unittest
 from unittest.mock import patch
 
-from fastapi import HTTPException
-
-from server.codex_chat import build_chat_environment, build_codex_command
+from server.codex_app_server import CodexAppServerEvent
+from server.codex_chat import (
+    build_chat_environment,
+    build_codex_command,
+    build_model_input,
+    summarize_context,
+)
+from server.context_projection import ProjectionResult, SummaryRequest
 from server.main import ChatRequest, chat
 
 
@@ -37,17 +42,107 @@ class ChatRouteTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
 
-        with patch("server.main.stream_chat_events", new=fake_stream):
-            response = await chat(ChatRequest(message="  早上好  "))
+        with (
+            patch("server.main.prepare_chat_prompt", return_value="final prompt"),
+            patch("server.main.stream_chat_events", new=fake_stream),
+        ):
+            response = await chat(ChatRequest(conversation_id="main", current_message_id=7))
             body = "".join([part async for part in response.body_iterator])
 
         events = [json.loads(line[6:]) for line in body.splitlines() if line.startswith("data: ")]
         self.assertEqual(events[0], {"type": "chunk", "content": "你好"})
         self.assertEqual(events[-1], {"type": "done", "ok": True})
 
-    async def test_route_rejects_whitespace_only_message(self):
-        with self.assertRaises(HTTPException):
-            await chat(ChatRequest(message="   "))
+
+class ContextInputTest(unittest.IsolatedAsyncioTestCase):
+    async def test_summary_prompt_contains_only_capsule_and_raw_evidence(self):
+        prompts = []
+
+        async def fake_stream(*_args, **kwargs):
+            prompts.append(kwargs["prompt"])
+            yield CodexAppServerEvent("text_delta", text='{"items":[],"bridge":""}')
+            yield CodexAppServerEvent("completed")
+
+        request = SummaryRequest(
+            previous_capsule={"items": [], "bridge": "previous state"},
+            messages=[
+                {
+                    "id": 4,
+                    "conversation_id": "main",
+                    "role": "user",
+                    "text": "look at this",
+                    "attachments": '[{"name":"scan.png"}]',
+                }
+            ],
+            proposed_covered_through_message_id=4,
+            rebuild=False,
+        )
+        rebuild = SummaryRequest(
+            previous_capsule={"items": [], "bridge": "must be omitted"},
+            messages=request.messages,
+            proposed_covered_through_message_id=4,
+            rebuild=True,
+        )
+
+        with patch("server.codex_chat.stream_codex_app_server", new=fake_stream):
+            result = await summarize_context(request)
+            await summarize_context(rebuild)
+
+        self.assertEqual(result, '{"items":[],"bridge":""}')
+        prompt = prompts[0]
+        self.assertIn("previous state", prompt)
+        self.assertIn("message_id=4", prompt)
+        self.assertIn("role=user", prompt)
+        self.assertIn("look at this", prompt)
+        self.assertIn("[attachment sent: scan.png]", prompt)
+        self.assertIn("active, open, decision, correction", prompt)
+        self.assertIn("12 items", prompt)
+        self.assertIn("1,500", prompt)
+        self.assertIn("2,000", prompt)
+        self.assertNotIn("must be omitted", prompts[1])
+
+    def test_final_input_orders_capsule_external_context_and_raw_tail(self):
+        projection = ProjectionResult(
+            capsule={"items": [], "bridge": "unfinished"},
+            tail=[
+                {
+                    "id": 8,
+                    "conversation_id": "main",
+                    "role": "assistant",
+                    "text": "earlier reply",
+                    "attachments": "[]",
+                },
+                {
+                    "id": 9,
+                    "conversation_id": "main",
+                    "role": "user",
+                    "text": "current user text",
+                    "attachments": '[{"name":"note.txt"}]',
+                },
+            ],
+            state_to_persist=None,
+            mode="plain",
+        )
+
+        prompt = build_model_input(
+            projection,
+            {
+                "home_memory": "home secret",
+                "ob_memory": "OB secret",
+                "shared_memory": "shared note",
+                "request_context": "current weather",
+            },
+        )
+
+        self.assertLess(prompt.index("<context_capsule>"), prompt.index("<one_turn_context>"))
+        self.assertLess(prompt.index("<one_turn_context>"), prompt.index("<conversation_tail>"))
+        self.assertIn("home secret", prompt)
+        self.assertIn("OB secret", prompt)
+        self.assertIn("shared note", prompt)
+        self.assertIn("current weather", prompt)
+        self.assertIn("[attachment sent: note.txt]", prompt)
+        self.assertEqual(prompt.count("current user text"), 1)
+        self.assertGreater(prompt.index("current user text"), prompt.index("earlier reply"))
 
 
 if __name__ == "__main__":

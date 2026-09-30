@@ -11,7 +11,8 @@ from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
 from server.attachments import AttachmentStore
-from server.codex_chat import stream_chat_events
+from server.codex_chat import build_model_input, stream_chat_events, summarize_context
+from server.context_projection import project_context
 from server.storage import ChatStorage
 
 
@@ -33,7 +34,12 @@ async def health() -> dict[str, object]:
 
 
 class ChatRequest(BaseModel):
-    message: str = Field(max_length=20_000)
+    conversation_id: str = Field(min_length=1, max_length=100)
+    current_message_id: int = Field(ge=1)
+    home_memory: str = Field(default="", max_length=200_000)
+    ob_memory: str = Field(default="", max_length=200_000)
+    shared_memory: str = Field(default="", max_length=200_000)
+    request_context: str = Field(default="", max_length=200_000)
 
 
 class ConversationProvider(BaseModel):
@@ -60,18 +66,41 @@ class MessageCreate(BaseModel):
 
 @app.post("/api/chat/stream")
 async def chat(body: ChatRequest) -> StreamingResponse:
-    message = body.message.strip()
-    if not message:
-        raise HTTPException(status_code=422, detail="message must not be empty")
+    prompt = await prepare_chat_prompt(body)
 
     async def generate():
-        async for event in stream_chat_events(message):
+        async for event in stream_chat_events(prompt):
             yield f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
 
     return StreamingResponse(
         generate(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
+    )
+
+
+async def prepare_chat_prompt(body: ChatRequest) -> str:
+    try:
+        messages, context_state = storage.load_projection_inputs(
+            body.conversation_id,
+            body.current_message_id,
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+    projection = await project_context(messages, context_state, summarize_context)
+    if projection.state_to_persist is not None:
+        storage.save_context_state(body.conversation_id, projection.state_to_persist)
+    return build_model_input(
+        projection,
+        {
+            "home_memory": body.home_memory,
+            "ob_memory": body.ob_memory,
+            "shared_memory": body.shared_memory,
+            "request_context": body.request_context,
+        },
     )
 
 

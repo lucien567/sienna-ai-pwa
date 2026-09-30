@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import AsyncIterator
 
 from server.codex_app_server import build_codex_app_server_command, stream_codex_app_server
+from server.context_projection import ProjectionResult, SummaryRequest
 from server.stream_reply import resolve_stream_failure
 
 
@@ -64,18 +65,109 @@ def build_chat_environment() -> dict[str, str]:
     return environment
 
 
+def _attachment_receipts(value: object) -> list[str]:
+    try:
+        attachments = json.loads(value) if isinstance(value, str) else value
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(attachments, list):
+        return []
+    receipts = []
+    for attachment in attachments:
+        if not isinstance(attachment, dict):
+            continue
+        name = attachment.get("name") or attachment.get("url")
+        if name:
+            receipts.append(f"[attachment sent: {name}]")
+    return receipts
+
+
+def _serialize_messages(messages: list[dict[str, object]]) -> str:
+    blocks = []
+    for item in messages:
+        body = [
+            f"[message_id={item['id']} role={item['role']}]",
+            str(item.get("text") or ""),
+            *_attachment_receipts(item.get("attachments")),
+        ]
+        blocks.append("\n".join(part for part in body if part))
+    return "\n\n".join(blocks)
+
+
+def _codex_events(prompt: str):
+    return stream_codex_app_server(
+        build_codex_command(),
+        env=build_chat_environment(),
+        cwd=str(_PROJECT_ROOT),
+        model=_MODEL,
+        prompt=prompt,
+        image_paths=[],
+        reasoning_summary="auto",
+    )
+
+
+async def summarize_context(request: SummaryRequest) -> str:
+    previous = ""
+    if not request.rebuild and request.previous_capsule is not None:
+        previous = (
+            "Previous validated capsule:\n"
+            + json.dumps(request.previous_capsule, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n"
+        )
+    prompt = (
+        "Compress only the supplied conversation evidence into strict JSON. "
+        "Keep only state needed to avoid a concrete next-turn error; omit completed chatter, "
+        "searchable knowledge, stale plans, and durable personal memory.\n"
+        "Return exactly {\"items\":[{\"kind\":\"active\",\"text\":\"...\","
+        "\"source_message_ids\":[1]}],\"bridge\":\"...\"}. "
+        "Allowed kinds: active, open, decision, correction. Use at most 12 items. "
+        "Target about 1,500 estimated tokens and never exceed 2,000. "
+        "Every item needs at least one user-authored source message ID.\n\n"
+        f"{previous}Raw conversation evidence:\n{_serialize_messages(request.messages)}"
+    )
+    collected = ""
+    completed = False
+    async for event in _codex_events(prompt):
+        if event.kind == "text_delta" and event.text:
+            collected += event.text
+        elif event.kind == "completed":
+            completed = True
+    if not completed:
+        raise RuntimeError("context summary did not complete")
+    return collected.strip()
+
+
+def build_model_input(
+    projection: ProjectionResult,
+    external_inputs: dict[str, str],
+) -> str:
+    capsule_text = (
+        json.dumps(projection.capsule, ensure_ascii=False, separators=(",", ":"))
+        if projection.capsule is not None
+        else "(none)"
+    )
+    external = []
+    for name in ("home_memory", "ob_memory", "shared_memory", "request_context"):
+        value = str(external_inputs.get(name) or "").strip()
+        if value:
+            external.append(f"<{name}>\n{value}\n</{name}>")
+    return (
+        "<context_capsule>\n"
+        f"{capsule_text}\n"
+        "</context_capsule>\n\n"
+        "<one_turn_context>\n"
+        f"{'\n\n'.join(external) if external else '(none)'}\n"
+        "</one_turn_context>\n\n"
+        "<conversation_tail>\n"
+        f"{_serialize_messages(projection.tail)}\n"
+        "</conversation_tail>"
+    )
+
+
 async def stream_chat_events(message: str) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        async for event in stream_codex_app_server(
-            build_codex_command(),
-            env=build_chat_environment(),
-            cwd=str(_PROJECT_ROOT),
-            model=_MODEL,
-            prompt=message,
-            image_paths=[],
-            reasoning_summary="auto",
-        ):
+        async for event in _codex_events(message):
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}
