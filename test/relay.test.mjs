@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { createRelay } from "../backend/server.mjs";
+import { createTestEvents } from "./helpers/events.mjs";
 import { createTestStorage } from "./helpers/sqlite-storage.mjs";
 
 test("Codex replies are persisted, streamed, and resumed", async () => {
@@ -33,6 +34,7 @@ test("Codex replies are persisted, streamed, and resumed", async () => {
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     uploadDir: join(dir, "uploads"),
     reply,
     readXinchao: async () => {
@@ -151,6 +153,7 @@ test("uploads enforce the configured size limit", async () => {
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     uploadDir: join(dir, "uploads"),
     maxUploadBytes: 4,
   });
@@ -178,6 +181,7 @@ test("Web Push subscriptions receive generic notifications only when no app stre
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     pushPublicKey: "test-public-key",
     sendPush: async (subscription, payload) => pushes.push({ subscription, payload }),
     reply: async () => ({ text: "这段私密回复不能进入推送正文", threadId: "thread-push" }),
@@ -265,6 +269,7 @@ test("Ombre Brain failures do not block chat", async () => {
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     reply: async text => ({ text: `AI:${text.split("Sienna's current message:\n").at(-1)}`, threadId: "thread-offline" }),
     readOb: async () => { throw new Error("offline"); },
     writeOb: async () => { throw new Error("offline"); },
@@ -327,6 +332,7 @@ test("legacy agent adapters share Lucien memory and no longer bind a conversatio
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     agents: { codex: makeAgent("codex"), claude: makeAgent("claude") },
     readShared: async context => {
       sharedReads.push(context);
@@ -415,6 +421,7 @@ test("one conversation switches Lucien model routes without mixing opaque state 
     secret,
     dbPath: join(dir, "relay.db"),
     storage: createTestStorage(join(dir, "relay.db")),
+    events: createTestEvents(),
     agents: {
       codex: provider("codex"),
       claude: {
@@ -539,6 +546,7 @@ test("existing conversations migrate to the Codex agent", async () => {
     secret,
     dbPath,
     storage: createTestStorage(dbPath),
+    events: createTestEvents(),
     agents: {
       codex: { reply: async (_text, threadId) => {
         threadIds.push(threadId);

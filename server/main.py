@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from server.attachments import AttachmentStore
 from server.codex_chat import build_model_input, stream_chat_events, summarize_context
 from server.context_projection import project_context
+from server.events import EventHub
 from server.storage import ChatStorage
 
 
@@ -26,6 +27,7 @@ attachment_store = AttachmentStore(
     Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads"),
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
+event_hub = EventHub()
 
 
 @app.get("/health")
@@ -62,6 +64,12 @@ class MessageCreate(BaseModel):
     role: Literal["user", "assistant"]
     text: str = Field(max_length=100_000)
     attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
+
+
+class EventPublish(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    event: Literal["message", "conversation_deleted"] = "message"
+    data: dict[str, object] = Field(default_factory=dict)
 
 
 @app.post("/api/chat/stream")
@@ -102,6 +110,25 @@ async def prepare_chat_prompt(body: ChatRequest) -> str:
             "request_context": body.request_context,
         },
     )
+
+
+@app.get("/internal/events/stream")
+async def stream_events(conversation_id: str = Query(min_length=1, max_length=100)) -> StreamingResponse:
+    return StreamingResponse(
+        event_hub.stream(conversation_id),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.post("/internal/events/publish")
+async def publish_event(body: EventPublish) -> dict[str, int]:
+    if body.event == "conversation_deleted":
+        return event_hub.close_conversation(body.conversation_id)
+    return event_hub.publish_message(body.conversation_id, body.data)
 
 
 @app.get("/internal/storage/conversations")

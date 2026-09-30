@@ -5,6 +5,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { createProviderSettings } from "../backend/provider-settings.mjs";
 import { createClaudeAdapter, createRelay } from "../backend/server.mjs";
+import { createTestEvents } from "./helpers/events.mjs";
 import { createTestStorage } from "./helpers/sqlite-storage.mjs";
 
 test("backend settings persist, never return keys, and route both API providers without affecting Codex", async () => {
@@ -28,6 +29,7 @@ test("backend settings persist, never return keys, and route both API providers 
     server = createRelay({
       secret: "relay-private-test", dbPath: join(dir, "relay.db"), providerSettings: settings,
       storage: createTestStorage(join(dir, "relay.db")),
+      events: createTestEvents(),
       agents: { claude: agent, codex: { stateKey: "codex", reply: async () => ({ text: "Codex OK", threadId: "codex-only" }) } },
     });
     await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));

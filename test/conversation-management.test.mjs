@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import { createRelay } from "../backend/server.mjs";
+import { createTestEvents } from "./helpers/events.mjs";
 import { createTestStorage } from "./helpers/sqlite-storage.mjs";
 
 test("titles survive restart and replies; deletion isolates rows, threads, and shared attachments", async () => {
@@ -19,6 +20,7 @@ test("titles survive restart and replies; deletion isolates rows, threads, and s
     server = createRelay({
       secret: "test-secret", dbPath, uploadDir: join(dir, "uploads"),
       storage: createTestStorage(dbPath),
+      events: createTestEvents(),
       reply: async (text, threadId, _memory, _ob, _files, _shared, { conversationId }) => {
         calls.push({ conversationId, threadId });
         if (text === "hold") await new Promise(resolve => { finishReply = resolve; });

@@ -301,6 +301,34 @@ export async function runFastApiCodex(payload, endpoint, timeoutMs = 120_000, fe
   }
 }
 
+export function createFastApiEvents(baseUrl, fetchImpl = fetch) {
+  const base = String(baseUrl || "").replace(/\/+$/, "");
+  if (!base) throw new Error("FastAPI events URL is required");
+  const publish = async body => {
+    const response = await fetchImpl(`${base}/publish`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json; charset=utf-8" },
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) throw new Error(`FastAPI events returned ${response.status}`);
+    return response.json();
+  };
+  return {
+    connect: (conversationId, signal) => fetchImpl(
+      `${base}/stream?${new URLSearchParams({ conversation_id: conversationId })}`,
+      { headers: { Accept: "text/event-stream" }, signal },
+    ),
+    publishMessage: message => publish({
+      conversation_id: message.meta?.conversation_id,
+      data: message,
+    }),
+    publishDeletion: conversationId => publish({
+      conversation_id: conversationId,
+      event: "conversation_deleted",
+    }),
+  };
+}
+
 export async function runCodex(text, threadId, injectMemory, obMemory = "", attachments = [], sharedMemory = "", _context = {}, timeoutMs = 120_000) {
   const pythonEndpoint = String(process.env.SIENNA_PYTHON_CHAT_URL || "").trim();
   const usePython = Boolean(pythonEndpoint && attachments.length === 0);
@@ -553,8 +581,10 @@ export function createRelay({
   agents,
   providerSettings,
   storage,
+  events,
 } = {}) {
   if (!secret) throw new Error("RELAY_SECRET is required");
+  if (!events) throw new Error("events is required");
   const agentAdapters = agents || {
     codex: { name: "Lucien", senderId: "lucien", stateKey: "codex", reply, readXinchao, writeXinchao, readOb, writeOb },
   };
@@ -600,7 +630,6 @@ export function createRelay({
   const deleteSubscription = db.prepare("DELETE FROM push_subscriptions WHERE endpoint = ?");
   const listSubscriptions = db.prepare("SELECT endpoint, p256dh, auth FROM push_subscriptions");
   const chatStorage = storage;
-  const subscribers = new Set();
   const pending = new Map();
 
   async function save(conversationId, senderId, agentId, role, text, attachments = []) {
@@ -612,10 +641,12 @@ export function createRelay({
     return chatStorage.resolveAttachments(items);
   }
 
-  function broadcast(payload) {
-    const frame = `data: ${JSON.stringify(payload)}\n\n`;
-    for (const client of subscribers) {
-      if (client.conversationId === payload.meta?.conversation_id) client.res.write(frame);
+  async function broadcast(payload) {
+    try {
+      return await events.publishMessage(payload);
+    } catch (error) {
+      console.warn("FastAPI event publish failed");
+      return { active_subscribers: 0, delivered: 0 };
     }
   }
 
@@ -704,8 +735,8 @@ export function createRelay({
         );
         await chatStorage.saveConversation(conversationId, result.threadId, agentId, stateKey);
         const assistantMessage = await save(conversationId, adapter.senderId || agentId, agentId, "assistant", result.text);
-        broadcast(assistantMessage);
-        if (!subscribers.size) {
+        const publication = await broadcast(assistantMessage);
+        if (!publication.active_subscribers) {
           pushToAll({ title: "Lucien", body: "Lucien 发来一条新消息", url: "/", id: assistantMessage.id }).catch(error => {
             console.warn("Web Push failed");
           });
@@ -724,7 +755,7 @@ export function createRelay({
       } catch (error) {
         console.error(`${agentId} reply failed`);
         const name = adapter?.name || agentId;
-        broadcast(await save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
+        await broadcast(await save(conversationId, adapter?.senderId || agentId, agentId, "assistant", `${name} 暂时没有成功回复，请稍后重试。`));
       }
     }).finally(() => {
       if (pending.get(conversationId) === next) pending.delete(conversationId);
@@ -801,12 +832,10 @@ export function createRelay({
         if (id === "main") return json(res, 409, { error: "main cannot be deleted" });
         if (pending.has(id)) return json(res, 409, { error: "conversation is busy" });
         await chatStorage.deleteConversation(id);
-        for (const client of subscribers) {
-          if (client.conversationId === id) {
-            client.res.write("event: conversation_deleted\ndata: {}\n\n");
-            client.res.end();
-            subscribers.delete(client);
-          }
+        try {
+          await events.publishDeletion(id);
+        } catch {
+          console.warn("FastAPI conversation deletion event failed");
         }
         return json(res, 200, { ok: true });
       }
@@ -826,17 +855,53 @@ export function createRelay({
 
       if (req.method === "GET" && url.pathname === "/relay/app/stream") {
         const conversationId = url.searchParams.get("conversation_id") || "main";
-        res.writeHead(200, {
-          "Content-Type": "text/event-stream; charset=utf-8",
-          "Cache-Control": "no-cache, no-transform",
-          Connection: "keep-alive",
-          "X-Accel-Buffering": "no",
-        });
-        res.flushHeaders();
-        res.write("event: ping\ndata: {}\n\n");
-        const client = { conversationId, res };
-        subscribers.add(client);
-        req.on("close", () => subscribers.delete(client));
+        const controller = new AbortController();
+        let upstreamReader;
+        const abort = () => {
+          controller.abort();
+          upstreamReader?.cancel().catch(() => {});
+        };
+        res.once("close", abort);
+        try {
+          const upstream = await events.connect(conversationId, controller.signal);
+          if (!upstream.ok || !upstream.body) {
+            return json(res, 502, { error: "event stream unavailable" });
+          }
+          res.writeHead(200, {
+            "Content-Type": "text/event-stream; charset=utf-8",
+            "Cache-Control": "no-cache, no-transform",
+            Connection: "keep-alive",
+            "X-Accel-Buffering": "no",
+          });
+          res.flushHeaders();
+          upstreamReader = upstream.body.getReader();
+          while (true) {
+            const { done, value } = await upstreamReader.read();
+            if (done) break;
+            if (res.destroyed) break;
+            if (!res.write(Buffer.from(value))) {
+              await new Promise(resolve => {
+                const done = () => {
+                  res.off("drain", done);
+                  res.off("close", done);
+                  resolve();
+                };
+                res.once("drain", done);
+                res.once("close", done);
+              });
+            }
+          }
+        } catch (error) {
+          if (!controller.signal.aborted) {
+            if (!res.headersSent) return json(res, 502, { error: "event stream unavailable" });
+            console.warn("FastAPI event stream failed");
+          }
+        } finally {
+          controller.abort();
+          await upstreamReader?.cancel().catch(() => {});
+          res.off("close", abort);
+          if (!res.writableEnded) res.end();
+        }
         return;
       }
 
@@ -934,7 +999,7 @@ export function createRelay({
 
         const publicAttachments = attachments.map(({ path, ...attachment }) => attachment);
         const userMessage = await save(conversationId, senderId, agentId, "user", text, publicAttachments);
-        broadcast(userMessage);
+        await broadcast(userMessage);
         enqueueReply(conversationId, agentId, providerId, text, userMessage.id, attachments);
         return json(res, 202, { id: userMessage.id });
       }
@@ -960,14 +1025,7 @@ export function createRelay({
     }
   });
 
-  const heartbeat = setInterval(() => {
-    for (const client of subscribers) client.res.write("event: ping\ndata: {}\n\n");
-  }, 20_000);
-  heartbeat.unref();
-
   server.on("close", () => {
-    clearInterval(heartbeat);
-    for (const client of subscribers) client.res.end();
     chatStorage.close?.();
     db.close();
   });
@@ -1045,6 +1103,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
       : async () => {},
     agents,
     providerSettings,
+    events: createFastApiEvents(
+      process.env.SIENNA_PYTHON_EVENTS_URL || "http://127.0.0.1:8091/internal/events",
+    ),
     readShared: loadSharedMemory,
     storage: process.env.SIENNA_PYTHON_STORAGE_URL
       ? createFastApiStorage(process.env.SIENNA_PYTHON_STORAGE_URL)
