@@ -417,9 +417,9 @@ function showUploadFeedback(text, filesToSend) {
   messages.append(bubble);
   messages.scrollTop = messages.scrollHeight;
   return {
-    fail() {
+    fail(message = "上传失败，请重试") {
       state.classList.add("upload-failed");
-      state.textContent = "上传失败，请重试";
+      state.textContent = message;
     },
     remove() {
       objectUrls.forEach(URL.revokeObjectURL);
@@ -429,12 +429,28 @@ function showUploadFeedback(text, filesToSend) {
 }
 
 async function upload(file) {
-  const response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
-    method: "POST",
-    headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
-    body: file,
-  });
-  if (!response.ok) throw new Error(String(response.status));
+  const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
+  let data;
+  try {
+    data = await file.arrayBuffer();
+  } catch {
+    throw new Error(`手机无法读取这张图片 · ${size} · 请重新选择原图`);
+  }
+  let response;
+  try {
+    response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
+      method: "POST",
+      headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
+      body: data,
+    });
+  } catch {
+    throw new Error(`图片已读取 · ${size} · 网络发送中断`);
+  }
+  if (!response.ok) {
+    const result = await response.json().catch(() => null);
+    const detail = result?.error || result?.detail || "服务器未提供错误说明";
+    throw new Error(`上传被拒绝 · HTTP ${response.status} · ${detail}`);
+  }
   return response.json();
 }
 
@@ -531,10 +547,12 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   files.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
+  let phase = filesToSend.length ? "upload" : "send";
   try {
     if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = await Promise.all(filesToSend.map(upload));
+    phase = "send";
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
@@ -551,8 +569,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       const result = await response.json().catch(() => null);
       throw new Error(result?.error || result?.detail || String(response.status));
     }
+    const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
+    render({
+      id: result.id,
+      from: "human",
+      text,
+      meta: { conversation_id: conversationId, attachments },
+    });
     input.value = "";
     selectedFiles = [];
     files.value = "";
@@ -560,8 +585,14 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     conversationBound = true;
     status.textContent = "Lucien 正在写…";
   } catch (error) {
-    uploadFeedback?.fail();
-    status.textContent = error.message === "provider_id is not configured" ? "这条线路尚未配置" : "发送失败 · 重试";
+    if (phase === "upload") {
+      uploadFeedback?.fail(error.message);
+      status.textContent = error.message;
+    } else {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      status.textContent = error.message === "provider_id is not configured" ? "这条线路尚未配置" : "发送失败 · 重试";
+    }
   } finally {
     send.disabled = false;
     input.readOnly = false;

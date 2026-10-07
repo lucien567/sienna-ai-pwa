@@ -218,6 +218,34 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
 
+    async def test_default_upload_limit_accepts_common_image_sizes_through_ten_megabytes(self):
+        headers = await self.login_headers()
+        root = Path(self.temporary_directory.name) / "boundary-uploads"
+        boundary_store = AttachmentStore(root)
+        with patch("server.main.attachment_store", boundary_store):
+            for megabytes in (1, 2, 3, 5, 10):
+                with self.subTest(megabytes=megabytes):
+                    size = megabytes * 1024 * 1024
+                    response = await asgi_request(
+                        app,
+                        "POST",
+                        f"/relay/app/upload?name={megabytes}mb.png",
+                        {**headers, "Content-Type": "image/png"},
+                        bytes(size),
+                    )
+                    self.assertEqual(response.status_code, 201)
+                    self.assertEqual(response.json()["size"], size)
+
+            too_large = await asgi_request(
+                app,
+                "POST",
+                "/relay/app/upload?name=over-limit.png",
+                {**headers, "Content-Type": "image/png"},
+                bytes(10 * 1024 * 1024 + 1),
+            )
+            self.assertEqual(too_large.status_code, 413)
+            self.assertEqual(too_large.json(), {"error": "body too large"})
+
     async def test_public_sse_emits_each_stored_message_once_in_order(self):
         self.assertIn("/relay/app/stream", {route.path for route in app.routes})
         response = await stream_events("sse-chat")
