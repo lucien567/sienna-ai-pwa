@@ -119,7 +119,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.node = PublicNode()
         self.codex_calls = []
 
-        async def codex_reply(conversation_id, message_id, _external):
+        async def codex_reply(conversation_id, message_id, _external, _attachments):
             self.codex_calls.append((conversation_id, message_id))
             return "CODEX:ok"
 
@@ -305,7 +305,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         headers = await self.login_headers()
         release = asyncio.Event()
 
-        async def blocked_reply(_conversation_id, _message_id, _external):
+        async def blocked_reply(_conversation_id, _message_id, _external, _attachments):
             await release.wait()
             return "done"
 

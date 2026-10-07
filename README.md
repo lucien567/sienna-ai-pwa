@@ -27,10 +27,10 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - Codex、Claude Code、Anthropic Compatible、OpenAI Compatible 通道路由。
 - Lucien 共用的 Obsidian 连续性、Xinchao 与 Ombre Brain。
 - HttpOnly Cookie 鉴权与后端保存 API Key。
-- 原小家界面已接通 FastAPI 文字聊天；真实界面测试收到“`小家迁移成功`”。
+- 原小家界面已接通 FastAPI 的 Codex 文字与图片聊天；真实界面测试收到“`小家迁移成功`”。
 - 会话列表、历史、消息写入、改名、模型状态、删除和附件文件已由 FastAPI 管理；没有复制或重建历史库。
-- FastAPI 已负责回复队列、模型路由、忙碌状态、消息顺序、记忆注入、SSE 发布，以及 Codex 文字通道的上下文投影与最终模型输入；SQLite 保留完整原始消息。
-- 暂留 Node 的 provider executor 只执行 FastAPI 明确指定的内部任务，不选择 provider、不拼装记忆、不保存消息，也不发布 SSE。
+- FastAPI 已负责回复队列、模型路由、忙碌状态、消息顺序、记忆注入、SSE 发布，以及 Codex 文字与图片通道的上下文投影、最终模型输入和模型执行；SQLite 保留完整原始消息。
+- 暂留 Node 的非 Codex provider executor 只执行 FastAPI 明确指定的内部任务，不选择 provider、不拼装记忆、不保存消息，也不发布 SSE。
 - Relay Key 的 HMAC Cookie、跨站写请求保护、全部 `/relay/*` 公共路由和静态 PWA 均由 FastAPI 负责。
 - Node 只监听回环地址；每次启动使用临时生成的 32-byte 内部密钥，密钥不落盘、不打印。
 - 项目自己的 `.venv`、受鉴权健康检查和一键联合启动。
@@ -75,11 +75,11 @@ Sienna × Lucien Home
 
 ### Context Projector V1
 
-- 只接入 FastAPI 直接执行的 Codex 文字通道；其他模型暂由 Node executor 执行，但路由、队列与记忆决策都在 FastAPI。
+- 接入 FastAPI 直接执行的 Codex 文字与图片通道；其他模型暂由 Node executor 执行，但路由、队列与记忆决策都在 FastAPI。
 - 40K 估算 token 触发轮换，保留约 12K 原文 tail；capsule 目标约 1.5K，硬上限 2K。
 - 三次成功增量轮换后，下一次从 SQLite 原始历史重建 capsule；原消息和附件元数据始终不删除。
 - Obsidian、Ombre Brain、Xinchao 和临时 recall 只在当前轮注入，不进入摘要证据。
-- 旧图片衰减不属于 V1；Node 不包含 token、capsule、cut、summary、rebuild 或 fallback 规则。
+- 当前消息的图片作为真实模型输入，较早图片只保留附件记录；更细的图片衰减策略不属于 V1。Node 不包含 token、capsule、cut、summary、rebuild 或 fallback 规则。
 
 ## 源码采用规则
 

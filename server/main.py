@@ -177,6 +177,7 @@ async def collect_codex_reply(
     conversation_id: str,
     message_id: int,
     external: dict[str, str],
+    attachments: list[dict[str, object]],
 ) -> str:
     prompt = await prepare_chat_prompt(
         ChatRequest(
@@ -190,7 +191,12 @@ async def collect_codex_reply(
     )
     reply = ""
     succeeded = False
-    async for event in stream_chat_events(prompt):
+    image_paths = [
+        str(item["path"])
+        for item in attachments
+        if item.get("kind") == "image" and item.get("path")
+    ]
+    async for event in stream_chat_events(prompt, image_paths):
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
             reply += str(event["content"])
         elif event.get("type") == "done":

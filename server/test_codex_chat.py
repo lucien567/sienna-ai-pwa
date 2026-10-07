@@ -37,7 +37,10 @@ class CodexChatConfigurationTest(unittest.TestCase):
 
 class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_collects_stream_events_inside_fastapi(self):
-        async def fake_stream(_message):
+        calls = []
+
+        async def fake_stream(message, image_paths):
+            calls.append((message, image_paths))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
 
@@ -50,9 +53,10 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
                 "ob_memory": "",
                 "shared_memory": "",
                 "request_context": "",
-            })
+            }, [{"kind": "image", "path": r"C:\images\scan.png"}])
 
         self.assertEqual(reply, "你好")
+        self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"])])
 
 
 class ContextInputTest(unittest.IsolatedAsyncioTestCase):

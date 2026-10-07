@@ -259,8 +259,10 @@ class ReplyCoordinator:
                 "request_context": request_context,
             }
 
-            if provider_id == "codex" and not attachments:
-                reply_text = await self.codex_reply(conversation_id, message_id, external)
+            if provider_id == "codex":
+                reply_text = await self.codex_reply(
+                    conversation_id, message_id, external, attachments,
+                )
                 next_thread_id = ""
             else:
                 prior = [

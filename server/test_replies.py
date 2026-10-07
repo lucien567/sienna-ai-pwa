@@ -82,8 +82,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.executor = FakeExecutor()
         self.codex_calls = []
 
-        async def codex_reply(conversation_id, message_id, external):
-            self.codex_calls.append((conversation_id, message_id, external))
+        async def codex_reply(conversation_id, message_id, external, attachments=()):
+            self.codex_calls.append((conversation_id, message_id, external, attachments))
             return "CODEX:ok"
 
         self.coordinator = ReplyCoordinator(
@@ -131,11 +131,25 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         )
         await stream.aclose()
 
+    async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
+        uploaded = self.attachments.upload("scan.png", "image/png", b"image")
+
+        await self.coordinator.submit(
+            "images", "sienna", "codex", "codex", "看看这张图", [uploaded],
+        )
+        await self.coordinator.wait_idle("images")
+
+        self.assertEqual(self.executor.jobs, [])
+        self.assertEqual(len(self.codex_calls), 1)
+        resolved = self.codex_calls[0][3]
+        self.assertEqual(resolved[0]["name"], "scan.png")
+        self.assertTrue(Path(resolved[0]["path"]).is_file())
+
     async def test_same_conversation_is_serial_and_other_conversations_run_in_parallel(self):
         started = []
         releases = {name: asyncio.Event() for name in ("one", "two", "other")}
 
-        async def controlled_reply(conversation_id, message_id, _external):
+        async def controlled_reply(conversation_id, message_id, _external, _attachments):
             text = next(
                 row["text"]
                 for row in self.storage.history(conversation_id, 0, 20)
@@ -190,7 +204,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_busy_conversation_cannot_switch_or_delete(self):
         release = asyncio.Event()
 
-        async def blocked_reply(_conversation_id, _message_id, _external):
+        async def blocked_reply(_conversation_id, _message_id, _external, _attachments):
             await release.wait()
             return "done"
 

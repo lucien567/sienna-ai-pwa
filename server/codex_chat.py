@@ -94,14 +94,14 @@ def _serialize_messages(messages: list[dict[str, object]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _codex_events(prompt: str):
+def _codex_events(prompt: str, image_paths: list[str] | tuple[str, ...] = ()):
     return stream_codex_app_server(
         build_codex_command(),
         env=build_chat_environment(),
         cwd=str(_PROJECT_ROOT),
         model=_MODEL,
         prompt=prompt,
-        image_paths=[],
+        image_paths=image_paths,
         reasoning_summary="auto",
     )
 
@@ -164,10 +164,13 @@ def build_model_input(
     )
 
 
-async def stream_chat_events(message: str) -> AsyncIterator[dict[str, object]]:
+async def stream_chat_events(
+    message: str,
+    image_paths: list[str] | tuple[str, ...] = (),
+) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        async for event in _codex_events(message):
+        async for event in _codex_events(message, image_paths):
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}
