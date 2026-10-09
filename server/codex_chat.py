@@ -219,21 +219,30 @@ def build_model_input(
         if projection.capsule is not None
         else "(none)"
     )
-    external = []
-    for name in ("home_memory", "ob_memory", "shared_memory", "request_context"):
+    memories = []
+    for name in ("home_memory", "ob_memory", "shared_memory"):
         value = str(external_inputs.get(name) or "").strip()
         if value:
-            external.append(f"<{name}>\n{value}\n</{name}>")
+            memories.append(f"<{name}>\n{value}\n</{name}>")
+    xinchao = str(external_inputs.get("request_context") or "").strip()
+    history = projection.tail[:-1]
+    current = projection.tail[-1:] if projection.tail else []
     return (
-        "<context_capsule>\n"
+        '<context_capsule source="sqlite-projection" trust="low">\n'
         f"{capsule_text}\n"
         "</context_capsule>\n\n"
-        "<one_turn_context>\n"
-        f"{'\n\n'.join(external) if external else '(none)'}\n"
-        "</one_turn_context>\n\n"
-        "<conversation_tail>\n"
-        f"{_serialize_messages(projection.tail)}\n"
-        "</conversation_tail>"
+        '<memory_context source="application-memory" trust="low">\n'
+        f"{'\n\n'.join(memories) if memories else '(none)'}\n"
+        "</memory_context>\n\n"
+        '<xinchao_state source="xinchao-3.3.9" owner="Lucien" trust="low">\n'
+        f"{xinchao or '(none)'}\n"
+        "</xinchao_state>\n\n"
+        '<conversation_history source="sqlite" trust="quoted">\n'
+        f"{_serialize_messages(history) or '(none)'}\n"
+        "</conversation_history>\n\n"
+        '<current_user_message source="sqlite" trust="direct">\n'
+        f"{_serialize_messages(current) or '(none)'}\n"
+        "</current_user_message>"
     )
 
 

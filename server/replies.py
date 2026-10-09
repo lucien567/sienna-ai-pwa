@@ -258,18 +258,11 @@ class ReplyCoordinator:
             shared = await self._memory("read_shared") if include_memory else ""
 
             memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
-            pending_instruction = (
-                self.memory_writer.pending_instruction(memory_intent)
-                if self.memory_writer else ""
-            )
-            request_context = "\n\n".join(
-                value for value in (now, pending_instruction) if value
-            )
             external = {
                 "home_memory": home,
                 "ob_memory": ob,
                 "shared_memory": shared,
-                "request_context": request_context,
+                "request_context": now,
             }
 
             if provider_id == "codex":
@@ -288,23 +281,19 @@ class ReplyCoordinator:
                     public_message(row)
                     for row in self.storage.history_before(conversation_id, message_id, 200)
                 ]
-                prompt_text = (
-                    f"{request_context}\n\nSienna's current message:\n{text}"
-                    if request_context
-                    else text
-                )
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
                         "current_message_id": message_id,
                         "agent_id": agent_id,
                         "provider_id": provider_id,
-                        "text": prompt_text,
+                        "text": text,
                         "thread_id": thread_id,
                         "include_memory": include_memory,
                         "home_memory": home,
                         "ob_memory": ob,
                         "shared_memory": shared,
+                        "xinchao_state": now,
                         "history": prior,
                         "attachments": attachments,
                     }

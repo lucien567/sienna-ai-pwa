@@ -95,8 +95,8 @@ class FakeMemoryWriter:
         return memory_intent(text)
 
     @staticmethod
-    def pending_instruction(intent):
-        return "MEMORY PENDING" if intent == "remember" else ""
+    def pending_instruction(_intent):
+        raise AssertionError("memory writer timing must not reach chat")
 
     def begin(self, conversation_id, message_id):
         self.pending.setdefault(conversation_id, set()).add(message_id)
@@ -191,9 +191,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "HOME")
         self.assertEqual(external["ob_memory"], "OB")
         self.assertEqual(external["shared_memory"], "SHARED")
-        self.assertIn("NOW", external["request_context"])
-        self.assertIn("MEMORY PENDING", external["request_context"])
-        self.assertNotIn("saved to Ombre Brain", external["request_context"])
+        self.assertEqual(external["request_context"], "NOW")
         self.assertEqual(self.executor.jobs, [])
         self.assertEqual(
             [row["text"] for row in self.storage.history("main", 0, 10)],
@@ -269,6 +267,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["home_memory"], "HOME")
         self.assertEqual(job["ob_memory"], "OB")
         self.assertEqual(job["shared_memory"], "SHARED")
+        self.assertEqual(job["text"], "你好")
+        self.assertEqual(job["xinchao_state"], "NOW")
+        self.assertNotIn("request_context", job)
         self.assertEqual(self.codex_calls, [])
 
     async def test_provider_failure_returns_a_safe_actionable_error(self):
@@ -326,7 +327,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertEqual(external["shared_memory"], "")
-        self.assertIn("MEMORY PENDING", external["request_context"])
+        self.assertEqual(external["request_context"], "")
 
     async def test_later_do_not_remember_cancels_queued_memory(self):
         release = asyncio.Event()

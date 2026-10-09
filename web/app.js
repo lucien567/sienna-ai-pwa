@@ -23,6 +23,13 @@ const newChat = document.querySelector("#newChat");
 const settingsProvider = document.querySelector("#settingsProvider");
 const settingsMessage = document.querySelector("#settingsMessage");
 const apiKey = document.querySelector("#apiKey");
+const memoryToast = document.createElement("div");
+memoryToast.className = "memory-toast";
+memoryToast.setAttribute("role", "status");
+memoryToast.setAttribute("aria-live", "polite");
+document.body.append(memoryToast);
+const shownMemoryStatuses = new Set();
+let memoryToastTimer;
 let settingsData = [];
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
@@ -53,6 +60,14 @@ let lastHumanMessage;
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
+
+function showMemoryToast(message, failed = false) {
+  clearTimeout(memoryToastTimer);
+  memoryToast.textContent = message;
+  memoryToast.classList.toggle("memory-toast-failed", failed);
+  memoryToast.classList.add("memory-toast-visible");
+  memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), 3000);
+}
 
 function currentView() {
   return location.hash.match(/^#\/(home|chat|settings)$/)?.[1] || "home";
@@ -701,13 +716,14 @@ function connectStream() {
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
-    status.textContent = {
-      pending: "正在整理记忆…",
-      written: "已经记下了",
-      suppressed: "这段没有记入长期记忆",
-      failed: "这次没有记成功",
-      needs_confirmation: "需要确认要记哪一段",
-    }[memory.status] || "在家";
+    if (!["written", "failed"].includes(memory.status)) return;
+    const key = `${memory.message_id}:${memory.status}`;
+    if (shownMemoryStatuses.has(key)) return;
+    shownMemoryStatuses.add(key);
+    showMemoryToast(
+      memory.status === "written" ? "记忆保存成功" : "记忆保存失败",
+      memory.status === "failed",
+    );
   });
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }

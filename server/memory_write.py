@@ -126,15 +126,6 @@ class MemoryWriteCoordinator:
     def intent(text: str) -> str:
         return memory_intent(text)
 
-    @staticmethod
-    def pending_instruction(intent: str) -> str:
-        if intent != "remember":
-            return ""
-        return (
-            "The user's explicit memory request will be processed only after your reply is "
-            "saved. Respond naturally, but do not claim that the memory has already been saved."
-        )
-
     def begin(self, conversation_id: str, message_id: int) -> None:
         self._pending.setdefault(conversation_id, set()).add(message_id)
 
