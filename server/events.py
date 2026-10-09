@@ -54,6 +54,15 @@ class EventHub:
         frame = f"data: {json.dumps(message, ensure_ascii=False)}\n\n"
         return self._publish(conversation_id, frame)
 
+    def publish_event(
+        self,
+        conversation_id: str,
+        name: str,
+        data: dict[str, object],
+    ) -> dict[str, int]:
+        frame = f"event: {name}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n"
+        return self._publish(conversation_id, frame)
+
     def close_conversation(self, conversation_id: str) -> dict[str, int]:
         result = self._publish(
             conversation_id,

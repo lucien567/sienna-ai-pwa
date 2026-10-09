@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse, Response
 
 
 SESSION_COOKIE = "sienna_session"
-SESSION_MAX_AGE = 30 * 24 * 60 * 60
+SESSION_MAX_AGE = 365 * 24 * 60 * 60
 
 
 class RelayAuth:

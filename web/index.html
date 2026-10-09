@@ -8,17 +8,17 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=15">
+  <link rel="stylesheet" href="app.css?v=18">
 </head>
 <body>
   <section id="login" class="login">
     <div class="card">
       <h1>Sienna AI</h1>
-      <p class="muted">连接你的 Windows 本地聊天通道</p>
+      <p class="muted">输入家门密码，回到我们的小家</p>
       <form id="loginForm">
         <input type="text" value="relay" autocomplete="username" hidden>
-        <input id="secret" type="password" autocomplete="current-password" placeholder="Relay 密钥" aria-label="Relay 密钥" required>
-        <button>连接</button>
+        <input id="secret" type="password" autocomplete="current-password" placeholder="家门密码" aria-label="家门密码" required>
+        <button>回家</button>
       </form>
       <p id="loginError" class="error" role="alert"></p>
     </div>
@@ -72,7 +72,7 @@
 
     <section id="settingsView" class="view settings-view hidden" aria-labelledby="settingsTitle">
       <div class="page-header">
-        <button id="settingsHome" class="plain-button" type="button">‹ 回家</button>
+        <button id="settingsHome" class="plain-button" type="button" aria-label="返回">‹</button>
         <h1 id="settingsTitle">设置</h1>
         <span aria-hidden="true"></span>
       </div>
@@ -83,13 +83,41 @@
           <form id="settingsForm" autocomplete="off">
             <label>模型通道<select id="settingsProvider"></select></label>
             <fieldset id="apiFields" class="hidden">
+              <label>已保存配置<select id="settingsProfile"></select></label>
               <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
               <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
-              <label>Model<input id="apiModel" maxlength="200" autocomplete="off"></label>
+              <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
+              <button id="loadModels" class="secondary-button" type="button">获取模型</button>
               <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
             </fieldset>
             <p id="settingsMessage" class="muted" role="status"></p>
             <button id="useProvider" class="primary-button" type="button">使用此接入方式</button>
+          </form>
+        </section>
+        <section class="settings-section">
+          <h2>记忆整理模型</h2>
+          <p class="muted">聊天与记忆整理是两个独立任务，可以用同一个模型，也可以分开。</p>
+          <form id="memoryWriterForm">
+            <label>工作方式<select id="memoryWriterMode">
+              <option value="follow">跟随聊天模型</option>
+              <option value="dedicated">独立指定模型</option>
+            </select></label>
+            <fieldset id="memoryWriterDedicated">
+              <label>Provider<select id="memoryWriterProvider"></select></label>
+              <label id="memoryWriterProfileRow" class="hidden">已保存配置<select id="memoryWriterProfile"></select></label>
+              <label id="memoryWriterModelSelectRow">Model<select id="memoryWriterModelSelect"></select></label>
+              <label id="memoryWriterModelManualRow" class="hidden">手动输入 Model ID<input id="memoryWriterModel" maxlength="200" autocomplete="off" spellcheck="false"></label>
+              <button id="refreshMemoryWriterModels" class="secondary-button" type="button">刷新模型列表</button>
+              <button id="toggleMemoryWriterModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
+              <p id="memoryWriterModelMessage" class="muted" role="status"></p>
+            </fieldset>
+            <label id="memoryWriterConsent" class="privacy-confirm hidden">
+              <input id="memoryWriterConsentCheck" type="checkbox">
+              <span>我确认：完整 memory evidence 将发送给所选第三方服务，用于整理长期记忆。</span>
+            </label>
+            <button id="saveMemoryWriter" class="primary-button" type="submit">保存记忆整理设置</button>
+            <button id="retryMemoryWriter" class="secondary-button" type="button">没有待重试任务</button>
+            <p id="memoryWriterMessage" class="muted" role="status"></p>
           </form>
         </section>
         <section class="settings-section settings-row">
@@ -115,6 +143,6 @@
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
   </dialog>
 
-  <script type="module" src="app.js?v=15"></script>
+  <script type="module" src="app.js?v=26"></script>
 </body>
 </html>

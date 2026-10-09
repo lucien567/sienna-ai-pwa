@@ -11,6 +11,8 @@ from typing import AsyncIterator
 
 from server.codex_app_server import build_codex_app_server_command, stream_codex_app_server
 from server.context_projection import ProjectionResult, SummaryRequest
+from server.integrations import RouteSnapshot
+from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.stream_reply import resolve_stream_failure
 
 
@@ -22,7 +24,7 @@ _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
 def build_codex_command() -> list[str]:
-    executable = shutil.which("codex")
+    executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
 
@@ -31,6 +33,29 @@ def build_codex_command() -> list[str]:
         f"model_catalog_json={json.dumps(str(_CHAT_HOME / 'companion-models.json'), ensure_ascii=False)}",
         'model_verbosity="high"',
         'developer_instructions="你在 Sienna × Lucien Home 中以 Lucien 的身份聊天。直接回应 Sienna，不要把对话当成代码任务，不要调用工具。"',
+        "features.shell_tool=false",
+        "features.multi_agent=false",
+        "features.code_mode=false",
+        "features.goals=false",
+        "features.plugins=false",
+        "features.apps=false",
+        'web_search="disabled"',
+        "include_apps_instructions=false",
+        "include_permissions_instructions=false",
+        "include_collaboration_mode_instructions=false",
+        "include_environment_context=false",
+    ]
+    return build_codex_app_server_command(executable, None, overrides)
+
+
+def build_memory_writer_command(policy: str) -> list[str]:
+    executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
+    if not executable:
+        raise RuntimeError("未找到 Codex CLI")
+    overrides = [
+        f"model_catalog_json={json.dumps(str(_CHAT_HOME / 'companion-models.json'), ensure_ascii=False)}",
+        'model_verbosity="low"',
+        f"developer_instructions={json.dumps(policy, ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
@@ -94,16 +119,64 @@ def _serialize_messages(messages: list[dict[str, object]]) -> str:
     return "\n\n".join(blocks)
 
 
-def _codex_events(prompt: str, image_paths: list[str] | tuple[str, ...] = ()):
+def _codex_events(
+    prompt: str,
+    image_paths: list[str] | tuple[str, ...] = (),
+    command: list[str] | None = None,
+    model: str = "",
+):
     return stream_codex_app_server(
-        build_codex_command(),
+        command or build_codex_command(),
         env=build_chat_environment(),
         cwd=str(_PROJECT_ROOT),
-        model=_MODEL,
+        model=model or _MODEL,
         prompt=prompt,
         image_paths=image_paths,
         reasoning_summary="auto",
     )
+
+
+async def generate_memory_plan(
+    policy: str,
+    evidence: dict[str, object],
+    route: dict[str, object] | None = None,
+) -> dict[str, object]:
+    collected = ""
+    completed = False
+    async for event in _codex_events(
+        memory_plan_prompt(evidence),
+        command=build_memory_writer_command(policy),
+        model=str((route or {}).get("model") or _MODEL),
+    ):
+        if event.kind == "text_delta" and event.text:
+            collected += event.text
+        elif event.kind == "completed":
+            completed = True
+    if not completed:
+        raise RuntimeError("memory writer did not complete")
+    return parse_memory_plan(collected)
+
+
+def codex_route(model: str = "") -> dict[str, str]:
+    return RouteSnapshot("codex", model or _MODEL).public()
+
+
+def list_codex_models(catalog_path: Path | None = None) -> list[str]:
+    path = catalog_path or _CHAT_HOME / "companion-models.json"
+    try:
+        catalog = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    items = catalog.get("models") if isinstance(catalog, dict) else None
+    if not isinstance(items, list):
+        return []
+    return [
+        str(item.get("slug") or item.get("id") or "").strip()
+        for item in items
+        if isinstance(item, dict)
+        and item.get("visibility") != "hide"
+        and str(item.get("slug") or item.get("id") or "").strip()
+    ]
 
 
 async def summarize_context(request: SummaryRequest) -> str:

@@ -103,6 +103,59 @@ class ChatStorageTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.storage.load_projection_inputs("main", assistant["id"])
 
+    def test_messages_through_returns_the_latest_window_in_chronological_order(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        rows = [
+            self.storage.save_message("main", "sienna", "codex", "user", str(index), [])
+            for index in range(5)
+        ]
+
+        result = self.storage.messages_through("main", rows[-1]["id"], limit=3)
+
+        self.assertEqual([row["text"] for row in result], ["2", "3", "4"])
+
+    def test_messages_between_uses_time_and_message_boundaries(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        rows = [
+            self.storage.save_message("main", "sienna", "codex", "user", str(index), [])
+            for index in range(4)
+        ]
+        with closing(sqlite3.connect(self.path)) as db, db:
+            for row, created_at in zip(rows, (
+                "2026-10-07T15:59:59Z",
+                "2026-10-07T16:00:00Z",
+                "2026-10-08T03:00:00Z",
+                "2026-10-08T16:00:00Z",
+            )):
+                db.execute("UPDATE messages SET created_at = ? WHERE id = ?", (created_at, row["id"]))
+
+        result = self.storage.messages_between(
+            "main", "2026-10-07T16:00:00Z", "2026-10-08T16:00:00Z", rows[2]["id"],
+        )
+
+        self.assertEqual([row["text"] for row in result], ["1", "2"])
+
+    def test_memory_write_ledger_reserves_unique_jobs_and_records_receipt(self):
+        job = {
+            "idempotency_key": "same-event",
+            "source_message_ids": [1, 2],
+            "plan": {"content": "remember"},
+        }
+
+        first = self.storage.reserve_memory_write_jobs("main", "explicit", "policy", [job])
+        duplicate = self.storage.reserve_memory_write_jobs("main", "explicit", "policy", [job])
+        self.storage.finish_memory_write_jobs(
+            first, "written", "hold", {"success": True, "bucket_id": "bucket-1"},
+        )
+        saved = self.storage.get_memory_write_job("same-event")
+
+        self.assertEqual(first, ["same-event"])
+        self.assertEqual(duplicate, [])
+        self.assertEqual(saved["status"], "written")
+        self.assertEqual(saved["ob_tool"], "hold")
+        self.assertIsNone(saved["plan_json"])
+        self.assertEqual(json.loads(saved["ob_receipt"])["bucket_id"], "bucket-1")
+
     def test_conversation_message_and_attachment_lifecycle(self):
         self.storage.bind_conversation("main", "codex", "codex")
         user = self.storage.save_message(

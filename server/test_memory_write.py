@@ -1,0 +1,762 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+
+from server.memory_write import (
+    MemoryPlanError,
+    MemoryWriteCoordinator,
+    _idempotency_key,
+    memory_intent,
+)
+from server.storage import ChatStorage
+
+
+class FakeMemory:
+    def __init__(self):
+        self.calls = []
+        self.search_calls = []
+        self.search_result = {"text": "", "bucket_ids": []}
+
+    async def search_memories(self, memory):
+        self.search_calls.append(memory)
+        return self.search_result
+
+    async def hold_memory(self, memory, evidence):
+        self.calls.append((memory, evidence))
+        return {"tool": "hold", "success": True, "bucket_id": "bucket-1"}
+
+    async def grow_memories(self, memories, evidence):
+        self.calls.append((memories, evidence))
+        return {"tool": "grow", "success": True, "bucket_ids": ["bucket-1", "bucket-2"]}
+
+
+class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temporary_directory = tempfile.TemporaryDirectory()
+        self.storage = ChatStorage(Path(self.temporary_directory.name) / "relay.db")
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.first = self.storage.save_message(
+            "main", "sienna", "codex", "user", "我们决定先暂停 Funnel。", [],
+        )
+        self.second = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "好，日后从官方支持继续。", [],
+        )
+        self.trigger = self.storage.save_message(
+            "main", "sienna", "codex", "user", "这段记一下", [],
+        )
+        self.reply = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "好，我先把这一轮回应完整。", [],
+        )
+        self.memory = FakeMemory()
+
+    def tearDown(self):
+        self.temporary_directory.cleanup()
+
+    def test_high_confidence_natural_language_controls(self):
+        for text in (
+            "这个记住", "这段记一下", "刚才那些记下来", "把今天的记一下",
+            "把昨天的记一下", "前面聊的那个记下来", "这段别忘",
+        ):
+            self.assertEqual(memory_intent(text), "remember", text)
+        for text in (
+            "这个别记", "这段不要记", "刚才那个别放进长期记忆",
+            "你还记得吗", "我们聊聊记忆",
+        ):
+            expected = "suppress" if "别记" in text or "不要记" in text or "别放进" in text else ""
+            self.assertEqual(memory_intent(text), expected, text)
+
+    def test_policy_requires_both_original_voices_and_traceability(self):
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, lambda *_: None, debounce_seconds=0,
+        )
+
+        self.assertIn("faithful first-person diary", coordinator.policy)
+        self.assertIn("Sienna's and Lucien's voices equal", coordinator.policy)
+        self.assertIn("assistant message ID", coordinator.policy)
+        self.assertIn("never a replacement", coordinator.policy)
+
+    def test_diary_identity_preserves_new_quotes_and_details(self):
+        memory = {"content": "Exact CASE", "quotes": [], "meaning": "原有细节"}
+        key = _idempotency_key("main", [1, 2], "policy", memory, "original evidence")
+        self.assertEqual(key, _idempotency_key("main", [2, 1], "policy", dict(memory), "original evidence"))
+        self.assertNotEqual(key, _idempotency_key("main", [1, 2], "policy", memory, "edited evidence"))
+        for field, value in (("content", "exact case"), ("meaning", "新的情感细节"),
+                             ("quotes", [{"message_id": 2, "text": "新增原话"}])):
+            self.assertNotEqual(key, _idempotency_key("main", [1, 2], "policy", dict(memory, **{field: value}), "original evidence"))
+
+    async def test_valid_plan_writes_only_canonical_evidence(self):
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "source_message_ids": [self.first["id"], self.second["id"]],
+                "memories": [{
+                    "content": "我记得我们决定先暂停 Funnel，日后从官方支持继续。",
+                    "title": "暂缓 Funnel 排查",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [{
+                        "message_id": self.first["id"],
+                        "text": "我们决定先暂停 Funnel。",
+                        "speaker": "Sienna",
+                    }],
+                    "tags": ["共同决定"],
+                    "domain": ["项目"],
+                    "importance": 5,
+                    "why_remembered": "这是我们明确暂停并保留恢复入口的决定。",
+                    "meaning": "我答应从官方支持继续，而不是重新折腾配置。",
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "written")
+        memory, evidence = self.memory.calls[0]
+        self.assertEqual(memory["source_message_ids"], [self.first["id"], self.second["id"]])
+        self.assertIn(f"message_id={self.first['id']} role=user", evidence["source_content"])
+        self.assertIn(f"message_id={self.second['id']} role=assistant", evidence["source_content"])
+        self.assertEqual(len(evidence["source_ranges"]), 2)
+        self.assertEqual(len(evidence["policy_version"]), 64)
+
+        job = self.storage.get_memory_write_job(result.receipt["idempotency_keys"][0])
+        self.assertEqual(job["status"], "written")
+        self.assertEqual(job["ob_tool"], "hold")
+        self.assertIsNone(job["plan_json"])
+
+    async def test_same_validated_event_is_written_only_once(self):
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": "我记得我们决定先暂停 Funnel。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [],
+                    "tags": [],
+                    "domain": ["项目"],
+                    "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        first = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+        second = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(first.status, "written")
+        self.assertEqual(second.status, "written")
+        self.assertTrue(second.receipt["duplicate"])
+        self.assertEqual(len(self.memory.calls), 1)
+
+    async def test_search_text_and_ids_are_not_proof_of_a_duplicate(self):
+        content = "2026-10-09，我记得我们决定先暂停 Funnel；她保留以后继续，我答应不重新折腾配置。"
+        self.memory.search_result = {
+            "text": (
+                "《暂缓 Funnel 排查》\n" + content
+                + "\nSienna：我们决定先暂停 Funnel。"
+                + "\nLucien：好，日后从官方支持继续。"
+            ),
+            "bucket_ids": ["existing-bucket"],
+        }
+
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": content,
+                    "title": "暂缓 Funnel 排查",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [
+                        {"message_id": self.first["id"], "text": "我们决定先暂停 Funnel。", "speaker": "Sienna"},
+                        {"message_id": self.second["id"], "text": "好，日后从官方支持继续。", "speaker": "Lucien"},
+                    ],
+                    "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "written")
+        self.assertFalse(result.receipt.get("duplicate", False))
+        self.assertEqual(len(self.memory.calls), 1)
+        self.assertEqual(result.receipt["search_candidate_ids"], ["existing-bucket"])
+        job = self.storage.get_memory_write_job(result.receipt["idempotency_keys"][0])
+        self.assertEqual(job["ob_tool"], "hold")
+
+    async def test_unbound_search_results_never_suppress_a_diary(self):
+        content = "2026-10-09，我记得我们决定先暂停 Funnel；她保留以后继续，我答应不重新折腾配置。"
+        plan = {
+            "decision": "remember",
+            "memories": [{
+                "content": content, "title": "暂缓 Funnel 排查",
+                "source_message_ids": [self.first["id"], self.second["id"]],
+                "quotes": [
+                    {"message_id": self.first["id"], "text": self.first["text"], "speaker": "Sienna"},
+                    {"message_id": self.second["id"], "text": self.second["text"], "speaker": "Lucien"},
+                ],
+                "tags": [], "domain": [], "importance": 5,
+            }],
+        }
+
+        async def writer(*_args):
+            return plan
+
+        for bucket_ids in ([], ["bucket-a", "bucket-b"]):
+            with self.subTest(bucket_ids=bucket_ids):
+                memory = FakeMemory()
+                memory.search_result = {
+                    "text": "候选 A：暂缓 Funnel 排查\n" + content
+                    + "\n候选 B：\n" + self.first["text"] + "\n" + self.second["text"],
+                    "bucket_ids": bucket_ids,
+                }
+                with tempfile.TemporaryDirectory() as directory:
+                    storage = ChatStorage(Path(directory) / "relay.db")
+                    storage.bind_conversation("main", "codex", "codex")
+                    for item in (self.first, self.second, self.trigger, self.reply):
+                        speaker = "sienna" if item["role"] == "user" else "lucien"
+                        storage.save_message("main", speaker, "codex", item["role"], item["text"], [])
+                    coordinator = MemoryWriteCoordinator(storage, memory, writer, debounce_seconds=0)
+                    result = await coordinator.observe_turn(
+                        "main", self.trigger["id"], self.reply["id"], "remember",
+                    )
+                    self.assertEqual(result.status, "written")
+                    self.assertEqual(len(memory.calls), 1)
+                    self.assertFalse(result.receipt.get("duplicate", False))
+
+    async def test_search_cancellation_leaves_no_reserved_jobs(self):
+        for intent, outcome in (("remember", "suppressed"), ("autonomous", "skipped")):
+            for search_fails in (False, True):
+                with self.subTest(intent=intent, search_fails=search_fails):
+                    started, release = asyncio.Event(), asyncio.Event()
+
+                    class SlowSearchMemory(FakeMemory):
+                        async def search_memories(self, memory):
+                            started.set()
+                            await release.wait()
+                            if search_fails:
+                                raise RuntimeError("search unavailable")
+                            return self.search_result
+
+                    async def writer(*_args):
+                        return {
+                            "decision": "remember",
+                            "memories": [{
+                                "content": f"搜索期间取消的日记不应写入。{intent}/{search_fails}",
+                                "source_message_ids": [self.first["id"]],
+                                "quotes": [], "tags": [], "domain": [], "importance": 5,
+                            }],
+                        }
+
+                    trigger = self.storage.save_message("main", "sienna", "codex", "user", "这段记一下", [])
+                    reply = self.storage.save_message("main", "lucien", "codex", "assistant", "好。", [])
+                    memory = SlowSearchMemory()
+                    coordinator = MemoryWriteCoordinator(
+                        self.storage, memory, writer, debounce_seconds=0, autonomous_delay_seconds=0,
+                    )
+                    coordinator.note_activity("main", trigger["id"])
+                    task = asyncio.create_task(coordinator.observe_turn("main", trigger["id"], reply["id"], intent))
+                    try:
+                        await asyncio.wait_for(started.wait(), 2)
+                        newer = self.storage.save_message("main", "sienna", "codex", "user", "这段别记", [])
+                        if intent == "remember":
+                            coordinator.suppress("main", newer["id"])
+                        else:
+                            coordinator.note_activity("main", newer["id"])
+                    finally:
+                        release.set()
+                    result = await asyncio.wait_for(task, 2)
+                    self.assertEqual(result.status, outcome)
+                    self.assertEqual(memory.calls, [])
+                    with self.storage._database() as db:
+                        self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_write_jobs").fetchone()[0], 0)
+                        saved = db.execute(
+                            "SELECT status, outcome FROM memory_write_tasks WHERE user_message_id = ?",
+                            (trigger["id"],),
+                        ).fetchone()
+                    self.assertEqual(tuple(saved), ("cancelled", outcome))
+
+        # A cancelled pre-search task must not block a later explicit request.
+        trigger = self.storage.save_message("main", "sienna", "codex", "user", "现在记一下", [])
+        reply = self.storage.save_message("main", "lucien", "codex", "assistant", "好。", [])
+        coordinator.memory = FakeMemory()
+        result = await coordinator.observe_turn("main", trigger["id"], reply["id"], "remember")
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(coordinator.memory.calls), 1)
+
+    async def test_similar_prior_diary_does_not_hide_a_new_timeline_event(self):
+        self.memory.search_result = {
+            "text": (
+                "《一次测试》\n2026-10-08，我们第一次测试记忆写入。"
+                "\nSienna：这个记一下。\nLucien：我会忠实保存。"
+            ),
+            "bucket_ids": ["older-bucket"],
+        }
+
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "new stage",
+                "memories": [{
+                    "content": "2026-10-09，我们再次测试记忆写入，这次新增了语义防重与时间线保护。",
+                    "title": "一次测试",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [
+                        {"message_id": self.first["id"], "text": "我们决定先暂停 Funnel。", "speaker": "Sienna"},
+                        {"message_id": self.second["id"], "text": "好，日后从官方支持继续。", "speaker": "Lucien"},
+                    ],
+                    "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(self.memory.calls), 1)
+        self.assertEqual(self.memory.calls[0][0]["content"][:10], "2026-10-09")
+
+    async def test_search_failure_keeps_the_existing_write_path(self):
+        class SearchFailureMemory(FakeMemory):
+            async def search_memories(self, memory):
+                raise RuntimeError("search unavailable")
+
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": "2026-10-09，我们决定先暂停 Funnel，日后继续排查。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        memory = SearchFailureMemory()
+        coordinator = MemoryWriteCoordinator(
+            self.storage, memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(memory.calls), 1)
+
+    async def test_uncertain_failed_write_is_not_retried_or_reported_as_written(self):
+        calls = 0
+
+        class FailingWriteMemory(FakeMemory):
+            async def hold_memory(inner_self, memory, evidence):
+                nonlocal calls
+                calls += 1
+                raise TimeoutError("OB timed out")
+
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": "我记得我们决定先暂停 Funnel。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, FailingWriteMemory(), writer, debounce_seconds=0,
+        )
+        with self.assertRaises(TimeoutError):
+            await coordinator.observe_turn(
+                "main", self.trigger["id"], self.reply["id"], "remember",
+            )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "failed")
+        self.assertIn("automatic retry was blocked", result.reason)
+        self.assertEqual(calls, 1)
+
+    async def test_independent_events_use_one_grow_with_per_item_ranges(self):
+        third = self.storage.save_message(
+            "main", "sienna", "codex", "user", "我们也决定明天开始 Phase 3。", [],
+        )
+        fourth = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "好，我会先做可靠写入层。", [],
+        )
+
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "two independent events",
+                "memories": [
+                    {
+                        "content": "我记得我们决定暂停 Funnel。",
+                        "source_message_ids": [self.first["id"], self.second["id"]],
+                        "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                    },
+                    {
+                        "content": "我记得我们决定开始 Phase 3。",
+                        "source_message_ids": [third["id"], fourth["id"]],
+                        "quotes": [], "tags": [], "domain": ["项目"], "importance": 6,
+                    },
+                ],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", third["id"], fourth["id"], "remember",
+        )
+
+        self.assertEqual(result.receipt["tool"], "grow")
+        memories, evidence = self.memory.calls[0]
+        self.assertEqual(len(memories), 2)
+        self.assertEqual(len(memories[0]["source_ranges"]), 2)
+        self.assertEqual(len(memories[1]["source_ranges"]), 2)
+        self.assertNotEqual(memories[0]["source_ranges"], memories[1]["source_ranges"])
+        self.assertIn("message_id=", evidence["source_content"])
+
+    async def test_fake_ids_and_non_verbatim_quotes_are_rejected(self):
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "bad",
+                "memories": [{
+                    "content": "伪造内容",
+                    "source_message_ids": [self.first["id"], 999999],
+                    "quotes": [{
+                        "message_id": self.first["id"],
+                        "text": "原话里没有这句",
+                        "speaker": "Sienna",
+                    }],
+                    "tags": [],
+                    "domain": [],
+                    "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        with self.assertRaises(MemoryPlanError):
+            await coordinator.observe_turn(
+                "main", self.trigger["id"], self.reply["id"], "remember",
+            )
+        self.assertEqual(self.memory.calls, [])
+
+    async def test_need_more_history_expands_once_then_asks_for_confirmation(self):
+        calls = []
+
+        async def writer(_policy, evidence, _route):
+            calls.append(evidence)
+            return {
+                "decision": "need_more_history",
+                "reason": "event starts earlier",
+                "memories": [],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "needs_confirmation")
+        self.assertEqual(len(calls), 2)
+        self.assertFalse(calls[0]["history_expanded"])
+        self.assertTrue(calls[1]["history_expanded"])
+        self.assertEqual(calls[0]["range_hint"], "segment")
+
+    async def test_later_suppression_prevents_ob_write(self):
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def writer(_policy, _evidence, _route):
+            started.set()
+            await release.wait()
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": "不应写入",
+                    "source_message_ids": [self.first["id"]],
+                    "quotes": [],
+                    "tags": [],
+                    "domain": [],
+                    "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        task = asyncio.create_task(coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        ))
+        await started.wait()
+        suppress = self.storage.save_message(
+            "main", "sienna", "codex", "user", "这段别记", [],
+        )
+        coordinator.suppress("main", suppress["id"])
+        release.set()
+
+        result = await task
+
+        self.assertEqual(result.status, "suppressed")
+        self.assertEqual(self.memory.calls, [])
+
+    async def test_yesterday_uses_asia_shanghai_calendar_day(self):
+        with self.storage._database() as db:
+            db.execute(
+                "UPDATE messages SET created_at = ? WHERE id IN (?, ?)",
+                ("2026-10-07T03:00:00Z", self.first["id"], self.second["id"]),
+            )
+            db.execute(
+                "UPDATE messages SET created_at = ? WHERE id IN (?, ?)",
+                ("2026-10-08T03:00:00Z", self.trigger["id"], self.reply["id"]),
+            )
+            db.execute(
+                "UPDATE messages SET text = ? WHERE id = ?",
+                ("把昨天的记一下", self.trigger["id"]),
+            )
+        captured = []
+
+        async def writer(_policy, evidence, _route):
+            captured.append(evidence)
+            return {"decision": "needs_confirmation", "reason": "test", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "needs_confirmation")
+        self.assertEqual(captured[0]["range_hint"], "yesterday")
+        self.assertEqual(
+            [message["id"] for message in captured[0]["messages"]],
+            [self.first["id"], self.second["id"]],
+        )
+
+    async def test_autonomous_skip_does_not_write_or_create_a_job(self):
+        async def writer(_policy, evidence, _route):
+            self.assertEqual(evidence["range_hint"], "recent")
+            self.assertEqual(evidence["mode"], "autonomous")
+            return {"decision": "skip", "reason": "ordinary chatter", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            debounce_seconds=0,
+            autonomous_delay_seconds=0,
+        )
+        coordinator.note_activity("main", self.trigger["id"])
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "autonomous",
+        )
+
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(self.memory.calls, [])
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_write_jobs").fetchone()[0], 0)
+
+    async def test_new_activity_cancels_autonomous_candidate_before_writer(self):
+        called = False
+
+        async def writer(_policy, _evidence, _route):
+            nonlocal called
+            called = True
+            return {"decision": "skip", "reason": "unused", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            debounce_seconds=0,
+            autonomous_delay_seconds=0.02,
+        )
+        coordinator.note_activity("main", self.trigger["id"])
+        task = asyncio.create_task(coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "autonomous",
+        ))
+        coordinator.note_activity("main", self.reply["id"] + 1)
+        result = await task
+
+        self.assertEqual(result.status, "skipped")
+        self.assertFalse(called)
+
+    async def test_autonomous_remember_uses_shared_pipeline_and_ledger_mode(self):
+        async def writer(_policy, _evidence, _route):
+            return {
+                "decision": "remember",
+                "reason": "distinct shared decision",
+                "memories": [{
+                    "content": "我记得我们决定先暂停 Funnel。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            debounce_seconds=0,
+            autonomous_delay_seconds=0,
+        )
+        coordinator.note_activity("main", self.trigger["id"])
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "autonomous",
+        )
+        job = self.storage.get_memory_write_job(result.receipt["idempotency_keys"][0])
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(job["mode"], "autonomous")
+
+    async def test_retry_rebuilds_evidence_at_the_original_assistant_boundary(self):
+        evidence_calls = []
+
+        async def writer(_policy, evidence, _route):
+            evidence_calls.append(evidence)
+            if len(evidence_calls) == 1:
+                raise RuntimeError("writer unavailable")
+            return {
+                "decision": "remember",
+                "reason": "explicit",
+                "memories": [{
+                    "content": "我记得我们决定先暂停 Funnel。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                }],
+            }
+
+        route = {
+            "provider_id": "openai_compatible",
+            "profile_id": "profile-a",
+            "model": "writer-model",
+            "destination_fingerprint": "destination-a",
+        }
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            route_selector=lambda _chat_route: route,
+            route_approved=lambda _route: True,
+            debounce_seconds=0,
+        )
+        with self.assertRaisesRegex(RuntimeError, "writer unavailable"):
+            await coordinator.observe_turn(
+                "main", self.trigger["id"], self.reply["id"], "remember",
+            )
+        later_user = self.storage.save_message(
+            "main", "sienna", "codex", "user", "这是任务创建后的新对话。", [],
+        )
+        later_reply = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "它不能进入旧任务。", [],
+        )
+        task = coordinator.retryable_tasks()[0]
+
+        result = await coordinator.retry_task(str(task["task_key"]))
+        saved = self.storage.get_memory_write_task(str(task["task_key"]))
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(saved["user_message_id"], self.trigger["id"])
+        self.assertEqual(saved["assistant_message_id"], self.reply["id"])
+        self.assertEqual(saved["attempt_count"], 2)
+        self.assertEqual(saved["status"], "completed")
+        for evidence in evidence_calls:
+            ids = [item["id"] for item in evidence["messages"]]
+            self.assertLessEqual(max(ids), self.reply["id"])
+            self.assertNotIn(later_user["id"], ids)
+            self.assertNotIn(later_reply["id"], ids)
+
+    async def test_unapproved_external_route_never_calls_writer(self):
+        called = False
+        route = {
+            "provider_id": "anthropic_compatible",
+            "profile_id": "profile-a",
+            "model": "writer-model",
+            "destination_fingerprint": "unapproved-destination",
+        }
+
+        async def writer(_policy, _evidence, _route):
+            nonlocal called
+            called = True
+            return {"decision": "skip", "reason": "unused", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            route_selector=lambda _chat_route: route,
+            route_approved=lambda _route: False,
+            debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+        task = coordinator.retryable_tasks()[0]
+
+        self.assertEqual(result.status, "needs_confirmation")
+        self.assertFalse(called)
+        self.assertEqual(task["status"], "awaiting_consent")
+        self.assertEqual(task["attempt_count"], 0)
+
+    async def test_follow_mode_uses_the_route_that_generated_the_reply(self):
+        captured = []
+        chat_route = {
+            "provider_id": "openai_compatible",
+            "profile_id": "chat-profile",
+            "model": "chat-model",
+            "destination_fingerprint": "chat-destination",
+        }
+
+        async def writer(_policy, _evidence, route):
+            captured.append(route)
+            return {"decision": "skip", "reason": "test", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            route_selector=lambda route: route,
+            route_approved=lambda _route: True,
+            debounce_seconds=0,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember", chat_route,
+        )
+        task = self.storage.retryable_memory_write_tasks()
+
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(captured, [chat_route])
+        self.assertEqual(task, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

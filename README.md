@@ -8,15 +8,25 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 
 ## 当前状态
 
-当前可用版本已经完成公网入口收口：
+当前可用版本已经把入口与鉴权收口到 FastAPI；Tailscale Funnel 提供 HTTPS 公网入口，家门密码保护全部聊天 API：
 
 ```text
 手机 PWA
   -> Python FastAPI 127.0.0.1:8787（登录、PWA、公开 API、SSE、聊天与数据）
-  -> Node 127.0.0.1:8092（仅执行明确指定的 provider、设置和 Web Push 命令）
+  -> Codex / Claude CLI / Anthropic-compatible / OpenAI-compatible / Web Push
   -> 原有 SQLite + Codex App Server
   -> Lucien 的 Obsidian / Xinchao / Ombre Brain
 ```
+
+### 恢复工作先看这里
+
+- **当前基线（2026-10-07）**：`main` 最新功能提交为 `76c4868`；Codex 文字与图片聊天、会话/历史、附件、SSE/回复队列、鉴权和 Context Projector V1 均已由 FastAPI 承担。
+- **运行入口**：`https://desktop-qlk367t.tailcd0880.ts.net/` → Tailscale Funnel → `127.0.0.1:8787`；手机无需连接 Tailscale，但仍必须通过家门密码鉴权。
+- **家门密码**：双击 `change-home-password.cmd` 在本机隐形输入两次；密码不进入聊天或日志，登录 Cookie 有效期一年。
+- **自动启动**：Windows 登录任务 `Sienna AI Relay` 运行 `start-relay.ps1`，异常退出后每分钟重试，最多三次；旧 `AionsHome` 任务已禁用。FastAPI 是唯一后端进程，监听 `127.0.0.1:8787`。
+- **当前记忆主线**：[Memory Write V1 完整归档](docs/memory-write-v1.md)是技术真相源；支持显式与自主记忆、SQLite evidence、可靠父任务与手动重试，并可让 Writer 跟随实际聊天模型或独立指定四类 Provider。Writer 模型优先从 Codex 本地目录或 compatible `/models` 下拉选择，无发现能力时保留手动输入。
+- **当前停点**：心潮网关尚未转发 OB 的 `breath_search(with_ids=True)`，因此写前语义搜索去重仍待接通；不要把直连 OB 服务令牌塞进小家后端绕过边界。
+- **运维警告**：心潮当前运行 3.3.9、远端为 4.0.0；OB 实际运行 3.6.14，而本地基础源码/镜像仍为 2.6.5。版本对齐前不要重建 `ombre-brain`。
 
 已经实现：
 
@@ -30,19 +40,18 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - 原小家界面已接通 FastAPI 的 Codex 文字与图片聊天；真实界面测试收到“`小家迁移成功`”。
 - 会话列表、历史、消息写入、改名、模型状态、删除和附件文件已由 FastAPI 管理；没有复制或重建历史库。
 - FastAPI 已负责回复队列、模型路由、忙碌状态、消息顺序、记忆注入、SSE 发布，以及 Codex 文字与图片通道的上下文投影、最终模型输入和模型执行；SQLite 保留完整原始消息。
-- 暂留 Node 的非 Codex provider executor 只执行 FastAPI 明确指定的内部任务，不选择 provider、不拼装记忆、不保存消息，也不发布 SSE。
+- Claude CLI、Anthropic-compatible、OpenAI-compatible、provider 设置和 Web Push 均由 FastAPI 直接执行。
 - Relay Key 的 HMAC Cookie、跨站写请求保护、全部 `/relay/*` 公共路由和静态 PWA 均由 FastAPI 负责。
-- Node 只监听回环地址；每次启动使用临时生成的 32-byte 内部密钥，密钥不落盘、不打印。
 - 项目自己的 `.venv`、受鉴权健康检查和一键联合启动。
-- 自动化测试以仓库当前 `npm test` 和 Python `unittest` 全量结果为准。
+- 自动化测试以 Python `unittest` 全量结果为准。
 
 仍未完成：
 
+- [Memory Write V1](docs/memory-write-v1.md)：显式/自主记忆、多模型 Writer 与隐私授权已实现。Phase 3 以保守方案收口：经心潮调用 OB `diary_write`，完整 evidence 与日记一致才防重，差异独立新建、不自动语义合并。保留 SQLite ledger 与不确定结果的人工核对边界；OB 升级后须重验专用接口。
 - 真实 Claude CLI / API 联调。
 - Gemini 通道。
 - 记忆与日记页面。
 - 语音输入和实时通话。
-- 将仍需保留的 provider executor 和 Web Push 执行逐步迁入 Python，最终删除 Node 运行时。
 
 第二 AI 和群聊不属于当前迁移范围。先把 `Sienna + Lucien` 的单人小家完整做好，最后再单独决定是否需要。
 
@@ -61,25 +70,25 @@ Sienna × Lucien Home
   -> Lucien 的现有记忆系统
 ```
 
-迁移期间 Node 与 FastAPI 可以短暂并存；最终不保留两套相同后端。
+后端迁移已完成；不保留第二套 Node 后端。
 
 ## 迁移顺序
 
 1. **基线（完成）**：保留当前可运行提交，确认数据、启动项与测试基线。
 2. **FastAPI 与真实文字聊天（完成）**：现有小家界面已调用迁入的 Codex App Server 代码。
-3. **数据、实时链路与公网入口（完成）**：会话、消息、附件、SSE、回复队列、聊天决策、Relay 鉴权和 PWA 静态服务均已迁入 FastAPI；Node 只保留内部 executor 与 Push。
-4. **上下文与记忆（进行中）**：Context Projector V1 已进入 FastAPI；长期记忆仍保持独立，不复制第二套重复世界书。
-5. **收尾**：逐项迁走仍在使用的 provider/Push executor 后删除 Node 运行时；不保留第二套公开后端。
+3. **数据、实时链路与访问入口（完成）**：会话、消息、附件、SSE、回复队列、聊天决策、Relay 鉴权和 PWA 静态服务均由 FastAPI 承担。
+4. **上下文与记忆（持续施工）**：Context Projector V1 与 Memory Write V1 已进入 FastAPI；自主候选在聊天空闲 25 秒后静默判断，普通新消息与“别记”会使尚未提交的候选失效。聊天与 Writer 职责独立，模型可相同也可不同。
+5. **收尾（完成）**：provider、设置和 Web Push 已迁入 Python；旧 Node 后端已删除。
 
 每一步必须满足：原功能不丢、数据可继续使用、相关测试通过，才删除被替代实现。
 
 ### Context Projector V1
 
-- 接入 FastAPI 直接执行的 Codex 文字与图片通道；其他模型暂由 Node executor 执行，但路由、队列与记忆决策都在 FastAPI。
+- FastAPI 直接执行 Codex、Claude CLI、Anthropic-compatible 和 OpenAI-compatible 通道；路由、队列与记忆决策仍只在 FastAPI。
 - 40K 估算 token 触发轮换，保留约 12K 原文 tail；capsule 目标约 1.5K，硬上限 2K。
 - 三次成功增量轮换后，下一次从 SQLite 原始历史重建 capsule；原消息和附件元数据始终不删除。
 - Obsidian、Ombre Brain、Xinchao 和临时 recall 只在当前轮注入，不进入摘要证据。
-- 当前消息的图片作为真实模型输入，较早图片只保留附件记录；更细的图片衰减策略不属于 V1。Node 不包含 token、capsule、cut、summary、rebuild 或 fallback 规则。
+- 当前消息的图片作为真实模型输入，较早图片只保留附件记录；更细的图片衰减策略不属于 V1。
 
 ## 源码采用规则
 
@@ -111,17 +120,18 @@ Sienna × Lucien Home
 
 ## 开发与验证
 
-当前联合启动与测试：
+当前启动与测试：
 
 ```powershell
-npm start
-npm test
+.\start-relay.ps1
 .\.venv\Scripts\python.exe -m unittest discover -s server -p 'test_*.py'
 ```
 
-要求 Node.js 24 或更高版本。真实密钥、数据库、上传文件和本机运行数据不得提交到 Git。
+真实密钥、数据库、上传文件和本机运行数据不得提交到 Git。
 
-`start-relay.ps1` 先在 `127.0.0.1:8092` 隐藏启动 Node executor，确认内部鉴权健康后，再以前台 FastAPI 启动 `127.0.0.1:8787`。Node 不可用时，Codex 文字聊天、历史、会话、附件和 SSE 仍可用；非 Codex provider、设置和 Push 返回通用 503。
+`start-relay.ps1` 直接以前台 FastAPI 启动 `127.0.0.1:8787`。Provider 调用失败或 Push 不可用时，不影响 Codex 聊天、历史、会话、附件和 SSE。
+
+Windows 登录后由计划任务 `Sienna AI Relay` 调用该脚本；任务从任意工作目录启动都必须先切到项目根目录。旧 `AionsHome` 登录任务保持禁用，避免两套服务抢占入口。
 
 迁移时每次只完成一个可验证切片：
 

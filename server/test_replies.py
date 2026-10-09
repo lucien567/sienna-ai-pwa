@@ -6,6 +6,8 @@ from pathlib import Path
 
 from server.attachments import AttachmentStore
 from server.events import EventHub
+from server.integrations import ProviderError
+from server.memory_write import MemoryWriteResult, memory_intent
 from server.replies import ReplyCoordinator, ReplyError
 from server.storage import ChatStorage
 
@@ -45,7 +47,16 @@ class FakeExecutor:
 
     async def execute(self, job):
         self.jobs.append(job)
-        return {"text": f"NODE:{job['text']}", "thread_id": f"{job['provider_id']}:thread"}
+        return {
+            "text": f"PROVIDER:{job['text']}",
+            "thread_id": f"{job['provider_id']}:thread",
+            "route": {
+                "provider_id": job["provider_id"],
+                "profile_id": "profile-1",
+                "model": f"{job['provider_id']}-model",
+                "destination_fingerprint": f"{job['provider_id']}-destination",
+            },
+        }
 
     async def notify_reply(self, message_id):
         self.notifications.append(message_id)
@@ -71,6 +82,48 @@ class FailingMemory:
         raise RuntimeError("offline")
 
 
+class FakeMemoryWriter:
+    def __init__(self):
+        self.calls = []
+        self.pending = {}
+        self.suppressed_through = {}
+        self.latest_activity = {}
+        self.autonomous_enabled = False
+
+    @staticmethod
+    def intent(text):
+        return memory_intent(text)
+
+    @staticmethod
+    def pending_instruction(intent):
+        return "MEMORY PENDING" if intent == "remember" else ""
+
+    def begin(self, conversation_id, message_id):
+        self.pending.setdefault(conversation_id, set()).add(message_id)
+
+    def note_activity(self, conversation_id, message_id):
+        self.latest_activity[conversation_id] = message_id
+
+    def suppress(self, conversation_id, message_id):
+        self.suppressed_through[conversation_id] = message_id
+
+    def is_suppressed(self, conversation_id, message_id):
+        return message_id < self.suppressed_through.get(conversation_id, 0)
+
+    def finish(self, conversation_id, message_id):
+        self.pending.get(conversation_id, set()).discard(message_id)
+
+    async def observe_turn(self, *args):
+        self.calls.append(args)
+        return MemoryWriteResult("written")
+
+
+class FailingMemoryWriter(FakeMemoryWriter):
+    async def observe_turn(self, *args):
+        self.calls.append(args)
+        raise RuntimeError("writer offline")
+
+
 class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -80,11 +133,20 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.events = EventHub(heartbeat_seconds=60)
         self.memory = FakeMemory()
         self.executor = FakeExecutor()
+        self.memory_writer = FakeMemoryWriter()
         self.codex_calls = []
 
         async def codex_reply(conversation_id, message_id, external, attachments=()):
             self.codex_calls.append((conversation_id, message_id, external, attachments))
-            return "CODEX:ok"
+            return {
+                "text": "CODEX:ok",
+                "route": {
+                    "provider_id": "codex",
+                    "profile_id": "",
+                    "model": "codex-model",
+                    "destination_fingerprint": "",
+                },
+            }
 
         self.coordinator = ReplyCoordinator(
             self.storage,
@@ -93,6 +155,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.memory,
             self.executor,
             codex_reply,
+            self.memory_writer,
         )
 
     def tearDown(self):
@@ -111,19 +174,26 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             attachments=[],
         )
         user_frame = await anext(stream)
-        await self.coordinator.wait_idle("main")
+        await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=1)
         assistant_frame = await anext(stream)
+        await asyncio.wait_for(self.coordinator.wait_memory_idle(), timeout=1)
+        pending_frame = await asyncio.wait_for(anext(stream), timeout=1)
+        written_frame = await asyncio.wait_for(anext(stream), timeout=1)
 
         self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
         self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
-        self.assertEqual(self.memory.held, ["只由 FastAPI 决策"])
+        self.assertEqual(len(self.memory_writer.calls), 1)
+        self.assertIn("event: memory_status", pending_frame)
+        self.assertIn('"status": "pending"', pending_frame)
+        self.assertIn('"status": "written"', written_frame)
         self.assertEqual(len(self.codex_calls), 1)
         external = self.codex_calls[0][2]
         self.assertEqual(external["home_memory"], "HOME")
         self.assertEqual(external["ob_memory"], "OB")
         self.assertEqual(external["shared_memory"], "SHARED")
         self.assertIn("NOW", external["request_context"])
-        self.assertIn("saved to Ombre Brain", external["request_context"])
+        self.assertIn("MEMORY PENDING", external["request_context"])
+        self.assertNotIn("saved to Ombre Brain", external["request_context"])
         self.assertEqual(self.executor.jobs, [])
         self.assertEqual(
             [row["text"] for row in self.storage.history("main", 0, 10)],
@@ -201,6 +271,22 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["shared_memory"], "SHARED")
         self.assertEqual(self.codex_calls, [])
 
+    async def test_provider_failure_returns_a_safe_actionable_error(self):
+        async def fail(_job):
+            raise ProviderError("model endpoint returned HTTP 401")
+
+        self.executor.execute = fail
+        await self.coordinator.submit(
+            "provider-error", "sienna", "claude", "anthropic_compatible", "hello", [],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("provider-error")
+
+        self.assertEqual(
+            self.storage.history("provider-error", 0, 10)[-1]["text"],
+            "模型通道调用失败：model endpoint returned HTTP 401",
+        )
+
     async def test_busy_conversation_cannot_switch_or_delete(self):
         release = asyncio.Event()
 
@@ -222,6 +308,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_memory_failures_do_not_block_reply(self):
         self.coordinator.memory = FailingMemory()
+        self.coordinator.memory_writer = FailingMemoryWriter()
 
         with self.assertLogs("server.replies", level="WARNING"):
             await self.coordinator.submit(
@@ -229,6 +316,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 "记住这个：离线也要回复", [],
             )
             await self.coordinator.wait_idle("offline")
+            await self.coordinator.wait_memory_idle()
 
         self.assertEqual(
             [row["text"] for row in self.storage.history("offline", 0, 10)],
@@ -238,7 +326,133 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertEqual(external["shared_memory"], "")
-        self.assertIn("was unavailable", external["request_context"])
+        self.assertIn("MEMORY PENDING", external["request_context"])
+
+    async def test_later_do_not_remember_cancels_queued_memory(self):
+        release = asyncio.Event()
+
+        async def blocked_reply(_conversation_id, message_id, _external, _attachments):
+            row = next(
+                item for item in self.storage.history("main", 0, 20)
+                if item["id"] == message_id
+            )
+            if "记一下" in row["text"]:
+                await release.wait()
+            return "CODEX:ok"
+
+        self.coordinator.codex_reply = blocked_reply
+        remembered = await self.coordinator.submit(
+            "main", "sienna", "codex", "codex", "这段记一下", [],
+        )
+        await asyncio.sleep(0)
+        await self.coordinator.submit(
+            "main", "sienna", "codex", "codex", "这段别记", [],
+        )
+        release.set()
+        await self.coordinator.wait_idle("main")
+        await self.coordinator.wait_memory_idle()
+
+        self.assertEqual(self.memory_writer.calls, [])
+        self.assertTrue(self.memory_writer.is_suppressed("main", remembered["id"]))
+
+    async def test_autonomous_memory_runs_silently_after_successful_reply(self):
+        self.memory_writer.autonomous_enabled = True
+        published = []
+        original_publish_event = self.events.publish_event
+
+        def capture(conversation_id, event, data):
+            published.append((conversation_id, event, data))
+            return original_publish_event(conversation_id, event, data)
+
+        self.events.publish_event = capture
+        user = await self.coordinator.submit(
+            "autonomous", "sienna", "codex", "codex", "今天散步时看见晚霞。", [],
+        )
+        await self.coordinator.wait_idle("autonomous")
+        await self.coordinator.wait_memory_idle()
+
+        self.assertEqual(
+            self.memory_writer.calls,
+            [(
+                "autonomous", user["id"], user["id"] + 1, "autonomous",
+                {
+                    "provider_id": "codex", "profile_id": "",
+                    "model": "codex-model", "destination_fingerprint": "",
+                },
+            )],
+        )
+        self.assertEqual(published, [])
+
+    async def test_all_chat_providers_share_one_memory_writer_contract(self):
+        self.memory_writer.autonomous_enabled = True
+        expected_calls = []
+        routes = (
+            ("codex", "codex"),
+            ("claude", "claude_code_cli"),
+            ("claude", "anthropic_compatible"),
+            ("claude", "openai_compatible"),
+        )
+
+        for index, (agent_id, provider_id) in enumerate(routes):
+            if index:
+                await self.coordinator.switch_provider("provider-memory", provider_id)
+
+            explicit = await self.coordinator.submit(
+                "provider-memory", "sienna", agent_id, provider_id,
+                "这段记一下", [],
+            )
+            await self.coordinator.wait_idle("provider-memory")
+            await self.coordinator.wait_memory_idle()
+            explicit_reply = self.storage.history("provider-memory", 0, 100)[-1]
+            expected_calls.append((
+                "provider-memory", explicit["id"], explicit_reply["id"], "remember",
+                (
+                    {
+                        "provider_id": "codex", "profile_id": "",
+                        "model": "codex-model", "destination_fingerprint": "",
+                    }
+                    if provider_id == "codex"
+                    else {
+                        "provider_id": provider_id, "profile_id": "profile-1",
+                        "model": f"{provider_id}-model",
+                        "destination_fingerprint": f"{provider_id}-destination",
+                    }
+                ),
+            ))
+
+            ordinary = await self.coordinator.submit(
+                "provider-memory", "sienna", agent_id, provider_id,
+                "今天散步时看见晚霞。", [],
+            )
+            await self.coordinator.wait_idle("provider-memory")
+            await self.coordinator.wait_memory_idle()
+            ordinary_reply = self.storage.history("provider-memory", 0, 100)[-1]
+            expected_calls.append((
+                "provider-memory", ordinary["id"], ordinary_reply["id"], "autonomous",
+                (
+                    {
+                        "provider_id": "codex", "profile_id": "",
+                        "model": "codex-model", "destination_fingerprint": "",
+                    }
+                    if provider_id == "codex"
+                    else {
+                        "provider_id": provider_id, "profile_id": "profile-1",
+                        "model": f"{provider_id}-model",
+                        "destination_fingerprint": f"{provider_id}-destination",
+                    }
+                ),
+            ))
+
+        self.assertIs(self.coordinator.memory_writer, self.memory_writer)
+        self.assertEqual(self.memory_writer.calls, expected_calls)
+        self.assertEqual(
+            [job["provider_id"] for job in self.executor.jobs],
+            [
+                "claude_code_cli", "claude_code_cli",
+                "anthropic_compatible", "anthropic_compatible",
+                "openai_compatible", "openai_compatible",
+            ],
+        )
 
     async def test_provider_switch_resets_opaque_thread_and_keeps_canonical_history(self):
         await self.coordinator.submit("routes", "sienna", "codex", "codex", "first", [])

@@ -1,0 +1,810 @@
+"""Validated explicit long-term memory writes from canonical chat history."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import re
+from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone
+from pathlib import Path
+from typing import Awaitable, Callable
+
+from server.storage import ChatStorage
+
+
+_LOG = logging.getLogger(__name__)
+_SUPPRESS = re.compile(
+    r"(?:这个|这段|刚才(?:这些|那些|那段)?|今天|昨(?:天|晚)|前面(?:聊的)?(?:这个|这段|那个)?)?"
+    r".{0,8}(?:别记|不要记|不用记|别放进(?:长期)?记忆)"
+)
+_REMEMBER = re.compile(
+    r"(?:"
+    r"(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?).{0,12}(?:记住|记一下|记下来|别忘)"
+    r"|(?:记住|记一下|记下来|别忘).{0,12}(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?|[：:])"
+    r"|(?:请|帮我)?记住这个(?:[：:,，]|\s)"
+    r")"
+)
+_POLICY_DISCUSSION = re.compile(
+    r"memory\s*write|policy_version|source_message_ids|记忆书写原则|记忆写入策略",
+    re.IGNORECASE,
+)
+_SHANGHAI = timezone(timedelta(hours=8), "Asia/Shanghai")
+
+MemoryPlanWriter = Callable[
+    [str, dict[str, object], dict[str, object]],
+    Awaitable[dict[str, object]],
+]
+WriterRouteSelector = Callable[[dict[str, object]], dict[str, object]]
+WriterRouteApproval = Callable[[dict[str, object]], bool]
+
+
+@dataclass(frozen=True)
+class MemoryWriteResult:
+    status: str
+    reason: str = ""
+    receipt: dict[str, object] | None = None
+
+
+class MemoryPlanError(ValueError):
+    pass
+
+
+def memory_plan_prompt(evidence: dict[str, object]) -> str:
+    return (
+        "Apply the Memory Write Policy to this canonical SQLite evidence. "
+        "Return exactly one JSON object and no Markdown.\n\n"
+        "<evidence>\n"
+        + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
+        + "\n</evidence>"
+    )
+
+
+def parse_memory_plan(text: str) -> dict[str, object]:
+    text = text.strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text, flags=re.IGNORECASE)
+    try:
+        result = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise MemoryPlanError("memory writer returned invalid JSON") from error
+    if not isinstance(result, dict):
+        raise MemoryPlanError("memory writer returned non-object JSON")
+    return result
+
+
+def memory_intent(text: str) -> str:
+    compact = " ".join(text.strip().split())
+    if _SUPPRESS.search(compact):
+        return "suppress"
+    return "remember" if _REMEMBER.search(compact) else ""
+
+
+class MemoryWriteCoordinator:
+    """Validated explicit memory writes with durable idempotency."""
+
+    def __init__(
+        self,
+        storage: ChatStorage,
+        memory,
+        writer: MemoryPlanWriter,
+        route_selector: WriterRouteSelector | None = None,
+        route_approved: WriterRouteApproval | None = None,
+        policy_path: Path | None = None,
+        debounce_seconds: float = 1.0,
+        autonomous_delay_seconds: float = 25.0,
+        autonomous_enabled: bool = True,
+    ) -> None:
+        self.storage = storage
+        self.memory = memory
+        self.writer = writer
+        self.route_selector = route_selector or (lambda _chat_route: {
+            "provider_id": "codex", "profile_id": "", "model": "",
+            "destination_fingerprint": "",
+        })
+        self.route_approved = route_approved or (lambda _route: True)
+        self.debounce_seconds = debounce_seconds
+        self.autonomous_delay_seconds = autonomous_delay_seconds
+        self.autonomous_enabled = autonomous_enabled
+        self._pending: dict[str, set[int]] = {}
+        self._suppressed_through: dict[str, int] = {}
+        self._latest_activity: dict[str, int] = {}
+        self.policy_path = policy_path or Path(__file__).parent / "prompts" / "memory_write_policy.md"
+        try:
+            self.policy = self.policy_path.read_text(encoding="utf-8").strip()
+            if not self.policy:
+                raise ValueError("empty policy")
+            self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
+        except (OSError, ValueError):
+            _LOG.exception("Memory Write policy is unavailable")
+            self.policy = ""
+            self.policy_version = ""
+
+    @staticmethod
+    def intent(text: str) -> str:
+        return memory_intent(text)
+
+    @staticmethod
+    def pending_instruction(intent: str) -> str:
+        if intent != "remember":
+            return ""
+        return (
+            "The user's explicit memory request will be processed only after your reply is "
+            "saved. Respond naturally, but do not claim that the memory has already been saved."
+        )
+
+    def begin(self, conversation_id: str, message_id: int) -> None:
+        self._pending.setdefault(conversation_id, set()).add(message_id)
+
+    def note_activity(self, conversation_id: str, message_id: int) -> None:
+        self._latest_activity[conversation_id] = message_id
+
+    def is_current_activity(self, conversation_id: str, message_id: int) -> bool:
+        latest = self._latest_activity.get(conversation_id)
+        if latest is None:
+            latest = self.storage.latest_user_message_id(conversation_id)
+        return latest == message_id
+
+    def suppress(self, conversation_id: str, message_id: int) -> bool:
+        pending = self._pending.get(conversation_id, set())
+        matched = any(candidate < message_id for candidate in pending)
+        self._suppressed_through[conversation_id] = max(
+            message_id,
+            self._suppressed_through.get(conversation_id, 0),
+        )
+        self.storage.cancel_memory_write_tasks_before(conversation_id, message_id)
+        return matched
+
+    def is_suppressed(self, conversation_id: str, message_id: int) -> bool:
+        return message_id < self._suppressed_through.get(conversation_id, 0)
+
+    def finish(self, conversation_id: str, message_id: int) -> None:
+        pending = self._pending.get(conversation_id)
+        if pending is None:
+            return
+        pending.discard(message_id)
+        if not pending:
+            self._pending.pop(conversation_id, None)
+
+    async def observe_turn(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        intent: str,
+        chat_route: dict[str, object] | None = None,
+        *,
+        _retry: bool = False,
+        _task_key: str = "",
+    ) -> MemoryWriteResult:
+        mode = "autonomous" if intent == "autonomous" else "explicit"
+        if intent == "suppress":
+            return MemoryWriteResult("suppressed")
+        if intent not in {"remember", "autonomous"}:
+            return MemoryWriteResult("skipped")
+        if mode == "autonomous" and not self.autonomous_enabled:
+            return MemoryWriteResult("skipped")
+        if not self.policy:
+            raise MemoryPlanError("memory policy is unavailable")
+        route = chat_route if _retry else self.route_selector(chat_route or {})
+        task_key = _task_key or _memory_task_key(
+            conversation_id,
+            user_message_id,
+            assistant_message_id,
+            mode,
+            self.policy_version,
+        )
+        created = self.storage.create_memory_write_task(
+            task_key,
+            conversation_id,
+            user_message_id,
+            assistant_message_id,
+            mode,
+            self.policy_version,
+            route,
+        )
+        if not created and not _retry:
+            saved = self.storage.get_memory_write_task(task_key)
+            return _saved_task_result(saved, mode)
+        if mode == "explicit":
+            self.begin(conversation_id, user_message_id)
+        try:
+            delay = (
+                self.autonomous_delay_seconds
+                if mode == "autonomous"
+                else self.debounce_seconds
+            )
+            if delay and not _retry:
+                await asyncio.sleep(delay)
+            if self.is_suppressed(conversation_id, user_message_id):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "suppressed",
+                )
+                return MemoryWriteResult("suppressed")
+            if mode == "autonomous" and not self.is_current_activity(
+                conversation_id, user_message_id,
+            ):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "skipped",
+                )
+                return MemoryWriteResult("skipped")
+            if not self.route_approved(route):
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "awaiting_consent",
+                    error="external memory evidence confirmation is required",
+                )
+                return MemoryWriteResult(
+                    "needs_confirmation",
+                    "external memory evidence confirmation is required",
+                )
+            if not self.storage.claim_memory_write_task(task_key, retry=_retry):
+                return _saved_task_result(
+                    self.storage.get_memory_write_task(task_key), mode,
+                )
+
+            messages = self.storage.messages_through(
+                conversation_id,
+                assistant_message_id,
+                limit=80,
+            )
+            by_id = {int(item["id"]): item for item in messages}
+            trigger = by_id.get(user_message_id)
+            if trigger is None or trigger.get("role") != "user":
+                raise MemoryPlanError("trigger user message is missing")
+            if by_id.get(assistant_message_id, {}).get("role") != "assistant":
+                raise MemoryPlanError("assistant reply is missing")
+
+            range_hint = (
+                "recent"
+                if mode == "autonomous"
+                else _range_hint(str(trigger.get("text") or ""))
+            )
+            if range_hint in {"today", "yesterday"}:
+                messages = self._day_messages(
+                    conversation_id,
+                    assistant_message_id,
+                    str(trigger["created_at"]),
+                    range_hint,
+                )
+                by_id = {int(item["id"]): item for item in messages}
+            evidence = _evidence(
+                conversation_id,
+                user_message_id,
+                assistant_message_id,
+                messages,
+                range_hint,
+                False,
+                mode,
+            )
+            try:
+                plan = await self.writer(self.policy, evidence, route)
+                if str(plan.get("decision") or "") == "need_more_history" and range_hint not in {"today", "yesterday"}:
+                    messages = self.storage.messages_through(
+                        conversation_id,
+                        assistant_message_id,
+                        limit=400,
+                    )
+                    by_id = {int(item["id"]): item for item in messages}
+                    evidence = _evidence(
+                        conversation_id,
+                        user_message_id,
+                        assistant_message_id,
+                        messages,
+                        range_hint,
+                        True,
+                        mode,
+                    )
+                    plan = await self.writer(self.policy, evidence, route)
+
+                decision, memories = _validate_plan(plan, evidence, self.policy)
+            except Exception as error:
+                self.storage.finish_memory_write_task(
+                    task_key, "failed", error=str(error),
+                )
+                raise
+            if decision in {"needs_confirmation", "need_more_history"}:
+                self.storage.finish_memory_write_task(
+                    task_key, "completed", "needs_confirmation", plan,
+                )
+                return MemoryWriteResult("needs_confirmation", str(plan.get("reason") or ""))
+            if decision == "skip":
+                outcome = "skipped" if mode == "autonomous" else "failed"
+                self.storage.finish_memory_write_task(
+                    task_key, "completed", outcome, plan,
+                )
+                return MemoryWriteResult(outcome, str(plan.get("reason") or "writer skipped"))
+            if not memories:
+                raise MemoryPlanError("remember decision has no memories")
+            if self.is_suppressed(conversation_id, user_message_id):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "suppressed", plan,
+                )
+                return MemoryWriteResult("suppressed")
+            if mode == "autonomous" and not self.is_current_activity(
+                conversation_id, user_message_id,
+            ):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "skipped", plan,
+                )
+                return MemoryWriteResult("skipped")
+
+            self.storage.finish_memory_write_task(
+                task_key, "planned", plan=plan,
+            )
+
+            jobs = [
+                {
+                    "idempotency_key": _idempotency_key(
+                        conversation_id,
+                        memory["source_message_ids"],
+                        self.policy_version,
+                        memory,
+                        _source_document([by_id[item_id] for item_id in sorted(memory["source_message_ids"])])[0],
+                    ),
+                    "source_message_ids": memory["source_message_ids"],
+                    "plan": memory,
+                }
+                for memory in memories
+            ]
+            # Search IDs are candidates, not proof that a specific diary was saved.
+            search_candidate_ids: set[str] = set()
+            for memory, job in zip(memories, jobs):
+                if self.storage.get_memory_write_job(str(job["idempotency_key"])) is not None:
+                    continue
+                try:
+                    search = await self.memory.search_memories(memory)
+                    search_candidate_ids.update(search.get("bucket_ids", []))
+                except Exception:
+                    _LOG.warning("OB pre-write memory search failed", exc_info=True)
+
+            # Search awaits can admit a later cancellation. Reserve only after checking.
+            if self.is_suppressed(conversation_id, user_message_id):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "suppressed", plan,
+                )
+                return MemoryWriteResult("suppressed")
+            if mode == "autonomous" and not self.is_current_activity(
+                conversation_id, user_message_id,
+            ):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "skipped", plan,
+                )
+                return MemoryWriteResult("skipped")
+
+            reserved = set(self.storage.reserve_memory_write_jobs(
+                conversation_id,
+                mode,
+                self.policy_version,
+                jobs,
+            ))
+            uncertain = [
+                job
+                for job in jobs
+                if job["idempotency_key"] not in reserved
+                and (
+                    (saved := self.storage.get_memory_write_job(str(job["idempotency_key"])))
+                    is None
+                    or saved.get("status") != "written"
+                )
+            ]
+            if uncertain:
+                self.storage.finish_memory_write_jobs(
+                    list(reserved),
+                    "failed",
+                    error="matching memory write has an uncertain prior result",
+                )
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "completed",
+                    "failed",
+                    job_keys=list(reserved),
+                    error="matching memory write has an uncertain prior result",
+                )
+                return MemoryWriteResult(
+                    "failed",
+                    "matching memory write has an uncertain prior result; automatic retry was blocked",
+                )
+            selected_memories = [
+                memory
+                for memory, job in zip(memories, jobs)
+                if job["idempotency_key"] in reserved
+            ]
+            if not selected_memories:
+                self.storage.finish_memory_write_task(
+                    task_key, "completed", "written", job_keys=[],
+                )
+                return MemoryWriteResult(
+                    "written",
+                    receipt={"tool": "dedupe", "success": True, "duplicate": True},
+                )
+
+            source_ids = {
+                item_id
+                for memory in selected_memories
+                for item_id in memory["source_message_ids"]
+            }
+            selected = [item for item in messages if int(item["id"]) in source_ids]
+            source_content, range_by_id = _source_document(selected)
+            for memory in selected_memories:
+                memory["source_ranges"] = [
+                    range_by_id[item_id] for item_id in memory["source_message_ids"]
+                ]
+            evidence_for_ob = {
+                "source_content": source_content,
+                "conversation_id": conversation_id,
+                "policy_version": self.policy_version,
+            }
+            keys = sorted(reserved)
+            try:
+                if len(selected_memories) == 1:
+                    evidence_for_ob["source_ranges"] = selected_memories[0]["source_ranges"]
+                    receipt = await self.memory.hold_memory(
+                        selected_memories[0],
+                        evidence_for_ob,
+                    )
+                else:
+                    receipt = await self.memory.grow_memories(
+                        selected_memories,
+                        evidence_for_ob,
+                    )
+                if not receipt.get("success"):
+                    raise RuntimeError("Ombre Brain write was not successful")
+                receipt["search_candidate_ids"] = sorted(search_candidate_ids)
+            except Exception as error:
+                self.storage.finish_memory_write_jobs(
+                    keys,
+                    "failed",
+                    error=str(error),
+                )
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "completed",
+                    "ob_failed",
+                    job_keys=keys,
+                    error=str(error),
+                )
+                raise
+            self.storage.finish_memory_write_jobs(
+                keys,
+                "written",
+                str(receipt.get("tool") or ""),
+                receipt,
+            )
+            receipt["idempotency_keys"] = list(reserved)
+            self.storage.finish_memory_write_task(
+                task_key, "completed", "written", job_keys=list(reserved),
+            )
+            return MemoryWriteResult("written", receipt=receipt)
+        except Exception as error:
+            saved = self.storage.get_memory_write_task(task_key)
+            if saved and saved.get("status") in {"running", "planned"}:
+                self.storage.finish_memory_write_task(
+                    task_key, "failed", error=str(error),
+                )
+            raise
+        finally:
+            if mode == "explicit":
+                self.finish(conversation_id, user_message_id)
+
+    async def retry_task(self, task_key: str) -> MemoryWriteResult:
+        saved = self.storage.get_memory_write_task(task_key)
+        if saved is None:
+            raise MemoryPlanError("memory write task not found")
+        try:
+            route = json.loads(str(saved["writer_route"]))
+        except (TypeError, json.JSONDecodeError) as error:
+            raise MemoryPlanError("memory write task route is invalid") from error
+        if not isinstance(route, dict):
+            raise MemoryPlanError("memory write task route is invalid")
+        if str(saved["policy_version"]) != self.policy_version:
+            raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
+        intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
+        return await self.observe_turn(
+            str(saved["conversation_id"]),
+            int(saved["user_message_id"]),
+            int(saved["assistant_message_id"]),
+            intent,
+            route,
+            _retry=True,
+            _task_key=task_key,
+        )
+
+    def retryable_tasks(self) -> list[dict[str, object]]:
+        return self.storage.retryable_memory_write_tasks()
+
+    def _day_messages(
+        self,
+        conversation_id: str,
+        assistant_message_id: int,
+        trigger_created_at: str,
+        range_hint: str,
+    ) -> list[dict[str, object]]:
+        trigger_at = datetime.fromisoformat(trigger_created_at.replace("Z", "+00:00"))
+        local_date = trigger_at.astimezone(_SHANGHAI).date()
+        if range_hint == "yesterday":
+            local_date -= timedelta(days=1)
+        start = datetime.combine(local_date, time.min, _SHANGHAI).astimezone(timezone.utc)
+        end = start + timedelta(days=1)
+        return self.storage.messages_between(
+            conversation_id,
+            start.isoformat().replace("+00:00", "Z"),
+            end.isoformat().replace("+00:00", "Z"),
+            assistant_message_id,
+        )
+
+
+def _memory_task_key(
+    conversation_id: str,
+    user_message_id: int,
+    assistant_message_id: int,
+    mode: str,
+    policy_version: str,
+) -> str:
+    value = "\0".join((
+        conversation_id,
+        str(user_message_id),
+        str(assistant_message_id),
+        mode,
+        policy_version,
+    ))
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _saved_task_result(
+    saved: dict[str, object] | None,
+    mode: str,
+) -> MemoryWriteResult:
+    if saved is None:
+        return MemoryWriteResult("failed", "memory write task is missing")
+    status = str(saved.get("status") or "")
+    outcome = str(saved.get("outcome") or "")
+    reason = str(saved.get("last_error") or "")
+    if status == "completed":
+        if outcome == "written":
+            return MemoryWriteResult(
+                "written",
+                receipt={"tool": "dedupe", "success": True, "duplicate": True},
+            )
+        if outcome == "needs_confirmation":
+            return MemoryWriteResult("needs_confirmation")
+        if outcome == "skipped":
+            return MemoryWriteResult("skipped")
+        if outcome == "ob_failed":
+            return MemoryWriteResult(
+                "failed",
+                f"{reason}; automatic retry was blocked" if reason else "automatic retry was blocked",
+            )
+        return MemoryWriteResult("failed", reason or outcome or "memory write failed")
+    if status == "cancelled":
+        return MemoryWriteResult(outcome or ("skipped" if mode == "autonomous" else "suppressed"))
+    if status == "awaiting_consent":
+        return MemoryWriteResult("needs_confirmation", reason)
+    if status == "failed":
+        return MemoryWriteResult("failed", reason or "memory writer failed; retry is available")
+    return MemoryWriteResult("pending")
+
+
+def _range_hint(text: str) -> str:
+    if re.search(r"昨晚|昨天", text):
+        return "yesterday"
+    if "今天" in text:
+        return "today"
+    if re.search(r"前面|之前", text):
+        return "earlier"
+    if "刚才" in text:
+        return "recent"
+    if re.search(r"这段|这些|那些", text):
+        return "segment"
+    return "current"
+
+
+def _evidence(
+    conversation_id: str,
+    user_message_id: int,
+    assistant_message_id: int,
+    messages: list[dict[str, object]],
+    range_hint: str,
+    history_expanded: bool,
+    mode: str,
+) -> dict[str, object]:
+    return {
+        "conversation_id": conversation_id,
+        "trigger_message_id": user_message_id,
+        "assistant_message_id": assistant_message_id,
+        "range_hint": range_hint,
+        "mode": mode,
+        "timezone": "Asia/Shanghai",
+        "history_expanded": history_expanded,
+        "messages": [_public_evidence_message(item) for item in messages],
+    }
+
+
+def _public_evidence_message(message: dict[str, object]) -> dict[str, object]:
+    try:
+        attachments = json.loads(str(message.get("attachments") or "[]"))
+    except json.JSONDecodeError:
+        attachments = []
+    if not isinstance(attachments, list):
+        attachments = []
+    return {
+        "id": int(message["id"]),
+        "role": str(message["role"]),
+        "text": str(message.get("text") or ""),
+        "created_at": str(message.get("created_at") or ""),
+        "attachments": attachments,
+    }
+
+
+def _validate_plan(
+    plan: dict[str, object],
+    evidence: dict[str, object],
+    policy: str,
+) -> tuple[str, list[dict[str, object]]]:
+    if not isinstance(plan, dict):
+        raise MemoryPlanError("writer returned a non-object plan")
+    decision = str(plan.get("decision") or "")
+    if decision not in {"skip", "remember", "needs_confirmation", "need_more_history"}:
+        raise MemoryPlanError("invalid decision")
+    if decision != "remember":
+        return decision, []
+
+    memories = plan.get("memories")
+    if not isinstance(memories, list) or not 1 <= len(memories) <= 8:
+        raise MemoryPlanError("remember requires 1-8 memories")
+
+    messages = evidence.get("messages")
+    if not isinstance(messages, list):
+        raise MemoryPlanError("evidence messages are missing")
+    by_id = {
+        int(message["id"]): message
+        for message in messages
+        if isinstance(message, dict) and isinstance(message.get("id"), int)
+    }
+    validated = [
+        _validate_memory(item, by_id, policy)
+        for item in memories
+    ]
+    fingerprints = {
+        (tuple(memory["source_message_ids"]), " ".join(str(memory["content"]).split()).casefold())
+        for memory in validated
+    }
+    if len(fingerprints) != len(validated):
+        raise MemoryPlanError("duplicate memories in one plan")
+    return decision, validated
+
+
+def _validate_memory(
+    item: object,
+    by_id: dict[int, dict[str, object]],
+    policy: str,
+) -> dict[str, object]:
+    if not isinstance(item, dict):
+        raise MemoryPlanError("memory must be an object")
+    source_ids = item.get("source_message_ids")
+    if (
+        not isinstance(source_ids, list)
+        or not source_ids
+        or any(not isinstance(value, int) or isinstance(value, bool) for value in source_ids)
+        or len(set(source_ids)) != len(source_ids)
+        or any(value not in by_id for value in source_ids)
+    ):
+        raise MemoryPlanError("invalid source message ids")
+    source_ids = sorted(source_ids, key=lambda value: list(by_id).index(value))
+    selected = [by_id[value] for value in source_ids]
+    if not any(message.get("role") == "user" for message in selected):
+        raise MemoryPlanError("memory needs user evidence")
+
+    content = str(item.get("content") or "").strip()
+    if not content or len(content) > 6_000:
+        raise MemoryPlanError("invalid memory content")
+    if _POLICY_DISCUSSION.search("\n".join(str(message.get("text") or "") for message in selected)):
+        raise MemoryPlanError("policy discussion cannot become memory")
+    normalized_policy = "".join(policy.split())
+    normalized_content = "".join(content.split())
+    if len(normalized_content) >= 20 and normalized_content in normalized_policy:
+        raise MemoryPlanError("policy text cannot become memory")
+
+    meaning = str(item.get("meaning") or "").strip()
+    lucien_claim = re.search(r"我(?:当时|觉得|感到|意识到|明白|回应|决定|想)", content + meaning)
+    if (meaning or lucien_claim) and not any(message.get("role") == "assistant" for message in selected):
+        raise MemoryPlanError("Lucien claims need assistant evidence")
+
+    quotes = item.get("quotes") or []
+    if not isinstance(quotes, list) or len(quotes) > 3:
+        raise MemoryPlanError("invalid quotes")
+    checked_quotes = []
+    for quote in quotes:
+        if not isinstance(quote, dict):
+            raise MemoryPlanError("quote must be an object")
+        message_id = quote.get("message_id")
+        text = str(quote.get("text") or "")
+        if (
+            not isinstance(message_id, int)
+            or message_id not in source_ids
+            or not text
+            or len(text) > 100
+            or text not in str(by_id[message_id].get("text") or "")
+        ):
+            raise MemoryPlanError("quote is not verbatim evidence")
+        expected_speaker = "Sienna" if by_id[message_id].get("role") == "user" else "Lucien"
+        if str(quote.get("speaker") or expected_speaker) != expected_speaker:
+            raise MemoryPlanError("quote speaker does not match evidence")
+        checked_quotes.append({
+            "message_id": message_id,
+            "text": text,
+            "speaker": expected_speaker,
+            "at": str(quote.get("at") or by_id[message_id].get("created_at") or ""),
+        })
+
+    tags = _short_string_list(item.get("tags"), 10, 40, "tags")
+    domain = _short_string_list(item.get("domain"), 5, 40, "domain")
+    importance = item.get("importance", 5)
+    if not isinstance(importance, int) or isinstance(importance, bool) or not 1 <= importance <= 10:
+        raise MemoryPlanError("invalid importance")
+
+    return {
+        "content": content,
+        "title": str(item.get("title") or "").strip()[:120],
+        "source_message_ids": source_ids,
+        "quotes": checked_quotes,
+        "tags": tags,
+        "domain": domain,
+        "importance": importance,
+        "why_remembered": str(item.get("why_remembered") or "").strip()[:1_000],
+        "meaning": meaning[:2_000],
+    }
+
+
+def _idempotency_key(
+    conversation_id: str,
+    source_message_ids: list[int],
+    policy_version: str,
+    memory: dict[str, object],
+    source_content: str,
+) -> str:
+    payload = json.dumps(
+        ["diary-v1", conversation_id, sorted(source_message_ids), policy_version, memory, source_content],
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+
+def _short_string_list(value: object, count: int, length: int, label: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > count:
+        raise MemoryPlanError(f"invalid {label}")
+    result = [str(item).strip() for item in value]
+    if any(not item or len(item) > length for item in result):
+        raise MemoryPlanError(f"invalid {label}")
+    return result
+
+
+def _source_document(messages: list[dict[str, object]]) -> tuple[str, dict[int, list[int]]]:
+    lines: list[str] = []
+    ranges: dict[int, list[int]] = {}
+    for message in messages:
+        if lines:
+            lines.append("")
+        start = len(lines) + 1
+        lines.append(
+            f"[message_id={message['id']} role={message['role']} at={message['created_at']}]"
+        )
+        lines.extend(str(message.get("text") or "").splitlines() or [""])
+        try:
+            attachments = json.loads(str(message.get("attachments") or "[]"))
+        except json.JSONDecodeError:
+            attachments = []
+        if isinstance(attachments, list):
+            for attachment in attachments:
+                if isinstance(attachment, dict):
+                    name = attachment.get("name") or attachment.get("url")
+                    if name:
+                        lines.append(f"[attachment: {name}]")
+        ranges[int(message["id"])] = [start, len(lines)]
+    return "\n".join(lines), ranges

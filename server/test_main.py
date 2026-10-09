@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from server.attachments import AttachmentStore
 from server.events import EventHub
-from server.integrations import NodeIntegrationError
+from server.integrations import ProviderError
 from server.main import (
     ChatRequest,
     app,
@@ -57,6 +57,41 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(relay.status_code, 401)
         self.assertEqual(relay.json(), {"error": "unauthorized"})
 
+    async def test_pwa_keeps_upload_push_provider_and_speech_paths_without_secrets(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
+        for pattern in (
+            r"/app/upload", r"/app/push_test", r"/app/conversations",
+            r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
+            r"speechSynthesis\.speak", r"voiceschanged", r"await file\.arrayBuffer\(\)",
+            r"/models", r"获取模型",
+        ):
+            self.assertRegex(script, pattern)
+        self.assertIn("Lucien 模型通道", html)
+        self.assertIn("记忆整理模型", html)
+        self.assertIn('id="memoryWriterMode"', html)
+        self.assertIn('id="memoryWriterConsentCheck"', html)
+        self.assertIn('id="memoryWriterModelSelect"', html)
+        self.assertIn('id="memoryWriterModel"', html)
+        self.assertIn('<select id="apiModel">', html)
+        self.assertNotIn('id="messageActionDialog"', html)
+        self.assertNotIn("modelOptions", html)
+        self.assertIn('openSettings("chat")', script)
+        self.assertIn('go(settingsReturnView)', script)
+        self.assertIn('/app/settings/memory-writer', script)
+        self.assertIn('/app/settings/memory-writer/retry', script)
+        self.assertIn('confirm_external_evidence', script)
+        self.assertIn('codexModels = result.codex_models', script)
+        self.assertIn('loadMemoryWriterModels', script)
+        self.assertIn('messageTool("编辑"', script)
+        self.assertIn('messageTool("重新生成"', script)
+        self.assertIn('messageTool("朗读这条回复"', script)
+        self.assertIn("showNotification", worker)
+        combined = html + script + worker
+        self.assertNotRegex(combined, r"CLAUDE_(?:ANTHROPIC|OPENAI)_(?:API_KEY|BASE_URL|MODEL)")
+        self.assertNotRegex(script, r"localStorage\.(?:setItem|getItem)\([^)]*(?:api.?key|base.?url|model)")
+
 
 class PublicMemory:
     async def read_now(self): return ""
@@ -67,7 +102,7 @@ class PublicMemory:
     async def record(self, _event): return None
 
 
-class PublicNode:
+class PublicServices:
     def __init__(self):
         self.calls = []
         self.fail = False
@@ -75,21 +110,39 @@ class PublicNode:
     async def _result(self, name, *args):
         self.calls.append((name, args))
         if self.fail:
-            raise NodeIntegrationError("Node executor unavailable")
+            raise ProviderError("provider unavailable")
         return None
 
     async def available_providers(self):
         if self.fail:
-            raise NodeIntegrationError("Node executor unavailable")
+            raise ProviderError("provider unavailable")
         return {"anthropic_compatible"}
 
     async def settings(self):
         await self._result("settings")
         return [{"provider_id": "anthropic_compatible", "api_key_configured": True}]
 
+    def writer_settings(self, _default_codex_model):
+        return {
+            "mode": "dedicated", "provider_id": "codex", "profile_id": "",
+            "model": "codex-model", "legacy_default": True, "evidence_approved": True,
+        }
+
+    def update_writer_settings(self, body, _default_codex_model):
+        self.calls.append(("update_writer_settings", (body,)))
+        return {**body, "legacy_default": False, "evidence_approved": True}
+
     async def update_settings(self, provider, body):
         await self._result("update_settings", provider, body)
         return [{"provider_id": provider, "api_key_configured": True}]
+
+    async def list_models(self, provider, base_url, api_key, profile_id=""):
+        await self._result("list_models", provider, base_url, api_key, profile_id)
+        return ["model-a", "model-b"]
+
+    async def use_profile(self, provider, profile_id):
+        await self._result("use_profile", provider, profile_id)
+        return [{"provider_id": provider, "active_profile_id": profile_id}]
 
     async def vapid_public_key(self):
         await self._result("vapid_public_key")
@@ -116,7 +169,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.storage = ChatStorage(root / "relay.db")
         self.attachments = AttachmentStore(root / "uploads", max_bytes=4)
         self.events = EventHub(heartbeat_seconds=60)
-        self.node = PublicNode()
+        self.services = PublicServices()
         self.codex_calls = []
 
         async def codex_reply(conversation_id, message_id, _external, _attachments):
@@ -128,14 +181,14 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.attachments,
             self.events,
             PublicMemory(),
-            self.node,
+            self.services,
             codex_reply,
         )
         self.patches = [
             patch("server.main.storage", self.storage),
             patch("server.main.attachment_store", self.attachments),
             patch("server.main.event_hub", self.events),
-            patch("server.main.node_executor", self.node),
+            patch("server.main.local_executor", self.services),
             patch("server.main.reply_coordinator", self.coordinator),
         ]
         for item in self.patches:
@@ -266,27 +319,43 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.storage.history("sse-chat", 0, 10)), 2)
         await stream.aclose()
 
-    async def test_settings_and_push_call_only_explicit_node_actions(self):
+    async def test_settings_and_push_call_only_explicit_service_actions(self):
         headers = await self.login_headers()
-        self.assertEqual((await self.request("GET", "/relay/app/settings", headers=headers)).status_code, 200)
+        with patch("server.main.list_codex_models", return_value=["codex-a"]):
+            settings = await self.request("GET", "/relay/app/settings", headers=headers)
+        self.assertEqual(settings.status_code, 200)
+        self.assertEqual(settings.json()["codex_models"], ["codex-a"])
         updated = await self.request("PUT", "/relay/app/settings/claude/anthropic_compatible", {
             "base_url": "https://gateway.test/v1", "api_key": "key", "model": "model",
         }, headers)
         self.assertEqual(updated.status_code, 200)
+        writer = await self.request("PUT", "/relay/app/settings/memory-writer", {
+            "mode": "dedicated", "provider_id": "codex", "model": "codex-model",
+        }, headers)
+        self.assertEqual(writer.json()["memory_writer"]["provider_id"], "codex")
+        retry = await self.request(
+            "POST", "/relay/app/settings/memory-writer/retry", {}, headers,
+        )
+        self.assertEqual(retry.json(), {"accepted": 0})
+        models = await self.request("POST", "/relay/app/settings/claude/anthropic_compatible/models", {
+            "base_url": "https://gateway.test/v1", "api_key": "key",
+        }, headers)
+        self.assertEqual(models.json(), {"models": ["model-a", "model-b"]})
         self.assertEqual((await self.request("GET", "/relay/app/vapid_public", headers=headers)).json(), {"key": "public-key"})
         subscription = {"endpoint": "https://push.test/1", "keys": {"p256dh": "p", "auth": "a"}}
         await self.request("POST", "/relay/app/subscribe", subscription, {**headers, "User-Agent": "phone"})
-        before_invalid = len(self.node.calls)
+        before_invalid = len(self.services.calls)
         invalid = await self.request("POST", "/relay/app/subscribe", {
             "endpoint": "http://not-secure", "keys": {"p256dh": "p", "auth": "a"},
         }, headers)
         self.assertEqual(invalid.status_code, 400)
         self.assertEqual(invalid.json(), {"error": "invalid subscription"})
-        self.assertEqual(len(self.node.calls), before_invalid)
+        self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.node.calls[:6]], [
-            "settings", "update_settings", "vapid_public_key", "subscribe", "unsubscribe", "test_push",
+        self.assertEqual([name for name, _ in self.services.calls[:8]], [
+            "settings", "update_settings", "update_writer_settings", "list_models",
+            "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 
     async def test_invalid_public_request_uses_stable_error_shape(self):
@@ -301,7 +370,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status_code, 422)
                 self.assertEqual(response.json(), {"error": "invalid request"})
 
-    async def test_busy_and_node_unavailable_fail_without_breaking_codex_chat(self):
+    async def test_busy_and_provider_unavailable_fail_without_breaking_codex_chat(self):
         headers = await self.login_headers()
         release = asyncio.Event()
 
@@ -318,7 +387,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         await self.coordinator.wait_idle("main")
 
-        self.node.fail = True
+        self.services.fail = True
         unavailable = await self.request("GET", "/relay/app/settings", headers=headers)
         self.assertEqual(unavailable.status_code, 503)
         self.assertEqual(unavailable.json(), {"error": "service unavailable"})

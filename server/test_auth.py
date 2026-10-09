@@ -221,7 +221,7 @@ class RelayAuthBehaviorTest(unittest.TestCase):
         self.assertIn("HttpOnly", cookie)
         self.assertIn("SameSite=strict", cookie)
         self.assertIn("Path=/relay/", cookie)
-        self.assertIn("Max-Age=2592000", cookie)
+        self.assertIn("Max-Age=31536000", cookie)
         self.assertIn("Secure", cookie)
         self.assertEqual(response.headers["referrer-policy"], "no-referrer")
         self.assertNotIn(RELAY_SECRET, response.text)

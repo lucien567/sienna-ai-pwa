@@ -1,4 +1,7 @@
+import json
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from server.codex_app_server import CodexAppServerEvent
@@ -6,6 +9,8 @@ from server.codex_chat import (
     build_chat_environment,
     build_codex_command,
     build_model_input,
+    generate_memory_plan,
+    list_codex_models,
     summarize_context,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
@@ -22,6 +27,13 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("features.shell_tool=false", command)
         self.assertNotIn("", command)
 
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": r"D:\\Apps\\codex.exe"}, clear=True)
+    def test_command_prefers_explicit_codex_path_for_scheduled_tasks(self):
+        with patch("server.codex_chat.shutil.which", return_value=None):
+            command = build_codex_command()
+
+        self.assertEqual(command[0], r"D:\\Apps\\codex.exe")
+
     def test_chat_environment_drops_desktop_task_state(self):
         with patch.dict(
             "server.codex_chat.os.environ",
@@ -33,6 +45,21 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertNotIn("CODEX_THREAD_ID", environment)
         self.assertEqual(environment["SAFE_VALUE"], "kept")
         self.assertIn("AionsHome", environment["CODEX_HOME"])
+
+    def test_codex_models_come_from_the_existing_local_catalog(self):
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "models.json"
+            catalog.write_text(json.dumps({"models": [
+                {"slug": "gpt-visible", "visibility": "list"},
+                {"slug": "gpt-hidden", "visibility": "hide"},
+                {"id": "gpt-fallback"},
+            ]}), encoding="utf-8")
+            models = list_codex_models(catalog)
+            catalog.write_text("not-json", encoding="utf-8")
+            invalid = list_codex_models(catalog)
+
+        self.assertEqual(models, ["gpt-visible", "gpt-fallback"])
+        self.assertEqual(invalid, [])
 
 
 class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
@@ -55,11 +82,41 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
                 "request_context": "",
             }, [{"kind": "image", "path": r"C:\images\scan.png"}])
 
-        self.assertEqual(reply, "你好")
+        self.assertEqual(reply["text"], "你好")
+        self.assertEqual(reply["route"]["provider_id"], "codex")
+        self.assertEqual(reply["route"]["model"], "gpt-5.6-sol")
         self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"])])
 
 
 class ContextInputTest(unittest.IsolatedAsyncioTestCase):
+    async def test_memory_writer_uses_isolated_policy_and_returns_json(self):
+        calls = []
+
+        async def fake_stream(*args, **kwargs):
+            calls.append((args, kwargs))
+            yield CodexAppServerEvent(
+                "text_delta",
+                text='{"decision":"skip","reason":"ordinary","memories":[]}',
+            )
+            yield CodexAppServerEvent("completed")
+
+        with (
+            patch("server.codex_chat.stream_codex_app_server", new=fake_stream),
+            patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe"),
+        ):
+            result = await generate_memory_plan(
+                "MEMORY POLICY ONLY",
+                {"conversation_id": "main", "messages": []},
+                {"model": "writer-model"},
+            )
+
+        self.assertEqual(result["decision"], "skip")
+        command = calls[0][0][0]
+        self.assertTrue(any("developer_instructions=" in item and "MEMORY POLICY ONLY" in item for item in command))
+        self.assertFalse(any("model_instructions_file=" in item for item in command))
+        self.assertIn("<evidence>", calls[0][1]["prompt"])
+        self.assertEqual(calls[0][1]["model"], "writer-model")
+
     async def test_summary_prompt_contains_only_capsule_and_raw_evidence(self):
         prompts = []
 

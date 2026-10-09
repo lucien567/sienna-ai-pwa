@@ -1,8 +1,10 @@
+import json
 import tempfile
 import unittest
 from pathlib import Path
 
-from server.integrations import MemoryService, NodeExecutor, NodeIntegrationError
+from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.storage import ChatStorage
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
@@ -15,6 +17,18 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "text": "NOW"}
             if body and body.get("params", {}).get("name") == "breath":
                 return {"result": {"content": [{"text": "OB"}]}}
+            if body and body.get("params", {}).get("name") == "breath_search":
+                return {"result": {"content": [{"text": (
+                    "matching memory\n\n=== ombre:result-ids ===\n```json\n"
+                    '{"schema":1,"bucket_ids":["bucket-a"],"count":1}'
+                    "\n```"
+                )}]}}
+            if body and body.get("params", {}).get("name") == "diary_write":
+                count = len(body["params"]["arguments"]["items"])
+                receipt = {"schema": 1, "tool": "diary_write", "success": True,
+                           "items": [{"bucket_id": str(i) * 32, "fingerprint": str(i) * 64,
+                                      "action": "created"} for i in range(count)]}
+                return {"result": {"content": [{"text": json.dumps(receipt)}]}}
             return {"ok": True, "result": {"content": [{"text": "saved"}]}}
 
         with tempfile.TemporaryDirectory() as directory:
@@ -35,7 +49,43 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("HOME", await service.read_home())
             self.assertEqual(await service.read_shared(), "SHARED")
             self.assertEqual(await service.read_ob(), "OB")
-            await service.hold("remember")
+            search = await service.search_memories({"title": "title", "content": "remember"})
+            receipt = await service.hold_memory(
+                {
+                    "content": "remember",
+                    "source_message_ids": [1],
+                    "title": "title",
+                    "meaning": "meaning",
+                    "why_remembered": "why",
+                    "tags": ["one"],
+                    "domain": ["relationship"],
+                    "importance": 6,
+                    "quotes": [{"message_id": 1, "text": "hello", "speaker": "Sienna"}],
+                },
+                {
+                    "source_content": "hello",
+                    "conversation_id": "main",
+                    "source_ranges": [[1, 1]],
+                    "policy_version": "policy",
+                },
+            )
+            grow_receipt = await service.grow_memories(
+                [
+                    {
+                        "content": "first memory", "title": "first", "tags": ["one"],
+                        "source_message_ids": [1],
+                        "domain": ["relationship"], "importance": 5,
+                        "why_remembered": "why", "source_ranges": [[1, 1]], "quotes": [],
+                    },
+                    {
+                        "content": "second memory", "title": "second", "tags": ["two"],
+                        "source_message_ids": [2],
+                        "domain": ["project"], "importance": 6,
+                        "why_remembered": "why", "source_ranges": [[3, 3]], "quotes": [],
+                    },
+                ],
+                {"source_content": "first\n\nsecond", "policy_version": "policy", "conversation_id": "main"},
+            )
             await service.record({
                 "event_id": "event-1",
                 "session_id": "session-1",
@@ -43,67 +93,347 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "assistant_text": "hi",
             })
 
-        hold = next(body for _, _, body, _, _ in calls if body and body.get("params", {}).get("name") == "hold")
-        self.assertEqual(hold["params"]["arguments"]["content"], "remember")
+        diary_calls = [body for _, _, body, _, _ in calls if body and body.get("params", {}).get("name") == "diary_write"]
+        hold, grow = diary_calls
+        search_call = next(body for _, _, body, _, _ in calls if body and body.get("params", {}).get("name") == "breath_search")
+        self.assertEqual(search_call["params"]["arguments"]["query"], "title\nremember")
+        self.assertTrue(search_call["params"]["arguments"]["with_ids"])
+        self.assertEqual(search, {"text": "matching memory", "bucket_ids": ["bucket-a"]})
+        self.assertEqual(hold["params"]["arguments"]["items"][0]["content"], "remember")
+        self.assertEqual(hold["params"]["arguments"]["items"][0]["source_ranges"], [[1, 1]])
+        self.assertEqual(hold["params"]["arguments"]["items"][0]["quotes"][0]["message_id"], 1)
+        self.assertEqual(hold["params"]["arguments"]["scope"], "main")
+        self.assertTrue(receipt["success"])
+        self.assertEqual(grow["params"]["arguments"]["items"][1]["source_ranges"], [[3, 3]])
+        self.assertEqual(grow_receipt["tool"], "diary_write")
         event = next(body for path, _, body, _, _ in calls if path.endswith("/v1/conversation-event"))
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
 
-    async def test_node_executor_sends_only_explicit_internal_commands(self):
+    async def test_diary_write_rejects_incomplete_receipts_without_fallback(self):
+        for raw in ("saved", "{}", '{"schema":1,"tool":"diary_write","success":true,"items":[]}',
+                    '{"schema":1,"tool":"diary_write","success":true,"items":[{"bucket_id":"", "action":"created"}]}'):
+            calls = []
+
+            async def request(_url, **kwargs):
+                calls.append(kwargs["body"]["params"]["name"])
+                return {"result": {"content": [{"text": raw}]}}
+
+            service = MemoryService("http://test", "secret", [], None, request=request)
+            with self.assertRaises(RuntimeError):
+                await service.hold_memory(
+                    {"content": "diary", "source_message_ids": [1]},
+                    {"source_content": "evidence", "source_ranges": [[1, 1]],
+                     "conversation_id": "main", "policy_version": "p"},
+                )
+            self.assertEqual(calls, ["diary_write"])
+
+    async def test_local_executor_runs_api_and_cli_providers(self):
         calls = []
 
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body, headers, timeout))
-            if path.endswith("/providers"):
-                return {"providers": ["anthropic_compatible"]}
-            if path.endswith("/provider/reply"):
-                return {"text": "ok", "thread_id": "thread"}
-            if path.endswith("/settings"):
-                return {"claude": [{"provider_id": "openai_compatible"}]}
-            if path.endswith("/push/public-key"):
-                return {"key": "public-key"}
-            return {"ok": True}
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, method, body, headers, timeout))
+            if url.endswith("/chat/completions"):
+                return {"choices": [{"message": {"content": "OpenAI reply"}}]}
+            return {"content": [{"type": "text", "text": "API reply"}]}
 
-        executor = NodeExecutor(
-            base_url="http://127.0.0.1:8092/internal",
-            secret="internal-secret",
-            request=request,
-        )
-        job = {"provider_id": "anthropic_compatible", "text": "explicit"}
+        async def run_process(args):
+            calls.append((args,))
+            return {
+                "result": "CLI reply",
+                "session_id": "claude-session",
+                "modelUsage": {"claude-sonnet-exact": {"inputTokens": 10}},
+            }
 
-        self.assertEqual(await executor.available_providers(), {"anthropic_compatible"})
-        self.assertEqual(await executor.execute(job), {"text": "ok", "thread_id": "thread"})
-        self.assertEqual(await executor.settings(), [{"provider_id": "openai_compatible"}])
-        await executor.update_settings("openai_compatible", {"model": "model"})
-        self.assertEqual(await executor.vapid_public_key(), "public-key")
-        await executor.subscribe({"endpoint": "https://push.test", "keys": {}}, "test-agent")
-        await executor.unsubscribe("https://push.test")
-        await executor.test_push()
-        await executor.notify_reply(9)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {
+                    "claude_code_cli": {"bin": "claude-test", "model": "sonnet"},
+                    "anthropic_compatible": {
+                        "base_url": "https://gateway.test/v1",
+                        "api_key": "secret",
+                        "model": "model",
+                    },
+                    "openai_compatible": {
+                        "base_url": "https://openai-gateway.test/v1",
+                        "api_key": "secret",
+                        "model": "model",
+                    },
+                },
+                request=request,
+                run_process=run_process,
+            )
+            job = {
+                "provider_id": "anthropic_compatible",
+                "conversation_id": "chat",
+                "text": "hello",
+                "history": [{"from": "user", "text": "before"}],
+                "attachments": [],
+                "include_memory": True,
+                "home_memory": "HOME",
+            }
+            api = await executor.execute(job)
+            openai = await executor.execute({**job, "provider_id": "openai_compatible"})
+            cli = await executor.execute({**job, "provider_id": "claude_code_cli"})
 
-        self.assertEqual(calls[1][2], job)
-        self.assertEqual(calls[3][1:3], ("PUT", {"model": "model"}))
-        self.assertEqual(calls[5][2], {
-            "subscription": {"endpoint": "https://push.test", "keys": {}},
-            "user_agent": "test-agent",
-        })
-        self.assertEqual(calls[6][1:3], ("DELETE", {"endpoint": "https://push.test"}))
-        self.assertEqual(calls[8][2], {"message_id": 9})
-        self.assertTrue(all(call[3]["X-Sienna-Internal"] == "internal-secret" for call in calls))
+        self.assertEqual(api["text"], "API reply")
+        self.assertEqual(api["thread_id"], "claude:anthropic_compatible:chat")
+        self.assertEqual(api["route"]["provider_id"], "anthropic_compatible")
+        self.assertEqual(api["route"]["model"], "model")
+        self.assertEqual(openai["text"], "OpenAI reply")
+        self.assertEqual(openai["thread_id"], "claude:openai_compatible:chat")
+        self.assertEqual(openai["route"]["provider_id"], "openai_compatible")
+        self.assertEqual(cli["text"], "CLI reply")
+        self.assertEqual(cli["thread_id"], "claude-session")
+        self.assertEqual(cli["route"]["provider_id"], "claude_code_cli")
+        self.assertEqual(cli["route"]["model"], "claude-sonnet-exact")
+        self.assertEqual(calls[0][0], "https://gateway.test/v1/messages")
+        self.assertEqual(calls[0][2]["messages"][0]["content"], "before")
+        self.assertIn("HOME", calls[0][2]["system"])
+        self.assertEqual(calls[1][0], "https://openai-gateway.test/v1/chat/completions")
+        self.assertEqual(calls[2][0][0], "claude-test")
+        self.assertIn("--disallowedTools", calls[2][0])
 
-    async def test_node_executor_hides_transport_failures(self):
-        async def failing_request(*_args, **_kwargs):
-            raise OSError("http://127.0.0.1:8092 leaked-detail")
+    async def test_local_writer_adapters_share_policy_prompt_and_json_parser(self):
+        calls = []
+        plan = '```json\n{"decision":"skip","reason":"ordinary","memories":[]}\n```'
 
-        executor = NodeExecutor(
-            base_url="http://127.0.0.1:8092/internal",
-            secret="internal-secret",
-            request=failing_request,
-        )
-        with self.assertRaisesRegex(NodeIntegrationError, "Node executor unavailable") as raised:
-            await executor.settings()
-        self.assertNotIn("8092", str(raised.exception))
-        self.assertNotIn("internal-secret", str(raised.exception))
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, body))
+            if url.endswith("/chat/completions"):
+                return {"choices": [{"message": {"content": plan}}]}
+            return {"content": [{"type": "text", "text": plan}]}
+
+        async def run_process(args):
+            calls.append((args,))
+            return {"result": plan, "session_id": "writer-session"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {
+                    "claude_code_cli": {"bin": "claude-test", "model": "sonnet"},
+                    "anthropic_compatible": {
+                        "base_url": "https://gateway.test/v1",
+                        "api_key": "secret",
+                        "model": "anthropic-model",
+                    },
+                    "openai_compatible": {
+                        "base_url": "https://openai-gateway.test/v1",
+                        "api_key": "secret",
+                        "model": "openai-model",
+                    },
+                },
+                request=request,
+                run_process=run_process,
+            )
+            evidence = {"conversation_id": "chat", "messages": []}
+            results = [
+                await executor.generate_memory_plan(
+                    {"provider_id": provider, "model": model},
+                    "MEMORY POLICY ONLY",
+                    evidence,
+                )
+                for provider, model in (
+                    ("anthropic_compatible", "anthropic-model"),
+                    ("openai_compatible", "openai-model"),
+                    ("claude_code_cli", "sonnet"),
+                )
+            ]
+
+        self.assertEqual([item["decision"] for item in results], ["skip", "skip", "skip"])
+        self.assertEqual(calls[0][1]["system"], "MEMORY POLICY ONLY")
+        self.assertEqual(calls[1][1]["messages"][0]["content"], "MEMORY POLICY ONLY")
+        self.assertIn("MEMORY POLICY ONLY", calls[2][0])
+        self.assertIn("<evidence>", calls[0][1]["messages"][0]["content"])
+
+    async def test_writer_route_change_is_rejected_before_sending_evidence(self):
+        calls = []
+
+        async def request(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {"choices": [{"message": {"content": "{}"}}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {
+                    "claude_code_cli": {},
+                    "anthropic_compatible": {},
+                    "openai_compatible": {
+                        "base_url": "https://original.test/v1",
+                        "api_key": "secret",
+                        "model": "model",
+                    },
+                },
+                request=request,
+            )
+            route = executor.resolve_route("openai_compatible").public()
+            executor.configs["openai_compatible"]["base_url"] = "https://changed.test/v1"
+
+            with self.assertRaisesRegex(ProviderError, "route changed"):
+                await executor.generate_memory_plan(
+                    route,
+                    "MEMORY POLICY",
+                    {"conversation_id": "chat", "messages": []},
+                )
+
+        self.assertEqual(calls, [])
+
+    async def test_settings_are_validated_and_saved_without_exposing_api_key(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+            settings = await executor.update_settings("openai_compatible", {
+                "base_url": "https://gateway.test/v1", "api_key": "secret", "model": "model",
+            })
+            saved = (root / "provider-settings.json").read_text(encoding="utf-8")
+            with self.assertRaisesRegex(ProviderError, "base_url must use HTTPS"):
+                await executor.update_settings("anthropic_compatible", {
+                    "base_url": "http://remote.test", "api_key": "secret", "model": "model",
+                })
+
+        configured = next(item for item in settings if item["provider_id"] == "openai_compatible")
+        self.assertTrue(configured["ready"])
+        self.assertTrue(configured["api_key_configured"])
+        self.assertNotIn("api_key", configured)
+        self.assertIn("secret", saved)
+
+    async def test_writer_settings_preserve_legacy_codex_and_require_external_consent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_path = root / "provider-settings.json"
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                settings_path,
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+            legacy = executor.writer_settings("codex-model")
+            await executor.update_settings("openai_compatible", {
+                "profile_id": "",
+                "base_url": "https://gateway.test/v1",
+                "api_key": "secret",
+                "model": "api-model",
+            })
+            profile_id = str(executor.saved["openai_compatible"]["active_profile_id"])
+            with self.assertRaisesRegex(ProviderError, "confirmation is required"):
+                executor.update_writer_settings({
+                    "mode": "dedicated",
+                    "provider_id": "openai_compatible",
+                    "profile_id": profile_id,
+                    "model": "api-model",
+                }, "codex-model")
+            configured = executor.update_writer_settings({
+                "mode": "dedicated",
+                "provider_id": "openai_compatible",
+                "profile_id": profile_id,
+                "model": "api-model",
+                "confirm_external_evidence": True,
+            }, "codex-model")
+            reloaded = LocalExecutor(
+                ChatStorage(root / "relay-2.db"),
+                settings_path,
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+            saved = settings_path.read_text(encoding="utf-8")
+
+        self.assertEqual(legacy["mode"], "dedicated")
+        self.assertEqual(legacy["provider_id"], "codex")
+        self.assertTrue(legacy["legacy_default"])
+        self.assertTrue(configured["evidence_approved"])
+        self.assertFalse(reloaded.writer_settings("codex-model")["legacy_default"])
+        self.assertIn("secret", saved)
+        self.assertNotIn("secret", json.dumps(configured))
+
+    async def test_model_list_uses_provider_credentials_and_common_response_shapes(self):
+        calls = []
+
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, method, headers, timeout))
+            return {"data": [{"id": "model-b"}, {"id": "model-a"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+                request=request,
+            )
+            models = await executor.list_models(
+                "openai_compatible", "https://gateway.test/v1", "secret",
+            )
+
+        self.assertEqual(models, ["model-a", "model-b"])
+        self.assertEqual(calls[0][0], "https://gateway.test/v1/models")
+        self.assertEqual(calls[0][2]["Authorization"], "Bearer secret")
+
+    async def test_multiple_saved_profiles_can_be_selected_without_reentering_keys(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+            first = await executor.update_settings("openai_compatible", {
+                "profile_id": "", "base_url": "https://one.test/v1",
+                "api_key": "key-one", "model": "model-one",
+            })
+            first_id = next(item for item in first if item["provider_id"] == "openai_compatible")["active_profile_id"]
+            second = await executor.update_settings("openai_compatible", {
+                "profile_id": "", "base_url": "https://two.test/v1",
+                "api_key": "key-two", "model": "model-two",
+            })
+            config = next(item for item in second if item["provider_id"] == "openai_compatible")
+            await executor.use_profile("openai_compatible", first_id)
+
+        self.assertEqual(len(config["profiles"]), 2)
+        self.assertEqual(executor._config("openai_compatible")["api_key"], "key-one")
+        self.assertEqual(executor._config("openai_compatible")["model"], "model-one")
+
+    async def test_push_uses_sqlite_and_removes_expired_subscriptions(self):
+        sent = []
+
+        class Gone(Exception):
+            status_code = 410
+
+        async def send_push(subscription, payload):
+            sent.append((subscription, payload))
+            if subscription["endpoint"].endswith("gone"):
+                raise Gone()
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            executor = LocalExecutor(
+                storage,
+                root / "provider-settings.json",
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+                push_public_key="public", push_private_key="private", send_push=send_push,
+            )
+            for suffix in ("live", "gone"):
+                await executor.subscribe({
+                    "endpoint": f"https://push.test/{suffix}",
+                    "keys": {"p256dh": "p", "auth": "a"},
+                }, "phone")
+            result = await executor.test_push()
+            remaining = [row["endpoint"] for row in storage.list_push_subscriptions()]
+
+        self.assertEqual(result, {"ok": True, "sent": 1, "dead": 1})
+        self.assertEqual(len(sent), 2)
+        self.assertEqual(remaining, ["https://push.test/live"])
 
 
 if __name__ == "__main__":

@@ -10,6 +10,7 @@ from collections.abc import Awaitable, Callable
 
 from server.attachments import AttachmentStore
 from server.events import EventHub
+from server.integrations import ProviderError
 from server.storage import ChatStorage
 
 
@@ -22,9 +23,6 @@ _PROVIDER_AGENTS = {
 }
 _MEMORY_EVERY_REPLY = {"codex", "anthropic_compatible", "openai_compatible"}
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
-_EXPLICIT_MEMORY = re.compile(
-    r"^(?:请|帮我)?记住这个(?:[：:,，]\s*|\s+)([\s\S]+)$"
-)
 
 
 class ReplyError(Exception):
@@ -64,7 +62,8 @@ class ReplyCoordinator:
         events: EventHub,
         memory,
         executor,
-        codex_reply: Callable[[str, int, dict[str, str]], Awaitable[str]],
+        codex_reply: Callable[[str, int, dict[str, str]], Awaitable[object]],
+        memory_writer=None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -72,7 +71,9 @@ class ReplyCoordinator:
         self.memory = memory
         self.executor = executor
         self.codex_reply = codex_reply
+        self.memory_writer = memory_writer
         self._pending: dict[str, asyncio.Task[None]] = {}
+        self._memory_tasks: set[asyncio.Task[None]] = set()
 
     @property
     def any_busy(self) -> bool:
@@ -141,6 +142,13 @@ class ReplyCoordinator:
             text,
             public_attachments,
         )
+        if self.memory_writer:
+            self.memory_writer.note_activity(conversation_id, int(row["id"]))
+        memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
+        if memory_intent == "remember":
+            self.memory_writer.begin(conversation_id, int(row["id"]))
+        elif memory_intent == "suppress":
+            self.memory_writer.suppress(conversation_id, int(row["id"]))
         message = public_message(row)
         self.events.publish_message(conversation_id, message)
         self._enqueue(conversation_id, agent_id, provider_id, text, int(row["id"]), resolved)
@@ -150,6 +158,12 @@ class ReplyCoordinator:
         task = self._pending.get(conversation_id)
         if task is not None:
             await task
+
+    async def wait_memory_idle(self) -> None:
+        while self._memory_tasks:
+            tasks = tuple(self._memory_tasks)
+            await asyncio.gather(*tasks, return_exceptions=True)
+            self._memory_tasks.difference_update(tasks)
 
     async def rename_conversation(self, conversation_id: str, title: str) -> None:
         if self.storage.get_conversation(conversation_id) is None:
@@ -231,6 +245,7 @@ class ReplyCoordinator:
         message_id: int,
         attachments: list[dict[str, object]],
     ) -> None:
+        memory_intent = ""
         try:
             conversation = self.storage.get_conversation(conversation_id) or {}
             same_provider = conversation.get("provider_id") == provider_id
@@ -242,16 +257,14 @@ class ReplyCoordinator:
             ob = await self._memory("read_ob") if include_memory else ""
             shared = await self._memory("read_shared") if include_memory else ""
 
-            memory_status = ""
-            match = _EXPLICIT_MEMORY.fullmatch(text)
-            if match:
-                try:
-                    await self.memory.hold(match.group(1).strip())
-                    memory_status = "The user's explicit memory request was saved to Ombre Brain successfully."
-                except Exception:
-                    _LOG.warning("Ombre Brain write failed", exc_info=True)
-                    memory_status = "Ombre Brain was unavailable, so the user's explicit memory request was not saved. Tell her plainly."
-            request_context = "\n\n".join(value for value in (now, memory_status) if value)
+            memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
+            pending_instruction = (
+                self.memory_writer.pending_instruction(memory_intent)
+                if self.memory_writer else ""
+            )
+            request_context = "\n\n".join(
+                value for value in (now, pending_instruction) if value
+            )
             external = {
                 "home_memory": home,
                 "ob_memory": ob,
@@ -260,8 +273,14 @@ class ReplyCoordinator:
             }
 
             if provider_id == "codex":
-                reply_text = await self.codex_reply(
+                result = await self.codex_reply(
                     conversation_id, message_id, external, attachments,
+                )
+                reply_text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
+                route = (
+                    dict(result.get("route") or {})
+                    if isinstance(result, dict)
+                    else {"provider_id": "codex", "profile_id": "", "model": ""}
                 )
                 next_thread_id = ""
             else:
@@ -291,6 +310,11 @@ class ReplyCoordinator:
                     }
                 )
                 reply_text = str(result["text"])
+                route = dict(result.get("route") or {
+                    "provider_id": provider_id,
+                    "profile_id": "",
+                    "model": "",
+                })
                 next_thread_id = str(result.get("thread_id") or "")
 
             self.storage.save_conversation_state(
@@ -299,16 +323,15 @@ class ReplyCoordinator:
                 agent_id,
                 provider_id,
             )
-            assistant = public_message(
-                self.storage.save_message(
-                    conversation_id,
-                    "lucien",
-                    agent_id,
-                    "assistant",
-                    reply_text,
-                    [],
-                )
+            assistant_row = self.storage.save_message(
+                conversation_id,
+                "lucien",
+                agent_id,
+                "assistant",
+                reply_text,
+                [],
             )
+            assistant = public_message(assistant_row)
             publication = self.events.publish_message(conversation_id, assistant)
             if not publication["active_subscribers"]:
                 try:
@@ -327,19 +350,134 @@ class ReplyCoordinator:
                 )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
-        except Exception:
+            if memory_intent == "remember":
+                if self.memory_writer.is_suppressed(conversation_id, message_id):
+                    self.memory_writer.finish(conversation_id, message_id)
+                    self.events.publish_event(
+                        conversation_id,
+                        "memory_status",
+                        {"status": "suppressed", "message_id": message_id},
+                    )
+                    return
+                self.events.publish_event(
+                    conversation_id,
+                    "memory_status",
+                    {"status": "pending", "message_id": message_id},
+                )
+                self._start_memory_write(
+                    conversation_id,
+                    message_id,
+                    int(assistant_row["id"]),
+                    memory_intent,
+                    route,
+                    visible=True,
+                )
+            elif (
+                not memory_intent
+                and self.memory_writer
+                and self.memory_writer.autonomous_enabled
+            ):
+                self._start_memory_write(
+                    conversation_id,
+                    message_id,
+                    int(assistant_row["id"]),
+                    "autonomous",
+                    route,
+                    visible=False,
+                )
+        except Exception as error:
+            if memory_intent == "remember" and self.memory_writer:
+                self.memory_writer.finish(conversation_id, message_id)
             _LOG.exception("%s reply failed", agent_id)
+            text = (
+                f"模型通道调用失败：{error}"
+                if isinstance(error, ProviderError)
+                else "Lucien 暂时没有成功回复，请稍后重试。"
+            )
             failure = public_message(
                 self.storage.save_message(
                     conversation_id,
                     "lucien",
                     agent_id,
                     "assistant",
-                    "Lucien 暂时没有成功回复，请稍后重试。",
+                    text,
                     [],
                 )
             )
             self.events.publish_message(conversation_id, failure)
+
+    def _start_memory_write(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        intent: str,
+        chat_route: dict[str, object],
+        visible: bool,
+    ) -> None:
+        async def run() -> None:
+            try:
+                result = await self.memory_writer.observe_turn(
+                    conversation_id,
+                    user_message_id,
+                    assistant_message_id,
+                    intent,
+                    chat_route,
+                )
+                if not visible:
+                    return
+                payload = {
+                    "status": result.status,
+                    "message_id": user_message_id,
+                    **({"reason": result.reason} if result.reason else {}),
+                }
+            except Exception as error:
+                _LOG.warning("Memory Write failed", exc_info=True)
+                if not visible:
+                    return
+                payload = {
+                    "status": "failed",
+                    "message_id": user_message_id,
+                    "reason": str(error)[:300],
+                }
+            self.events.publish_event(conversation_id, "memory_status", payload)
+
+        task = asyncio.create_task(run())
+        self._memory_tasks.add(task)
+        task.add_done_callback(self._memory_tasks.discard)
+
+    def retry_memory_writes(self) -> int:
+        tasks = self.memory_writer.retryable_tasks() if self.memory_writer else []
+        for saved in tasks:
+            task_key = str(saved["task_key"])
+            conversation_id = str(saved["conversation_id"])
+            message_id = int(saved["user_message_id"])
+
+            async def run(
+                key: str = task_key,
+                conversation: str = conversation_id,
+                user_message: int = message_id,
+            ) -> None:
+                try:
+                    result = await self.memory_writer.retry_task(key)
+                    payload = {
+                        "status": result.status,
+                        "message_id": user_message,
+                        **({"reason": result.reason} if result.reason else {}),
+                    }
+                except Exception as error:
+                    _LOG.warning("Memory Write retry failed", exc_info=True)
+                    payload = {
+                        "status": "failed",
+                        "message_id": user_message,
+                        "reason": str(error)[:300],
+                    }
+                self.events.publish_event(conversation, "memory_status", payload)
+
+            task = asyncio.create_task(run())
+            self._memory_tasks.add(task)
+            task.add_done_callback(self._memory_tasks.discard)
+        return len(tasks)
 
     async def _memory(self, method: str) -> str:
         try:

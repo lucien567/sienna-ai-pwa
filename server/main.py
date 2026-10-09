@@ -17,10 +17,18 @@ from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
 from server.auth import RelayAuth, RelayAuthMiddleware
-from server.codex_chat import build_model_input, stream_chat_events, summarize_context
+from server.codex_chat import (
+    build_model_input,
+    codex_route,
+    generate_memory_plan,
+    list_codex_models,
+    stream_chat_events,
+    summarize_context,
+)
 from server.context_projection import project_context
 from server.events import EventHub
-from server.integrations import MemoryService, NodeExecutor, NodeIntegrationError
+from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.memory_write import MemoryWriteCoordinator
 from server.replies import ReplyCoordinator, ReplyError, public_message
 from server.storage import ChatStorage
 
@@ -82,9 +90,62 @@ memory_service = MemoryService(
     ] if _HOME_ROOT else [],
     Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
 )
-node_executor = NodeExecutor(
-    os.environ.get("SIENNA_NODE_INTERNAL_URL", "http://127.0.0.1:8092/internal"),
-    os.environ.get("SIENNA_INTERNAL_SECRET", ""),
+local_executor = LocalExecutor(
+    storage,
+    _ROOT / "backend" / "provider-settings.json",
+    {
+        "claude_code_cli": {
+            "bin": os.environ.get("CLAUDE_BIN", ""),
+            "model": os.environ.get("CLAUDE_CLI_MODEL", ""),
+        },
+        "anthropic_compatible": {
+            "base_url": os.environ.get("CLAUDE_ANTHROPIC_BASE_URL", ""),
+            "api_key": os.environ.get("CLAUDE_ANTHROPIC_API_KEY", ""),
+            "model": os.environ.get("CLAUDE_ANTHROPIC_MODEL", ""),
+        },
+        "openai_compatible": {
+            "base_url": os.environ.get("CLAUDE_OPENAI_BASE_URL", ""),
+            "api_key": os.environ.get("CLAUDE_OPENAI_API_KEY", ""),
+            "model": os.environ.get("CLAUDE_OPENAI_MODEL", ""),
+        },
+    },
+    required_provider=os.environ.get("CLAUDE_PROVIDER", "").strip().lower(),
+    push_public_key=os.environ.get("VAPID_PUBLIC_KEY", ""),
+    push_private_key=os.environ.get("VAPID_PRIVATE_KEY", ""),
+    push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
+)
+
+
+def select_memory_writer_route(chat_route: dict[str, object]) -> dict[str, object]:
+    settings = local_executor.writer_settings(codex_route()["model"])
+    if settings["mode"] == "follow":
+        if not chat_route.get("provider_id"):
+            raise ProviderError("chat route is unavailable for memory writer")
+        return dict(chat_route)
+    return local_executor.resolve_route(
+        str(settings["provider_id"]),
+        str(settings["profile_id"]),
+        str(settings["model"]),
+        codex_route()["model"],
+    ).public()
+
+
+async def generate_routed_memory_plan(
+    policy: str,
+    evidence: dict[str, object],
+    route: dict[str, object],
+) -> dict[str, object]:
+    if route.get("provider_id") == "codex":
+        return await generate_memory_plan(policy, evidence, route)
+    return await local_executor.generate_memory_plan(route, policy, evidence)
+
+
+memory_write_coordinator = MemoryWriteCoordinator(
+    storage,
+    memory_service,
+    generate_routed_memory_plan,
+    select_memory_writer_route,
+    local_executor.writer_route_is_approved,
 )
 
 
@@ -129,9 +190,24 @@ class ConversationMutation(BaseModel):
 
 
 class ProviderSettingsUpdate(BaseModel):
+    profile_id: str = Field(default="", max_length=64)
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(max_length=8_192)
     model: str = Field(max_length=200)
+
+
+class ProviderModelsRequest(BaseModel):
+    profile_id: str = Field(default="", max_length=64)
+    base_url: str = Field(max_length=2_048)
+    api_key: str = Field(default="", max_length=8_192)
+
+
+class MemoryWriterSettingsUpdate(BaseModel):
+    mode: str = Field(max_length=20)
+    provider_id: str = Field(default="", max_length=50)
+    profile_id: str = Field(default="", max_length=64)
+    model: str = Field(default="", max_length=200)
+    confirm_external_evidence: bool = False
 
 
 class PushKeys(BaseModel):
@@ -178,7 +254,7 @@ async def collect_codex_reply(
     message_id: int,
     external: dict[str, str],
     attachments: list[dict[str, object]],
-) -> str:
+) -> dict[str, object]:
     prompt = await prepare_chat_prompt(
         ChatRequest(
             conversation_id=conversation_id,
@@ -203,7 +279,7 @@ async def collect_codex_reply(
             succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
-    return reply
+    return {"text": reply, "route": codex_route()}
 
 
 reply_coordinator = ReplyCoordinator(
@@ -211,8 +287,9 @@ reply_coordinator = ReplyCoordinator(
     attachment_store,
     event_hub,
     memory_service,
-    node_executor,
+    local_executor,
     collect_codex_reply,
+    memory_write_coordinator,
 )
 
 
@@ -325,8 +402,13 @@ def download_attachment(stored_name: str) -> FileResponse:
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
-        return {"claude": await node_executor.settings()}
-    except NodeIntegrationError:
+        return {
+            "claude": await local_executor.settings(),
+            "memory_writer": local_executor.writer_settings(codex_route()["model"]),
+            "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
+            "codex_models": list_codex_models(),
+        }
+    except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
 
 
@@ -340,16 +422,53 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
             status_code=409,
         )
     try:
-        return {"claude": await node_executor.update_settings(provider, body.model_dump())}
-    except NodeIntegrationError:
-        return JSONResponse({"error": "service unavailable"}, status_code=503)
+        return {"claude": await local_executor.update_settings(provider, body.model_dump())}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.put("/relay/app/settings/memory-writer")
+async def update_memory_writer_settings(body: MemoryWriterSettingsUpdate):
+    try:
+        return {
+            "memory_writer": local_executor.update_writer_settings(
+                body.model_dump(), codex_route()["model"],
+            )
+        }
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/memory-writer/retry", status_code=202)
+async def retry_memory_writer_tasks():
+    return {"accepted": reply_coordinator.retry_memory_writes()}
+
+
+@app.post("/relay/app/settings/claude/{provider}/models")
+async def list_provider_models(provider: str, body: ProviderModelsRequest):
+    try:
+        return {"models": await local_executor.list_models(
+            provider, body.base_url, body.api_key, body.profile_id,
+        )}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.post("/relay/app/settings/claude/{provider}/profiles/{profile_id}/use")
+async def use_provider_profile(provider: str, profile_id: str):
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "wait for replies before changing settings"}, status_code=409)
+    try:
+        return {"claude": await local_executor.use_profile(provider, profile_id)}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
 
 
 @app.get("/relay/app/vapid_public")
 async def get_vapid_public():
     try:
-        return {"key": await node_executor.vapid_public_key()}
-    except NodeIntegrationError:
+        return {"key": await local_executor.vapid_public_key()}
+    except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
 
 
@@ -359,29 +478,29 @@ async def subscribe_push(body: PushSubscription, request: Request):
     if endpoint.scheme != "https" or not endpoint.hostname:
         return JSONResponse({"error": "invalid subscription"}, status_code=400)
     try:
-        await node_executor.subscribe(
+        await local_executor.subscribe(
             body.model_dump(),
             request.headers.get("user-agent", "")[:200],
         )
         return {"ok": True}
-    except NodeIntegrationError:
+    except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
 
 
 @app.post("/relay/app/unsubscribe")
 async def unsubscribe_push(body: PushUnsubscribe):
     try:
-        await node_executor.unsubscribe(body.endpoint)
+        await local_executor.unsubscribe(body.endpoint)
         return {"ok": True}
-    except NodeIntegrationError:
+    except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
 
 
 @app.post("/relay/app/push_test")
 async def test_push():
     try:
-        return await node_executor.test_push()
-    except NodeIntegrationError:
+        return await local_executor.test_push()
+    except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
 
 
