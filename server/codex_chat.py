@@ -9,7 +9,11 @@ import shutil
 from pathlib import Path
 from typing import AsyncIterator
 
-from server.codex_app_server import build_codex_app_server_command, stream_codex_app_server
+from server.codex_app_server import (
+    CodexTurnTimeout,
+    build_codex_app_server_command,
+    stream_codex_app_server,
+)
 from server.context_projection import ProjectionResult, SummaryRequest
 from server.integrations import RouteSnapshot
 from server.memory_write import memory_plan_prompt, parse_memory_plan
@@ -259,6 +263,8 @@ async def stream_chat_events(
                 yield {"type": "chunk", "content": event.text}
             elif event.kind == "completed":
                 yield {"type": "done", "ok": True}
+    except CodexTurnTimeout:
+        raise
     except Exception as error:
         resolution = resolve_stream_failure(collected, error, "Lucien 回复失败")
         _LOG.exception("Codex chat failed: %s", resolution.diagnostic_error)

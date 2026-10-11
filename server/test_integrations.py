@@ -217,6 +217,114 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         system_index = calls[2][0].index("--append-system-prompt") + 1
         self.assertIn("Lucien's simulated state", calls[2][0][system_index])
 
+    async def test_image_bytes_are_sent_in_each_provider_native_multimodal_format(self):
+        api_calls = []
+        cli_calls = []
+
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            api_calls.append((url, body))
+            if url.endswith("/chat/completions"):
+                return {"choices": [{"message": {"content": "OpenAI saw it"}}]}
+            return {"content": [{"type": "text", "text": "Anthropic saw it"}]}
+
+        async def run_process(args, input_data=None):
+            cli_calls.append((args, input_data))
+            return {"result": "CLI saw it", "session_id": "vision-session"}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            current_path = root / "current.png"
+            earlier_path = root / "earlier.webp"
+            current_path.write_bytes(b"current-image-bytes")
+            earlier_path.write_bytes(b"earlier-image-bytes")
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {
+                    "claude_code_cli": {"bin": "claude-test", "model": "sonnet"},
+                    "anthropic_compatible": {
+                        "base_url": "https://anthropic.test/v1", "api_key": "secret",
+                        "model": "vision-model", "vision_enabled": True,
+                    },
+                    "openai_compatible": {
+                        "base_url": "https://openai.test/v1", "api_key": "secret",
+                        "model": "vision-model", "vision_enabled": True,
+                    },
+                },
+                request=request,
+                run_process=run_process,
+            )
+            earlier = {
+                "id": 7,
+                "from": "human",
+                "text": "earlier image",
+                "attachments": [{
+                    "kind": "image", "mime": "image/webp", "name": "earlier.webp",
+                    "path": str(earlier_path),
+                }],
+            }
+            current = [{
+                "kind": "image", "mime": "image/png", "name": "current.png",
+                "path": str(current_path),
+            }]
+            job = {
+                "conversation_id": "vision", "text": "identify both", "history": [earlier],
+                "attachments": current,
+            }
+            await executor.execute({**job, "provider_id": "anthropic_compatible"})
+            await executor.execute({**job, "provider_id": "openai_compatible"})
+            await executor.execute({**job, "provider_id": "claude_code_cli"})
+
+        anthropic_messages = api_calls[0][1]["messages"]
+        self.assertEqual(anthropic_messages[0]["content"][0]["type"], "image")
+        self.assertEqual(anthropic_messages[-1]["content"][0]["source"]["media_type"], "image/png")
+        openai_messages = api_calls[1][1]["messages"]
+        self.assertEqual(openai_messages[1]["content"][0]["type"], "image_url")
+        self.assertTrue(openai_messages[-1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,"))
+        cli_args, cli_input = cli_calls[0]
+        self.assertIn("--input-format", cli_args)
+        self.assertIn("stream-json", cli_args)
+        self.assertIn("Read", cli_args[cli_args.index("--disallowedTools") + 1])
+        cli_message = json.loads(cli_input.decode("utf-8"))
+        cli_content = cli_message["message"]["content"]
+        self.assertEqual([block["type"] for block in cli_content].count("image"), 2)
+        serialized = json.dumps([anthropic_messages, openai_messages, cli_message])
+        self.assertNotIn(str(current_path), serialized)
+        self.assertNotIn(str(earlier_path), serialized)
+
+    async def test_compatible_provider_rejects_images_before_request_without_visual_capability(self):
+        calls = []
+
+        async def request(*args, **kwargs):
+            calls.append((args, kwargs))
+            return {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            image = root / "image.png"
+            image.write_bytes(b"image")
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "provider-settings.json",
+                {
+                    "claude_code_cli": {}, "anthropic_compatible": {},
+                    "openai_compatible": {
+                        "base_url": "https://gateway.test/v1", "api_key": "secret",
+                        "model": "text-model", "vision_enabled": False,
+                    },
+                },
+                request=request,
+            )
+            with self.assertRaisesRegex(ProviderError, "not configured for image input"):
+                await executor.execute({
+                    "provider_id": "openai_compatible", "conversation_id": "vision",
+                    "text": "what is this", "history": [],
+                    "attachments": [{
+                        "kind": "image", "mime": "image/png", "path": str(image),
+                    }],
+                })
+
+        self.assertEqual(calls, [])
+
     async def test_local_writer_adapters_share_policy_prompt_and_json_parser(self):
         calls = []
         plan = '```json\n{"decision":"skip","reason":"ordinary","memories":[]}\n```'
@@ -317,6 +425,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             )
             settings = await executor.update_settings("openai_compatible", {
                 "base_url": "https://gateway.test/v1", "api_key": "secret", "model": "model",
+                "vision_enabled": True,
             })
             saved = (root / "provider-settings.json").read_text(encoding="utf-8")
             with self.assertRaisesRegex(ProviderError, "base_url must use HTTPS"):
@@ -327,6 +436,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         configured = next(item for item in settings if item["provider_id"] == "openai_compatible")
         self.assertTrue(configured["ready"])
         self.assertTrue(configured["api_key_configured"])
+        self.assertTrue(configured["vision_enabled"])
+        self.assertTrue(configured["profiles"][0]["vision_enabled"])
         self.assertNotIn("api_key", configured)
         self.assertIn("secret", saved)
 

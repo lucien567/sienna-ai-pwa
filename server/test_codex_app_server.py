@@ -3,7 +3,10 @@ import json
 import unittest
 
 from server.codex_app_server import (
+    CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
+    CODEX_TURN_TIMEOUT_SECONDS,
     CodexAppServerError,
+    CodexTurnTimeout,
     build_codex_app_server_command,
     stream_codex_app_server,
 )
@@ -43,6 +46,19 @@ class _FakeReader:
 
     async def read(self, _size=-1):
         return b""
+
+
+class _RepeatingReader(_FakeReader):
+    def __init__(self, messages, repeated, delay=0.005):
+        super().__init__(messages)
+        self.repeated = repeated
+        self.delay = delay
+
+    async def readline(self):
+        if self.lines:
+            return self.lines.pop(0)
+        await asyncio.sleep(self.delay)
+        return json.dumps(self.repeated).encode("utf-8") + b"\n"
 
 
 class _FakeProcess:
@@ -120,6 +136,10 @@ def _happy_messages(final_text="你好，宝宝。"):
 
 
 class CodexAppServerCommandTests(unittest.TestCase):
+    def test_default_turn_timeouts_match_stage_b_contract(self):
+        self.assertEqual(CODEX_TURN_TIMEOUT_SECONDS, 600)
+        self.assertEqual(CODEX_NO_PROGRESS_TIMEOUT_SECONDS, 300)
+
     def test_command_is_stdio_app_server_with_overrides(self):
         command = build_codex_app_server_command(
             "node", "codex.js", ['model_verbosity="high"']
@@ -262,6 +282,80 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         methods = [message.get("method") for message in process.stdin.messages]
         self.assertIn("turn/interrupt", methods)
         self.assertTrue(process.stdin.closed)
+
+    async def test_reconnecting_notices_do_not_reset_no_progress_timeout(self):
+        process = _FakeProcess(_happy_messages()[:3])
+        process.stdout = _RepeatingReader(
+            _happy_messages()[:3],
+            {"method": "error", "params": {"error": {"message": "Reconnecting... 2/5"}}},
+        )
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with self.assertRaises(CodexTurnTimeout) as raised:
+            async for _ in stream_codex_app_server(
+                ["codex", "app-server"], env={}, cwd="workspace", model="model",
+                prompt="prompt", image_paths=[], reasoning_summary="auto", spawn=spawn,
+                total_timeout_seconds=0.2, no_progress_timeout_seconds=0.03,
+            ):
+                pass
+
+        self.assertEqual(raised.exception.kind, "no_progress")
+        self.assertIn("turn/interrupt", [item.get("method") for item in process.stdin.messages])
+
+    async def test_real_reasoning_progress_keeps_the_idle_watchdog_alive(self):
+        messages = _happy_messages()[:3]
+        for index in range(4):
+            messages.append({
+                "method": "item/reasoning/summaryTextDelta",
+                "params": {"delta": f"step-{index}"},
+            })
+        messages.extend(_happy_messages()[3:])
+        process = _FakeProcess(messages)
+
+        original_readline = process.stdout.readline
+
+        async def delayed_readline():
+            await asyncio.sleep(0.01)
+            return await original_readline()
+
+        process.stdout.readline = delayed_readline
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["codex", "app-server"], env={}, cwd="workspace", model="model",
+                prompt="prompt", image_paths=[], reasoning_summary="auto", spawn=spawn,
+                total_timeout_seconds=0.8, no_progress_timeout_seconds=0.15,
+            )
+        ]
+
+        self.assertEqual(events[-1].kind, "completed")
+
+    async def test_effective_progress_cannot_extend_the_total_turn_timeout(self):
+        process = _FakeProcess(_happy_messages()[:3])
+        process.stdout = _RepeatingReader(
+            _happy_messages()[:3],
+            {"method": "item/reasoning/summaryTextDelta", "params": {"delta": "still working"}},
+            delay=0.01,
+        )
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with self.assertRaises(CodexTurnTimeout) as raised:
+            async for _ in stream_codex_app_server(
+                ["codex", "app-server"], env={}, cwd="workspace", model="model",
+                prompt="prompt", image_paths=[], reasoning_summary="auto", spawn=spawn,
+                total_timeout_seconds=0.08, no_progress_timeout_seconds=0.2,
+            ):
+                pass
+
+        self.assertEqual(raised.exception.kind, "total")
 
 
 if __name__ == "__main__":

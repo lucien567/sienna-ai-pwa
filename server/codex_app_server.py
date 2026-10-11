@@ -7,6 +7,7 @@ from server.processes import terminate_process_tree
 import asyncio
 import contextlib
 import json
+import os
 import time
 from dataclasses import dataclass
 from typing import AsyncIterator, Awaitable, Callable
@@ -14,10 +15,21 @@ from typing import AsyncIterator, Awaitable, Callable
 
 _TEXT_BATCH_CHARS = 24
 _TEXT_BATCH_SECONDS = 0.05
+CODEX_TURN_TIMEOUT_SECONDS = float(os.environ.get("CODEX_TURN_TIMEOUT_SECONDS", "600"))
+CODEX_NO_PROGRESS_TIMEOUT_SECONDS = float(
+    os.environ.get("CODEX_NO_PROGRESS_TIMEOUT_SECONDS", "300")
+)
 
 
 class CodexAppServerError(RuntimeError):
     """A bounded, user-safe App Server transport or turn failure."""
+
+
+class CodexTurnTimeout(CodexAppServerError):
+    def __init__(self, kind: str):
+        self.kind = kind
+        label = "total execution" if kind == "total" else "effective progress"
+        super().__init__(f"Codex turn exceeded its {label} timeout")
 
 
 @dataclass(frozen=True)
@@ -25,6 +37,64 @@ class CodexAppServerEvent:
     kind: str
     text: str = ""
     usage: dict | None = None
+
+
+class _TurnDeadline:
+    def __init__(self, total_seconds: float, no_progress_seconds: float) -> None:
+        if total_seconds <= 0 or no_progress_seconds <= 0:
+            raise ValueError("Codex timeout values must be positive")
+        self.total_seconds = total_seconds
+        self.no_progress_seconds = no_progress_seconds
+        self.started_at = time.monotonic()
+        self.last_progress_at = self.started_at
+        self.last_usage = ""
+
+    def check(self) -> tuple[float, float]:
+        now = time.monotonic()
+        total_left = self.total_seconds - (now - self.started_at)
+        progress_left = self.no_progress_seconds - (now - self.last_progress_at)
+        if total_left <= 0:
+            raise CodexTurnTimeout("total")
+        if progress_left <= 0:
+            raise CodexTurnTimeout("no_progress")
+        return total_left, progress_left
+
+    async def read(self, stdout) -> dict:
+        total_left, progress_left = self.check()
+        try:
+            message = await asyncio.wait_for(
+                _read_json_line(stdout),
+                timeout=min(total_left, progress_left),
+            )
+        except TimeoutError as error:
+            kind = "total" if total_left <= progress_left else "no_progress"
+            raise CodexTurnTimeout(kind) from error
+        if self._is_progress(message):
+            self.last_progress_at = time.monotonic()
+        return message
+
+    def _is_progress(self, message: dict) -> bool:
+        if message.get("id") is not None:
+            return True
+        method = str(message.get("method") or "")
+        params = message.get("params") or {}
+        if method == "error":
+            error = params.get("error") or params
+            detail = error.get("message") if isinstance(error, dict) else str(error)
+            return bool(detail) and not str(detail).startswith("Reconnecting...")
+        if method in {
+            "turn/started", "turn/completed", "item/started", "item/completed",
+            "item/reasoning/summaryPartAdded",
+        }:
+            return True
+        if method in {"item/agentMessage/delta", "item/reasoning/summaryTextDelta"}:
+            return bool(str(params.get("delta") or ""))
+        if method == "thread/tokenUsage/updated":
+            usage = json.dumps(params.get("tokenUsage") or {}, sort_keys=True)
+            if usage and usage != "{}" and usage != self.last_usage:
+                self.last_usage = usage
+                return True
+        return False
 
 
 def build_codex_app_server_command(
@@ -65,13 +135,14 @@ async def _request(
     method: str,
     params: dict,
     pending: list[dict],
+    deadline: _TurnDeadline,
 ) -> dict:
     await _write_json(
         process.stdin,
         {"method": method, "id": request_id, "params": params},
     )
     while True:
-        message = await _read_json_line(process.stdout)
+        message = await deadline.read(process.stdout)
         if message.get("id") != request_id:
             pending.append(message)
             continue
@@ -149,6 +220,8 @@ async def stream_codex_app_server(
     image_paths: list[str] | tuple[str, ...],
     reasoning_summary: str,
     spawn: Callable[..., Awaitable[object]] | None = None,
+    total_timeout_seconds: float = CODEX_TURN_TIMEOUT_SECONDS,
+    no_progress_timeout_seconds: float = CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
 ) -> AsyncIterator[CodexAppServerEvent]:
     """Start one ephemeral App Server turn and stream normalized events."""
 
@@ -172,6 +245,7 @@ async def stream_codex_app_server(
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
+    deadline = _TurnDeadline(total_timeout_seconds, no_progress_timeout_seconds)
 
     try:
         await _request(
@@ -186,6 +260,7 @@ async def stream_codex_app_server(
                 }
             },
             pending,
+            deadline,
         )
         await _write_json(process.stdin, {"method": "initialized", "params": {}})
 
@@ -201,6 +276,7 @@ async def stream_codex_app_server(
                 "ephemeral": True,
             },
             pending,
+            deadline,
         )
         thread_id = str((thread_result.get("thread") or {}).get("id") or "")
         if not thread_id:
@@ -221,13 +297,18 @@ async def stream_codex_app_server(
                 "summary": reasoning_summary,
             },
             pending,
+            deadline,
         )
         turn_id = str((turn_result.get("turn") or {}).get("id") or "")
         if not turn_id:
             raise CodexAppServerError("turn/start returned no turn id")
 
         while True:
-            message = pending.pop(0) if pending else await _read_json_line(process.stdout)
+            if pending:
+                deadline.check()
+                message = pending.pop(0)
+            else:
+                message = await deadline.read(process.stdout)
             method = str(message.get("method") or "")
             params = message.get("params") or {}
 
@@ -245,8 +326,6 @@ async def stream_codex_app_server(
                         text_buffer = ""
                         last_text_flush = now
                     else:
-                        # Keep the idle watchdog alive while tiny fragments are
-                        # coalesced into fewer downstream UI/TTS updates.
                         yield CodexAppServerEvent("activity")
                 continue
 
@@ -307,6 +386,9 @@ async def stream_codex_app_server(
 
     except EOFError as error:
         detail = ""
+        if not stderr_task.done():
+            with contextlib.suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(stderr_task), timeout=0.2)
         if stderr_task.done():
             with contextlib.suppress(Exception):
                 detail = stderr_task.result()

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import logging
@@ -387,24 +388,76 @@ def _system_prompt(job: dict[str, object]) -> str:
     return "\n\n".join(blocks)
 
 
+_IMAGE_MIME_TYPES = {"image/jpeg", "image/png", "image/gif", "image/webp"}
+
+
+def _attachments(value: object) -> list[dict[str, object]]:
+    return [item for item in value if isinstance(item, dict)] if isinstance(value, list) else []
+
+
+def _images(value: object) -> list[dict[str, object]]:
+    return [item for item in _attachments(value) if item.get("kind") == "image"]
+
+
 def _prompt(text: str, attachments: object) -> str:
-    if not isinstance(attachments, list) or not attachments:
+    files = [item for item in _attachments(attachments) if item.get("kind") != "image"]
+    if not files:
         return text
-    lines = [
-        f"- {item.get('name', '')} ({item.get('mime', '')}): {item.get('path', '')}"
-        for item in attachments if isinstance(item, dict)
-    ]
-    return f"{text}\n\nUser-provided attachments (local paths; inspect only if the user explicitly asks):\n" + "\n".join(lines)
+    lines = [f"- {item.get('name', '')} ({item.get('mime', '')})" for item in files]
+    return f"{text}\n\nUser-provided file metadata (file bytes were not sent):\n" + "\n".join(lines)
 
 
-def _history(messages: object) -> list[dict[str, str]]:
+def _image_source(item: dict[str, object]) -> dict[str, str]:
+    media_type = str(item.get("mime") or "")
+    if media_type not in _IMAGE_MIME_TYPES:
+        raise ProviderError(f"unsupported image type: {media_type or 'unknown'}")
+    path = Path(str(item.get("path") or ""))
+    if not path.is_file():
+        raise ProviderError("image attachment is unavailable")
+    return {
+        "type": "base64",
+        "media_type": media_type,
+        "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+    }
+
+
+def _content(text: str, attachments: object, provider: str) -> str | list[dict[str, object]]:
+    images = _images(attachments)
+    text = _prompt(text, attachments)
+    if not images:
+        return text
+    blocks: list[dict[str, object]] = []
+    for item in images:
+        source = _image_source(item)
+        if provider == "openai_compatible":
+            blocks.append({
+                "type": "image_url",
+                "image_url": {
+                    "url": f"data:{source['media_type']};base64,{source['data']}",
+                },
+            })
+        else:
+            blocks.append({"type": "image", "source": source})
+    blocks.append({"type": "text", "text": text})
+    return blocks
+
+
+def _history(messages: object) -> list[dict[str, object]]:
     if not isinstance(messages, list):
         return []
-    return [
-        {"role": "assistant" if item.get("from") == "ai" else "user", "content": str(item["text"])}
-        for item in messages
-        if isinstance(item, dict) and isinstance(item.get("text"), str) and str(item["text"]).strip()
-    ]
+    result = []
+    for item in messages:
+        if not isinstance(item, dict) or not isinstance(item.get("text"), str):
+            continue
+        if not str(item["text"]).strip() and not _images(item.get("attachments")):
+            continue
+        role = "assistant" if item.get("from") == "ai" else "user"
+        result.append({
+            "role": role,
+            "content": str(item["text"]),
+            "attachments": (item.get("attachments") or []) if role == "user" else [],
+        })
+    return result
 
 
 def _canonical_history(messages: object) -> str:
@@ -624,6 +677,13 @@ class LocalExecutor:
     async def available_providers(self) -> set[str]:
         return {provider for provider in _PROVIDERS if self._config(provider) is not None}
 
+    def ensure_vision(self, provider: str, profile_id: str = "") -> None:
+        if provider in {"codex", "claude_code_cli"}:
+            return
+        config = self._config(provider, profile_id, require=True) or {}
+        if config.get("vision_enabled") is not True:
+            raise ProviderError("current model is not configured for image input")
+
     async def execute(self, job: dict[str, object]) -> dict[str, object]:
         provider = str(job.get("provider_id") or "")
         profile_id = str(job.get("profile_id") or "")
@@ -637,6 +697,14 @@ class LocalExecutor:
             raise ProviderError("invalid model")
         config = {**config, "model": model}
         destination = str(config.get("base_url") or provider).rstrip("/")
+        image_count = sum(
+            len(_images(item.get("attachments")))
+            for item in _history(job.get("history"))
+        ) + len(_images(job.get("attachments")))
+        if image_count > 4:
+            raise ProviderError("too many image attachments in model context")
+        if image_count:
+            self.ensure_vision(provider, profile_id)
         try:
             if provider == "claude_code_cli":
                 result = await self._execute_cli(job, config)
@@ -703,6 +771,7 @@ class LocalExecutor:
                 "base_url": config.get("base_url", ""),
                 "model": config.get("model", ""),
                 "api_key_configured": bool(config.get("api_key")),
+                "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
                 "memory_configured": False,
                 "active_profile_id": str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else "",
@@ -712,6 +781,7 @@ class LocalExecutor:
                         "base_url": str(item.get("base_url") or ""),
                         "model": str(item.get("model") or ""),
                         "api_key_configured": bool(item.get("api_key")),
+                        "vision_enabled": item.get("vision_enabled") is True,
                     }
                     for item in profiles if isinstance(item, dict)
                 ],
@@ -725,7 +795,7 @@ class LocalExecutor:
     ) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        allowed = {"profile_id", "base_url", "api_key", "model"}
+        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled"}
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -741,6 +811,10 @@ class LocalExecutor:
             if len(value) > limit or "\r" in value or "\n" in value:
                 raise ProviderError(f"invalid {field}")
             updated[field] = value
+        vision_enabled = settings.get("vision_enabled", previous.get("vision_enabled", False))
+        if not isinstance(vision_enabled, bool):
+            raise ProviderError("vision_enabled must be true or false")
+        updated["vision_enabled"] = vision_enabled
         parsed = urlsplit(updated["base_url"])
         local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
         if (
@@ -848,9 +922,17 @@ class LocalExecutor:
             base if base.endswith("/chat/completions") else f"{base}/chat/completions" if base.endswith("/v1") else f"{base}/v1/chat/completions"
         )
         system = _system_prompt(job)
-        messages = [*_history(job.get("history")), {
-            "role": "user", "content": _prompt(str(job.get("text") or ""), job.get("attachments")),
-        }]
+        messages = [
+            {
+                "role": item["role"],
+                "content": _content(str(item["content"]), item.get("attachments"), provider),
+            }
+            for item in _history(job.get("history"))
+        ]
+        messages.append({
+            "role": "user",
+            "content": _content(str(job.get("text") or ""), job.get("attachments"), provider),
+        })
         body = (
             {"model": config["model"], "max_tokens": 2048, "system": system, "messages": messages}
             if anthropic else
@@ -897,10 +979,32 @@ class LocalExecutor:
             args.extend(("--append-system-prompt", _INTRO))
         history = _canonical_history(job.get("history")) if not thread_id else ""
         text = _prompt(str(job.get("text") or ""), job.get("attachments"))
-        args.append(f"{history}{'\n\nSienna\'s current message:\n' if history else ''}{text}")
+        prompt = f"{history}{'\n\nSienna\'s current message:\n' if history else ''}{text}"
+        history_items = _history(job.get("history")) if not thread_id else []
+        image_blocks = []
+        for item in history_items:
+            for attachment in _images(item.get("attachments")):
+                image_blocks.append({"type": "image", "source": _image_source(attachment)})
+        for attachment in _images(job.get("attachments")):
+            image_blocks.append({"type": "image", "source": _image_source(attachment)})
+        input_data = None
+        if image_blocks:
+            args.extend(("--input-format", "stream-json"))
+            event = {
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": [*image_blocks, {"type": "text", "text": prompt}],
+                },
+                "parent_tool_use_id": None,
+                "session_id": thread_id or "default",
+            }
+            input_data = (json.dumps(event, ensure_ascii=False) + "\n").encode("utf-8")
+        else:
+            args.append(prompt)
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        result = await self.run_process(args)
+        result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
         reply = str(result.get("result") or "").strip()
         next_thread = str(result.get("session_id") or thread_id)
         if not reply or not next_thread:
@@ -915,12 +1019,17 @@ class LocalExecutor:
         }
 
     @staticmethod
-    async def _run_process(args: list[str]) -> dict[str, object]:
+    async def _run_process(args: list[str], input_data: bytes | None = None) -> dict[str, object]:
         process = await asyncio.create_subprocess_exec(
-            *args, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            *args,
+            stdin=subprocess.PIPE if input_data is not None else None,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
         )
         try:
-            stdout, stderr = await asyncio.wait_for(process.communicate(), timeout=120)
+            stdout, stderr = await asyncio.wait_for(
+                process.communicate(input=input_data), timeout=120,
+            )
         except TimeoutError:
             process.kill()
             await process.wait()

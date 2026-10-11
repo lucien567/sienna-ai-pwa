@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 
 from server.attachments import AttachmentStore
+from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability
@@ -42,9 +43,14 @@ class FakeExecutor:
         self.jobs = []
         self.notifications = []
         self.available = {"claude_code_cli", "anthropic_compatible", "openai_compatible", "codex"}
+        self.vision_error = ""
 
     async def available_providers(self):
         return self.available
+
+    def ensure_vision(self, _provider, _profile_id=""):
+        if self.vision_error:
+            raise ProviderError(self.vision_error)
 
     async def execute(self, job):
         self.jobs.append(job)
@@ -216,6 +222,68 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resolved[0]["name"], "scan.png")
         self.assertTrue(Path(resolved[0]["path"]).is_file())
 
+    async def test_unsupported_visual_route_is_rejected_before_message_storage(self):
+        uploaded = self.attachments.upload("scan.png", "image/png", b"image")
+        self.executor.vision_error = "current model is not configured for image input"
+
+        with self.assertRaisesRegex(ReplyError, "not configured for image input"):
+            await self.coordinator.submit(
+                "blocked-image", "sienna", "claude", "openai_compatible",
+                "看看", [uploaded],
+            )
+
+        self.assertEqual(self.storage.history("blocked-image", 0, 10), [])
+        self.assertEqual(self.executor.jobs, [])
+
+    async def test_provider_switch_keeps_recent_image_bytes_available_to_the_next_route(self):
+        uploaded = self.attachments.upload("switch.png", "image/png", b"image")
+        await self.coordinator.submit(
+            "switch-image", "sienna", "codex", "codex", "记住这张图", [uploaded],
+        )
+        await self.coordinator.wait_idle("switch-image")
+        await self.coordinator.switch_provider("switch-image", "anthropic_compatible")
+        await self.coordinator.submit(
+            "switch-image", "sienna", "claude", "anthropic_compatible", "图里是什么？", [],
+        )
+        await self.coordinator.wait_idle("switch-image")
+
+        history_message = self.executor.jobs[-1]["history"][0]
+        self.assertEqual(history_message["attachments"][0]["name"], "switch.png")
+        self.assertTrue(Path(history_message["attachments"][0]["path"]).is_file())
+
+        await self.coordinator.switch_provider("switch-image", "codex")
+        await self.coordinator.submit(
+            "switch-image", "sienna", "codex", "codex", "再看一次", [],
+        )
+        await self.coordinator.wait_idle("switch-image")
+        self.assertEqual(self.codex_calls[-1][3][0]["name"], "switch.png")
+
+    async def test_image_failure_retry_reuses_original_attachment_without_new_user_message(self):
+        uploaded = self.attachments.upload("retry.png", "image/png", b"image")
+        jobs = []
+
+        async def fail_once(job):
+            jobs.append(job)
+            if len(jobs) == 1:
+                raise ProviderError("temporary vision failure")
+            return {
+                "text": "看到了", "thread_id": "vision:thread",
+                "route": {"provider_id": "openai_compatible", "model": "vision"},
+            }
+
+        self.executor.execute = fail_once
+        await self.coordinator.submit(
+            "retry-image", "sienna", "claude", "openai_compatible", "识别图片", [uploaded],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("retry-image")
+        rows = self.storage.history("retry-image", 0, 10)
+        await self.coordinator.retry(int(rows[-1]["id"]), "failure_retry")
+        await self.coordinator.wait_idle("retry-image")
+
+        self.assertEqual(len(self.storage.history("retry-image", 0, 10)), 2)
+        self.assertEqual(jobs[0]["attachments"][0]["path"], jobs[1]["attachments"][0]["path"])
+
     async def test_same_conversation_is_serial_and_other_conversations_run_in_parallel(self):
         started = []
         releases = {name: asyncio.Event() for name in ("one", "two", "other")}
@@ -290,6 +358,26 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.storage.history("provider-error", 0, 10)[-1]["text"],
             "模型通道调用失败：model endpoint returned HTTP 401",
         )
+
+    async def test_codex_timeout_keeps_original_message_and_manual_retry_slot(self):
+        async def timeout(*_args):
+            raise CodexTurnTimeout("no_progress")
+
+        self.coordinator.codex_reply = timeout
+        await self.coordinator.submit(
+            "timeout", "sienna", "codex", "codex", "请继续想", [],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("timeout")
+
+        rows = self.storage.history("timeout", 0, 10)
+        self.assertEqual([row["text"] for row in rows[:1]], ["请继续想"])
+        self.assertEqual(rows[1]["reply_status"], "failed")
+        self.assertIn("超时", rows[1]["text"])
+        self.assertIn("手动重试", rows[1]["text"])
+        self.assertFalse(self.coordinator.is_busy("timeout"))
+        self.assertEqual(self.memory.interactions, [])
+        self.assertEqual(self.memory_writer.calls, [])
 
     async def test_failed_reply_retries_reuse_the_same_turn_and_reply_slot(self):
         attempts = 0

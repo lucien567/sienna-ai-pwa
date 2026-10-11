@@ -103,11 +103,13 @@ local_executor = LocalExecutor(
             "base_url": os.environ.get("CLAUDE_ANTHROPIC_BASE_URL", ""),
             "api_key": os.environ.get("CLAUDE_ANTHROPIC_API_KEY", ""),
             "model": os.environ.get("CLAUDE_ANTHROPIC_MODEL", ""),
+            "vision_enabled": os.environ.get("CLAUDE_ANTHROPIC_VISION", "").lower() in {"1", "true", "yes"},
         },
         "openai_compatible": {
             "base_url": os.environ.get("CLAUDE_OPENAI_BASE_URL", ""),
             "api_key": os.environ.get("CLAUDE_OPENAI_API_KEY", ""),
             "model": os.environ.get("CLAUDE_OPENAI_MODEL", ""),
+            "vision_enabled": os.environ.get("CLAUDE_OPENAI_VISION", "").lower() in {"1", "true", "yes"},
         },
     },
     required_provider=os.environ.get("CLAUDE_PROVIDER", "").strip().lower(),
@@ -200,6 +202,7 @@ class ProviderSettingsUpdate(BaseModel):
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(max_length=8_192)
     model: str = Field(max_length=200)
+    vision_enabled: bool = False
 
 
 class ProviderModelsRequest(BaseModel):

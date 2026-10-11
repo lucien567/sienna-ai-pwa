@@ -580,6 +580,22 @@ function showProfileFields() {
   modelOption.textContent = profile?.model || "请先获取模型";
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
+  document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
+}
+
+async function ensureSelectedProviderVision(filesToSend) {
+  const hasImage = filesToSend.some(file => file.type.startsWith("image/"));
+  if (!hasImage || !isExternalProvider(providerId)) return;
+  if (!settingsData.length) {
+    const response = await fetch(`${API}/app/settings`);
+    if (!response.ok) throw new Error("无法确认当前模型是否支持图片，请稍后重试。");
+    settingsData = (await response.json()).claude || [];
+  }
+  const config = settingsData.find(item => item.provider_id === providerId);
+  const profile = config?.profiles?.find(item => item.id === config.active_profile_id);
+  if (profile?.vision_enabled !== true) {
+    throw new Error("当前模型未配置为支持图片输入，请先在设置中确认。");
+  }
 }
 
 function isExternalProvider(provider) {
@@ -815,7 +831,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
   try {
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;
@@ -1475,6 +1491,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   send.setAttribute("aria-busy", "true");
   let phase = filesToSend.length ? "upload" : "send";
   try {
+    await ensureSelectedProviderVision(filesToSend);
     if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = await Promise.all(filesToSend.map(upload));
@@ -1517,7 +1534,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     } else {
       uploadFeedback?.remove();
       uploadFeedback = null;
-      status.textContent = error.message === "provider_id is not configured" ? "这条线路尚未配置" : "发送失败 · 重试";
+      status.textContent = error.message === "provider_id is not configured"
+        ? "这条线路尚未配置"
+        : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
     }
   } finally {
     send.disabled = false;

@@ -9,6 +9,7 @@ import re
 from collections.abc import Awaitable, Callable
 
 from server.attachments import AttachmentStore
+from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import safe_error
@@ -127,6 +128,11 @@ class ReplyCoordinator:
             raise ReplyError(409, "conversation is busy")
 
         resolved = self.attachments.resolve(attachments)
+        if any(item.get("kind") == "image" for item in resolved):
+            try:
+                self.executor.ensure_vision(provider_id)
+            except ProviderError as error:
+                raise ReplyError(400, str(error)) from error
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
         text = text.strip() or ("请查看我发送的附件。" if resolved else "")
@@ -373,9 +379,12 @@ class ReplyCoordinator:
                 "_submission_observer": submission_attempted,
             }
 
+            prior, vision_attachments = self._history_with_vision(
+                conversation_id, message_id, attachments,
+            )
             if provider_id == "codex":
                 result = await self.codex_reply(
-                    conversation_id, message_id, external, attachments,
+                    conversation_id, message_id, external, vision_attachments,
                 )
                 reply_text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
                 route = (
@@ -385,10 +394,6 @@ class ReplyCoordinator:
                 )
                 next_thread_id = ""
             else:
-                prior = [
-                    public_message(row)
-                    for row in self.storage.history_before(conversation_id, message_id, 200)
-                ]
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
@@ -524,11 +529,12 @@ class ReplyCoordinator:
             if memory_intent == "remember" and self.memory_writer:
                 self.memory_writer.finish(conversation_id, message_id)
             _LOG.exception("%s reply failed", agent_id)
-            text = (
-                f"模型通道调用失败：{error}"
-                if isinstance(error, ProviderError)
-                else "Lucien 暂时没有成功回复，请稍后重试。"
-            )
+            if isinstance(error, CodexTurnTimeout):
+                text = "Lucien 这次思考超时了。原消息已保留，可以手动重试。"
+            elif isinstance(error, ProviderError):
+                text = f"模型通道调用失败：{error}"
+            else:
+                text = "Lucien 暂时没有成功回复，请稍后重试。"
             if reply_message_id is None:
                 failure_row = self.storage.save_message(
                     conversation_id,
@@ -557,6 +563,34 @@ class ReplyCoordinator:
                     error=error,
                 )
             self.events.publish_message(conversation_id, failure)
+
+    def _history_with_vision(
+        self,
+        conversation_id: str,
+        message_id: int,
+        current_attachments: list[dict[str, object]],
+    ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+        prior = [
+            public_message(row)
+            for row in self.storage.history_before(conversation_id, message_id, 200)
+        ]
+        vision = [item for item in current_attachments if item.get("kind") == "image"]
+        remaining = max(0, 4 - len(vision))
+        for item in reversed(prior):
+            if remaining <= 0:
+                break
+            references = item.get("meta", {}).get("attachments", [])
+            resolved = [
+                attachment
+                for attachment in self.attachments.resolve(references)
+                if attachment.get("kind") == "image"
+            ][:remaining]
+            if not resolved:
+                continue
+            item["attachments"] = resolved
+            vision.extend(resolved)
+            remaining -= len(resolved)
+        return prior, vision
 
     def _start_memory_write(
         self,

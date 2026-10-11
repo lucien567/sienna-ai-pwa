@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from server.codex_app_server import CodexAppServerEvent
+from server.codex_app_server import CodexAppServerEvent, CodexTurnTimeout
 from server.codex_chat import (
     build_chat_environment,
     build_codex_command,
@@ -88,6 +88,18 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["route"]["provider_id"], "codex")
         self.assertEqual(reply["route"]["model"], "gpt-5.6-sol")
         self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"])])
+
+    async def test_timeout_reaches_reply_coordinator_instead_of_becoming_generic_stream_failure(self):
+        async def fake_events(*_args, **_kwargs):
+            raise CodexTurnTimeout("no_progress")
+            yield
+
+        with patch("server.codex_chat._codex_events", new=fake_events):
+            from server.codex_chat import stream_chat_events
+
+            with self.assertRaises(CodexTurnTimeout):
+                async for _ in stream_chat_events("prompt"):
+                    pass
 
 
 class ContextInputTest(unittest.IsolatedAsyncioTestCase):

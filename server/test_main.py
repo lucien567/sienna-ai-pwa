@@ -78,6 +78,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="memoryWriterModelSelect"', html)
         self.assertIn('id="memoryWriterModel"', html)
         self.assertIn('<select id="apiModel">', html)
+        self.assertIn('id="visionEnabled"', html)
 
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
@@ -88,6 +89,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('confirm_external_evidence', script)
         self.assertIn('codexModels = result.codex_models', script)
         self.assertIn('loadMemoryWriterModels', script)
+        self.assertIn('ensureSelectedProviderVision', script)
+        self.assertIn('vision_enabled', script)
         self.assertIn('messageTool("编辑"', script)
         self.assertIn('messageTool("重新生成"', script)
         self.assertIn('messageTool("朗读这条回复"', script)
@@ -129,7 +132,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(marker, script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
-        self.assertIn('const CACHE = "sienna-ai-v30"', worker)
+        self.assertIn('const CACHE = "sienna-ai-v31"', worker)
 
 
 class PublicMemory:
@@ -479,6 +482,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(settings.json()["codex_models"], ["codex-a"])
         updated = await self.request("PUT", "/relay/app/settings/claude/anthropic_compatible", {
             "base_url": "https://gateway.test/v1", "api_key": "key", "model": "model",
+            "vision_enabled": True,
         }, headers)
         self.assertEqual(updated.status_code, 200)
         writer = await self.request("PUT", "/relay/app/settings/memory-writer", {
