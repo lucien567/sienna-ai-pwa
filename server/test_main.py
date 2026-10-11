@@ -110,6 +110,14 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('messages.scrollTop <= 80', script)
         self.assertIn('messages.insertBefore(group, beforeNode)', script)
         self.assertIn('params.set("since", String(Math.max(...messageNodes.keys())))', script)
+        self.assertRegex(
+            script,
+            re.compile(
+                r"async function switchConversation\(id\).*?selectedFiles = \[\];"
+                r'.*?files\.value = "";.*?showSelectedFiles\(\);',
+                re.DOTALL,
+            ),
+        )
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -132,7 +140,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(marker, script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
-        self.assertIn('const CACHE = "sienna-ai-v31"', worker)
+        self.assertIn('const CACHE = "sienna-ai-v32"', worker)
 
 
 class PublicMemory:

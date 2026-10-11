@@ -25,6 +25,14 @@ _PROVIDER_AGENTS = {
 }
 _MEMORY_EVERY_REPLY = {"codex", "anthropic_compatible", "openai_compatible"}
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
+# shortcut: history recall needs an explicit image reference until the UI can reference a message.
+_HISTORICAL_IMAGE_REFERENCE = re.compile(
+    r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
+    r"|(?:图|图片|照片|截图|相片)(?:里|中|上|呢|吗|是什么|有什么|怎么看)"
+    r"|(?:再|重新)(?:看|分析|识别)(?:一下|一遍|一次)?"
+    r"|(?:previous|earlier|last|that|those|the)\s+(?:image|photo|picture|screenshot)s?\b",
+    re.IGNORECASE,
+)
 
 
 class ReplyError(Exception):
@@ -380,7 +388,7 @@ class ReplyCoordinator:
             }
 
             prior, vision_attachments = self._history_with_vision(
-                conversation_id, message_id, attachments,
+                conversation_id, message_id, text, attachments,
             )
             if provider_id == "codex":
                 result = await self.codex_reply(
@@ -568,6 +576,7 @@ class ReplyCoordinator:
         self,
         conversation_id: str,
         message_id: int,
+        text: str,
         current_attachments: list[dict[str, object]],
     ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
         prior = [
@@ -575,6 +584,8 @@ class ReplyCoordinator:
             for row in self.storage.history_before(conversation_id, message_id, 200)
         ]
         vision = [item for item in current_attachments if item.get("kind") == "image"]
+        if not _HISTORICAL_IMAGE_REFERENCE.search(text):
+            return prior, vision
         remaining = max(0, 4 - len(vision))
         for item in reversed(prior):
             if remaining <= 0:

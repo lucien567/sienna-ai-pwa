@@ -274,6 +274,12 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             await executor.execute({**job, "provider_id": "anthropic_compatible"})
             await executor.execute({**job, "provider_id": "openai_compatible"})
             await executor.execute({**job, "provider_id": "claude_code_cli"})
+            followup = {
+                "conversation_id": "vision", "text": "describe the previous image",
+                "history": [earlier], "attachments": [],
+            }
+            await executor.execute({**followup, "provider_id": "anthropic_compatible"})
+            await executor.execute({**followup, "provider_id": "openai_compatible"})
 
         anthropic_messages = api_calls[0][1]["messages"]
         self.assertEqual(anthropic_messages[0]["content"][0]["type"], "image")
@@ -288,6 +294,12 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         cli_message = json.loads(cli_input.decode("utf-8"))
         cli_content = cli_message["message"]["content"]
         self.assertEqual([block["type"] for block in cli_content].count("image"), 2)
+        anthropic_followup = api_calls[2][1]["messages"]
+        self.assertEqual(anthropic_followup[0]["content"][0]["type"], "image")
+        self.assertIsInstance(anthropic_followup[-1]["content"], str)
+        openai_followup = api_calls[3][1]["messages"]
+        self.assertEqual(openai_followup[1]["content"][0]["type"], "image_url")
+        self.assertIsInstance(openai_followup[-1]["content"], str)
         serialized = json.dumps([anthropic_messages, openai_messages, cli_message])
         self.assertNotIn(str(current_path), serialized)
         self.assertNotIn(str(earlier_path), serialized)

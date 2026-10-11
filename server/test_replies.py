@@ -235,12 +235,77 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.history("blocked-image", 0, 10), [])
         self.assertEqual(self.executor.jobs, [])
 
+    async def test_plain_text_after_four_images_sends_no_images_but_followup_keeps_ownership(self):
+        uploaded = [
+            self.attachments.upload(f"image-{index}.png", "image/png", f"image-{index}".encode())
+            for index in range(4)
+        ]
+        await self.coordinator.submit(
+            "history-images", "sienna", "codex", "codex",
+            "四张测试图", uploaded,
+        )
+        await self.coordinator.wait_idle("history-images")
+        image_message = self.storage.history("history-images", 0, 10)[0]
+
+        await self.coordinator.submit(
+            "history-images", "sienna", "codex", "codex",
+            "咋回事？", [],
+        )
+        await self.coordinator.wait_idle("history-images")
+        plain_message = next(
+            row for row in self.storage.history("history-images", 0, 20)
+            if row["text"] == "咋回事？"
+        )
+
+        self.assertEqual(json.loads(plain_message["attachments"]), [])
+        self.assertEqual(self.codex_calls[-1][3], [])
+
+        await self.coordinator.switch_provider("history-images", "anthropic_compatible")
+        await self.coordinator.submit(
+            "history-images", "sienna", "claude", "anthropic_compatible",
+            "刚才那张照片里有什么？", [],
+        )
+        await self.coordinator.wait_idle("history-images")
+        followup_job = self.executor.jobs[-1]
+        image_history = [
+            item for item in followup_job["history"] if item.get("attachments")
+        ]
+
+        self.assertEqual(followup_job["attachments"], [])
+        self.assertEqual(len(image_history), 1)
+        self.assertEqual(image_history[0]["id"], image_message["id"])
+        self.assertEqual(len(image_history[0]["attachments"]), 4)
+
+    async def test_historical_images_never_cross_conversations(self):
+        first = self.attachments.upload("first.png", "image/png", b"first")
+        second = self.attachments.upload("second.png", "image/png", b"second")
+        for conversation_id, attachment in (("one", first), ("two", second)):
+            await self.coordinator.submit(
+                conversation_id, "sienna", "claude", "anthropic_compatible",
+                "保存这张图", [attachment],
+            )
+            await self.coordinator.wait_idle(conversation_id)
+
+        await self.coordinator.submit(
+            "one", "sienna", "claude", "anthropic_compatible",
+            "刚才那张图里有什么？", [],
+        )
+        await self.coordinator.wait_idle("one")
+        selected = [
+            attachment["name"]
+            for item in self.executor.jobs[-1]["history"]
+            for attachment in item.get("attachments", [])
+        ]
+
+        self.assertEqual(selected, ["first.png"])
+
     async def test_provider_switch_keeps_recent_image_bytes_available_to_the_next_route(self):
         uploaded = self.attachments.upload("switch.png", "image/png", b"image")
         await self.coordinator.submit(
             "switch-image", "sienna", "codex", "codex", "记住这张图", [uploaded],
         )
         await self.coordinator.wait_idle("switch-image")
+        image_message_id = self.storage.history("switch-image", 0, 10)[0]["id"]
         await self.coordinator.switch_provider("switch-image", "anthropic_compatible")
         await self.coordinator.submit(
             "switch-image", "sienna", "claude", "anthropic_compatible", "图里是什么？", [],
@@ -248,6 +313,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.wait_idle("switch-image")
 
         history_message = self.executor.jobs[-1]["history"][0]
+        self.assertEqual(history_message["id"], image_message_id)
+        self.assertEqual(len(history_message["attachments"]), 1)
         self.assertEqual(history_message["attachments"][0]["name"], "switch.png")
         self.assertTrue(Path(history_message["attachments"][0]["path"]).is_file())
 
@@ -256,6 +323,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "switch-image", "sienna", "codex", "codex", "再看一次", [],
         )
         await self.coordinator.wait_idle("switch-image")
+        self.assertEqual(len(self.codex_calls[-1][3]), 1)
         self.assertEqual(self.codex_calls[-1][3][0]["name"], "switch.png")
 
     async def test_image_failure_retry_reuses_original_attachment_without_new_user_message(self):
@@ -283,6 +351,49 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(len(self.storage.history("retry-image", 0, 10)), 2)
         self.assertEqual(jobs[0]["attachments"][0]["path"], jobs[1]["attachments"][0]["path"])
+        self.assertEqual(len(jobs[0]["attachments"]), 1)
+        self.assertEqual(len(jobs[1]["attachments"]), 1)
+
+    async def test_historical_image_followup_retry_does_not_duplicate_images(self):
+        uploaded = self.attachments.upload("history.png", "image/png", b"history")
+        await self.coordinator.submit(
+            "retry-history", "sienna", "claude", "anthropic_compatible",
+            "保存这张图", [uploaded],
+        )
+        await self.coordinator.wait_idle("retry-history")
+        image_message_id = self.storage.history("retry-history", 0, 10)[0]["id"]
+        attempts = []
+
+        async def fail_once(job):
+            attempts.append(job)
+            if len(attempts) == 1:
+                raise ProviderError("temporary followup failure")
+            return {
+                "text": "历史图片已识别", "thread_id": "vision:thread",
+                "route": {"provider_id": "anthropic_compatible", "model": "vision"},
+            }
+
+        self.executor.execute = fail_once
+        await self.coordinator.submit(
+            "retry-history", "sienna", "claude", "anthropic_compatible",
+            "刚才那张图里有什么？", [],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("retry-history")
+        failed = self.storage.history("retry-history", 0, 10)[-1]
+        await self.coordinator.retry(int(failed["id"]), "failure_retry")
+        await self.coordinator.wait_idle("retry-history")
+
+        self.assertEqual(len(attempts), 2)
+        for job in attempts:
+            selected = [
+                item for item in job["history"] if item.get("attachments")
+            ]
+            self.assertEqual(job["attachments"], [])
+            self.assertEqual(len(selected), 1)
+            self.assertEqual(selected[0]["id"], image_message_id)
+            self.assertEqual(len(selected[0]["attachments"]), 1)
+        self.assertEqual(len(self.storage.history("retry-history", 0, 10)), 4)
 
     async def test_same_conversation_is_serial_and_other_conversations_run_in_parallel(self):
         started = []

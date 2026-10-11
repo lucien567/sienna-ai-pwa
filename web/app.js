@@ -1329,6 +1329,9 @@ async function loadConversation() {
 }
 
 async function switchConversation(id) {
+  selectedFiles = [];
+  files.value = "";
+  showSelectedFiles();
   conversationId = id;
   localStorage.setItem(CONVERSATION_KEY, conversationId);
   await loadConversation();
