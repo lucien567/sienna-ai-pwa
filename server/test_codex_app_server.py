@@ -207,6 +207,32 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(text_events), "你好，宝宝。尾巴")
         self.assertLess(len(text_events), 3)
 
+    async def test_reconnecting_notice_does_not_abort_turn(self):
+        messages = _happy_messages()
+        messages.insert(
+            3,
+            {"method": "error", "params": {"error": {"message": "Reconnecting... 2/5"}}},
+        )
+        process = _FakeProcess(messages)
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["codex", "app-server"],
+                env={}, cwd="workspace", model="model", prompt="prompt",
+                image_paths=[], reasoning_summary="auto", spawn=spawn,
+            )
+        ]
+
+        self.assertEqual(
+            "".join(event.text for event in events if event.kind == "text_delta"),
+            "你好，宝宝。",
+        )
+        self.assertEqual(events[-1].kind, "completed")
+
     async def test_failed_turn_raises_protocol_error_and_closes_process(self):
         messages = _happy_messages()[:3] + [
             {

@@ -19,7 +19,8 @@ from server.stream_reply import resolve_stream_failure
 _LOG = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
 _PROMPT_FILE = Path(__file__).parent / "prompts" / "codex_companion_base.md"
-_CHAT_HOME = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "AionsHome" / "codex-chat"
+_CHAT_HOME = Path.home() / ".codex"
+_MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
@@ -30,7 +31,7 @@ def build_codex_command() -> list[str]:
 
     overrides = [
         f"model_instructions_file={json.dumps(str(_PROMPT_FILE.resolve()), ensure_ascii=False)}",
-        f"model_catalog_json={json.dumps(str(_CHAT_HOME / 'companion-models.json'), ensure_ascii=False)}",
+        f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         'model_verbosity="high"',
         'developer_instructions="你在 Sienna × Lucien Home 中以 Lucien 的身份聊天。直接回应 Sienna，不要把对话当成代码任务，不要调用工具。"',
         "features.shell_tool=false",
@@ -53,7 +54,7 @@ def build_memory_writer_command(policy: str) -> list[str]:
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
     overrides = [
-        f"model_catalog_json={json.dumps(str(_CHAT_HOME / 'companion-models.json'), ensure_ascii=False)}",
+        f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         'model_verbosity="low"',
         f"developer_instructions={json.dumps(policy, ensure_ascii=False)}",
         "features.shell_tool=false",
@@ -162,7 +163,7 @@ def codex_route(model: str = "") -> dict[str, str]:
 
 
 def list_codex_models(catalog_path: Path | None = None) -> list[str]:
-    path = catalog_path or _CHAT_HOME / "companion-models.json"
+    path = catalog_path or _MODEL_CATALOG
     try:
         catalog = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):

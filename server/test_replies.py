@@ -7,6 +7,7 @@ from pathlib import Path
 from server.attachments import AttachmentStore
 from server.events import EventHub
 from server.integrations import ProviderError
+from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteResult, memory_intent
 from server.replies import ReplyCoordinator, ReplyError
 from server.storage import ChatStorage
@@ -134,6 +135,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.memory = FakeMemory()
         self.executor = FakeExecutor()
         self.memory_writer = FakeMemoryWriter()
+        self.memory_observability = MemoryObservability(self.storage)
         self.codex_calls = []
 
         async def codex_reply(conversation_id, message_id, external, attachments=()):
@@ -156,6 +158,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.executor,
             codex_reply,
             self.memory_writer,
+            self.memory_observability,
         )
 
     def tearDown(self):
@@ -287,6 +290,93 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.storage.history("provider-error", 0, 10)[-1]["text"],
             "模型通道调用失败：model endpoint returned HTTP 401",
         )
+
+    async def test_failed_reply_retries_reuse_the_same_turn_and_reply_slot(self):
+        attempts = 0
+
+        async def fail_three_times(_conversation_id, _message_id, _external, _attachments):
+            nonlocal attempts
+            attempts += 1
+            if attempts < 4:
+                raise RuntimeError("temporary failure")
+            return "第三次重试成功"
+
+        self.coordinator.codex_reply = fail_three_times
+        await self.coordinator.submit(
+            "retry", "sienna", "codex", "codex", "不像你", [],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("retry")
+
+        rows = self.storage.history("retry", 0, 10)
+        user_id = int(rows[0]["id"])
+        assistant_id = int(rows[1]["id"])
+        self.assertEqual(len(rows), 2)
+        self.assertEqual(rows[1]["reply_status"], "failed")
+        self.assertEqual(rows[1]["reply_to_message_id"], user_id)
+
+        for expected_attempt in (2, 3, 4):
+            retrying = await self.coordinator.retry(assistant_id, "failure_retry")
+            self.assertEqual(retrying["id"], assistant_id)
+            self.assertEqual(retrying["meta"]["reply_status"], "retrying")
+            if expected_attempt < 4:
+                with self.assertLogs("server.replies", level="ERROR"):
+                    await self.coordinator.wait_idle("retry")
+            else:
+                await self.coordinator.wait_idle("retry")
+            rows = self.storage.history("retry", 0, 10)
+            self.assertEqual(len(rows), 2)
+            self.assertEqual(int(rows[0]["id"]), user_id)
+            self.assertEqual(int(rows[1]["id"]), assistant_id)
+
+        self.assertEqual(attempts, 4)
+        self.assertEqual(rows[1]["text"], "第三次重试成功")
+        self.assertEqual(rows[1]["reply_status"], "succeeded")
+        events = self.storage.list_memory_injections(None, 10)
+        self.assertEqual(len(events), 4)
+        self.assertEqual({int(item["user_message_id"]) for item in events}, {user_id})
+        self.assertEqual({int(item["assistant_message_id"]) for item in events}, {assistant_id})
+
+    async def test_regenerate_reuses_the_original_user_and_assistant_messages(self):
+        await self.coordinator.submit(
+            "regenerate", "sienna", "codex", "codex", "再想一次", [],
+        )
+        await self.coordinator.wait_idle("regenerate")
+        original = self.storage.history("regenerate", 0, 10)
+
+        retrying = await self.coordinator.retry(int(original[1]["id"]), "regenerate")
+        self.assertEqual(retrying["meta"]["reply_status"], "retrying")
+        await self.coordinator.wait_idle("regenerate")
+
+        current = self.storage.history("regenerate", 0, 10)
+        self.assertEqual(len(current), 2)
+        self.assertEqual([row["id"] for row in current], [row["id"] for row in original])
+        self.assertEqual(len(self.codex_calls), 2)
+
+    async def test_successful_failure_retry_keeps_memory_writer_boundaries(self):
+        attempts = 0
+
+        async def fail_once(_conversation_id, _message_id, _external, _attachments):
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise RuntimeError("temporary failure")
+            return "已经记下"
+
+        self.coordinator.codex_reply = fail_once
+        await self.coordinator.submit(
+            "remember-retry", "sienna", "codex", "codex", "记住这个：边界不变", [],
+        )
+        with self.assertLogs("server.replies", level="ERROR"):
+            await self.coordinator.wait_idle("remember-retry")
+        failed = self.storage.history("remember-retry", 0, 10)
+
+        await self.coordinator.retry(int(failed[1]["id"]), "failure_retry")
+        await self.coordinator.wait_idle("remember-retry")
+        await self.coordinator.wait_memory_idle()
+
+        self.assertEqual(len(self.memory_writer.calls), 1)
+        self.assertEqual(self.memory_writer.calls[0][1:3], (failed[0]["id"], failed[1]["id"]))
 
     async def test_busy_conversation_cannot_switch_or_delete(self):
         release = asyncio.Event()
@@ -486,6 +576,28 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(conversation["title"], "保留标题")
         self.assertEqual(conversation["agent_id"], "claude")
         self.assertEqual(conversation["provider_id"], "anthropic_compatible")
+
+    async def test_non_codex_provider_receives_latest_200_prior_messages(self):
+        self.storage.bind_conversation("long-provider", "claude", "anthropic_compatible")
+        for index in range(300):
+            self.storage.save_message(
+                "long-provider",
+                "sienna" if index % 2 == 0 else "lucien",
+                "claude",
+                "user" if index % 2 == 0 else "assistant",
+                f"prior-{index}",
+                [],
+            )
+
+        await self.coordinator.submit(
+            "long-provider", "sienna", "claude", "anthropic_compatible", "current", [],
+        )
+        await self.coordinator.wait_idle("long-provider")
+
+        history = self.executor.jobs[-1]["history"]
+        self.assertEqual(len(history), 200)
+        self.assertEqual(history[0]["text"], "prior-100")
+        self.assertEqual(history[-1]["text"], "prior-299")
 
     async def test_delete_is_owned_by_fastapi_and_closes_the_event_stream(self):
         await self.coordinator.submit("temporary", "sienna", "codex", "codex", "hello", [])

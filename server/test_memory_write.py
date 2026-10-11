@@ -127,6 +127,12 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["status"], "written")
         self.assertEqual(job["ob_tool"], "hold")
         self.assertIsNone(job["plan_json"])
+        with self.storage._database() as db:
+            attempt = db.execute(
+                "SELECT status, decision, ob_tool, completed_at FROM memory_write_attempts"
+            ).fetchone()
+        self.assertEqual(tuple(attempt)[:3], ("written", "remember", "hold"))
+        self.assertIsNotNone(attempt["completed_at"])
 
     async def test_same_validated_event_is_written_only_once(self):
         async def writer(_policy, _evidence, _route):
@@ -396,6 +402,13 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "failed")
         self.assertIn("automatic retry was blocked", result.reason)
         self.assertEqual(calls, 1)
+        with self.storage._database() as db:
+            attempt = db.execute(
+                "SELECT status, last_error, completed_at FROM memory_write_attempts"
+            ).fetchone()
+        self.assertEqual(attempt["status"], "ob_failed")
+        self.assertIn("OB timed out", attempt["last_error"])
+        self.assertIsNotNone(attempt["completed_at"])
 
     async def test_independent_events_use_one_grow_with_per_item_ranges(self):
         third = self.storage.save_message(
@@ -584,6 +597,10 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.memory.calls, [])
         with self.storage._database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM memory_write_jobs").fetchone()[0], 0)
+            attempt = db.execute(
+                "SELECT status, decision, reason FROM memory_write_attempts"
+            ).fetchone()
+        self.assertEqual(tuple(attempt), ("skipped", "skip", "ordinary chatter"))
 
     async def test_new_activity_cancels_autonomous_candidate_before_writer(self):
         called = False

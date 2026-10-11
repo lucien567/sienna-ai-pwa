@@ -2,9 +2,9 @@
 
 Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同一个 Lucien 与连续记忆。
 
-**界面和体验属于小家，成熟能力从 AionsHome 的真实源码逐步迁入。**
+**界面和体验属于小家，成熟能力来自 AionsHome 的真实源码迁移。**
 
-当前方向确定于 2026-09-29（Asia/Shanghai）。本仓库是唯一主项目；AionsHome 只在迁移期间作为源码与临时运行来源，不是第二个最终产品。
+当前方向确定于 2026-09-29（Asia/Shanghai）。本仓库是唯一主项目；迁移完成后，旧 AionsHome 本地工作副本已于 2026-10-11 退役。
 
 ## 当前状态
 
@@ -23,7 +23,7 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - **当前基线（2026-10-07）**：`main` 最新功能提交为 `76c4868`；Codex 文字与图片聊天、会话/历史、附件、SSE/回复队列、鉴权和 Context Projector V1 均已由 FastAPI 承担。
 - **运行入口**：`https://desktop-qlk367t.tailcd0880.ts.net/` → Tailscale Funnel → `127.0.0.1:8787`；手机无需连接 Tailscale，但仍必须通过家门密码鉴权。
 - **家门密码**：双击 `change-home-password.cmd` 在本机隐形输入两次；密码不进入聊天或日志，登录 Cookie 有效期一年。
-- **自动启动**：Windows 登录任务 `Sienna AI Relay` 运行 `start-relay.ps1`，异常退出后每分钟重试，最多三次；旧 `AionsHome` 任务已禁用。FastAPI 是唯一后端进程，监听 `127.0.0.1:8787`。
+- **自动启动**：Windows 登录任务 `Sienna AI Relay` 运行 `start-relay.ps1`，异常退出后每分钟重试，最多三次；旧 `AionsHome` 任务已删除。FastAPI 是唯一后端进程，监听 `127.0.0.1:8787`。
 - **当前记忆主线**：[Memory Write V1 完整归档](docs/memory-write-v1.md)是技术真相源；支持显式与自主记忆、SQLite evidence、可靠父任务与手动重试，并可让 Writer 跟随实际聊天模型或独立指定四类 Provider。Writer 模型优先从 Codex 本地目录或 compatible `/models` 下拉选择，无发现能力时保留手动输入。
 - **当前停点**：心潮网关尚未转发 OB 的 `breath_search(with_ids=True)`，因此写前语义搜索去重仍待接通；不要把直连 OB 服务令牌塞进小家后端绕过边界。
 - **运维警告**：心潮当前运行 3.3.9、远端为 4.0.0；OB 实际运行 3.6.14，而本地基础源码/镜像仍为 2.6.5。版本对齐前不要重建 `ombre-brain`。
@@ -48,6 +48,7 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 仍未完成：
 
 - [Memory Write V1](docs/memory-write-v1.md)：显式/自主记忆、多模型 Writer 与隐私授权已实现。Phase 3 以保守方案收口：经心潮调用 OB `diary_write`，完整 evidence 与日记一致才防重，差异独立新建、不自动语义合并。保留 SQLite ledger 与不确定结果的人工核对边界；OB 升级后须重验专用接口。
+- [审计修复阶段 B 设计约束](docs/audit-stage-b-constraints.md)：已确认 Codex 执行超时与多 Provider 真实图片输入的验收边界，当前仅归档设计，不在阶段 A 施工。
 - 真实 Claude CLI / API 联调。
 - Gemini 通道。
 - 记忆与日记页面。
@@ -101,7 +102,7 @@ Sienna × Lucien Home
 源码来源：
 
 - 上游：[death34018-hue/AionsHome](https://github.com/death34018-hue/AionsHome)
-- 迁移工作副本：`D:\Codex\AionsHome`
+- 迁移工作副本：原 `D:\Codex\AionsHome` 已在运行时解耦及重启验收后于 2026-10-11 退役；GitHub 上游与 Fork 保留源码历史。
 - 当前工作分支：`main`
 - 当前 Fork：`https://github.com/lucien567/AionsHome.git`
 
@@ -116,7 +117,7 @@ Sienna × Lucien Home
 - 数据库、上传文件、密钥和运行状态必须先确认迁移成功，不能当作旧代码直接删除。
 - 清理完成后检查引用、依赖、启动项、空目录和忽略文件。
 
-`C:\Users\33047\AppData\Local\AionsHome\codex-chat` 仍是正在使用的 Codex 认证与状态数据，不属于重复源码，不能作为旧代码删除。
+Codex 聊天已改用标准目录 `C:\Users\33047\.codex` 的认证与模型目录；旧 `C:\Users\33047\AppData\Local\AionsHome\codex-chat` 已于 2026-10-11 删除。
 
 ## 开发与验证
 
@@ -131,7 +132,7 @@ Sienna × Lucien Home
 
 `start-relay.ps1` 直接以前台 FastAPI 启动 `127.0.0.1:8787`。Provider 调用失败或 Push 不可用时，不影响 Codex 聊天、历史、会话、附件和 SSE。
 
-Windows 登录后由计划任务 `Sienna AI Relay` 调用该脚本；任务从任意工作目录启动都必须先切到项目根目录。旧 `AionsHome` 登录任务保持禁用，避免两套服务抢占入口。
+Windows 登录后由计划任务 `Sienna AI Relay` 调用该脚本；任务从任意工作目录启动都必须先切到项目根目录。旧 `AionsHome` 登录任务已在迁移验收后删除，避免两套服务抢占入口。
 
 迁移时每次只完成一个可验证切片：
 

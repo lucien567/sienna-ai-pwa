@@ -4,6 +4,9 @@ backend/uploads/
 backend/provider-settings.json*
 node_modules/
 output/
+.playwright-cli/
+.codex-remote-attachments/
+.tools/
 .venv/
 __pycache__/
 *.py[cod]

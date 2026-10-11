@@ -45,10 +45,13 @@ class ChatStorageTest(unittest.TestCase):
         messages = self.storage.history("old", 0, 20)
         with closing(sqlite3.connect(self.path)) as db:
             conversation_columns = {row[1] for row in db.execute("PRAGMA table_info(conversations)")}
+            message_columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
         self.assertEqual(conversation["provider_id"], "codex")
         self.assertEqual(messages[0]["text"], "旧消息")
         self.assertEqual(messages[0]["attachments"], "[]")
         self.assertIn("context_state", conversation_columns)
+        self.assertIn("reply_to_message_id", message_columns)
+        self.assertIn("reply_status", message_columns)
 
     def test_migrates_and_round_trips_context_state_without_changing_messages(self):
         self.storage.bind_conversation("main", "codex", "codex")
@@ -113,6 +116,33 @@ class ChatStorageTest(unittest.TestCase):
         result = self.storage.messages_through("main", rows[-1]["id"], limit=3)
 
         self.assertEqual([row["text"] for row in result], ["2", "3", "4"])
+
+    def test_history_pages_start_with_latest_200_and_page_back_without_gaps(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        rows = [
+            self.storage.save_message("main", "sienna", "codex", "user", str(index), [])
+            for index in range(300)
+        ]
+
+        latest, has_more = self.storage.history_page("main", None, 200)
+        older, older_has_more = self.storage.history_page("main", latest[0]["id"], 200)
+
+        self.assertEqual([row["text"] for row in latest], [str(index) for index in range(100, 300)])
+        self.assertTrue(has_more)
+        self.assertEqual([row["text"] for row in older], [str(index) for index in range(100)])
+        self.assertFalse(older_has_more)
+        self.assertEqual([row["id"] for row in older + latest], [row["id"] for row in rows])
+
+    def test_history_before_returns_latest_provider_context_in_order(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        rows = [
+            self.storage.save_message("main", "sienna", "codex", "user", str(index), [])
+            for index in range(300)
+        ]
+
+        result = self.storage.history_before("main", rows[-1]["id"], 200)
+
+        self.assertEqual([row["text"] for row in result], [str(index) for index in range(99, 299)])
 
     def test_messages_between_uses_time_and_message_boundaries(self):
         self.storage.bind_conversation("main", "codex", "codex")

@@ -159,6 +159,29 @@ class MemoryWriteCoordinator:
         if not pending:
             self._pending.pop(conversation_id, None)
 
+    def _begin_observation_attempt(self, task_key: str) -> int | None:
+        try:
+            return self.storage.begin_memory_write_attempt(task_key)
+        except Exception:
+            _LOG.warning("Memory write attempt observation failed", exc_info=True)
+            return None
+
+    def _observe_attempt(
+        self,
+        task_key: str,
+        attempt_number: int | None,
+        status: str,
+        **fields: object,
+    ) -> None:
+        if attempt_number is None:
+            return
+        try:
+            self.storage.update_memory_write_attempt(
+                task_key, attempt_number, status, **fields,
+            )
+        except Exception:
+            _LOG.warning("Memory write attempt update failed", exc_info=True)
+
     async def observe_turn(
         self,
         conversation_id: str,
@@ -201,6 +224,8 @@ class MemoryWriteCoordinator:
             return _saved_task_result(saved, mode)
         if mode == "explicit":
             self.begin(conversation_id, user_message_id)
+        attempt_number = None
+        attempt_finished = False
         try:
             delay = (
                 self.autonomous_delay_seconds
@@ -235,6 +260,7 @@ class MemoryWriteCoordinator:
                 return _saved_task_result(
                     self.storage.get_memory_write_task(task_key), mode,
                 )
+            attempt_number = self._begin_observation_attempt(task_key)
 
             messages = self.storage.messages_through(
                 conversation_id,
@@ -270,6 +296,12 @@ class MemoryWriteCoordinator:
                 False,
                 mode,
             )
+            self._observe_attempt(
+                task_key,
+                attempt_number,
+                "running",
+                evidence_message_ids=[int(item["id"]) for item in evidence["messages"]],
+            )
             try:
                 plan = await self.writer(self.policy, evidence, route)
                 if str(plan.get("decision") or "") == "need_more_history" and range_hint not in {"today", "yesterday"}:
@@ -288,21 +320,46 @@ class MemoryWriteCoordinator:
                         True,
                         mode,
                     )
+                    self._observe_attempt(
+                        task_key,
+                        attempt_number,
+                        "running",
+                        evidence_message_ids=[
+                            int(item["id"]) for item in evidence["messages"]
+                        ],
+                    )
                     plan = await self.writer(self.policy, evidence, route)
 
                 decision, memories = _validate_plan(plan, evidence, self.policy)
             except Exception as error:
+                self._observe_attempt(
+                    task_key, attempt_number, "writer_failed",
+                    error=str(error), completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "failed", error=str(error),
                 )
                 raise
             if decision in {"needs_confirmation", "need_more_history"}:
+                self._observe_attempt(
+                    task_key, attempt_number, "needs_confirmation",
+                    decision=decision, reason=str(plan.get("reason") or ""),
+                    plan=plan, completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "completed", "needs_confirmation", plan,
                 )
                 return MemoryWriteResult("needs_confirmation", str(plan.get("reason") or ""))
             if decision == "skip":
                 outcome = "skipped" if mode == "autonomous" else "failed"
+                self._observe_attempt(
+                    task_key, attempt_number, "skipped",
+                    decision=decision, reason=str(plan.get("reason") or ""),
+                    plan=plan, completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "completed", outcome, plan,
                 )
@@ -310,6 +367,11 @@ class MemoryWriteCoordinator:
             if not memories:
                 raise MemoryPlanError("remember decision has no memories")
             if self.is_suppressed(conversation_id, user_message_id):
+                self._observe_attempt(
+                    task_key, attempt_number, "cancelled", decision=decision,
+                    plan=plan, reason="suppressed", completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "cancelled", "suppressed", plan,
                 )
@@ -317,6 +379,11 @@ class MemoryWriteCoordinator:
             if mode == "autonomous" and not self.is_current_activity(
                 conversation_id, user_message_id,
             ):
+                self._observe_attempt(
+                    task_key, attempt_number, "cancelled", decision=decision,
+                    plan=plan, reason="newer activity", completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "cancelled", "skipped", plan,
                 )
@@ -324,6 +391,9 @@ class MemoryWriteCoordinator:
 
             self.storage.finish_memory_write_task(
                 task_key, "planned", plan=plan,
+            )
+            self._observe_attempt(
+                task_key, attempt_number, "planned", decision=decision, plan=plan,
             )
 
             jobs = [
@@ -353,6 +423,11 @@ class MemoryWriteCoordinator:
 
             # Search awaits can admit a later cancellation. Reserve only after checking.
             if self.is_suppressed(conversation_id, user_message_id):
+                self._observe_attempt(
+                    task_key, attempt_number, "cancelled", decision=decision,
+                    plan=plan, reason="suppressed", completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "cancelled", "suppressed", plan,
                 )
@@ -360,6 +435,11 @@ class MemoryWriteCoordinator:
             if mode == "autonomous" and not self.is_current_activity(
                 conversation_id, user_message_id,
             ):
+                self._observe_attempt(
+                    task_key, attempt_number, "cancelled", decision=decision,
+                    plan=plan, reason="newer activity", completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "cancelled", "skipped", plan,
                 )
@@ -382,6 +462,13 @@ class MemoryWriteCoordinator:
                 )
             ]
             if uncertain:
+                self._observe_attempt(
+                    task_key, attempt_number, "failed", decision=decision,
+                    plan=plan,
+                    reason="matching memory write has an uncertain prior result",
+                    completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_jobs(
                     list(reserved),
                     "failed",
@@ -404,6 +491,13 @@ class MemoryWriteCoordinator:
                 if job["idempotency_key"] in reserved
             ]
             if not selected_memories:
+                self._observe_attempt(
+                    task_key, attempt_number, "written", decision=decision,
+                    plan=plan, ob_tool="dedupe",
+                    receipt={"tool": "dedupe", "success": True, "duplicate": True},
+                    completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_task(
                     task_key, "completed", "written", job_keys=[],
                 )
@@ -445,6 +539,11 @@ class MemoryWriteCoordinator:
                     raise RuntimeError("Ombre Brain write was not successful")
                 receipt["search_candidate_ids"] = sorted(search_candidate_ids)
             except Exception as error:
+                self._observe_attempt(
+                    task_key, attempt_number, "ob_failed", decision=decision,
+                    plan=plan, error=str(error), completed=True,
+                )
+                attempt_finished = True
                 self.storage.finish_memory_write_jobs(
                     keys,
                     "failed",
@@ -464,12 +563,23 @@ class MemoryWriteCoordinator:
                 str(receipt.get("tool") or ""),
                 receipt,
             )
+            self._observe_attempt(
+                task_key, attempt_number, "written", decision=decision,
+                plan=plan, ob_tool=str(receipt.get("tool") or ""),
+                receipt=receipt, completed=True,
+            )
+            attempt_finished = True
             receipt["idempotency_keys"] = list(reserved)
             self.storage.finish_memory_write_task(
                 task_key, "completed", "written", job_keys=list(reserved),
             )
             return MemoryWriteResult("written", receipt=receipt)
         except Exception as error:
+            if not attempt_finished:
+                self._observe_attempt(
+                    task_key, attempt_number, "failed",
+                    error=str(error), completed=True,
+                )
             saved = self.storage.get_memory_write_task(task_key)
             if saved and saved.get("status") in {"running", "planned"}:
                 self.storage.finish_memory_write_task(

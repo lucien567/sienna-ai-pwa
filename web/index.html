@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=19">
+  <link rel="stylesheet" href="app.css?v=21">
 </head>
 <body>
   <section id="login" class="login">
@@ -61,6 +61,7 @@
         <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
       </section>
       <form id="composer" class="composer">
+        <button id="scrollToLatest" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
         <div class="composer-row">
           <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
@@ -121,9 +122,30 @@
           </form>
         </section>
         <section class="settings-section settings-row">
+          <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
+          <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
+        </section>
+        <section class="settings-section settings-row">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
           <button id="pushButton" class="secondary-button" type="button">通知</button>
         </section>
+      </div>
+    </section>
+
+    <section id="memoryView" class="view memory-view hidden" aria-labelledby="memoryTitle">
+      <div class="page-header">
+        <button id="memoryBack" class="plain-button" type="button" aria-label="返回设置">‹</button>
+        <h1 id="memoryTitle">记忆中心</h1>
+        <span aria-hidden="true"></span>
+      </div>
+      <div class="memory-content">
+        <div class="memory-tabs" role="tablist" aria-label="记忆记录类型">
+          <button id="memoryWritesTab" type="button" role="tab" aria-selected="true">记忆写入</button>
+          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="false">记忆注入</button>
+        </div>
+        <p id="memoryListStatus" class="muted" role="status"></p>
+        <div id="memoryList" class="memory-list"></div>
+        <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
       </div>
     </section>
   </main>
@@ -143,6 +165,11 @@
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
   </dialog>
 
-  <script type="module" src="app.js?v=27"></script>
+  <dialog id="memoryDetailDialog" class="memory-detail-dialog" aria-labelledby="memoryDetailTitle">
+    <div class="dialog-head"><strong id="memoryDetailTitle">记忆详情</strong><button type="button" data-close="memoryDetailDialog">关闭</button></div>
+    <div id="memoryDetailBody" class="memory-detail-body"></div>
+  </dialog>
+
+  <script type="module" src="app.js?v=30"></script>
 </body>
 </html>

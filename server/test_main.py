@@ -11,13 +11,16 @@ from fastapi import HTTPException
 from server.attachments import AttachmentStore
 from server.events import EventHub
 from server.integrations import ProviderError
+from server.memory_observability import MemoryObservability
 from server.main import (
     ChatRequest,
     app,
     download_attachment,
     prepare_chat_prompt,
     relay_health,
+    retry_reply,
     send_reply,
+    ReplyRetry,
     ReplySend,
     stream_events,
     upload_attachment,
@@ -75,6 +78,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="memoryWriterModelSelect"', html)
         self.assertIn('id="memoryWriterModel"', html)
         self.assertIn('<select id="apiModel">', html)
+
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
         self.assertIn('openSettings("chat")', script)
@@ -87,10 +91,45 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('messageTool("编辑"', script)
         self.assertIn('messageTool("重新生成"', script)
         self.assertIn('messageTool("朗读这条回复"', script)
+        self.assertIn('messageTool("复制回复"', script)
+        self.assertIn('/app/messages/${messageId}/retry', script)
+        self.assertIn('id="scrollToLatest"', html)
+        self.assertIn("distanceFromBottom() <= SCROLL_THRESHOLD", script)
         self.assertIn("showNotification", worker)
         combined = html + script + worker
         self.assertNotRegex(combined, r"CLAUDE_(?:ANTHROPIC|OPENAI)_(?:API_KEY|BASE_URL|MODEL)")
         self.assertNotRegex(script, r"localStorage\.(?:setItem|getItem)\([^)]*(?:api.?key|base.?url|model)")
+
+    async def test_pwa_requests_older_history_at_the_top_and_keeps_latest_refresh_incremental(self):
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+
+        self.assertIn('before: String(historyBefore)', script)
+        self.assertIn('messages.scrollTop <= 80', script)
+        self.assertIn('messages.insertBefore(group, beforeNode)', script)
+        self.assertIn('params.set("since", String(Math.max(...messageNodes.keys())))', script)
+
+    async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+        worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
+        for marker in (
+            'id="openMemoryCenter"', 'id="memoryView"', 'id="memoryWritesTab"',
+            'id="memoryInjectionsTab"', 'id="memoryDetailDialog"',
+        ):
+            self.assertIn(marker, html)
+        for marker in (
+            "/app/memory-center/${memoryTab}",
+            "/app/memory-center/injections/${eventId}",
+            "/app/messages/${messageId}/memory",
+            "historical_untraceable",
+            'messageTool("记忆详情"',
+            'item.actual_injected_count === null',
+        ):
+            self.assertIn(marker, script)
+        self.assertIn("@media (max-width: 480px)", styles)
+        self.assertIn("white-space: pre-wrap", styles)
+        self.assertIn('const CACHE = "sienna-ai-v30"', worker)
 
 
 class PublicMemory:
@@ -169,6 +208,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.storage = ChatStorage(root / "relay.db")
         self.attachments = AttachmentStore(root / "uploads", max_bytes=4)
         self.events = EventHub(heartbeat_seconds=60)
+        self.memory_observability = MemoryObservability(self.storage)
         self.services = PublicServices()
         self.codex_calls = []
 
@@ -190,6 +230,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.event_hub", self.events),
             patch("server.main.local_executor", self.services),
             patch("server.main.reply_coordinator", self.coordinator),
+            patch("server.main.memory_observability", self.memory_observability),
         ]
         for item in self.patches:
             item.start()
@@ -250,6 +291,65 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deleted.status_code, 200)
         self.assertIsNone(self.storage.get_conversation("chat-one"))
 
+    async def test_history_returns_latest_200_and_pages_older_across_refresh_and_switch(self):
+        headers = await self.login_headers()
+        seeded = {}
+        for conversation_id, count in (("chat-201", 201), ("chat-300", 300)):
+            self.storage.bind_conversation(conversation_id, "codex", "codex")
+            seeded[conversation_id] = [
+                self.storage.save_message(
+                    conversation_id, "sienna", "codex", "user", f"{conversation_id}-{index}", [],
+                )
+                for index in range(count)
+            ]
+
+        first = await self.request(
+            "GET", "/relay/app/history?conversation_id=chat-201", headers=headers,
+        )
+        first_body = first.json()
+        self.assertEqual(len(first_body["messages"]), 200)
+        self.assertEqual(first_body["messages"][0]["text"], "chat-201-1")
+        self.assertEqual(first_body["messages"][-1]["text"], "chat-201-200")
+        self.assertTrue(first_body["pagination"]["has_more"])
+
+        first_older = await self.request(
+            "GET",
+            f"/relay/app/history?conversation_id=chat-201&before={first_body['pagination']['before']}",
+            headers=headers,
+        )
+        self.assertEqual(
+            [item["text"] for item in first_older.json()["messages"]],
+            ["chat-201-0"],
+        )
+        self.assertFalse(first_older.json()["pagination"]["has_more"])
+
+        second = await self.request(
+            "GET", "/relay/app/history?conversation_id=chat-300", headers=headers,
+        )
+        second_body = second.json()
+        self.assertEqual(
+            [item["id"] for item in second_body["messages"]],
+            [row["id"] for row in seeded["chat-300"][100:]],
+        )
+        second_older = await self.request(
+            "GET",
+            f"/relay/app/history?conversation_id=chat-300&before={second_body['pagination']['before']}",
+            headers=headers,
+        )
+        self.assertEqual(
+            [item["id"] for item in second_older.json()["messages"]],
+            [row["id"] for row in seeded["chat-300"][:100]],
+        )
+
+        refreshed = await self.request(
+            "GET", "/relay/app/history?conversation_id=chat-300", headers=headers,
+        )
+        switched_back = await self.request(
+            "GET", "/relay/app/history?conversation_id=chat-201", headers=headers,
+        )
+        self.assertEqual(refreshed.json()["messages"], second_body["messages"])
+        self.assertEqual(switched_back.json()["messages"], first_body["messages"])
+
     async def test_upload_download_and_limits_are_authenticated(self):
         unauthorized = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.txt", {
             "Content-Type": "text/plain",
@@ -270,6 +370,58 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(too_large.json(), {"error": "body too large"})
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
+
+    async def test_memory_observability_routes_are_authenticated_and_read_only(self):
+        unauthorized = await self.request("GET", "/relay/app/memory-center/injections")
+        self.assertEqual(unauthorized.status_code, 401)
+        headers = await self.login_headers()
+        self.storage.bind_conversation("observed", "codex", "codex")
+        user = self.storage.save_message(
+            "observed", "sienna", "codex", "user", "问题", [],
+        )
+        assistant = self.storage.save_message(
+            "observed", "lucien", "codex", "assistant", "回答", [],
+        )
+        event_id = self.memory_observability.begin(
+            "observed", user["id"], "codex", "explicit_blocks",
+        )
+        self.memory_observability.save_retrieval(event_id, "explicit_blocks", [{
+            "classification": "long_term_memory",
+            "source_type": "ob_breath",
+            "source_id": None,
+            "title": "OB 组合块",
+            "retrieval_status": "succeeded",
+            "selection_status": "selected",
+            "original_text": "原始",
+            "injected_text": "实际发送",
+        }])
+        self.memory_observability.context_prepared(event_id)
+        self.memory_observability.submission_attempted(event_id)
+        self.memory_observability.finish(
+            event_id, "succeeded", assistant_message_id=assistant["id"],
+        )
+
+        listing = await self.request(
+            "GET", "/relay/app/memory-center/injections?limit=1", headers=headers,
+        )
+        detail = await self.request(
+            "GET", f"/relay/app/memory-center/injections/{event_id}", headers=headers,
+        )
+        message = await self.request(
+            "GET", f"/relay/app/messages/{assistant['id']}/memory", headers=headers,
+        )
+        writes = await self.request(
+            "GET", "/relay/app/memory-center/writes", headers=headers,
+        )
+        self.assertEqual(listing.status_code, 200)
+        self.assertEqual(listing.json()["items"][0]["id"], event_id)
+        self.assertEqual(detail.json()["items"][0]["injected_text"], "实际发送")
+        self.assertEqual(message.json()["availability"], "recorded")
+        self.assertEqual(writes.json()["items"], [])
+        missing = await self.request(
+            "GET", "/relay/app/memory-center/injections/999999", headers=headers,
+        )
+        self.assertEqual(missing.status_code, 404)
 
     async def test_default_upload_limit_accepts_common_image_sizes_through_ten_megabytes(self):
         headers = await self.login_headers()
@@ -417,6 +569,10 @@ class FakeCoordinator:
         self.calls.append(args)
         return {"id": 17}
 
+    async def retry(self, *args):
+        self.calls.append(args)
+        return {"id": args[0], "meta": {"reply_status": "retrying"}}
+
 
 class ReplyRouteTest(unittest.IsolatedAsyncioTestCase):
     async def test_send_route_forwards_only_structured_fields_to_coordinator(self):
@@ -442,6 +598,14 @@ class ReplyRouteTest(unittest.IsolatedAsyncioTestCase):
             "hello",
             [{"url": "/relay/uploads/file.txt", "name": "file.txt"}],
         )])
+
+    async def test_retry_route_forwards_the_existing_assistant_message(self):
+        coordinator = FakeCoordinator()
+        with patch("server.main.reply_coordinator", coordinator):
+            result = await retry_reply(23, ReplyRetry(mode="failure_retry"))
+
+        self.assertEqual(result["id"], 23)
+        self.assertEqual(coordinator.calls, [(23, "failure_retry")])
 
 
 class FakeRequest:

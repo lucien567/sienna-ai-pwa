@@ -11,6 +11,7 @@ from collections.abc import Awaitable, Callable
 from server.attachments import AttachmentStore
 from server.events import EventHub
 from server.integrations import ProviderError
+from server.memory_observability import safe_error
 from server.storage import ChatStorage
 
 
@@ -49,6 +50,8 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
             "conversation_id": row["conversation_id"],
             "sender_id": row["sender_id"],
             "agent_id": row.get("agent_id") or "codex",
+            "reply_to_message_id": row.get("reply_to_message_id"),
+            "reply_status": row.get("reply_status") or "succeeded",
             **({"attachments": attachments} if attachments else {}),
         },
     }
@@ -62,8 +65,9 @@ class ReplyCoordinator:
         events: EventHub,
         memory,
         executor,
-        codex_reply: Callable[[str, int, dict[str, str]], Awaitable[object]],
+        codex_reply: Callable[[str, int, dict[str, object]], Awaitable[object]],
         memory_writer=None,
+        memory_observability=None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -72,6 +76,7 @@ class ReplyCoordinator:
         self.executor = executor
         self.codex_reply = codex_reply
         self.memory_writer = memory_writer
+        self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._memory_tasks: set[asyncio.Task[None]] = set()
 
@@ -154,6 +159,61 @@ class ReplyCoordinator:
         self._enqueue(conversation_id, agent_id, provider_id, text, int(row["id"]), resolved)
         return message
 
+    async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
+        if mode not in {"failure_retry", "regenerate"}:
+            raise ReplyError(400, "invalid retry mode")
+        assistant = self.storage.message_by_id(assistant_message_id)
+        if assistant is None or assistant["role"] != "assistant":
+            raise ReplyError(404, "assistant message not found")
+        conversation_id = str(assistant["conversation_id"])
+        if self.is_busy(conversation_id):
+            raise ReplyError(409, "conversation is busy")
+        status = str(assistant.get("reply_status") or "succeeded")
+        if mode == "failure_retry" and status != "failed":
+            raise ReplyError(409, "reply is not failed")
+        if mode == "regenerate" and status != "succeeded":
+            raise ReplyError(409, "reply is not ready to regenerate")
+
+        source_id = assistant.get("reply_to_message_id")
+        source = self.storage.message_by_id(int(source_id)) if source_id else None
+        if (
+            source is None
+            or source["role"] != "user"
+            or source["conversation_id"] != conversation_id
+        ):
+            source = self.storage.previous_user_message(conversation_id, assistant_message_id)
+        if source is None:
+            raise ReplyError(409, "source user message is unavailable")
+
+        conversation = self.storage.get_conversation(conversation_id)
+        if conversation is None:
+            raise ReplyError(404, "conversation not found")
+        try:
+            attachment_refs = json.loads(str(source.get("attachments") or "[]"))
+        except json.JSONDecodeError:
+            attachment_refs = []
+        resolved = self.attachments.resolve(attachment_refs if isinstance(attachment_refs, list) else [])
+        agent_id = str(conversation["agent_id"])
+        provider_id = str(conversation["provider_id"])
+        retrying = self.storage.update_reply(
+            assistant_message_id,
+            "Lucien 正在重新尝试…",
+            "retrying",
+            int(source["id"]),
+        )
+        message = public_message(retrying)
+        self.events.publish_message(conversation_id, message)
+        self._enqueue(
+            conversation_id,
+            agent_id,
+            provider_id,
+            str(source["text"]),
+            int(source["id"]),
+            resolved,
+            assistant_message_id,
+        )
+        return message
+
     async def wait_idle(self, conversation_id: str) -> None:
         task = self._pending.get(conversation_id)
         if task is not None:
@@ -209,6 +269,7 @@ class ReplyCoordinator:
         text: str,
         message_id: int,
         attachments: list[dict[str, object]],
+        reply_message_id: int | None = None,
     ) -> None:
         previous = self._pending.get(conversation_id)
 
@@ -225,6 +286,7 @@ class ReplyCoordinator:
                 text,
                 message_id,
                 attachments,
+                reply_message_id,
             )
 
         task = asyncio.create_task(run())
@@ -244,18 +306,62 @@ class ReplyCoordinator:
         text: str,
         message_id: int,
         attachments: list[dict[str, object]],
+        reply_message_id: int | None = None,
     ) -> None:
         memory_intent = ""
+        injection_event_id = None
+        route: dict[str, object] = {"provider_id": provider_id}
         try:
             conversation = self.storage.get_conversation(conversation_id) or {}
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             inject_memory = not same_provider or not bool(conversation.get("memory_loaded"))
             include_memory = inject_memory or provider_id in _MEMORY_EVERY_REPLY
-            now = await self._memory("read_now")
-            home = await self._memory("read_home") if include_memory else ""
-            ob = await self._memory("read_ob") if include_memory else ""
-            shared = await self._memory("read_shared") if include_memory else ""
+            delivery_mode = (
+                "provider_resume_opaque"
+                if provider_id == "claude_code_cli" and not include_memory
+                else "explicit_blocks"
+            )
+            if self.memory_observability:
+                injection_event_id = self.memory_observability.begin(
+                    conversation_id, message_id, provider_id, delivery_mode,
+                )
+            now_result = await self._xinchao_input()
+            now = str(now_result["text"])
+            if include_memory:
+                home_result = await self._memory_input("home")
+                ob_result = await self._memory_input("ob")
+                shared_result = await self._memory_input("shared")
+            else:
+                home_result = self._not_requested_memory("home")
+                ob_result = self._not_requested_memory("ob")
+                shared_result = self._not_requested_memory("shared")
+            home = str(home_result["text"])
+            ob = str(ob_result["text"])
+            shared = str(shared_result["text"])
+            if self.memory_observability:
+                self.memory_observability.save_retrieval(
+                    injection_event_id,
+                    delivery_mode,
+                    [
+                        *home_result["items"],
+                        *ob_result["items"],
+                        *shared_result["items"],
+                        now_result["item"],
+                    ],
+                )
+
+            def context_prepared(
+                context_items: list[dict[str, object]] | None = None,
+            ) -> None:
+                if self.memory_observability:
+                    self.memory_observability.context_prepared(
+                        injection_event_id, context_items,
+                    )
+
+            def submission_attempted() -> None:
+                if self.memory_observability:
+                    self.memory_observability.submission_attempted(injection_event_id)
 
             memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
             external = {
@@ -263,6 +369,8 @@ class ReplyCoordinator:
                 "ob_memory": ob,
                 "shared_memory": shared,
                 "request_context": now,
+                "_context_prepared_observer": context_prepared,
+                "_submission_observer": submission_attempted,
             }
 
             if provider_id == "codex":
@@ -296,6 +404,8 @@ class ReplyCoordinator:
                         "xinchao_state": now,
                         "history": prior,
                         "attachments": attachments,
+                        "_context_prepared_observer": context_prepared,
+                        "_submission_observer": submission_attempted,
                     }
                 )
                 reply_text = str(result["text"])
@@ -306,21 +416,43 @@ class ReplyCoordinator:
                 })
                 next_thread_id = str(result.get("thread_id") or "")
 
+            if self.memory_observability:
+                self.memory_observability.finish(
+                    injection_event_id, "succeeded", route=route,
+                )
+
             self.storage.save_conversation_state(
                 conversation_id,
                 next_thread_id,
                 agent_id,
                 provider_id,
             )
-            assistant_row = self.storage.save_message(
-                conversation_id,
-                "lucien",
-                agent_id,
-                "assistant",
-                reply_text,
-                [],
-            )
+            if reply_message_id is None:
+                assistant_row = self.storage.save_message(
+                    conversation_id,
+                    "lucien",
+                    agent_id,
+                    "assistant",
+                    reply_text,
+                    [],
+                    reply_to_message_id=message_id,
+                    reply_status="succeeded",
+                )
+            else:
+                assistant_row = self.storage.update_reply(
+                    reply_message_id,
+                    reply_text,
+                    "succeeded",
+                    message_id,
+                )
             assistant = public_message(assistant_row)
+            if self.memory_observability:
+                self.memory_observability.finish(
+                    injection_event_id,
+                    "succeeded",
+                    assistant_message_id=int(assistant_row["id"]),
+                    route=route,
+                )
             publication = self.events.publish_message(conversation_id, assistant)
             if not publication["active_subscribers"]:
                 try:
@@ -374,6 +506,20 @@ class ReplyCoordinator:
                     route,
                     visible=False,
                 )
+        except asyncio.CancelledError:
+            if self.memory_observability:
+                self.memory_observability.finish(
+                    injection_event_id, "cancelled", route=route,
+                )
+            if reply_message_id is not None:
+                cancelled = self.storage.update_reply(
+                    reply_message_id,
+                    "Lucien 暂时没有成功回复，请稍后重试。",
+                    "failed",
+                    message_id,
+                )
+                self.events.publish_message(conversation_id, public_message(cancelled))
+            raise
         except Exception as error:
             if memory_intent == "remember" and self.memory_writer:
                 self.memory_writer.finish(conversation_id, message_id)
@@ -383,16 +529,33 @@ class ReplyCoordinator:
                 if isinstance(error, ProviderError)
                 else "Lucien 暂时没有成功回复，请稍后重试。"
             )
-            failure = public_message(
-                self.storage.save_message(
+            if reply_message_id is None:
+                failure_row = self.storage.save_message(
                     conversation_id,
                     "lucien",
                     agent_id,
                     "assistant",
                     text,
                     [],
+                    reply_to_message_id=message_id,
+                    reply_status="failed",
                 )
-            )
+            else:
+                failure_row = self.storage.update_reply(
+                    reply_message_id,
+                    text,
+                    "failed",
+                    message_id,
+                )
+            failure = public_message(failure_row)
+            if self.memory_observability:
+                self.memory_observability.finish(
+                    injection_event_id,
+                    "failed",
+                    assistant_message_id=int(failure_row["id"]),
+                    route=route,
+                    error=error,
+                )
             self.events.publish_message(conversation_id, failure)
 
     def _start_memory_write(
@@ -468,9 +631,92 @@ class ReplyCoordinator:
             task.add_done_callback(self._memory_tasks.discard)
         return len(tasks)
 
-    async def _memory(self, method: str) -> str:
+    async def _memory_input(self, source: str) -> dict[str, object]:
+        observed = getattr(self.memory, f"read_{source}_observed", None)
         try:
-            return str(await getattr(self.memory, method)() or "")
-        except Exception:
-            _LOG.warning("Memory read failed: %s", method, exc_info=True)
-            return ""
+            if observed is not None:
+                result = await observed()
+                if isinstance(result, dict) and isinstance(result.get("items"), list):
+                    return result
+            text = str(await getattr(self.memory, f"read_{source}")() or "")
+            return {
+                "text": text,
+                "items": [{
+                    "classification": "long_term_memory",
+                    **self._memory_source(source),
+                    "retrieval_status": "succeeded" if text else "empty",
+                    "selection_status": "selected" if text else "not_selected",
+                    "original_text": text,
+                    "injected_text": text,
+                }],
+            }
+        except Exception as error:
+            _LOG.warning("Memory read failed: read_%s", source, exc_info=True)
+            return {
+                "text": "",
+                "items": [{
+                    **self._memory_source(source),
+                    "retrieval_status": "failed",
+                    "selection_status": "not_selected",
+                    "last_error": safe_error(error)[:300],
+                }],
+            }
+
+    async def _xinchao_input(self) -> dict[str, object]:
+        try:
+            text = str(await self.memory.read_now() or "")
+            return {
+                "text": text,
+                "item": {
+                    "classification": "xinchao_now",
+                    "source_type": "xinchao_v1_now",
+                    "source_id": None,
+                    "title": "心潮 /v1/now",
+                    "retrieval_status": "succeeded" if text else "empty",
+                    "selection_status": "selected" if text else "not_selected",
+                    "original_text": text,
+                    "injected_text": text,
+                },
+            }
+        except Exception as error:
+            _LOG.warning("Memory read failed: read_now", exc_info=True)
+            return {
+                "text": "",
+                "item": {
+                    "classification": "xinchao_now",
+                    "source_type": "xinchao_v1_now",
+                    "source_id": None,
+                    "title": "心潮 /v1/now",
+                    "retrieval_status": "failed",
+                    "selection_status": "not_selected",
+                    "last_error": safe_error(error)[:300],
+                },
+            }
+
+    @classmethod
+    def _not_requested_memory(cls, source: str) -> dict[str, object]:
+        return {
+            "text": "",
+            "items": [{
+                "classification": "long_term_memory",
+                **cls._memory_source(source),
+                "retrieval_status": "not_requested",
+                "selection_status": "not_selected",
+            }],
+        }
+
+    @staticmethod
+    def _memory_source(source: str) -> dict[str, object]:
+        return {
+            "source_type": {
+                "home": "home_combined",
+                "ob": "ob_breath",
+                "shared": "shared_file",
+            }[source],
+            "source_id": None,
+            "title": {
+                "home": "Obsidian 小家核心记忆",
+                "ob": "Ombre Brain breath 组合记忆块",
+                "shared": "共享长期记忆",
+            }[source],
+        }

@@ -28,6 +28,7 @@ from server.codex_chat import (
 from server.context_projection import project_context
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator
 from server.replies import ReplyCoordinator, ReplyError, public_message
 from server.storage import ChatStorage
@@ -147,6 +148,7 @@ memory_write_coordinator = MemoryWriteCoordinator(
     select_memory_writer_route,
     local_executor.writer_route_is_approved,
 )
+memory_observability = MemoryObservability(storage)
 
 
 @app.on_event("startup")
@@ -182,6 +184,10 @@ class ReplySend(BaseModel):
     provider_id: str = Field(default="", max_length=50)
     text: str = Field(default="", max_length=100_000)
     attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
+
+
+class ReplyRetry(BaseModel):
+    mode: Literal["failure_retry", "regenerate"]
 
 
 class ConversationMutation(BaseModel):
@@ -252,19 +258,36 @@ async def prepare_chat_prompt(body: ChatRequest) -> str:
 async def collect_codex_reply(
     conversation_id: str,
     message_id: int,
-    external: dict[str, str],
+    external: dict[str, object],
     attachments: list[dict[str, object]],
 ) -> dict[str, object]:
     prompt = await prepare_chat_prompt(
         ChatRequest(
             conversation_id=conversation_id,
             current_message_id=message_id,
-            home_memory=external["home_memory"],
-            ob_memory=external["ob_memory"],
-            shared_memory=external["shared_memory"],
-            request_context=external["request_context"],
+            home_memory=str(external["home_memory"]),
+            ob_memory=str(external["ob_memory"]),
+            shared_memory=str(external["shared_memory"]),
+            request_context=str(external["request_context"]),
         )
     )
+    start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
+    end_marker = "\n</context_capsule>"
+    start = prompt.find(start_marker)
+    end = prompt.find(end_marker, start + len(start_marker)) if start >= 0 else -1
+    context_items = []
+    if start >= 0 and end >= 0:
+        capsule = prompt[start + len(start_marker):end]
+        context_items.append({
+            "classification": "context_capsule",
+            "source_type": "sqlite_context_capsule",
+            "source_id": None,
+            "title": "SQLite Context Projector capsule",
+            "retrieval_status": "empty" if capsule == "(none)" else "succeeded",
+            "selection_status": "selected",
+            "original_text": capsule,
+            "injected_text": capsule,
+        })
     reply = ""
     succeeded = False
     image_paths = [
@@ -272,6 +295,12 @@ async def collect_codex_reply(
         for item in attachments
         if item.get("kind") == "image" and item.get("path")
     ]
+    context_observer = external.get("_context_prepared_observer")
+    if callable(context_observer):
+        context_observer(context_items)
+    submission_observer = external.get("_submission_observer")
+    if callable(submission_observer):
+        submission_observer()
     async for event in stream_chat_events(prompt, image_paths):
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
             reply += str(event["content"])
@@ -290,6 +319,7 @@ reply_coordinator = ReplyCoordinator(
     local_executor,
     collect_codex_reply,
     memory_write_coordinator,
+    memory_observability,
 )
 
 
@@ -319,6 +349,14 @@ async def send_reply(body: ReplySend):
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"id": message["id"]}
+
+
+@app.post("/relay/app/messages/{message_id}/retry", status_code=202)
+async def retry_reply(message_id: int, body: ReplyRetry):
+    try:
+        return await reply_coordinator.retry(message_id, body.mode)
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
 
 
 @app.patch("/relay/app/conversations/{conversation_id}")
@@ -356,14 +394,21 @@ async def list_conversations() -> dict[str, object]:
 async def list_messages(
     conversation_id: str = Query(default="main", min_length=1, max_length=100),
     since: int = Query(default=0, ge=0),
+    before: int | None = Query(default=None, ge=1),
     limit: int = Query(default=200, ge=1, le=500),
 ) -> dict[str, object]:
+    if since and before is not None:
+        raise HTTPException(status_code=422, detail="since and before cannot be combined")
     conversation = storage.get_conversation(conversation_id)
+    if since:
+        rows = storage.history(conversation_id, since, limit)
+        has_more = False
+        next_before = None
+    else:
+        rows, has_more = storage.history_page(conversation_id, before, limit)
+        next_before = rows[0]["id"] if rows and has_more else None
     return {
-        "messages": [
-            public_message(row)
-            for row in storage.history(conversation_id, since, limit)
-        ],
+        "messages": [public_message(row) for row in rows],
         "conversation": (
             {
                 "id": conversation_id,
@@ -372,7 +417,52 @@ async def list_messages(
             }
             if conversation else None
         ),
+        "pagination": {
+            "has_more": has_more,
+            "before": next_before,
+        },
     }
+
+
+@app.get("/relay/app/memory-center/injections")
+async def list_memory_injections(
+    before_id: int | None = Query(default=None, ge=1),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> dict[str, object]:
+    return memory_observability.list_injections(before_id, limit)
+
+
+@app.get("/relay/app/memory-center/injections/{event_id}")
+async def get_memory_injection(event_id: int) -> dict[str, object]:
+    record = memory_observability.injection_detail(event_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="memory injection record not found")
+    return record
+
+
+@app.get("/relay/app/messages/{message_id}/memory")
+async def get_message_memory(message_id: int) -> dict[str, object]:
+    record = memory_observability.message_memory(message_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="assistant message not found")
+    return record
+
+
+@app.get("/relay/app/memory-center/writes")
+async def list_memory_writes(
+    before_at: str = Query(default="", max_length=64),
+    before_key: str = Query(default="", max_length=300),
+    limit: int = Query(default=30, ge=1, le=100),
+) -> dict[str, object]:
+    return memory_observability.list_writes(before_at, before_key, limit)
+
+
+@app.get("/relay/app/memory-center/writes/{record_id}")
+async def get_memory_write(record_id: str) -> dict[str, object]:
+    record = memory_observability.write_detail(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="memory write record not found")
+    return record
 
 
 @app.post("/relay/app/upload", status_code=201)

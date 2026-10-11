@@ -278,6 +278,9 @@ async def stream_codex_app_server(
             if method == "error":
                 error = params.get("error") or params
                 detail = error.get("message") if isinstance(error, dict) else str(error)
+                if str(detail or "").startswith("Reconnecting..."):
+                    yield CodexAppServerEvent("activity")
+                    continue
                 raise CodexAppServerError(detail or "Codex App Server error")
 
             if method == "turn/completed":

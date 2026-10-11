@@ -44,7 +44,9 @@ class CodexChatConfigurationTest(unittest.TestCase):
 
         self.assertNotIn("CODEX_THREAD_ID", environment)
         self.assertEqual(environment["SAFE_VALUE"], "kept")
-        self.assertIn("AionsHome", environment["CODEX_HOME"])
+        self.assertEqual(environment["CODEX_HOME"], str(Path.home() / ".codex"))
+        self.assertEqual(environment["HOME"], str(Path.home()))
+        self.assertEqual(environment["USERPROFILE"], str(Path.home()))
 
     def test_codex_models_come_from_the_existing_local_catalog(self):
         with tempfile.TemporaryDirectory() as directory:
