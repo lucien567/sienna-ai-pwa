@@ -24,6 +24,7 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - **运行入口**：`https://desktop-qlk367t.tailcd0880.ts.net/` → Tailscale Funnel → `127.0.0.1:8787`；手机无需连接 Tailscale，但仍必须通过家门密码鉴权。
 - **家门密码**：双击 `change-home-password.cmd` 在本机隐形输入两次；密码不进入聊天或日志，登录 Cookie 有效期一年。
 - **自动启动**：Windows 登录任务 `Sienna AI Relay` 运行 `start-relay.ps1`，异常退出后每分钟重试，最多三次；旧 `AionsHome` 任务已删除。FastAPI 是唯一后端进程，监听 `127.0.0.1:8787`。
+- **Memory V2 唯一任务清单**：[Memory V2 总任务清单](docs/memory-v2-roadmap.md)；主线先做可靠检索、按话题回忆、日记关联和真实验收，历史全量导入先清点再隔离试验。新想法先入池，不等于启动施工。
 - **当前记忆主线**：[Memory Write V1 完整归档](docs/memory-write-v1.md)是技术真相源；支持显式与自主记忆、SQLite evidence、可靠父任务与手动重试，并可让 Writer 跟随实际聊天模型或独立指定四类 Provider。Writer 模型优先从 Codex 本地目录或 compatible `/models` 下拉选择，无发现能力时保留手动输入。
 - **当前停点**：心潮网关尚未转发 OB 的 `breath_search(with_ids=True)`，因此写前语义搜索去重仍待接通；不要把直连 OB 服务令牌塞进小家后端绕过边界。
 - **运维警告**：心潮当前运行 3.3.9、远端为 4.0.0；OB 实际运行 3.6.14，而本地基础源码/镜像仍为 2.6.5。版本对齐前不要重建 `ombre-brain`。
