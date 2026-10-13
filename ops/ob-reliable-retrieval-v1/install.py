@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-import shutil
 import sys
+
+from atomic_install import TransactionError, apply_transaction, recover_pending
 
 
 BASELINE = {
@@ -47,13 +48,16 @@ def runtime_text(value: str, source: str) -> str:
     return value.replace("\n", "\r\n") if "\r\n" in source else value
 
 
-def install(root: Path) -> None:
-    verify_version(root)
+def verify_dependencies(root: Path) -> None:
     for name, expected in BASELINE.items():
+        if name == "server.py":
+            continue
         if digest(root / name) != expected:
             raise SystemExit(f"Unrecognized OB baseline: {name}; do not overwrite")
-    server_path = root / "server.py"
-    server = server_path.read_bytes().decode("utf-8")
+
+
+def patched_server(value: bytes) -> bytes:
+    server = value.decode("utf-8")
     anchor = runtime_text(ANCHOR, server)
     registration = runtime_text(REGISTRATION, server)
     strict_anchor = runtime_text(STRICT_ANCHOR, server)
@@ -65,40 +69,92 @@ def install(root: Path) -> None:
         or "async def breath_reliable(" in server
     ):
         raise SystemExit("OB server registration anchor is not safe to patch")
-    target = root / "tools/breath/reliable.py"
-    if target.exists():
-        raise SystemExit("Reliable retrieval module already exists; refusing to overwrite")
     patched = server.replace(anchor, registration + anchor)
     patched = patched.replace(strict_anchor, strict_patched)
-    server_path.write_bytes(patched.encode("utf-8"))
-    shutil.copyfile(Path(__file__).with_name("reliable.py"), target)
-    print("OB reliable retrieval v1 overlay installed")
+    return patched.encode("utf-8")
 
 
-def rollback(root: Path) -> None:
-    verify_version(root)
-    server_path = root / "server.py"
-    server = server_path.read_bytes().decode("utf-8")
+def restored_server(value: bytes) -> bytes:
+    server = value.decode("utf-8")
     registration = runtime_text(REGISTRATION, server)
     strict_anchor = runtime_text(STRICT_ANCHOR, server)
     strict_patched = runtime_text(STRICT_PATCHED, server)
-    target = root / "tools/breath/reliable.py"
     if (
         server.count(registration) != 1
         or server.count(strict_patched) != 1
         or strict_anchor in server
-        or not target.is_file()
     ):
         raise SystemExit("Reliable retrieval overlay is incomplete; refusing rollback")
-    if digest(target) != digest(Path(__file__).with_name("reliable.py")):
-        raise SystemExit("Installed reliable.py differs from this package; refusing rollback")
     restored = server.replace(registration, "")
     restored = restored.replace(strict_patched, strict_anchor)
     restored_bytes = restored.encode("utf-8")
     if hashlib.sha256(restored_bytes).hexdigest() != BASELINE["server.py"]:
         raise SystemExit("Rollback would not restore the verified server.py baseline")
-    server_path.write_bytes(restored_bytes)
-    target.unlink()
+    return restored_bytes
+
+
+def current_state(root: Path) -> tuple[str, bytes]:
+    server_path = root / "server.py"
+    target = root / "tools/breath/reliable.py"
+    server = server_path.read_bytes()
+    package_module = Path(__file__).with_name("reliable.py")
+    if digest(server_path) == BASELINE["server.py"] and not target.exists():
+        return "baseline", patched_server(server)
+    if not target.is_file() or digest(target) != digest(package_module):
+        raise SystemExit("OB reliable retrieval state is incomplete or unrecognized")
+    restored = restored_server(server)
+    if hashlib.sha256(restored).hexdigest() != BASELINE["server.py"]:
+        raise SystemExit("OB reliable retrieval state is incomplete or unrecognized")
+    return "installed", restored
+
+
+def install(root: Path) -> None:
+    verify_version(root)
+    recovered = recover_pending(root)
+    verify_dependencies(root)
+    state, desired_server = current_state(root)
+    if state == "installed":
+        if recovered != "none":
+            print(f"Recovered prior OB transaction: {recovered}")
+        print("OB reliable retrieval v1 overlay already installed")
+        return
+    apply_transaction(
+        root,
+        "OB reliable retrieval install",
+        [
+            (root / "server.py", desired_server),
+            (root / "tools/breath/reliable.py", Path(__file__).with_name("reliable.py").read_bytes()),
+        ],
+    )
+    if current_state(root)[0] != "installed":
+        raise TransactionError("OB install committed but final state is invalid")
+    if recovered != "none":
+        print(f"Recovered prior OB transaction: {recovered}")
+    print("OB reliable retrieval v1 overlay installed")
+
+
+def rollback(root: Path) -> None:
+    verify_version(root)
+    recovered = recover_pending(root)
+    verify_dependencies(root)
+    state, desired_server = current_state(root)
+    if state == "baseline":
+        if recovered != "none":
+            print(f"Recovered prior OB transaction: {recovered}")
+        print("OB reliable retrieval v1 overlay already rolled back")
+        return
+    apply_transaction(
+        root,
+        "OB reliable retrieval rollback",
+        [
+            (root / "server.py", desired_server),
+            (root / "tools/breath/reliable.py", None),
+        ],
+    )
+    if current_state(root)[0] != "baseline":
+        raise TransactionError("OB rollback committed but final state is invalid")
+    if recovered != "none":
+        print(f"Recovered prior OB transaction: {recovered}")
     print("OB reliable retrieval v1 overlay rolled back")
 
 
@@ -106,4 +162,7 @@ if __name__ == "__main__":
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--rollback"):
         raise SystemExit("usage: install.py <ob-runtime-src> [--rollback]")
     source_root = Path(sys.argv[1]).resolve()
-    rollback(source_root) if len(sys.argv) == 3 else install(source_root)
+    try:
+        rollback(source_root) if len(sys.argv) == 3 else install(source_root)
+    except TransactionError as exc:
+        raise SystemExit(str(exc)) from None

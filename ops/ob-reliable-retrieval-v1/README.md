@@ -52,5 +52,20 @@ After installing the gateway, run its full `npm test`. A rollback must restore
 the pinned hashes; reinstall and rerun both suites before considering the
 package recoverable.
 
+Both installers use the same small file transaction in `atomic_install.py`.
+They finish all version, hash, anchor, and desired-content checks before changing
+a target. Original bytes and staged replacements are fsynced under
+`.mv2-reliable-transaction`, each target is changed with a same-filesystem atomic
+replace or removal, and the transaction is marked committed only after every
+final hash is verified.
+
+If a process stops while the journal is `prepared`, the next install or rollback
+first restores every original byte and then retries the requested operation. If
+it stops after `committed`, the next run verifies the installed bytes and only
+cleans the transaction directory. An unknown target or damaged backup is never
+guessed at; the installer stops and preserves the recovery material. Repeated
+install and rollback commands are safe no-ops. Do not delete a transaction
+directory by hand, and do not run two installer processes concurrently.
+
 This overlay does not connect reliable retrieval to `server/replies.py`.
 Topic-triggered chat retrieval belongs to MV2-02.

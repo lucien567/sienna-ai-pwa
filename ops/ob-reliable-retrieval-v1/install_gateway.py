@@ -6,6 +6,8 @@ import hashlib
 from pathlib import Path
 import sys
 
+from atomic_install import TransactionError, apply_transaction, recover_pending
+
 
 BASELINE = {
     "src/mcp-protocol.js": "8527cfd3537ac5c5566df5092202d63e675df271cff74d884d107239b5d6dc5f",
@@ -64,31 +66,68 @@ def transform(text: str, edits: tuple[tuple[str, str], ...], reverse: bool) -> s
             old = old.replace("\n", "\r\n")
             new = new.replace("\n", "\r\n")
         if text.count(old) != 1:
-            raise SystemExit("Gateway patch anchor is not unique; refusing to modify")
+            raise ValueError("Gateway patch anchor is not unique")
         text = text.replace(old, new)
     return text
+
+
+def current_state(root: Path) -> tuple[str, bytes, bytes]:
+    source = root / "src/mcp-protocol.js"
+    tests = root / "test/mcp-protocol-integration.test.js"
+    source_bytes = source.read_bytes()
+    test_bytes = tests.read_bytes()
+    if all(digest(root / name) == expected for name, expected in BASELINE.items()):
+        try:
+            desired_source = transform(source_bytes.decode("utf-8"), SOURCE_EDITS, False)
+            desired_tests = transform(test_bytes.decode("utf-8"), TEST_EDITS, False)
+        except (UnicodeDecodeError, ValueError) as exc:
+            raise SystemExit(f"Gateway baseline cannot be patched safely: {exc}") from None
+        return "baseline", desired_source.encode("utf-8"), desired_tests.encode("utf-8")
+    try:
+        restored_source = transform(source_bytes.decode("utf-8"), SOURCE_EDITS, True).encode("utf-8")
+        restored_tests = transform(test_bytes.decode("utf-8"), TEST_EDITS, True).encode("utf-8")
+    except (UnicodeDecodeError, ValueError):
+        raise SystemExit("Xinchao reliable retrieval state is incomplete or unrecognized") from None
+    if (
+        hashlib.sha256(restored_source).hexdigest() != BASELINE["src/mcp-protocol.js"]
+        or hashlib.sha256(restored_tests).hexdigest()
+        != BASELINE["test/mcp-protocol-integration.test.js"]
+    ):
+        raise SystemExit("Xinchao reliable retrieval state is incomplete or unrecognized")
+    return "installed", restored_source, restored_tests
 
 
 def main(root: Path, reverse: bool) -> None:
     package = root / "package.json"
     if '"version": "3.3.9"' not in package.read_bytes().decode("utf-8"):
         raise SystemExit("Unsupported Xinchao version; expected 3.3.9")
+    recovered = recover_pending(root)
     source = root / "src/mcp-protocol.js"
     tests = root / "test/mcp-protocol-integration.test.js"
-    if not reverse:
-        for name, expected in BASELINE.items():
-            if digest(root / name) != expected:
-                raise SystemExit(f"Unrecognized Xinchao baseline: {name}; do not overwrite")
-    source.write_bytes(transform(source.read_bytes().decode("utf-8"), SOURCE_EDITS, reverse).encode("utf-8"))
-    tests.write_bytes(transform(tests.read_bytes().decode("utf-8"), TEST_EDITS, reverse).encode("utf-8"))
-    if reverse:
-        for name, expected in BASELINE.items():
-            if digest(root / name) != expected:
-                raise SystemExit(f"Gateway rollback did not restore {name}")
+    state, desired_source, desired_tests = current_state(root)
+    if state == ("baseline" if reverse else "installed"):
+        if recovered != "none":
+            print(f"Recovered prior Xinchao transaction: {recovered}")
+        print("Xinchao reliable retrieval v1 already " + ("rolled back" if reverse else "installed"))
+        return
+    operation = "Xinchao reliable retrieval rollback" if reverse else "Xinchao reliable retrieval install"
+    apply_transaction(
+        root,
+        operation,
+        [(source, desired_source), (tests, desired_tests)],
+    )
+    expected_state = "baseline" if reverse else "installed"
+    if current_state(root)[0] != expected_state:
+        raise TransactionError(f"{operation} committed but final state is invalid")
+    if recovered != "none":
+        print(f"Recovered prior Xinchao transaction: {recovered}")
     print("Xinchao reliable retrieval v1 " + ("rolled back" if reverse else "installed"))
 
 
 if __name__ == "__main__":
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--rollback"):
         raise SystemExit("usage: install_gateway.py <xinchao-package> [--rollback]")
-    main(Path(sys.argv[1]).resolve(), len(sys.argv) == 3)
+    try:
+        main(Path(sys.argv[1]).resolve(), len(sys.argv) == 3)
+    except TransactionError as exc:
+        raise SystemExit(str(exc)) from None
