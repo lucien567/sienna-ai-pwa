@@ -69,3 +69,41 @@ directory by hand, and do not run two installer processes concurrently.
 
 This overlay does not connect reliable retrieval to `server/replies.py`.
 Topic-triggered chat retrieval belongs to MV2-02.
+
+## Windows read-only mount gate
+
+The production Xinchao recreate command must name every Compose selector instead
+of relying on discovery from the current shell:
+
+```powershell
+docker compose `
+  --project-directory D:\Codex\xinchao-nian-lab `
+  --env-file D:\Codex\xinchao-nian-lab\.env `
+  -p xinchao-nian-lab `
+  -f D:\Codex\xinchao-nian-lab\compose.yaml `
+  up -d --no-deps --no-build --force-recreate dynamic-mind
+```
+
+Before accepting the recreated container, run `verify_gateway_mount.ps1`. It
+reads structured `docker inspect` fields, normalizes Windows path case and path
+separators, verifies the Compose labels, image ID, read-only bind target and
+effective file hash, and atomically writes a diagnostic snapshot before it
+reports failure. The snapshot intentionally excludes environment variables,
+tokens, logs, memory bodies and diary content.
+
+```powershell
+.\ops\ob-reliable-retrieval-v1\verify_gateway_mount.ps1 `
+  -ContainerName ombre-dynamic-mind `
+  -ExpectedSource D:\Codex\xinchao-nian-lab\xinchao\src\mcp-protocol.js `
+  -ExpectedImageId sha256:fe4c35c4f42ceceaadff802a375d9824d120efe81b4b80b157459c097ec7c434 `
+  -ExpectedSha256 6a32ab16d730eb3cf0135f786b1f3a1af80482b3c460f0a231a613eca59f725b `
+  -ExpectedComposeFile D:\Codex\xinchao-nian-lab\compose.yaml `
+  -ExpectedProjectName xinchao-nian-lab `
+  -ExpectedWorkingDirectory D:\Codex\xinchao-nian-lab `
+  -SnapshotPath .\output\mv2-01\production-gateway-mount.json
+```
+
+On any deployment exception, call the same verifier with `-CaptureOnly` before
+stopping or recreating containers. Only after the snapshot is saved may the
+existing code-and-mount rollback run; never restore a data volume for this
+overlay failure.
