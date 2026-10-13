@@ -1,3 +1,4 @@
+import hashlib
 import json
 import tempfile
 import unittest
@@ -117,6 +118,132 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         event = next(body for path, _, body, _, _ in calls if path.endswith("/v1/conversation-event"))
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
+
+    async def test_reliable_retrieval_accepts_only_the_versioned_machine_contract(self):
+        calls = []
+        query = "海洋馆 小熊"
+        contract = {
+            "schema": 1,
+            "tool": "breath_reliable",
+            "mode": "automatic",
+            "contract_scope": "retrieval_relevance_only",
+            "query_hash": hashlib.sha256(query.encode()).hexdigest()[:12],
+            "semantic_capability": {
+                "status": "available", "available": True,
+                "engine": {"enabled": True},
+            },
+            "counts": {
+                "recalled": 2, "eligible": 2, "admitted": 1, "returned": 1,
+                "omitted_by_policy": 1, "omitted_malformed": 0,
+            },
+            "candidates": [
+                {
+                    "bucket_id": "memory-1", "candidate_rank": 1,
+                    "admission": {
+                        "status": "admitted", "reason": "lexical_anchors",
+                        "lexical_support": 2, "semantic_score": 0.78,
+                    },
+                },
+                {
+                    "bucket_id": "memory-2", "candidate_rank": 2,
+                    "admission": {
+                        "status": "rejected", "reason": "policy:dont_surface",
+                        "lexical_support": 0, "semantic_score": 0.91,
+                    },
+                },
+            ],
+            "results": [{
+                "bucket_id": "memory-1", "candidate_rank": 1, "result_rank": 1,
+                "admission": {
+                    "status": "admitted", "reason": "lexical_anchors",
+                    "lexical_support": 2, "semantic_score": 0.78,
+                },
+                "historical_fact_proof": False,
+                "content": "我们在海洋馆做了一只小熊。",
+            }],
+        }
+
+        async def request(_url, **kwargs):
+            calls.append(kwargs["body"])
+            return {"result": {"content": [{"text": json.dumps(contract)}]}}
+
+        service = MemoryService("http://test", "secret", [], None, request=request)
+        result = await service.retrieve_reliable_memories(query, max_results=3)
+
+        self.assertEqual(calls[0]["params"], {
+            "name": "breath_reliable",
+            "arguments": {"query": query, "max_results": 3},
+        })
+        self.assertEqual(result["status"], "ok")
+        self.assertEqual(result["items"][0]["bucket_id"], "memory-1")
+        self.assertFalse(result["items"][0]["historical_fact_proof"])
+        self.assertNotIn("memory-2", [item["bucket_id"] for item in result["items"]])
+
+    async def test_reliable_retrieval_fails_closed_on_malformed_machine_evidence(self):
+        query = "海洋馆"
+        base = {
+            "schema": 1,
+            "tool": "breath_reliable",
+            "mode": "automatic",
+            "contract_scope": "retrieval_relevance_only",
+            "query_hash": hashlib.sha256(query.encode()).hexdigest()[:12],
+            "semantic_capability": {
+                "status": "unavailable", "available": False, "engine": {},
+            },
+            "counts": {
+                "recalled": 1, "eligible": 1, "admitted": 1, "returned": 1,
+                "omitted_by_policy": 0, "omitted_malformed": 0,
+            },
+            "candidates": [{
+                "bucket_id": "memory-1", "candidate_rank": 1,
+                "admission": {
+                    "status": "admitted", "reason": "literal",
+                    "lexical_support": 3, "semantic_score": None,
+                },
+            }],
+            "results": [{
+                "bucket_id": "memory-1", "candidate_rank": 1, "result_rank": 1,
+                "admission": {
+                    "status": "admitted", "reason": "literal",
+                    "lexical_support": 3, "semantic_score": None,
+                },
+                "historical_fact_proof": False,
+                "content": "海洋馆",
+            }],
+        }
+        damaged = []
+        for mutation in (
+            lambda value: value.update(schema=2),
+            lambda value: value["candidates"][0].update(bucket_id=""),
+            lambda value: value["results"][0].update(historical_fact_proof=True),
+            lambda value: value["results"][0]["admission"].update(status="rejected"),
+            lambda value: value["candidates"][0]["admission"].update(
+                reason="policy:dont_surface",
+            ),
+            lambda value: value["semantic_capability"].update(available=True),
+        ):
+            value = json.loads(json.dumps(base))
+            mutation(value)
+            damaged.append(value)
+
+        for payload in damaged:
+            async def request(_url, **_kwargs):
+                return {"result": {"content": [{"text": json.dumps(payload)}]}}
+
+            service = MemoryService("http://test", "secret", [], None, request=request)
+            result = await service.retrieve_reliable_memories(query)
+            self.assertEqual(result["status"], "invalid_response")
+            self.assertEqual(result["items"], [])
+
+    async def test_reliable_retrieval_returns_empty_when_tool_fails(self):
+        async def request(_url, **_kwargs):
+            return {"result": {"isError": True, "content": [{"text": "failed"}]}}
+
+        service = MemoryService("http://test", "secret", [], None, request=request)
+        result = await service.retrieve_reliable_memories("海洋馆")
+
+        self.assertEqual(result["status"], "unavailable")
+        self.assertEqual(result["items"], [])
 
     async def test_diary_write_rejects_incomplete_receipts_without_fallback(self):
         for raw in ("saved", "{}", '{"schema":1,"tool":"diary_write","success":true,"items":[]}',

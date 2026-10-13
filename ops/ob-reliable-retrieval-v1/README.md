@@ -1,0 +1,56 @@
+# OB reliable retrieval v1 overlay
+
+This package adds the MV2-01 automatic reliable-retrieval path without changing
+the existing manual `breath_search` path or the `diary_write` overlay.
+
+## Contract and safety boundary
+
+The new MCP tool is `breath_reliable`. It returns schema `1` JSON only and
+separates candidate recall, direct-evidence admission, and final ranking. Every
+candidate carries a stable bucket ID and an admission decision. The response
+also reports whether the semantic service was available.
+
+Admission proves retrieval relevance only. It never proves that a memory is a
+historically true event; every returned result therefore has
+`historical_fact_proof: false`. Automatic policy exclusions such as
+`dont_surface` and `digested` are rejected before evidence admission. Random
+drift, recency, importance, and emotion are not admission signals.
+
+The Home adapter in `server/integrations.py` accepts only this machine contract.
+Missing IDs, unsupported schemas, inconsistent evidence, malformed results, or
+tool failures return an empty result. Display text is never treated as evidence.
+
+## Pinned runtime baselines
+
+- Ombre Brain: `3.6.14`
+- Xinchao gateway: `3.3.9`
+- OB `server.py`: `c1c161dee6270782bde97b5fc27a3942b2a817261229543b0be83da58918a3f2`
+- OB `tools/breath/evidence.py`: `bd2a6fcd3fd89dc331d84f4e6982b5a666527fdc49d030a017877fd9800056c6`
+- OB `tools/breath/search.py`: `f1b0b2f5f746ddcc493ff21bd920e3cc1ddde03ada93ac5f1085734570f80ed5`
+- Final `diary_write` runtime: `1dacceb4c767a587b91b8f330bb33d8b354f41b45730a0f6f78efcf7c514ebaa`
+
+The installers fail closed if these baselines do not match. The diary hash is a
+precondition only: this package does not install, change, or roll back the diary
+overlay. Restore OB 3.6.14 and the final diary overlay from the accepted recovery
+set before applying this package.
+
+## Isolated install and rollback
+
+Run only against an extracted or isolated runtime tree. Production installation
+requires separate approval.
+
+```powershell
+python ops/ob-reliable-retrieval-v1/install.py <ob-runtime>\_app\src
+python ops/ob-reliable-retrieval-v1/install.py <ob-runtime>\_app\src --rollback
+
+python ops/ob-reliable-retrieval-v1/install_gateway.py <xinchao-source>
+python ops/ob-reliable-retrieval-v1/install_gateway.py <xinchao-source> --rollback
+```
+
+After installing OB, run `test_reliable.py` inside the saved OB 3.6.14 image.
+After installing the gateway, run its full `npm test`. A rollback must restore
+the pinned hashes; reinstall and rerun both suites before considering the
+package recoverable.
+
+This overlay does not connect reliable retrieval to `server/replies.py`.
+Topic-triggered chat retrieval belongs to MV2-02.

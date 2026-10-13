@@ -26,6 +26,225 @@ RequestJson = Callable[..., Awaitable[dict[str, object]]]
 
 _LOG = logging.getLogger(__name__)
 
+_RELIABLE_RETRIEVAL_SCHEMA = 1
+_RELIABLE_RETRIEVAL_TOOL = "breath_reliable"
+_RELIABLE_BUCKET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
+_RELIABLE_REASONS = {
+    "empty",
+    "empty_content",
+    "insufficient_direct_evidence",
+    "lexical_anchors",
+    "literal",
+    "semantic_high",
+    "semantic_with_anchor",
+    "short_query_without_literal",
+}
+_RELIABLE_POLICY_REASONS = {
+    "anchor",
+    "archived",
+    "deleted",
+    "digested",
+    "dont_surface",
+    "private_type",
+    "protected",
+    "tombstone",
+}
+
+
+def _empty_reliable_retrieval(status: str) -> dict[str, object]:
+    return {
+        "schema": _RELIABLE_RETRIEVAL_SCHEMA,
+        "tool": _RELIABLE_RETRIEVAL_TOOL,
+        "status": status,
+        "semantic_capability": {"status": "unknown", "available": False},
+        "counts": {
+            "recalled": 0,
+            "eligible": 0,
+            "admitted": 0,
+            "returned": 0,
+            "omitted_by_policy": 0,
+            "omitted_malformed": 0,
+        },
+        "candidates": [],
+        "items": [],
+    }
+
+
+def _valid_reliable_reason(reason: object) -> bool:
+    if not isinstance(reason, str) or not reason:
+        return False
+    if reason in _RELIABLE_REASONS:
+        return True
+    if not reason.startswith("policy:"):
+        return False
+    parts = reason.removeprefix("policy:").split(",")
+    return bool(parts) and all(part in _RELIABLE_POLICY_REASONS for part in parts)
+
+
+def _valid_reliable_admission(value: object) -> bool:
+    if not isinstance(value, dict):
+        return False
+    status = value.get("status")
+    support = value.get("lexical_support")
+    score = value.get("semantic_score")
+    if status not in {"admitted", "rejected"} or not _valid_reliable_reason(value.get("reason")):
+        return False
+    if isinstance(support, bool) or not isinstance(support, int) or not 0 <= support <= 3:
+        return False
+    if not (score is None or (
+        not isinstance(score, bool)
+        and isinstance(score, (int, float))
+        and 0 <= float(score) <= 1
+    )):
+        return False
+    admitted_reasons = {"literal", "semantic_high", "semantic_with_anchor", "lexical_anchors"}
+    return (status == "admitted") == (value.get("reason") in admitted_reasons)
+
+
+def _parse_reliable_retrieval(
+    raw: str,
+    query: str,
+    max_results: int,
+) -> dict[str, object] | None:
+    try:
+        payload = json.loads(raw)
+    except (TypeError, json.JSONDecodeError):
+        return None
+    expected_hash = hashlib.sha256(query.encode("utf-8", errors="replace")).hexdigest()[:12]
+    if (
+        not isinstance(payload, dict)
+        or payload.get("schema") != _RELIABLE_RETRIEVAL_SCHEMA
+        or payload.get("tool") != _RELIABLE_RETRIEVAL_TOOL
+        or payload.get("mode") != "automatic"
+        or payload.get("contract_scope") != "retrieval_relevance_only"
+        or payload.get("query_hash") != expected_hash
+    ):
+        return None
+
+    semantic = payload.get("semantic_capability")
+    if not isinstance(semantic, dict):
+        return None
+    semantic_status = semantic.get("status")
+    semantic_available = semantic.get("available")
+    if (
+        semantic_status not in {"available", "unavailable"}
+        or not isinstance(semantic_available, bool)
+        or semantic_available != (semantic_status == "available")
+        or not isinstance(semantic.get("engine"), dict)
+    ):
+        return None
+
+    counts = payload.get("counts")
+    count_keys = (
+        "recalled",
+        "eligible",
+        "admitted",
+        "returned",
+        "omitted_by_policy",
+        "omitted_malformed",
+    )
+    if not isinstance(counts, dict) or any(
+        isinstance(counts.get(key), bool)
+        or not isinstance(counts.get(key), int)
+        or counts[key] < 0
+        for key in count_keys
+    ):
+        return None
+
+    candidates = payload.get("candidates")
+    results = payload.get("results")
+    if not isinstance(candidates, list) or not isinstance(results, list):
+        return None
+    candidate_map: dict[str, dict[str, object]] = {}
+    candidate_ranks: set[int] = set()
+    previous_rank = 0
+    for candidate in candidates:
+        if not isinstance(candidate, dict):
+            return None
+        bucket_id = candidate.get("bucket_id")
+        rank = candidate.get("candidate_rank")
+        admission = candidate.get("admission")
+        if (
+            not isinstance(bucket_id, str)
+            or not _RELIABLE_BUCKET_ID.fullmatch(bucket_id)
+            or bucket_id in candidate_map
+            or isinstance(rank, bool)
+            or not isinstance(rank, int)
+            or rank < 1
+            or rank <= previous_rank
+            or rank in candidate_ranks
+            or not _valid_reliable_admission(admission)
+        ):
+            return None
+        reason = admission["reason"]
+        score = admission["semantic_score"]
+        if (
+            (not semantic_available and score is not None)
+            or (reason in {"semantic_high", "semantic_with_anchor"}
+                and (not semantic_available or score is None))
+        ):
+            return None
+        candidate_map[bucket_id] = candidate
+        candidate_ranks.add(rank)
+        previous_rank = rank
+
+    items = []
+    result_ids: set[str] = set()
+    for expected_rank, result in enumerate(results, start=1):
+        if not isinstance(result, dict):
+            return None
+        bucket_id = result.get("bucket_id")
+        candidate = candidate_map.get(bucket_id) if isinstance(bucket_id, str) else None
+        content = result.get("content")
+        if (
+            candidate is None
+            or bucket_id in result_ids
+            or result.get("result_rank") != expected_rank
+            or result.get("candidate_rank") != candidate.get("candidate_rank")
+            or result.get("admission") != candidate.get("admission")
+            or candidate["admission"].get("status") != "admitted"
+            or result.get("historical_fact_proof") is not False
+            or not isinstance(content, str)
+            or not content.strip()
+        ):
+            return None
+        result_ids.add(bucket_id)
+        items.append({
+            "bucket_id": bucket_id,
+            "content": content,
+            "candidate_rank": result["candidate_rank"],
+            "result_rank": expected_rank,
+            "admission": result["admission"],
+            "historical_fact_proof": False,
+        })
+
+    admitted_candidates = sum(
+        candidate["admission"]["status"] == "admitted" for candidate in candidates
+    )
+    if (
+        counts["eligible"] != len(candidates)
+        or counts["admitted"] != admitted_candidates
+        or counts["returned"] != len(items)
+        or counts["returned"] > max_results
+        or counts["recalled"] != counts["eligible"] + counts["omitted_malformed"]
+        or counts["admitted"] < counts["returned"]
+        or counts["omitted_by_policy"] != sum(
+            str(candidate["admission"]["reason"]).startswith("policy:")
+            for candidate in candidates
+        )
+    ):
+        return None
+    return {
+        "schema": _RELIABLE_RETRIEVAL_SCHEMA,
+        "tool": _RELIABLE_RETRIEVAL_TOOL,
+        "status": "ok",
+        "query_hash": expected_hash,
+        "semantic_capability": semantic,
+        "counts": counts,
+        "candidates": candidates,
+        "items": items,
+    }
+
 
 def _clean_xinchao_state(text: str) -> str:
     lines = []
@@ -232,6 +451,28 @@ class MemoryService:
             if isinstance(payload, dict) and isinstance(payload.get("bucket_ids"), list):
                 bucket_ids = [str(item) for item in payload["bucket_ids"] if item]
         return {"text": text.strip(), "bucket_ids": bucket_ids}
+
+    async def retrieve_reliable_memories(
+        self,
+        query: str,
+        max_results: int = 5,
+    ) -> dict[str, object]:
+        query = str(query or "").strip()
+        if not query:
+            return _empty_reliable_retrieval("empty_query")
+        if isinstance(max_results, bool) or not isinstance(max_results, int):
+            return _empty_reliable_retrieval("invalid_request")
+        max_results = min(10, max(1, max_results))
+        try:
+            raw_response = await self._tool(
+                _RELIABLE_RETRIEVAL_TOOL,
+                {"query": query, "max_results": max_results},
+            )
+        except (RuntimeError, OSError, TimeoutError, ValueError):
+            _LOG.warning("Reliable memory retrieval unavailable", exc_info=True)
+            return _empty_reliable_retrieval("unavailable")
+        parsed = _parse_reliable_retrieval(raw_response, query, max_results)
+        return parsed or _empty_reliable_retrieval("invalid_response")
 
     async def hold_memory(
         self,
