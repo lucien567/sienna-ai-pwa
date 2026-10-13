@@ -17,6 +17,16 @@ $ErrorActionPreference = 'Stop'
 
 function Normalize-WindowsPath([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return '' }
+    $dockerDesktopPath = [regex]::Match(
+        $Path,
+        '^/run/desktop/mnt/host/([A-Za-z])(?:/([^/:\\]+(?:/[^/:\\]+)*))?$'
+    )
+    if ($dockerDesktopPath.Success) {
+        $relativePath = $dockerDesktopPath.Groups[2].Value
+        if (-not @($relativePath -split '/' | Where-Object { $_ -eq '.' -or $_ -eq '..' })) {
+            $Path = $dockerDesktopPath.Groups[1].Value + ':\' + $relativePath.Replace('/', '\')
+        }
+    }
     [IO.Path]::GetFullPath($Path).Replace('/', '\').TrimEnd('\').ToLowerInvariant()
 }
 
