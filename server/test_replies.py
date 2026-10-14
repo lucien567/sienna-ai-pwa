@@ -2,14 +2,17 @@ import asyncio
 import hashlib
 import json
 import tempfile
+import threading
+import time
 import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from unittest.mock import patch
 
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
-from server.integrations import ProviderError
+from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteResult, memory_intent
 from server.replies import ReplyCoordinator, ReplyError
@@ -873,6 +876,33 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.memory.reliable_calls, [(allowed, 2)])
         self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 1})
 
+    async def test_trial_messages_do_not_start_writer_but_other_messages_still_do(self):
+        ordinary = "我以前读过很多书，后来有些内容忘了。"
+        explicit = "记住这个：我正在做一项小测试。"
+        suppress = "这段不要记下来。"
+        self.memory_writer.autonomous_enabled = True
+        self.coordinator = self._trial_coordinator([ordinary, explicit, suppress])
+        for message in (ordinary, explicit, suppress):
+            await self.coordinator.submit("trial", "sienna", "codex", "codex", message, [])
+            await self.coordinator.wait_idle("trial")
+            await self.coordinator.wait_memory_idle()
+        self.assertEqual(self.memory_writer.calls, [])
+        self.assertFalse(self.memory_writer.pending.get("trial"))
+        self.assertNotIn("trial", self.memory_writer.suppressed_through)
+
+        await self.coordinator.submit(
+            "trial", "sienna", "codex", "codex", "我今天有个新想法。", [],
+        )
+        await self.coordinator.wait_idle("trial")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory_writer.calls), 1)
+
+        self.coordinator.reliable_recall_enabled = False
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", ordinary, [])
+        await self.coordinator.wait_idle("trial")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory_writer.calls), 2)
+
     async def test_trial_fails_closed_without_valid_scope(self):
         message = "我以前读过很多书，后来有些内容忘了。"
         self.coordinator = self._trial_coordinator([], "trial")
@@ -1057,6 +1087,79 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
         self.assertEqual(self.storage.history("timeout", 0, 10)[-1]["text"], "CODEX:ok")
 
+    async def test_delayed_local_gateway_contract_reaches_real_reply_context(self):
+        class Gateway(BaseHTTPRequestHandler):
+            def log_message(self, *_args):
+                pass
+
+            def respond(self, value):
+                data = json.dumps(value, ensure_ascii=False).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+
+            def do_GET(self):
+                self.respond({"ok": True, "text": ""})
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                if self.path != "/mcp":
+                    self.respond({"ok": True})
+                    return
+                self.server.calls += 1
+                time.sleep(8.5)  # Observed production gateway completion exceeded the old 7s budget.
+                query = body["params"]["arguments"]["query"]
+                admission = {
+                    "status": "admitted", "reason": "semantic_high",
+                    "lexical_support": 0, "semantic_score": 0.88,
+                }
+                contract = {
+                    "schema": 1, "tool": "breath_reliable", "mode": "automatic",
+                    "contract_scope": "retrieval_relevance_only",
+                    "query_hash": hashlib.sha256(query.encode()).hexdigest()[:12],
+                    "semantic_capability": {"status": "available", "available": True, "engine": {}},
+                    "counts": {
+                        "recalled": 1, "eligible": 1, "admitted": 1, "returned": 1,
+                        "omitted_by_policy": 0, "omitted_malformed": 0,
+                    },
+                    "candidates": [{
+                        "bucket_id": "latency-1", "candidate_rank": 1, "admission": admission,
+                    }],
+                    "results": [{
+                        "bucket_id": "latency-1", "candidate_rank": 1, "result_rank": 1,
+                        "admission": admission, "historical_fact_proof": False,
+                        "content": "Sienna 曾把学习卡片放在桌边。",
+                    }],
+                }
+                self.respond({"result": {"content": [{"text": json.dumps(contract)}]}})
+
+        gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+        gateway.calls = 0
+        thread = threading.Thread(target=gateway.serve_forever, daemon=True)
+        thread.start()
+        try:
+            self.coordinator.memory = MemoryService(
+                f"http://127.0.0.1:{gateway.server_port}", "local-test", [], None,
+            )
+            self.coordinator.reliable_recall_enabled = True
+            started = time.monotonic()
+            await self.coordinator.submit(
+                "latency", "sienna", "codex", "codex",
+                "我发现学过的东西过些日子又忘了。", [],
+            )
+            await asyncio.wait_for(self.coordinator.wait_idle("latency"), timeout=14)
+            elapsed = time.monotonic() - started
+            self.assertEqual(gateway.calls, 1)
+            self.assertGreaterEqual(elapsed, 8)
+            self.assertLess(elapsed, 12)
+            self.assertIn("latency-1", self.codex_calls[-1][2]["ob_memory"])
+        finally:
+            gateway.shutdown()
+            gateway.server_close()
+            thread.join(timeout=2)
+
     async def test_unexpected_local_recall_error_still_allows_normal_reply(self):
         self.coordinator.reliable_recall_enabled = True
         with patch.object(self.coordinator, "_reliable_query", side_effect=RuntimeError("private detail")):
@@ -1093,6 +1196,28 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         release.set()
         await asyncio.sleep(0)
         self.assertNotIn("迟到记忆", str(self.codex_calls))
+
+    async def test_timeout_logs_late_result_without_injecting_it(self):
+        self.coordinator.reliable_recall_enabled = True
+
+        async def delayed(_query, max_results=2):
+            await asyncio.sleep(0.05)
+            return {
+                "status": "ok", "items": [self._admitted("late-02", "迟到记忆")],
+                "counts": {"recalled": 1, "admitted": 1},
+                "semantic_capability": {"status": "available"},
+            }
+
+        self.memory.retrieve_reliable_memories = delayed
+        with patch("server.replies._RELIABLE_WAIT_SECONDS", 0.01):
+            with self.assertLogs("server.replies", level="INFO") as logs:
+                await self.coordinator.submit(
+                    "late", "sienna", "codex", "codex", "我学的内容又忘了。", [],
+                )
+                await self.coordinator.wait_idle("late")
+                await asyncio.sleep(0.06)
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertTrue(any("status=late_result result=ok" in line for line in logs.output))
 
     async def test_all_provider_routes_receive_only_admitted_reliable_context(self):
         self.coordinator.reliable_recall_enabled = True

@@ -38,6 +38,7 @@ _RECALL_TOPIC = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起
 _RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念")
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
+_RELIABLE_WAIT_SECONDS = 11  # The observed successful gateway call took about 8.5s.
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
     r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
@@ -144,6 +145,9 @@ class ReplyCoordinator:
             and hashlib.sha256(text.encode("utf-8")).hexdigest() in self._trial_hashes
         )
 
+    def _trial_message(self, conversation_id: str, text: str) -> bool:
+        return self._trial_hashes is not None and self._reliable_enabled_for(conversation_id, text)
+
     async def submit(
         self,
         conversation_id: str,
@@ -212,10 +216,11 @@ class ReplyCoordinator:
         if self.memory_writer:
             self.memory_writer.note_activity(conversation_id, int(row["id"]))
         memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
-        if memory_intent == "remember":
-            self.memory_writer.begin(conversation_id, int(row["id"]))
-        elif memory_intent == "suppress":
-            self.memory_writer.suppress(conversation_id, int(row["id"]))
+        if not self._trial_message(conversation_id, text):
+            if memory_intent == "remember":
+                self.memory_writer.begin(conversation_id, int(row["id"]))
+            elif memory_intent == "suppress":
+                self.memory_writer.suppress(conversation_id, int(row["id"]))
         message = public_message(row)
         self.events.publish_message(conversation_id, message)
         self._enqueue(conversation_id, agent_id, provider_id, text, int(row["id"]), resolved)
@@ -547,7 +552,7 @@ class ReplyCoordinator:
                 )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
-            if memory_intent == "remember":
+            if memory_intent == "remember" and not self._trial_message(conversation_id, text):
                 if self.memory_writer.is_suppressed(conversation_id, message_id):
                     self.memory_writer.finish(conversation_id, message_id)
                     self.events.publish_event(
@@ -573,6 +578,7 @@ class ReplyCoordinator:
                 not memory_intent
                 and self.memory_writer
                 and self.memory_writer.autonomous_enabled
+                and not self._trial_message(conversation_id, text)
             ):
                 self._start_memory_write(
                     conversation_id,
@@ -877,19 +883,27 @@ class ReplyCoordinator:
         self._recent_reliable_queries[conversation_id] = (query, started)
         task = asyncio.create_task(retrieve(query, max_results=2))
         self._reliable_inflight = task
+        timed_out = False
 
         def settled(done: asyncio.Task[dict[str, object]]) -> None:
             if self._reliable_inflight is done:
                 self._reliable_inflight = None
             try:
-                done.result()
+                late_result = done.result()
             except (Exception, asyncio.CancelledError):
-                pass
+                late_result = None
+            if timed_out:
+                _LOG.info(
+                    "reliable_recall status=late_result result=%s elapsed_ms=%d injected=0",
+                    "ok" if isinstance(late_result, dict) and late_result.get("status") == "ok" else "empty_or_failed",
+                    round((time.monotonic() - started) * 1000),
+                )
 
         task.add_done_callback(settled)
         try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout=7)
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=_RELIABLE_WAIT_SECONDS)
         except TimeoutError:
+            timed_out = True
             status, result = "timeout", {}
         except asyncio.CancelledError:
             raise
