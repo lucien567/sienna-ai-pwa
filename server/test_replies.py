@@ -922,7 +922,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": False, "gateway_requests": 0})
         self.assertEqual(self.coordinator._reliable_query("trial", 1, message, [], None), "")
 
-    async def test_trial_stops_before_fifth_gateway_request_even_after_failures(self):
+    async def test_trial_stops_before_fourth_gateway_request_even_after_failures(self):
         messages = [f"我以前学过第{index}门课，后来有些内容忘了。" for index in range(5)]
         self.coordinator = self._trial_coordinator(messages)
         attempted = []
@@ -935,8 +935,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         for message in messages:
             await self.coordinator.submit("trial", "sienna", "codex", "codex", message, [])
             await self.coordinator.wait_idle("trial")
-        self.assertEqual(attempted, messages[:4])
-        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 4})
+        self.assertEqual(attempted, messages[:3])
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 3})
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
 
     async def test_trial_does_not_append_unapproved_prior_message(self):

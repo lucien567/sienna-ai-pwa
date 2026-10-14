@@ -871,7 +871,7 @@ class ReplyCoordinator:
         if status:
             _LOG.info("reliable_recall status=%s gateway_request=0 embedding_outbound=0 injected=0", status)
             return {"text": "", "items": [self._reliable_item(status)]}
-        if self._trial_hashes is not None and self._trial_gateway_requests >= 4:
+        if self._trial_hashes is not None and self._trial_gateway_requests >= 3:
             _LOG.info("reliable_recall status=skipped_trial_limit gateway_request=0 embedding_outbound=0 injected=0")
             return {"text": "", "items": [self._reliable_item("skipped_trial_limit")]}
         retrieve = getattr(self.memory, "retrieve_reliable_memories", None)
