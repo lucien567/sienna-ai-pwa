@@ -894,16 +894,18 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
         self.assertEqual(self.storage.history("empty", 0, 10)[-1]["text"], "CODEX:ok")
 
-    async def test_user_asks_not_to_bring_up_past_retrieval_does_not_inject(self):
+    async def test_user_refuses_recall_before_any_gateway_request(self):
         self.coordinator.reliable_recall_enabled = True
         self.memory.reliable_result["items"] = [self._admitted("past-01", "以前的一件事")]
-        await self.coordinator.submit(
-            "no-mention", "sienna", "codex", "codex",
-            "我现在有点难过，但别提以前的事。", [],
-        )
-        await self.coordinator.wait_idle("no-mention")
-        self.assertEqual(len(self.memory.reliable_calls), 1)
-        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        with self.assertLogs("server.replies", level="INFO") as captured:
+            for text in ("我现在有点难过，但别提以前的事。", "我不想回忆过去的事情。"):
+                await self.coordinator.submit("no-mention", "sienna", "codex", "codex", text, [])
+                await self.coordinator.wait_idle("no-mention")
+                self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertEqual(self.memory.reliable_calls, [])
+        self.assertEqual("\n".join(captured.output).count("status=skipped_user_refusal"), 2)
+        self.assertNotIn("no-mention", self.coordinator._recent_reliable_queries)
+        self.assertEqual(self.storage.history("no-mention", 0, 10)[-1]["text"], "CODEX:ok")
 
     async def test_recall_telemetry_excludes_query_and_private_body(self):
         self.coordinator.reliable_recall_enabled = True
@@ -940,10 +942,12 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_correction_does_not_repeat_unreliable_old_version(self):
         self.coordinator.reliable_recall_enabled = True
         self.memory.reliable_result["items"] = [self._admitted("old-01", "旧版本")]
-        for text in ("我学了很多东西，过一阵就忘了。", "不对，你记错了，我说的不是那次。"):
-            await self.coordinator.submit("correction", "sienna", "codex", "codex", text, [])
-            await self.coordinator.wait_idle("correction")
+        with self.assertLogs("server.replies", level="INFO") as captured:
+            for text in ("我学了很多东西，过一阵就忘了。", "不对，你记错了，我说的不是那次。"):
+                await self.coordinator.submit("correction", "sienna", "codex", "codex", text, [])
+                await self.coordinator.wait_idle("correction")
         self.assertEqual(len(self.memory.reliable_calls), 1)
+        self.assertIn("status=skipped_correction", "\n".join(captured.output))
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
 
     async def test_duplicate_query_and_retry_do_not_resend(self):
@@ -1043,6 +1047,74 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.wait_idle("context")
         self.assertEqual(self.memory.reliable_calls[-1][0], "我以前读过很多教材。 这件事我现在又想起来了。")
         self.assertNotIn("CODEX:ok", self.memory.reliable_calls[-1][0])
+
+    async def test_sensitive_or_unrelated_previous_user_turn_is_never_joined(self):
+        self.coordinator.reliable_recall_enabled = False
+        previous = (
+            "我给你一个 token：sk-abcdef12345。",
+            "我保存了 api_key=example-secret。",
+            "我找到这个链接：https://example.test/private。",
+            "我看到 www.example.test/private 这个链接。",
+            "我保存了 Bearer example-credential。",
+            "今天天气怎么样？",
+            "我以前读过很多书。后来又聊了今天的天气。",
+        )
+        for index, prior_text in enumerate(previous):
+            conversation_id = f"unsafe-prior-{index}"
+            await self.coordinator.submit(
+                conversation_id, "sienna", "codex", "codex", prior_text, [],
+            )
+            await self.coordinator.wait_idle(conversation_id)
+            self.coordinator.reliable_recall_enabled = True
+            await self.coordinator.submit(
+                conversation_id, "sienna", "codex", "codex",
+                "这件事我现在又想起来了。", [],
+            )
+            await self.coordinator.wait_idle(conversation_id)
+            self.coordinator.reliable_recall_enabled = False
+            self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertEqual(self.memory.reliable_calls, [])
+
+    async def test_previous_attachment_is_not_added_to_elliptical_query(self):
+        uploaded = self.attachments.upload("context.png", "image/png", b"image")
+        await self.coordinator.submit(
+            "attached-prior", "sienna", "codex", "codex",
+            "我以前见过这张照片。", [uploaded],
+        )
+        await self.coordinator.wait_idle("attached-prior")
+        self.coordinator.reliable_recall_enabled = True
+        await self.coordinator.submit(
+            "attached-prior", "sienna", "codex", "codex",
+            "这件事我现在又想起来了。", [],
+        )
+        await self.coordinator.wait_idle("attached-prior")
+        self.assertEqual(self.memory.reliable_calls, [])
+
+    async def test_query_selects_relevant_sentence_and_skips_unsplittable_long_text(self):
+        self.coordinator.reliable_recall_enabled = True
+        text = "今天吃了面，下午还散了步。晚上我又想起以前读书时总忘记内容。后来随手看了天气。"
+        await self.coordinator.submit("focused", "sienna", "codex", "codex", text, [])
+        await self.coordinator.wait_idle("focused")
+        self.assertEqual(
+            self.memory.reliable_calls,
+            [("晚上我又想起以前读书时总忘记内容。", 2)],
+        )
+        self.assertEqual(
+            self.coordinator._reliable_query(
+                "focused", 1, "我想起以前一起看海洋馆。别忘了买菜。", [], None,
+            ),
+            "我想起以前一起看海洋馆。",
+        )
+        self.assertEqual(
+            self.coordinator._reliable_query(
+                "focused", 1, "我今天还想跟你聊一件事。还记得吗？", [], None,
+            ),
+            "",
+        )
+        long_text = "我总是忘记" + "学过的内容" * 55
+        await self.coordinator.submit("long", "sienna", "codex", "codex", long_text, [])
+        await self.coordinator.wait_idle("long")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
 
     async def test_invalid_memory_item_fails_closed_and_is_not_snapshotted(self):
         self.coordinator.reliable_recall_enabled = True
