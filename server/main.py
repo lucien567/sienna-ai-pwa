@@ -323,6 +323,7 @@ reply_coordinator = ReplyCoordinator(
     collect_codex_reply,
     memory_write_coordinator,
     memory_observability,
+    reliable_recall_enabled=os.environ.get("SIENNA_RELIABLE_RECALL_ENABLED", "").lower() in {"1", "true", "yes"},
 )
 
 

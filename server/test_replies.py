@@ -3,6 +3,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
@@ -18,6 +19,16 @@ class FakeMemory:
     def __init__(self):
         self.interactions = []
         self.held = []
+        self.reliable_calls = []
+        self.reliable_result = {
+            "status": "ok", "items": [],
+            "counts": {"recalled": 0, "admitted": 0},
+            "semantic_capability": {"status": "available"},
+        }
+
+    async def retrieve_reliable_memories(self, query, max_results=5):
+        self.reliable_calls.append((query, max_results))
+        return self.reliable_result
 
     async def read_now(self):
         return "NOW"
@@ -811,6 +822,270 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(self.storage.get_conversation("temporary"))
         self.assertEqual(self.storage.history("temporary", 0, 10), [])
         await stream.aclose()
+
+    @staticmethod
+    def _admitted(bucket_id, content):
+        return {
+            "bucket_id": bucket_id, "content": content,
+            "admission": {"status": "admitted", "reason": "semantic_high"},
+            "historical_fact_proof": False,
+        }
+
+    async def test_natural_paraphrase_uses_reliable_memory_without_queryless_breath(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [
+            self._admitted("study-01", "我们聊过学习内容过段时间就记不牢。"),
+        ]
+        message = "老公，我发现自己学过好多东西，过段时间又忘了。"
+        await self.coordinator.submit("natural", "sienna", "codex", "codex", message, [])
+        await self.coordinator.wait_idle("natural")
+
+        self.assertEqual(self.memory.reliable_calls, [(message, 2)])
+        ob = self.codex_calls[-1][2]["ob_memory"]
+        self.assertIn("study-01", ob)
+        self.assertNotEqual(ob, "OB")
+        self.assertIn("do not merge separate events", ob)
+        self.assertEqual(self.storage.history("natural", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_natural_reflection_does_not_require_a_recall_phrase_or_pronoun(self):
+        self.coordinator.reliable_recall_enabled = True
+        await self.coordinator.submit(
+            "reflection", "sienna", "codex", "codex", "学完之后总是忘掉。", [],
+        )
+        await self.coordinator.wait_idle("reflection")
+        self.assertEqual(self.memory.reliable_calls, [("学完之后总是忘掉。", 2)])
+
+    async def test_local_trigger_curated_positive_and_negative_cases(self):
+        self.coordinator.reliable_recall_enabled = True
+        cases = [
+            ("老公，我发现自己学过很多，转头又忘了。", [], True),
+            ("学完之后总是忘掉。", [], True),
+            ("你还记得那只小熊吗？", [], True),
+            ("最近总是想起以前聊过的事。", [], True),
+            ("我昨天有点担心自己的学习进度。", [], True),
+            ("老公，早安", [], False),
+            ("今天天气怎么样？", [], False),
+            ("你能帮我检查代码吗？", [], False),
+            ("我给你一个 token：sk-abcdef12345", [], False),
+            ("不对，你记错了，我说的不是那次。", [], False),
+            ("看看这张图片", [{"kind": "image"}], False),
+        ]
+        for text, attachments, expected in cases:
+            with self.subTest(text=text):
+                query = self.coordinator._reliable_query("matrix", 1, text, attachments, None)
+                self.assertEqual(bool(query), expected)
+
+    async def test_unrelated_chat_and_greeting_skip_outbound_and_random_ob(self):
+        self.coordinator.reliable_recall_enabled = True
+        for message in ("老公，早安", "今天天气怎么样？"):
+            await self.coordinator.submit("casual", "sienna", "codex", "codex", message, [])
+            await self.coordinator.wait_idle("casual")
+        self.assertEqual(self.memory.reliable_calls, [])
+        self.assertEqual([call[2]["ob_memory"] for call in self.codex_calls], ["", ""])
+
+    async def test_retrieval_and_injection_are_separate_decisions(self):
+        self.coordinator.reliable_recall_enabled = True
+        await self.coordinator.submit(
+            "empty", "sienna", "codex", "codex",
+            "我学了许多东西，隔一阵又会忘记。", [],
+        )
+        await self.coordinator.wait_idle("empty")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertEqual(self.storage.history("empty", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_user_asks_not_to_bring_up_past_retrieval_does_not_inject(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [self._admitted("past-01", "以前的一件事")]
+        await self.coordinator.submit(
+            "no-mention", "sienna", "codex", "codex",
+            "我现在有点难过，但别提以前的事。", [],
+        )
+        await self.coordinator.wait_idle("no-mention")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+
+    async def test_recall_telemetry_excludes_query_and_private_body(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [self._admitted("safe-01", "私人测试正文")]
+        with self.assertLogs("server.replies", level="INFO") as captured:
+            await self.coordinator.submit(
+                "telemetry", "sienna", "codex", "codex",
+                "我最近又想起一段仅供测试的往事。", [],
+            )
+            await self.coordinator.wait_idle("telemetry")
+        logs = "\n".join(captured.output)
+        self.assertIn("gateway_request=1", logs)
+        self.assertIn("embedding_outbound=unknown", logs)
+        self.assertNotIn("仅供测试", logs)
+        self.assertNotIn("私人测试正文", logs)
+
+    async def test_explicit_recall_and_two_distinct_events_remain_separate(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [
+            self._admitted("aquarium-01", "我们聊过海洋馆里的小熊。"),
+            self._admitted("aquarium-02", "另一次我们提起了海豚。"),
+        ]
+        await self.coordinator.submit(
+            "explicit", "sienna", "claude", "anthropic_compatible",
+            "你还记得海洋馆里的那只小熊吗？", [],
+        )
+        await self.coordinator.wait_idle("explicit")
+        ob = self.executor.jobs[-1]["ob_memory"]
+        self.assertIn("aquarium-01", ob)
+        self.assertIn("aquarium-02", ob)
+        self.assertIn("do not merge separate events", ob)
+        self.assertNotIn("historical_fact_proof=true", ob)
+
+    async def test_correction_does_not_repeat_unreliable_old_version(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [self._admitted("old-01", "旧版本")]
+        for text in ("我学了很多东西，过一阵就忘了。", "不对，你记错了，我说的不是那次。"):
+            await self.coordinator.submit("correction", "sienna", "codex", "codex", text, [])
+            await self.coordinator.wait_idle("correction")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+
+    async def test_duplicate_query_and_retry_do_not_resend(self):
+        self.coordinator.reliable_recall_enabled = True
+        text = "我学过的东西总是很快就忘记。"
+        for _ in range(2):
+            await self.coordinator.submit("duplicate", "sienna", "codex", "codex", text, [])
+            await self.coordinator.wait_idle("duplicate")
+        assistant_id = int(self.storage.history("duplicate", 0, 10)[-1]["id"])
+        await self.coordinator.retry(assistant_id, "regenerate")
+        await self.coordinator.wait_idle("duplicate")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
+
+    async def test_failure_and_timeout_fall_back_without_blocking_chat(self):
+        self.coordinator.reliable_recall_enabled = True
+        async def fail(_query, max_results=2):
+            raise OSError("network unavailable")
+        self.memory.retrieve_reliable_memories = fail
+        await self.coordinator.submit(
+            "failure", "sienna", "codex", "codex", "我学的东西很快就会忘记。", [],
+        )
+        await self.coordinator.wait_idle("failure")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+
+        async def delayed(_query, max_results=2):
+            await asyncio.sleep(0)
+            return self.memory.reliable_result
+        self.memory.retrieve_reliable_memories = delayed
+        with patch("server.replies.asyncio.wait_for", side_effect=TimeoutError):
+            await self.coordinator.submit(
+                "timeout", "sienna", "codex", "codex", "我学的内容过阵子总会忘。", [],
+            )
+            await self.coordinator.wait_idle("timeout")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertEqual(self.storage.history("timeout", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_unexpected_local_recall_error_still_allows_normal_reply(self):
+        self.coordinator.reliable_recall_enabled = True
+        with patch.object(self.coordinator, "_reliable_query", side_effect=RuntimeError("private detail")):
+            await self.coordinator.submit(
+                "local-error", "sienna", "codex", "codex", "我学的内容又忘了。", [],
+            )
+            await self.coordinator.wait_idle("local-error")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.assertEqual(self.storage.history("local-error", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_concurrent_retrieval_is_bounded_and_late_result_is_not_injected(self):
+        self.coordinator.reliable_recall_enabled = True
+        started = asyncio.Event()
+        release = asyncio.Event()
+        async def delayed(query, max_results=2):
+            self.memory.reliable_calls.append((query, max_results))
+            started.set()
+            await release.wait()
+            return {
+                "status": "ok", "items": [self._admitted("late-01", "迟到记忆")],
+                "counts": {"recalled": 1, "admitted": 1},
+                "semantic_capability": {"status": "available"},
+            }
+        self.memory.retrieve_reliable_memories = delayed
+        await self.coordinator.submit("first", "sienna", "codex", "codex", "我学的知识又忘了。", [])
+        await started.wait()
+        await self.coordinator.submit("second", "sienna", "codex", "codex", "我以前学过的事又忘了。", [])
+        await self.coordinator.wait_idle("second")
+        self.assertEqual(len(self.memory.reliable_calls), 1)
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+        self.coordinator._pending["first"].cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await self.coordinator.wait_idle("first")
+        release.set()
+        await asyncio.sleep(0)
+        self.assertNotIn("迟到记忆", str(self.codex_calls))
+
+    async def test_all_provider_routes_receive_only_admitted_reliable_context(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [self._admitted("shared-01", "共同学习的真实记录")]
+        for provider in ("codex", "anthropic_compatible", "openai_compatible", "claude_code_cli"):
+            agent = "codex" if provider == "codex" else "claude"
+            await self.coordinator.submit(
+                provider, "sienna", agent, provider, "我学过许多东西又忘了。", [],
+            )
+            await self.coordinator.wait_idle(provider)
+            context = self.codex_calls[-1][2] if provider == "codex" else self.executor.jobs[-1]
+            self.assertIn("shared-01", context["ob_memory"])
+            if provider != "codex":
+                self.assertTrue(context["include_memory"])
+
+    async def test_elliptical_followup_uses_only_one_short_user_turn(self):
+        self.coordinator.reliable_recall_enabled = True
+        await self.coordinator.submit(
+            "context", "sienna", "codex", "codex", "我以前读过很多教材。", [],
+        )
+        await self.coordinator.wait_idle("context")
+        await self.coordinator.submit(
+            "context", "sienna", "codex", "codex", "这件事我现在又想起来了。", [],
+        )
+        await self.coordinator.wait_idle("context")
+        self.assertEqual(self.memory.reliable_calls[-1][0], "我以前读过很多教材。 这件事我现在又想起来了。")
+        self.assertNotIn("CODEX:ok", self.memory.reliable_calls[-1][0])
+
+    async def test_invalid_memory_item_fails_closed_and_is_not_snapshotted(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [
+            {"content": "不应注入", "admission": {"status": "admitted"}, "historical_fact_proof": False},
+        ]
+        await self.coordinator.submit(
+            "bad-item", "sienna", "codex", "codex", "我以前学的事又忘记了。", [],
+        )
+        await self.coordinator.wait_idle("bad-item")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+
+        self.memory.reliable_result["items"] = [self._admitted("source-01", "仅在当轮使用的正文")]
+        await self.coordinator.submit(
+            "good-item", "sienna", "codex", "codex", "我以前学的东西过阵子就忘。", [],
+        )
+        await self.coordinator.wait_idle("good-item")
+        with self.storage._database() as db:
+            row = db.execute(
+                "SELECT source_id, original_snapshot_hash, injected_snapshot_hash "
+                "FROM memory_injection_items WHERE source_type = 'ob_breath_reliable' "
+                "AND source_id = 'source-01'"
+            ).fetchone()
+        self.assertEqual(row[0], "source-01")
+        self.assertIsNone(row[1])
+        self.assertIsNone(row[2])
+
+    async def test_claude_resume_receives_reliable_memory_on_later_turn(self):
+        self.coordinator.reliable_recall_enabled = True
+        await self.coordinator.submit(
+            "claude-resume", "sienna", "claude", "claude_code_cli", "老公，早安", [],
+        )
+        await self.coordinator.wait_idle("claude-resume")
+        self.memory.reliable_result["items"] = [self._admitted("later-01", "共同学习的一段记录")]
+        await self.coordinator.submit(
+            "claude-resume", "sienna", "claude", "claude_code_cli",
+            "我以前学过的内容现在又忘了。", [],
+        )
+        await self.coordinator.wait_idle("claude-resume")
+        job = self.executor.jobs[-1]
+        self.assertTrue(job["thread_id"])
+        self.assertTrue(job["include_memory"])
+        self.assertIn("later-01", job["ob_memory"])
 
 
 if __name__ == "__main__":

@@ -469,7 +469,7 @@ class MemoryService:
                 {"query": query, "max_results": max_results},
             )
         except (RuntimeError, OSError, TimeoutError, ValueError):
-            _LOG.warning("Reliable memory retrieval unavailable", exc_info=True)
+            _LOG.warning("Reliable memory retrieval unavailable")
             return _empty_reliable_retrieval("unavailable")
         parsed = _parse_reliable_retrieval(raw_response, query, max_results)
         return parsed or _empty_reliable_retrieval("invalid_response")

@@ -49,6 +49,21 @@ class ReliableRetrievalTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["contract_scope"], "retrieval_relevance_only")
         self.assertFalse(result["results"][0]["historical_fact_proof"])
 
+    def test_natural_paraphrase_without_shared_topic_words_needs_high_semantic_score(self):
+        query = "学完之后总是忘掉"
+        memory = [bucket("learning", "读过的内容很快想不起来")]
+        admitted = reliable.build_contract(
+            query, memory, {"learning": 0.86}, diagnostics(True), 2,
+        )
+        rejected = reliable.build_contract(
+            query, memory, {"learning": 0.82}, diagnostics(True), 2,
+        )
+
+        self.assertEqual(admitted["results"][0]["admission"]["reason"], "semantic_high")
+        self.assertEqual(admitted["results"][0]["admission"]["lexical_support"], 0)
+        self.assertEqual(rejected["results"], [])
+        self.assertEqual(rejected["candidates"][0]["admission"]["reason"], "insufficient_direct_evidence")
+
     def test_semantic_unavailable_falls_back_only_to_strong_lexical_evidence(self):
         result = reliable.build_contract(
             "海洋馆 小熊",

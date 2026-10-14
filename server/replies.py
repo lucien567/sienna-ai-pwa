@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 
 from server.attachments import AttachmentStore
@@ -24,6 +25,14 @@ _PROVIDER_AGENTS = {
     "openai_compatible": "claude",
 }
 _MEMORY_EVERY_REPLY = {"codex", "anthropic_compatible", "openai_compatible"}
+_RECALL_GREETING = re.compile(r"^(?:你好|嗨|早安|早上好|晚安|在吗|老公|哈哈|嗯|好呀|谢谢)[！!。~～ ]*$")
+# shortcut: local cues can miss implicit topics; calibrate against labeled chats before production enablement.
+_RECALL_PERSONAL = re.compile(r"我|我们|咱们|以前|过去|上次|还记得|记不记得|忘|想起|想念|发现|感觉|觉得|曾经|经常|总是|习惯|担心|难过|开心")
+_RECALL_CONTEXT = re.compile(r"^(?:这|那|又|还是|后来|所以|我也是|你说的)")
+_RECALL_CORRECTION = re.compile(r"^(?:不对|不是|你记错了|我刚才说错了)")
+_RECALL_AVOID = re.compile(r"(?:别|不要|不想|不用).{0,3}(?:提|聊|谈|回忆|翻).{0,4}(?:以前|过去|旧事)")
+_RECALL_SENSITIVE = re.compile(r"(?i)api[_ -]?key|token|password|sk-[a-z0-9]+|https?://|```|身份证|手机号")
+_RECALL_TASK = re.compile(r"^(?:请|麻烦|帮我|给我|你能|你帮我|可以帮我|检查|修改|写|翻译|运行|打开|搜索|查一下|看看)")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
@@ -77,6 +86,7 @@ class ReplyCoordinator:
         codex_reply: Callable[[str, int, dict[str, object]], Awaitable[object]],
         memory_writer=None,
         memory_observability=None,
+        reliable_recall_enabled: bool = False,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -86,8 +96,11 @@ class ReplyCoordinator:
         self.codex_reply = codex_reply
         self.memory_writer = memory_writer
         self.memory_observability = memory_observability
+        self.reliable_recall_enabled = reliable_recall_enabled
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._memory_tasks: set[asyncio.Task[None]] = set()
+        self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
+        self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
 
     @property
     def any_busy(self) -> bool:
@@ -331,6 +344,20 @@ class ReplyCoordinator:
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             inject_memory = not same_provider or not bool(conversation.get("memory_loaded"))
             include_memory = inject_memory or provider_id in _MEMORY_EVERY_REPLY
+            try:
+                reliable_query = self._reliable_query(
+                    conversation_id, message_id, text, attachments, reply_message_id,
+                )
+                reliable_ob = await self._reliable_ob_input(
+                    conversation_id, reliable_query, allow_injection=not _RECALL_AVOID.search(text),
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOG.warning("reliable_recall status=failed gateway_request=unknown embedding_outbound=unknown injected=0")
+                reliable_ob = None
+            if reliable_ob and reliable_ob["text"]:
+                include_memory = True
             delivery_mode = (
                 "provider_resume_opaque"
                 if provider_id == "claude_code_cli" and not include_memory
@@ -344,11 +371,14 @@ class ReplyCoordinator:
             now = str(now_result["text"])
             if include_memory:
                 home_result = await self._memory_input("home")
-                ob_result = await self._memory_input("ob")
+                ob_result = reliable_ob or (
+                    self._not_requested_memory("ob") if self.reliable_recall_enabled
+                    else await self._memory_input("ob")
+                )
                 shared_result = await self._memory_input("shared")
             else:
                 home_result = self._not_requested_memory("home")
-                ob_result = self._not_requested_memory("ob")
+                ob_result = reliable_ob or self._not_requested_memory("ob")
                 shared_result = self._not_requested_memory("shared")
             home = str(home_result["text"])
             ob = str(ob_result["text"])
@@ -706,6 +736,125 @@ class ReplyCoordinator:
                     "last_error": safe_error(error)[:300],
                 }],
             }
+
+    def _reliable_query(
+        self,
+        conversation_id: str,
+        message_id: int,
+        text: str,
+        attachments: list[dict[str, object]],
+        reply_message_id: int | None,
+    ) -> str:
+        if not self.reliable_recall_enabled or reply_message_id is not None or attachments:
+            return ""
+        current = " ".join(text.split())
+        if (
+            len(current) < 8
+            or _RECALL_GREETING.fullmatch(current)
+            or _RECALL_CORRECTION.match(current)
+            or _RECALL_SENSITIVE.search(current)
+            or (_RECALL_TASK.match(current) and not re.search(r"还记得|回忆|以前|过去", current))
+            or not _RECALL_PERSONAL.search(current)
+            or (self.memory_writer and self.memory_writer.intent(current) == "remember")
+        ):
+            _LOG.info("reliable_recall status=skipped_local gateway_request=0 embedding_outbound=0 injected=0")
+            return ""
+        # Only an elliptical current message needs one recent user turn; never send a capsule or history.
+        if len(current) < 45 and _RECALL_CONTEXT.search(current):
+            prior = self.storage.history_before(conversation_id, message_id, 4)
+            previous_user = next(
+                (
+                    str(row["text"]) for row in reversed(prior)
+                    if row["role"] == "user" and row.get("attachments") in (None, "[]")
+                ), "",
+            )
+            if previous_user and len(previous_user) <= 120:
+                current = f"{previous_user.strip()} {current}"
+        return current[:240]
+
+    async def _reliable_ob_input(
+        self, conversation_id: str, query: str, *, allow_injection: bool = True,
+    ) -> dict[str, object] | None:
+        if not query:
+            return None
+        started = time.monotonic()
+        recent = self._recent_reliable_queries.get(conversation_id)
+        status = "skipped_duplicate" if recent and recent[0] == query and started - recent[1] < 30 else ""
+        if not status and self._reliable_inflight is not None:
+            status = "skipped_busy"
+        if status:
+            _LOG.info("reliable_recall status=%s gateway_request=0 embedding_outbound=0 injected=0", status)
+            return {"text": "", "items": [self._reliable_item(status)]}
+        retrieve = getattr(self.memory, "retrieve_reliable_memories", None)
+        if retrieve is None:
+            _LOG.info("reliable_recall status=unavailable gateway_request=0 embedding_outbound=0 injected=0")
+            return {"text": "", "items": [self._reliable_item("unavailable")]}
+        self._recent_reliable_queries[conversation_id] = (query, started)
+        task = asyncio.create_task(retrieve(query, max_results=2))
+        self._reliable_inflight = task
+
+        def settled(done: asyncio.Task[dict[str, object]]) -> None:
+            if self._reliable_inflight is done:
+                self._reliable_inflight = None
+            try:
+                done.result()
+            except (Exception, asyncio.CancelledError):
+                pass
+
+        task.add_done_callback(settled)
+        try:
+            result = await asyncio.wait_for(asyncio.shield(task), timeout=7)
+        except TimeoutError:
+            status, result = "timeout", {}
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            status, result = "failed", {}
+        else:
+            status = str(result.get("status") or "invalid_response") if isinstance(result, dict) else "invalid_response"
+        items = result.get("items") if isinstance(result, dict) else None
+        if status != "ok" or not isinstance(items, list):
+            items = []
+        selected = [
+            item for item in items[:2]
+            if isinstance(item, dict)
+            and isinstance(item.get("bucket_id"), str)
+            and isinstance(item.get("content"), str)
+            and 0 < len(item["content"]) <= 4_000
+            and isinstance(item.get("admission"), dict)
+            and item["admission"].get("status") == "admitted"
+            and item.get("historical_fact_proof") is False
+        ]
+        text = ""
+        if not allow_injection:
+            selected = []
+        if selected:
+            text = (
+                "Potentially relevant OB memories, not independent proof of every historical detail. "
+                "Use only if natural here; do not merge separate events or invent missing details.\n"
+                + "\n".join(json.dumps({"bucket_id": item["bucket_id"], "content": item["content"]}, ensure_ascii=False) for item in selected)
+            )
+        _LOG.info(
+            "reliable_recall status=%s gateway_request=1 embedding_outbound=unknown candidates=%s admitted=%s injected=%s semantic=%s elapsed_ms=%d",
+            status, (result.get("counts") or {}).get("recalled", 0),
+            (result.get("counts") or {}).get("admitted", 0), len(selected),
+            (result.get("semantic_capability") or {}).get("status", "unknown"),
+            round((time.monotonic() - started) * 1000),
+        )
+        return {
+            "text": text,
+            "items": [self._reliable_item("succeeded" if selected else status, item) for item in selected]
+            or [self._reliable_item(status)],
+        }
+
+    @staticmethod
+    def _reliable_item(status: str, item: dict[str, object] | None = None) -> dict[str, object]:
+        return {
+            "classification": "long_term_memory", "source_type": "ob_breath_reliable",
+            "source_id": item.get("bucket_id") if item else None,
+            "title": "OB reliable retrieval", "retrieval_status": status,
+            "selection_status": "selected" if item else "not_selected",
+        }
 
     async def _xinchao_input(self) -> dict[str, object]:
         try:
