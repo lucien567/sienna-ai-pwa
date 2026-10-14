@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import re
@@ -35,6 +36,7 @@ _RECALL_SENSITIVE = re.compile(r"(?i)api[_ -]?key|token|password|bearer\s+\S+|sk
 _RECALL_TASK = re.compile(r"^(?:请|麻烦|帮我|给我|你能|你帮我|可以帮我|检查|修改|写|翻译|运行|打开|搜索|查一下|看看)")
 _RECALL_TOPIC = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念|忘|记不住")
 _RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念")
+_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
@@ -89,6 +91,8 @@ class ReplyCoordinator:
         memory_writer=None,
         memory_observability=None,
         reliable_recall_enabled: bool = False,
+        reliable_trial_conversation_id: str | None = None,
+        reliable_trial_message_sha256: str | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -99,6 +103,18 @@ class ReplyCoordinator:
         self.memory_writer = memory_writer
         self.memory_observability = memory_observability
         self.reliable_recall_enabled = reliable_recall_enabled
+        self._trial_conversation_id = reliable_trial_conversation_id
+        self._trial_hashes: frozenset[str] | None = None
+        if reliable_trial_conversation_id is not None:
+            parts = (reliable_trial_message_sha256 or "").split(",")
+            valid = (
+                bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", reliable_trial_conversation_id))
+                and 1 <= len(parts) <= 6
+                and all(_SHA256.fullmatch(part.strip()) for part in parts)
+            )
+            hashes = [part.strip().lower() for part in parts]
+            self._trial_hashes = frozenset(hashes) if valid and len(set(hashes)) == len(hashes) else frozenset()
+        self._trial_gateway_requests = 0
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
@@ -110,6 +126,23 @@ class ReplyCoordinator:
 
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending
+
+    def reliable_trial_status(self) -> dict[str, bool | int]:
+        return {
+            "enabled": bool(self.reliable_recall_enabled and self._trial_conversation_id and self._trial_hashes),
+            "gateway_requests": self._trial_gateway_requests,
+        }
+
+    def _reliable_enabled_for(self, conversation_id: str, text: str) -> bool:
+        if not self.reliable_recall_enabled:
+            return False
+        if self._trial_hashes is None:
+            return True
+        return bool(
+            self._trial_hashes
+            and conversation_id == self._trial_conversation_id
+            and hashlib.sha256(text.encode("utf-8")).hexdigest() in self._trial_hashes
+        )
 
     async def submit(
         self,
@@ -372,7 +405,7 @@ class ReplyCoordinator:
             if include_memory:
                 home_result = await self._memory_input("home")
                 ob_result = reliable_ob or (
-                    self._not_requested_memory("ob") if self.reliable_recall_enabled
+                    self._not_requested_memory("ob") if self._reliable_enabled_for(conversation_id, text)
                     else await self._memory_input("ob")
                 )
                 shared_result = await self._memory_input("shared")
@@ -745,7 +778,11 @@ class ReplyCoordinator:
         attachments: list[dict[str, object]],
         reply_message_id: int | None,
     ) -> str:
-        if not self.reliable_recall_enabled or reply_message_id is not None or attachments:
+        if not self._reliable_enabled_for(conversation_id, text):
+            if self.reliable_recall_enabled and self._trial_hashes is not None:
+                _LOG.info("reliable_recall status=skipped_trial_scope gateway_request=0 embedding_outbound=0 injected=0")
+            return ""
+        if reply_message_id is not None or attachments:
             return ""
         current = text.strip()
         if _RECALL_AVOID.search(current):
@@ -769,6 +806,8 @@ class ReplyCoordinator:
             return ""
         # Only a short deictic sentence needs the immediately preceding user turn.
         if len(query) < 45 and _RECALL_CONTEXT.match(query):
+            if self._trial_hashes is not None:
+                return ""  # Trial queries never include an unapproved earlier message.
             prior = self.storage.history_before(conversation_id, message_id, 4)
             recent = prior[-2:] if prior and prior[-1]["role"] == "assistant" else prior[-1:]
             previous = next((row for row in reversed(recent) if row["role"] == "user"), None)
@@ -814,6 +853,10 @@ class ReplyCoordinator:
     ) -> dict[str, object] | None:
         if not query:
             return None
+        if self._trial_hashes is not None and (
+            not self.reliable_trial_status()["enabled"] or conversation_id != self._trial_conversation_id
+        ):
+            return None
         started = time.monotonic()
         recent = self._recent_reliable_queries.get(conversation_id)
         status = "skipped_duplicate" if recent and recent[0] == query and started - recent[1] < 30 else ""
@@ -822,10 +865,15 @@ class ReplyCoordinator:
         if status:
             _LOG.info("reliable_recall status=%s gateway_request=0 embedding_outbound=0 injected=0", status)
             return {"text": "", "items": [self._reliable_item(status)]}
+        if self._trial_hashes is not None and self._trial_gateway_requests >= 4:
+            _LOG.info("reliable_recall status=skipped_trial_limit gateway_request=0 embedding_outbound=0 injected=0")
+            return {"text": "", "items": [self._reliable_item("skipped_trial_limit")]}
         retrieve = getattr(self.memory, "retrieve_reliable_memories", None)
         if retrieve is None:
             _LOG.info("reliable_recall status=unavailable gateway_request=0 embedding_outbound=0 injected=0")
             return {"text": "", "items": [self._reliable_item("unavailable")]}
+        if self._trial_hashes is not None:
+            self._trial_gateway_requests += 1
         self._recent_reliable_queries[conversation_id] = (query, started)
         task = asyncio.create_task(retrieve(query, max_results=2))
         self._reliable_inflight = task

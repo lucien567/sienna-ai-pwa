@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import tempfile
 import unittest
@@ -180,6 +181,16 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.temporary_directory.cleanup()
+
+    def _trial_coordinator(self, messages, conversation_id="trial"):
+        hashes = ",".join(hashlib.sha256(message.encode("utf-8")).hexdigest() for message in messages)
+        return ReplyCoordinator(
+            self.storage, self.attachments, self.events, self.memory, self.executor,
+            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            reliable_recall_enabled=True,
+            reliable_trial_conversation_id=conversation_id,
+            reliable_trial_message_sha256=hashes,
+        )
 
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
@@ -846,6 +857,68 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotEqual(ob, "OB")
         self.assertIn("do not merge separate events", ob)
         self.assertEqual(self.storage.history("natural", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_trial_only_allows_exact_messages_in_one_conversation(self):
+        allowed = "我以前读过很多书，后来有些内容忘了。"
+        other = "我最近想起以前的一件小事。"
+        self.coordinator = self._trial_coordinator([allowed])
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", allowed, [])
+        await self.coordinator.wait_idle("trial")
+        await self.coordinator.submit("other", "sienna", "codex", "codex", allowed, [])
+        await self.coordinator.wait_idle("other")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "OB")
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", other, [])
+        await self.coordinator.wait_idle("trial")
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "OB")
+        self.assertEqual(self.memory.reliable_calls, [(allowed, 2)])
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 1})
+
+    async def test_trial_fails_closed_without_valid_scope(self):
+        message = "我以前读过很多书，后来有些内容忘了。"
+        self.coordinator = self._trial_coordinator([], "trial")
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", message, [])
+        await self.coordinator.wait_idle("trial")
+        self.assertEqual(self.memory.reliable_calls, [])
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "OB")
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": False, "gateway_requests": 0})
+
+        self.coordinator = ReplyCoordinator(
+            self.storage, self.attachments, self.events, self.memory, self.executor,
+            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            reliable_recall_enabled=True,
+            reliable_trial_conversation_id="trial",
+            reliable_trial_message_sha256="invalid-hash",
+        )
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": False, "gateway_requests": 0})
+        self.assertEqual(self.coordinator._reliable_query("trial", 1, message, [], None), "")
+
+    async def test_trial_stops_before_fifth_gateway_request_even_after_failures(self):
+        messages = [f"我以前学过第{index}门课，后来有些内容忘了。" for index in range(5)]
+        self.coordinator = self._trial_coordinator(messages)
+        attempted = []
+
+        async def fail(query, max_results=2):
+            attempted.append(query)
+            raise OSError("network unavailable")
+
+        self.memory.retrieve_reliable_memories = fail
+        for message in messages:
+            await self.coordinator.submit("trial", "sienna", "codex", "codex", message, [])
+            await self.coordinator.wait_idle("trial")
+        self.assertEqual(attempted, messages[:4])
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 4})
+        self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
+
+    async def test_trial_does_not_append_unapproved_prior_message(self):
+        previous = "我以前读过很多教材。"
+        current = "这件事我现在又想起来了。"
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", previous, [])
+        await self.coordinator.wait_idle("trial")
+        self.coordinator = self._trial_coordinator([current])
+        await self.coordinator.submit("trial", "sienna", "codex", "codex", current, [])
+        await self.coordinator.wait_idle("trial")
+        self.assertEqual(self.memory.reliable_calls, [])
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 0})
 
     async def test_natural_reflection_does_not_require_a_recall_phrase_or_pronoun(self):
         self.coordinator.reliable_recall_enabled = True

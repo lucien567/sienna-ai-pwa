@@ -160,8 +160,8 @@ async def require_relay_secret() -> None:
 
 
 @app.get("/relay/healthz")
-async def relay_health() -> dict[str, bool]:
-    return {"ok": True}
+async def relay_health() -> dict[str, object]:
+    return {"ok": True, "reliable_recall_trial": reply_coordinator.reliable_trial_status()}
 
 
 @app.post("/relay/app/session")
@@ -324,6 +324,8 @@ reply_coordinator = ReplyCoordinator(
     memory_write_coordinator,
     memory_observability,
     reliable_recall_enabled=os.environ.get("SIENNA_RELIABLE_RECALL_ENABLED", "").lower() in {"1", "true", "yes"},
+    reliable_trial_conversation_id=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_CONVERSATION_ID", ""),
+    reliable_trial_message_sha256=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_MESSAGE_SHA256", ""),
 )
 
 

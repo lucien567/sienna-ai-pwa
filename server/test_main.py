@@ -566,10 +566,12 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
 class HealthTest(unittest.IsolatedAsyncioTestCase):
     async def test_health(self):
         self.assertIn("/relay/healthz", {route.path for route in app.routes})
-        self.assertEqual(
-            await relay_health(),
-            {"ok": True},
-        )
+        with patch("server.main.reply_coordinator") as coordinator:
+            coordinator.reliable_trial_status.return_value = {"enabled": True, "gateway_requests": 2}
+            self.assertEqual(
+                await relay_health(),
+                {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2}},
+            )
 
 
 class FakeCoordinator:
