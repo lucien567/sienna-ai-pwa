@@ -315,6 +315,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             api = await executor.execute(job)
             openai = await executor.execute({**job, "provider_id": "openai_compatible"})
             cli = await executor.execute({**job, "provider_id": "claude_code_cli"})
+            for provider in ("anthropic_compatible", "openai_compatible", "claude_code_cli"):
+                await executor.execute({
+                    **job, "provider_id": provider, "thread_id": "existing-session",
+                    "include_memory": False, "ob_memory": "", "xinchao_state": "",
+                })
 
         self.assertEqual(api["text"], "API reply")
         self.assertEqual(api["thread_id"], "claude:anthropic_compatible:chat")
@@ -347,6 +352,16 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         system_index = calls[2][0].index("--append-system-prompt") + 1
         self.assertIn("Lucien's simulated state", calls[2][0][system_index])
         self.assertIn("RELIABLE_TEST_BUCKET", calls[2][0][system_index])
+        from server.integrations import COMPANION_INSTRUCTIONS
+        systems = [calls[0][2]["system"], calls[1][2]["messages"][0]["content"], calls[2][0][system_index],
+                   calls[3][2]["system"], calls[4][2]["messages"][0]["content"]]
+        resumed_args = calls[5][0]
+        self.assertIn("--resume", resumed_args)
+        systems.append(resumed_args[resumed_args.index("--append-system-prompt") + 1])
+        for system in systems:
+            self.assertIn(COMPANION_INSTRUCTIONS, system)
+        for system in systems[3:]:
+            self.assertNotIn("RELIABLE_TEST_BUCKET", system)
 
     async def test_image_bytes_are_sent_in_each_provider_native_multimodal_format(self):
         api_calls = []

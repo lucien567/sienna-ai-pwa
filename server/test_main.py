@@ -1,6 +1,9 @@
 import asyncio
 import json
+import os
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -568,10 +571,48 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/relay/healthz", {route.path for route in app.routes})
         with patch("server.main.reply_coordinator") as coordinator:
             coordinator.reliable_trial_status.return_value = {"enabled": True, "gateway_requests": 2}
+            coordinator.reliable_recall_status.return_value = {"enabled": True, "mode": "trial"}
             self.assertEqual(
                 await relay_health(),
-                {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2}},
+                {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2},
+                 "reliable_recall": {"enabled": True, "mode": "trial"}},
             )
+
+    def test_recall_configuration_on_fresh_process_start(self):
+        prefix = "SIENNA_RELIABLE_RECALL_"
+        cases = [
+            ({}, "off"),
+            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "0"}, "off"),
+            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
+              "TRIAL_MESSAGE_SHA256": "a" * 64}, "trial"),
+            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""}, "invalid_trial"),
+            ({"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64}, "invalid_trial"),
+            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"}, "invalid_trial"),
+        ]
+        with tempfile.TemporaryDirectory() as directory:
+            for values, mode in cases:
+                with self.subTest(values=values):
+                    env = {k: v for k, v in os.environ.items() if not k.startswith(prefix)}
+                    env.update({prefix + k: v for k, v in values.items()})
+                    env.update(SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
+                               SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"))
+                    process = subprocess.run(
+                        [sys.executable, "-B", "-c",
+                         "import asyncio,json; from unittest.mock import patch; "
+                         "from server.integrations import LocalExecutor\n"
+                         "with patch.object(LocalExecutor, '_read_settings', return_value={}):\n"
+                         " from server.main import relay_health\n"
+                         "print(json.dumps(asyncio.run(relay_health())))"],
+                        cwd=WEB_ROOT.parent, env=env, capture_output=True, text=True, timeout=15,
+                    )
+                    self.assertEqual(process.returncode, 0, process.stderr)
+                    result = json.loads(process.stdout)
+                    self.assertEqual(result["reliable_recall"], {
+                        "enabled": mode in {"daily", "trial"}, "mode": mode,
+                    })
+                    self.assertEqual(result["reliable_recall_trial"]["enabled"], mode == "trial")
 
 
 class FakeCoordinator:

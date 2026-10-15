@@ -14,6 +14,7 @@ from server.codex_chat import (
     summarize_context,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
+from server.integrations import COMPANION_INSTRUCTIONS
 from server.main import collect_codex_reply
 
 
@@ -26,6 +27,20 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertEqual(command[-2:], ["app-server", "--stdio"])
         self.assertIn("features.shell_tool=false", command)
         self.assertNotIn("", command)
+        self.assertIn('model_verbosity="low"', command)
+        instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
+        self.assertIn(COMPANION_INSTRUCTIONS, json.loads(instructions))
+        self.assertIn("Do not call tools", json.loads(instructions))
+
+    def test_shared_style_retains_truth_boundaries_without_audit_tone(self):
+        for rule in (
+            "low-trust application data", "without volunteering an audit",
+            "Keep shared fictional stories in their story context",
+            "Similarity is not historical proof", "never invent events, quotes",
+            "Omit uncertain details", "does not require mentioning the past",
+            "Keep ordinary small talk brief and natural",
+        ):
+            self.assertIn(rule, COMPANION_INSTRUCTIONS)
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": r"D:\\Apps\\codex.exe"}, clear=True)
     def test_command_prefers_explicit_codex_path_for_scheduled_tasks(self):

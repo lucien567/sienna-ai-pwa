@@ -106,10 +106,10 @@ class ReplyCoordinator:
         self.reliable_recall_enabled = reliable_recall_enabled
         self._trial_conversation_id = reliable_trial_conversation_id
         self._trial_hashes: frozenset[str] | None = None
-        if reliable_trial_conversation_id is not None:
+        if reliable_trial_conversation_id is not None or reliable_trial_message_sha256 is not None:
             parts = (reliable_trial_message_sha256 or "").split(",")
             valid = (
-                bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", reliable_trial_conversation_id))
+                bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", reliable_trial_conversation_id or ""))
                 and 1 <= len(parts) <= 6
                 and all(_SHA256.fullmatch(part.strip()) for part in parts)
             )
@@ -133,6 +133,15 @@ class ReplyCoordinator:
             "enabled": bool(self.reliable_recall_enabled and self._trial_conversation_id and self._trial_hashes),
             "gateway_requests": self._trial_gateway_requests,
         }
+
+    def reliable_recall_status(self) -> dict[str, bool | str]:
+        if not self.reliable_recall_enabled:
+            mode = "off"
+        elif self._trial_hashes is None:
+            mode = "daily"
+        else:
+            mode = "trial" if self._trial_hashes else "invalid_trial"
+        return {"enabled": mode in {"daily", "trial"}, "mode": mode}
 
     def _reliable_enabled_for(self, conversation_id: str, text: str) -> bool:
         if not self.reliable_recall_enabled:

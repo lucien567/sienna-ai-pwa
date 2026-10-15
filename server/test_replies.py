@@ -14,7 +14,7 @@ from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
-from server.memory_write import MemoryWriteResult, memory_intent
+from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
 from server.replies import ReplyCoordinator, ReplyError
 from server.storage import ChatStorage
 
@@ -876,6 +876,37 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.memory.reliable_calls, [(allowed, 2)])
         self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 1})
 
+    async def test_daily_mode_has_no_trial_allowlist_limit_or_writer_suppression(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory_writer.autonomous_enabled = True
+        self.assertEqual(self.coordinator.reliable_recall_status(), {"enabled": True, "mode": "daily"})
+        for index in range(4):
+            await self.coordinator.submit(
+                f"daily-{index}", "sienna", "codex", "codex",
+                f"我以前学过第{index}门课，后来有些内容忘了。", [],
+            )
+            await self.coordinator.wait_idle(f"daily-{index}")
+            await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory.reliable_calls), 4)
+        self.assertEqual(len(self.memory_writer.calls), 4)
+        self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": False, "gateway_requests": 0})
+
+        await self.coordinator.submit("explicit", "sienna", "codex", "codex", "记住这个：明天复习卡片。", [])
+        await self.coordinator.wait_idle("explicit")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(self.memory_writer.calls[-1][3], "remember")
+        await self.coordinator.submit("explicit", "sienna", "codex", "codex", "这段不要记下来。", [])
+        await self.coordinator.wait_idle("explicit")
+        self.assertIn("explicit", self.memory_writer.suppressed_through)
+
+        self.coordinator.reliable_recall_enabled = False
+        await self.coordinator.submit("off", "sienna", "codex", "codex", "我以前也聊过这个问题。", [])
+        await self.coordinator.wait_idle("off")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory.reliable_calls), 4)
+        self.assertEqual(len(self.memory_writer.calls), 6)
+        self.assertEqual(self.coordinator.reliable_recall_status(), {"enabled": False, "mode": "off"})
+
     async def test_trial_messages_do_not_start_writer_but_other_messages_still_do(self):
         ordinary = "我以前读过很多书，后来有些内容忘了。"
         explicit = "记住这个：我正在做一项小测试。"
@@ -902,6 +933,58 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.wait_idle("trial")
         await self.coordinator.wait_memory_idle()
         self.assertEqual(len(self.memory_writer.calls), 2)
+
+    async def test_daily_mode_runs_real_writer_ledger_and_diary_adapter(self):
+        calls = []
+
+        async def request(_url, **kwargs):
+            params = kwargs["body"]["params"]
+            calls.append(params)
+            if params["name"] == "breath_search":
+                self.assertEqual(params["arguments"]["mode"], "manual")
+                raw = ""
+            else:
+                self.assertEqual(params["name"], "diary_write")
+                self.assertTrue(params["arguments"]["source_content"])
+                self.assertTrue(params["arguments"]["items"][0]["source_ranges"])
+                raw = json.dumps({
+                    "schema": 1, "tool": "diary_write", "success": True,
+                    "items": [{"action": "created", "bucket_id": "a" * 32, "fingerprint": "a" * 64}],
+                })
+            return {"result": {"content": [{"text": raw}]}}
+
+        async def writer(_policy, evidence, _route):
+            ids = [item["id"] for item in evidence["messages"]]
+            return {
+                "decision": "remember", "reason": "synthetic shared decision",
+                "memories": [{
+                    "content": "我们聊了复习卡片。", "source_message_ids": ids,
+                    "quotes": [], "tags": [], "domain": ["学习"], "importance": 5,
+                }],
+            }
+
+        service = MemoryService("http://isolated.invalid", "test", [], None, request=request)
+        self.coordinator.memory_writer = MemoryWriteCoordinator(
+            self.storage, service, writer, debounce_seconds=0, autonomous_delay_seconds=0,
+        )
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [self._admitted("study-1", "合成旧记忆")]
+        for mode, message in (
+            ("autonomous", "我发现复习卡片能让我记得更牢。"),
+            ("explicit", "记住这个：我们决定明天复习卡片。"),
+        ):
+            await self.coordinator.submit(mode, "sienna", "codex", "codex", message, [])
+            await self.coordinator.wait_idle(mode)
+            await self.coordinator.wait_memory_idle()
+        with self.storage._database() as db:
+            tasks = db.execute("SELECT mode,status FROM memory_write_tasks ORDER BY mode").fetchall()
+            jobs = db.execute("SELECT mode,status,ob_tool FROM memory_write_jobs ORDER BY mode").fetchall()
+        self.assertEqual([tuple(row) for row in tasks], [("autonomous", "completed"), ("explicit", "completed")])
+        self.assertEqual([tuple(row) for row in jobs], [
+            ("autonomous", "written", "diary_write"), ("explicit", "written", "diary_write"),
+        ])
+        self.assertEqual([call["name"] for call in calls], ["breath_search", "diary_write"] * 2)
+        self.assertIn("study-1", self.codex_calls[0][2]["ob_memory"])
 
     async def test_trial_fails_closed_without_valid_scope(self):
         message = "我以前读过很多书，后来有些内容忘了。"
@@ -1199,9 +1282,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_timeout_logs_late_result_without_injecting_it(self):
         self.coordinator.reliable_recall_enabled = True
+        release = asyncio.Event()
 
         async def delayed(_query, max_results=2):
-            await asyncio.sleep(0.05)
+            await release.wait()
             return {
                 "status": "ok", "items": [self._admitted("late-02", "迟到记忆")],
                 "counts": {"recalled": 1, "admitted": 1},
@@ -1215,7 +1299,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                     "late", "sienna", "codex", "codex", "我学的内容又忘了。", [],
                 )
                 await self.coordinator.wait_idle("late")
-                await asyncio.sleep(0.06)
+                task = self.coordinator._reliable_inflight
+                self.assertIsNotNone(task)
+                release.set()
+                await asyncio.wait_for(asyncio.shield(task), timeout=1)
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
         self.assertTrue(any("status=late_result result=ok" in line for line in logs.output))
 

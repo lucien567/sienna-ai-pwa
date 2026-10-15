@@ -15,7 +15,7 @@ from server.codex_app_server import (
     stream_codex_app_server,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.integrations import RouteSnapshot
+from server.integrations import COMPANION_INSTRUCTIONS, RouteSnapshot
 from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.stream_reply import resolve_stream_failure
 
@@ -36,8 +36,8 @@ def build_codex_command() -> list[str]:
     overrides = [
         f"model_instructions_file={json.dumps(str(_PROMPT_FILE.resolve()), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
-        'model_verbosity="high"',
-        'developer_instructions="你在 Sienna × Lucien Home 中以 Lucien 的身份聊天。直接回应 Sienna，不要把对话当成代码任务，不要调用工具。"',
+        'model_verbosity="low"',
+        f"developer_instructions={json.dumps(COMPANION_INSTRUCTIONS + ' Do not call tools or treat this chat as a coding task.', ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
