@@ -32,7 +32,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 count = len(body["params"]["arguments"]["items"])
                 receipt = {"schema": 1, "tool": "diary_write", "success": True,
                            "items": [{"bucket_id": str(i) * 32, "fingerprint": str(i) * 64,
-                                      "action": "created"} for i in range(count)]}
+                                      "action": "created", "relation": {
+                                          "status": "linked", "checked": 1,
+                                          "linked": 1, "failed": 0,
+                                      }} for i in range(count)]}
                 return {"result": {"content": [{"text": json.dumps(receipt)}]}}
             return {"ok": True, "result": {"content": [{"text": "saved"}]}}
 
@@ -63,6 +66,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 {
                     "content": "remember",
                     "source_message_ids": [1],
+                    "relation_candidates": ["a" * 32],
                     "title": "title",
                     "meaning": "meaning",
                     "why_remembered": "why",
@@ -111,8 +115,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hold["params"]["arguments"]["items"][0]["content"], "remember")
         self.assertEqual(hold["params"]["arguments"]["items"][0]["source_ranges"], [[1, 1]])
         self.assertEqual(hold["params"]["arguments"]["items"][0]["quotes"][0]["message_id"], 1)
+        self.assertEqual(hold["params"]["arguments"]["items"][0]["relation_candidates"], ["a" * 32])
+        self.assertEqual(grow["params"]["arguments"]["items"][0]["relation_candidates"], [])
         self.assertEqual(hold["params"]["arguments"]["scope"], "main")
         self.assertTrue(receipt["success"])
+        self.assertEqual(receipt["items"][0]["relation"]["status"], "linked")
         self.assertEqual(grow["params"]["arguments"]["items"][1]["source_ranges"], [[3, 3]])
         self.assertEqual(grow_receipt["tool"], "diary_write")
         event = next(body for path, _, body, _, _ in calls if path.endswith("/v1/conversation-event"))

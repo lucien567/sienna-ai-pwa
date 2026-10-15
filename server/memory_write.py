@@ -412,12 +412,19 @@ class MemoryWriteCoordinator:
             ]
             # Search IDs are candidates, not proof that a specific diary was saved.
             search_candidate_ids: set[str] = set()
+            relation_candidates_by_job: dict[str, list[str]] = {}
             for memory, job in zip(memories, jobs):
                 if self.storage.get_memory_write_job(str(job["idempotency_key"])) is not None:
                     continue
                 try:
                     search = await self.memory.search_memories(memory)
-                    search_candidate_ids.update(search.get("bucket_ids", []))
+                    candidate_ids = [
+                        str(item)
+                        for item in search.get("bucket_ids", [])
+                        if isinstance(item, str) and item
+                    ]
+                    search_candidate_ids.update(candidate_ids)
+                    relation_candidates_by_job[str(job["idempotency_key"])] = candidate_ids
                 except Exception:
                     _LOG.warning("OB pre-write memory search failed", exc_info=True)
 
@@ -486,7 +493,12 @@ class MemoryWriteCoordinator:
                     "matching memory write has an uncertain prior result; automatic retry was blocked",
                 )
             selected_memories = [
-                memory
+                dict(
+                    memory,
+                    relation_candidates=relation_candidates_by_job.get(
+                        str(job["idempotency_key"]), []
+                    ),
+                )
                 for memory, job in zip(memories, jobs)
                 if job["idempotency_key"] in reserved
             ]

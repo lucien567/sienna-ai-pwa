@@ -506,6 +506,7 @@ class MemoryService:
                         "source_ranges": memory["source_ranges"],
                         "source_message_ids": memory["source_message_ids"],
                         "quotes": memory.get("quotes") or [],
+                        "relation_candidates": memory.get("relation_candidates") or [],
                     }
                     for memory in memories
                 ],

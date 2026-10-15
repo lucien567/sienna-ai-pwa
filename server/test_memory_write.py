@@ -118,6 +118,7 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "written")
         memory, evidence = self.memory.calls[0]
         self.assertEqual(memory["source_message_ids"], [self.first["id"], self.second["id"]])
+        self.assertEqual(memory["relation_candidates"], [])
         self.assertIn(f"message_id={self.first['id']} role=user", evidence["source_content"])
         self.assertIn(f"message_id={self.second['id']} role=assistant", evidence["source_content"])
         self.assertEqual(len(evidence["source_ranges"]), 2)
@@ -202,6 +203,8 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(result.receipt.get("duplicate", False))
         self.assertEqual(len(self.memory.calls), 1)
         self.assertEqual(result.receipt["search_candidate_ids"], ["existing-bucket"])
+        memory, _evidence = self.memory.calls[0]
+        self.assertEqual(memory["relation_candidates"], ["existing-bucket"])
         job = self.storage.get_memory_write_job(result.receipt["idempotency_keys"][0])
         self.assertEqual(job["ob_tool"], "hold")
 
