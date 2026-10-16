@@ -1444,6 +1444,51 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(job["include_memory"])
         self.assertIn("later-01", job["ob_memory"])
 
+    async def test_mv2_04_synthetic_recall_replay_separates_trigger_and_delivery(self):
+        self.coordinator.reliable_recall_enabled = True
+        delivered = {}
+
+        async def observed_codex(conversation_id, _message_id, external, _attachments=()):
+            delivered[conversation_id] = external["ob_memory"]
+            external["_context_prepared_observer"]()
+            external["_submission_observer"]()
+            return {"text": "synthetic reply", "route": {"provider_id": "codex"}}
+
+        self.coordinator.codex_reply = observed_codex
+        memory = self._admitted
+        cases = (
+            ("direct", "你还记得我们聊过蓝色纸船吗？", [memory("paper-1", "我们聊过蓝色纸船。")], True, ("paper-1",)),
+            ("natural", "我学完新东西，过段时间常想不起来。", [memory("study-1", "我们谈过学习后的遗忘。")], True, ("study-1",)),
+            ("semantic", "我又觉得花过的功夫会悄悄溜走。", [memory("study-2", "我们谈过学习后的遗忘。")], True, ("study-2",)),
+            ("absent", "我想起以前养的紫色鲸鱼了。", [], True, ()),
+            ("rejected", "我以前说过那次纸船的事吗？", [], True, ()),
+            ("separate", "我想起以前折纸船的两次聊天。", [memory("paper-2", "第一次是蓝纸。"), memory("paper-3", "第二次是红纸。")], True, ("paper-2", "paper-3")),
+            ("conflict", "我记不清以前那只纸船的颜色了。", [memory("paper-4", "一个版本说纸船是蓝色。"), memory("paper-5", "另一版本说纸船是绿色。")], True, ("paper-4", "paper-5")),
+            ("correction", "不对，你记错了，我说的不是那次纸船。", [], False, ()),
+            ("refusal", "我现在有点难过，但别提以前的事。", [], False, ()),
+            ("already_answered", "这句话里已经有答案了：纸船是蓝色的。", [], False, ()),
+            ("smalltalk", "晚饭吃什么？", [], False, ()),
+            ("fiction", "我们上次编过月亮邮局的故事，还记得吗？", [memory("fiction-1", "我们共同编过月亮邮局的虚构故事。")], True, ("fiction-1",)),
+        )
+        for case_id, message, items, expected_request, expected_ids in cases:
+            with self.subTest(case=case_id):
+                self.memory.reliable_result = {
+                    "status": "ok", "items": items,
+                    "counts": {"recalled": 1 if case_id == "rejected" else len(items), "admitted": len(items)},
+                    "semantic_capability": {"status": "available"},
+                }
+                before = len(self.memory.reliable_calls)
+                await self.coordinator.submit(case_id, "sienna", "codex", "codex", message, [])
+                await self.coordinator.wait_idle(case_id)
+                self.assertEqual(len(self.memory.reliable_calls) - before, int(expected_request))
+                self.assertEqual(bool(delivered[case_id]), bool(expected_ids))
+                event = self.storage.list_memory_injections(None, 1)[0]
+                detail = self.memory_observability.injection_detail(event["id"])
+                selected = [item for item in detail["items"] if item["source_type"] == "ob_breath_reliable" and item["selection_status"] == "selected"]
+                self.assertEqual(tuple(item["source_id"] for item in selected), expected_ids)
+                self.assertTrue(all(item["injection_status"] == "provider_returned" for item in selected))
+                self.assertEqual(detail["provider_status"], "succeeded")
+
 
 if __name__ == "__main__":
     unittest.main()
