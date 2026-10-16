@@ -2,6 +2,7 @@
 
 import asyncio
 import copy
+import hashlib
 import json
 import logging
 import math
@@ -11,6 +12,7 @@ from unittest.mock import patch
 
 import bucket_manager as bucket_module
 from bucket_manager import BucketManager
+from embedding_outbox import EmbeddingOutbox
 from ombrebrain.storage.relation_store import normalize_relation_links
 from ombrebrain.storage.source_store import SourceStore
 from tools import _runtime as rt
@@ -32,6 +34,61 @@ class FakeLocalEmbedding:
         return sum(a * b for a, b in zip(left, right)) / denominator if denominator else 0.0
 
 
+class DelayedLocalEmbedding(FakeLocalEmbedding):
+    def __init__(self, *, delay=0.0, store=True, fail=False, blocked=False, immediate=False):
+        super().__init__()
+        self.delay = delay
+        self.store = store
+        self.fail = fail
+        self.release = asyncio.Event() if blocked else None
+        self.immediate = immediate
+        self.content_hashes = {}
+        self.generate_calls = 0
+        self.started = asyncio.Event()
+
+    async def get_embedding(self, bucket_id):
+        if self.immediate:
+            return self.vectors.get(bucket_id, [1.0, 0.0])
+        return self.vectors.get(bucket_id)
+
+    async def generate_and_store(self, bucket_id, content):
+        self.generate_calls += 1
+        self.started.set()
+        if self.release is not None:
+            await self.release.wait()
+        elif self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail:
+            raise RuntimeError("synthetic embedding failure")
+        if self.store:
+            self.vectors[bucket_id] = [1.0, 0.0]
+            self.content_hashes[bucket_id] = hashlib.sha256(content.encode("utf-8")).hexdigest()
+        return True
+
+    def get_content_hash(self, bucket_id):
+        return self.content_hashes.get(bucket_id, "")
+
+    def list_all_ids(self):
+        return list(self.vectors)
+
+    def list_content_hashes(self):
+        return dict(self.content_hashes)
+
+    def delete_embedding(self, bucket_id):
+        self.vectors.pop(bucket_id, None)
+        self.content_hashes.pop(bucket_id, None)
+
+
+class CountingOutbox(EmbeddingOutbox):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.enqueue_calls = 0
+
+    def enqueue(self, bucket_id, content, *, reset_retry=True):
+        self.enqueue_calls += 1
+        return super().enqueue(bucket_id, content, reset_retry=reset_retry)
+
+
 class DiaryRelationTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -40,6 +97,7 @@ class DiaryRelationTest(unittest.IsolatedAsyncioTestCase):
         rt.source_store = SourceStore(self.tmp.name)
         rt.logger = logging.getLogger("diary-relation-test")
         rt.embedding_engine = FakeLocalEmbedding()
+        self.outboxes = []
         self.source = "message_id=1 role=user 2026-10-10\n原话一\nmessage_id=2 role=assistant 2026-10-10\n原话二"
         self.base_item = {
             "content": "第一段独立日记，记录我们开始整理共同经历。",
@@ -60,6 +118,30 @@ class DiaryRelationTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         rt.embedding_engine = None
         self.tmp.cleanup()
+
+    async def asyncTearDown(self):
+        for outbox in self.outboxes:
+            await outbox.stop()
+
+    async def attach_outbox(self, engine, retry_base=60.0):
+        rt.embedding_engine = engine
+        rt.bucket_mgr.embedding_engine = engine
+        outbox = CountingOutbox(
+            {
+                "buckets_dir": self.tmp.name,
+                "embedding": {
+                    "background_indexing": True,
+                    "retry_base_seconds": retry_base,
+                    "retry_max_seconds": retry_base,
+                },
+            },
+            rt.bucket_mgr,
+            engine,
+        )
+        rt.bucket_mgr.attach_embedding_outbox(outbox)
+        await outbox.start(reconcile=False)
+        self.outboxes.append(outbox)
+        return outbox
 
     async def write(self, item, source=None):
         return json.loads(await dispatch(source or self.source, "main", "policy", [item]))
@@ -248,6 +330,148 @@ class DiaryRelationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(replay["items"][0]["bucket_id"], plain["items"][0]["bucket_id"])
         self.assertEqual(replay["items"][0]["fingerprint"], plain["items"][0]["fingerprint"])
         self.assertEqual(replay["items"][0]["relation"]["status"], "linked")
+
+    async def test_real_outbox_delay_waits_for_readable_vector_and_links(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(delay=0.08)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "真实后台队列稍后生成向量时仍能建立关系。"
+        item["relation_candidates"] = [target_id]
+
+        started = asyncio.get_running_loop().time()
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.5):
+            result = await self.write(item)
+        elapsed = asyncio.get_running_loop().time() - started
+
+        source_id = result["items"][0]["bucket_id"]
+        self.assertEqual(result["items"][0]["relation"]["status"], "linked")
+        self.assertGreaterEqual(elapsed, 0.06)
+        self.assertEqual(outbox.enqueue_calls, 1)
+        self.assertEqual(engine.generate_calls, 1)
+        self.assertFalse(outbox.is_pending(source_id))
+
+    async def test_readable_vector_skips_wait_even_while_outbox_is_processing(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(blocked=True, immediate=True)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "向量已经可读时不等待后台状态。"
+        item["relation_candidates"] = [target_id]
+
+        started = asyncio.get_running_loop().time()
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.5):
+            result = await self.write(item)
+        elapsed = asyncio.get_running_loop().time() - started
+        source_id = result["items"][0]["bucket_id"]
+        await asyncio.wait_for(engine.started.wait(), timeout=0.2)
+
+        self.assertEqual(result["items"][0]["relation"]["status"], "linked")
+        self.assertLess(elapsed, 0.15)
+        self.assertEqual(outbox.enqueue_calls, 1)
+        self.assertTrue(outbox.is_pending(source_id))
+
+    async def test_outbox_completion_without_readable_vector_does_not_link(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(delay=0.03, store=False)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "队列完成但向量不可读时不能误报关系成功。"
+        item["relation_candidates"] = [target_id]
+
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.2):
+            result = await self.write(item)
+        source_id = result["items"][0]["bucket_id"]
+
+        self.assertEqual(result["items"][0]["action"], "created")
+        self.assertEqual(result["items"][0]["relation"]["status"], "unavailable")
+        self.assertFalse(outbox.is_pending(source_id))
+        self.assertEqual(engine.generate_calls, 1)
+        self.assertNotIn("relation_links", (await rt.bucket_mgr.get(source_id))["metadata"])
+
+    async def test_outbox_failure_keeps_created_diary_without_second_request(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(delay=0.01, fail=True)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine, retry_base=1.0)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "向量生成失败时日记仍然保存。"
+        item["relation_candidates"] = [target_id]
+
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.08):
+            result = await self.write(item)
+        source_id = result["items"][0]["bucket_id"]
+
+        self.assertEqual(result["items"][0]["action"], "created")
+        self.assertEqual(result["items"][0]["relation"]["status"], "unavailable")
+        self.assertEqual(outbox.enqueue_calls, 1)
+        self.assertEqual(engine.generate_calls, 1)
+        self.assertNotIn("relation_links", (await rt.bucket_mgr.get(source_id))["metadata"])
+
+    async def test_actual_four_second_wait_cap_keeps_created_diary(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(blocked=True)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "真实等待上限结束后日记仍然保存。"
+        item["relation_candidates"] = [target_id]
+
+        started = asyncio.get_running_loop().time()
+        result = await self.write(item)
+        elapsed = asyncio.get_running_loop().time() - started
+        source_id = result["items"][0]["bucket_id"]
+
+        self.assertEqual(result["items"][0]["action"], "created")
+        self.assertEqual(result["items"][0]["relation"]["status"], "unavailable")
+        self.assertGreaterEqual(elapsed, 3.9)
+        self.assertLess(elapsed, 4.5)
+        self.assertEqual(outbox.enqueue_calls, 1)
+        self.assertEqual(engine.generate_calls, 1)
+        self.assertNotIn("relation_links", (await rt.bucket_mgr.get(source_id))["metadata"])
+
+    async def test_no_relation_candidates_does_not_wait_for_outbox(self):
+        engine = DelayedLocalEmbedding(blocked=True)
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "没有关系候选时只按原流程保存日记。"
+
+        started = asyncio.get_running_loop().time()
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.5):
+            result = await self.write(item)
+        elapsed = asyncio.get_running_loop().time() - started
+
+        self.assertEqual(result["items"][0]["relation"]["status"], "not_requested")
+        self.assertLess(elapsed, 0.15)
+        self.assertEqual(outbox.enqueue_calls, 1)
+
+    async def test_exact_replay_repairs_after_outbox_finishes_without_reenqueue(self):
+        target_id = await self.create_target()
+        engine = DelayedLocalEmbedding(blocked=True)
+        engine.vectors[target_id] = [1.0, 0.0]
+        outbox = await self.attach_outbox(engine)
+        item = copy.deepcopy(self.base_item)
+        item["content"] = "首次等待超时后，精确重放可以幂等补建关系。"
+        item["relation_candidates"] = [target_id]
+
+        with patch("tools.diary._RELATION_VECTOR_WAIT_SECONDS", 0.05):
+            first = await self.write(copy.deepcopy(item))
+        source_id = first["items"][0]["bucket_id"]
+        self.assertEqual(first["items"][0]["action"], "created")
+        self.assertEqual(first["items"][0]["relation"]["status"], "unavailable")
+        engine.release.set()
+        self.assertTrue(await outbox.wait_until_idle(1.0))
+
+        replay = await self.write(copy.deepcopy(item))
+        self.assertEqual(replay["items"][0]["action"], "duplicate")
+        self.assertEqual(replay["items"][0]["relation"]["status"], "linked")
+        self.assertEqual(outbox.enqueue_calls, 1)
+        self.assertEqual(engine.generate_calls, 1)
+        self.assertEqual(len(await rt.bucket_mgr.list_all()), 2)
+        self.assertEqual(len((await rt.bucket_mgr.get(source_id))["metadata"]["relation_links"]), 1)
 
 
 if __name__ == "__main__":

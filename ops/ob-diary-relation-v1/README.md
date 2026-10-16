@@ -23,9 +23,14 @@ between independent Sienna diary buckets.
 - Relation status is added to each schema-1 receipt item. A relation failure does
   not change `success`, `created`/`duplicate`, ID or fingerprint. Exact replay can
   retry the idempotent relation without creating another diary.
-- The relation check reuses the vector already stored for each bucket. It does
-  not call an LLM, generate another embedding query, merge diary bodies or add a
-  second relation database.
+- The relation check reuses the vector already stored for each bucket. For a
+  newly created diary with valid candidates, it can wait up to 4 seconds for
+  the content-vector job already queued by OB's running outbox. It checks both
+  `is_pending(bucket_id)` and `get_embedding(bucket_id)` and requires a readable
+  vector; the wait ends before the outbox's first retry interval. It does not
+  enqueue work, call an LLM, generate another embedding request, merge diary
+  bodies or add a second relation database. Duplicates do not wait, but can
+  repair the relation once their vector is readable.
 
 ## Install and rollback
 
@@ -57,6 +62,8 @@ python -m unittest ops/ob-diary-relation-v1/test_installer.py
 python -m unittest ops/ob-diary-v1/test_diary.py ops/ob-diary-relation-v1/test_diary_relation.py
 ```
 
-The relation tests use an in-process fake local vector reader. They do not call
-SiliconFlow or any other model service and never open the production bucket
-directory.
+The relation tests include OB 3.6.14's real `EmbeddingOutbox` with delayed,
+failed and completed-without-vector local providers. They assert a single
+enqueue/generation attempt, bounded waiting and safe diary persistence. They do
+not call SiliconFlow or any other model service and never open the production
+bucket directory.

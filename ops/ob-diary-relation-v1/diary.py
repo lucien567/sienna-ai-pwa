@@ -1,5 +1,6 @@
 """Sienna diary contract v2: exact diary identity plus conservative relations."""
 
+import asyncio
 import hashlib
 import json
 import math
@@ -22,6 +23,8 @@ from ._common import check_content_size, check_grow_input_size, check_metadata_s
 
 _BUCKET_ID = re.compile(r"[a-f0-9]{12,64}")
 _MAX_RELATION_CANDIDATES = 5
+_RELATION_VECTOR_WAIT_SECONDS = 4.0
+_RELATION_VECTOR_POLL_SECONDS = 0.05
 
 
 def _relation_candidates(value):
@@ -51,7 +54,36 @@ def _eligible_diary(metadata):
     )
 
 
-async def _link_related_diaries(bucket_id, candidate_ids):
+async def _wait_for_source_vector(bucket_id, engine):
+    """Wait only for the content-vector job already queued by bucket creation."""
+    outbox = getattr(rt.bucket_mgr, "embedding_outbox", None)
+    is_pending = getattr(outbox, "is_pending", None)
+    if (
+        not outbox
+        or not getattr(outbox, "running", False)
+        or not callable(is_pending)
+    ):
+        return None
+    retry_base = float(
+        getattr(outbox, "retry_base_seconds", _RELATION_VECTOR_WAIT_SECONDS + 1)
+    )
+    wait_seconds = min(
+        _RELATION_VECTOR_WAIT_SECONDS,
+        max(0.0, retry_base - _RELATION_VECTOR_POLL_SECONDS),
+    )
+    deadline = asyncio.get_running_loop().time() + wait_seconds
+    while True:
+        pending = bool(is_pending(bucket_id))
+        vector = await engine.get_embedding(bucket_id)
+        if vector:
+            return vector
+        remaining = deadline - asyncio.get_running_loop().time()
+        if not pending or remaining <= 0:
+            return None
+        await asyncio.sleep(min(_RELATION_VECTOR_POLL_SECONDS, remaining))
+
+
+async def _link_related_diaries(bucket_id, candidate_ids, wait_for_source=False):
     """Link diary candidates as related_to using existing local vectors only.
 
     Native same_event/continuation inference also relies on creation-time proximity,
@@ -64,6 +96,8 @@ async def _link_related_diaries(bucket_id, candidate_ids):
         return {"status": "unavailable", "checked": 0, "linked": 0, "failed": 0}
     try:
         source_vector = await engine.get_embedding(bucket_id)
+        if not source_vector and wait_for_source:
+            source_vector = await _wait_for_source_vector(bucket_id, engine)
     except Exception:  # relation failure must not change diary success
         rt.logger.warning("diary relation source vector unavailable: %s", bucket_id)
         return {"status": "failed", "checked": 0, "linked": 0, "failed": 1}
@@ -277,7 +311,11 @@ async def dispatch(source_content: str, scope: str, policy_version: str, items: 
                     raise ToolInputError("diary persistence verification failed; do not retry blindly")
                 action = "created"
         try:
-            relation = await _link_related_diaries(bucket_id, relation_candidates)
+            relation = await _link_related_diaries(
+                bucket_id,
+                relation_candidates,
+                wait_for_source=action == "created" and bool(relation_candidates),
+            )
         except Exception:
             rt.logger.warning("diary relation step failed after diary persistence: %s", bucket_id)
             relation = {"status": "failed", "checked": 0, "linked": 0, "failed": 1}
