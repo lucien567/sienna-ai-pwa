@@ -95,6 +95,33 @@ class InstallerTransactionTest(unittest.TestCase):
                 ob_install.install(root)
                 self.assertEqual(ob_install.current_state(root)[0], "installed")
 
+    def test_existing_reliable_overlay_upgrades_without_touching_relation_diary(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root, baseline = self.make_ob(temporary)
+            server = root / "server.py"
+            server.write_bytes(ob_install.patched_server(server.read_bytes()))
+            reliable = root / "tools/breath/reliable.py"
+            reliable.write_bytes(b"previous reviewed reliable overlay")
+            previous_hash = digest(reliable)
+            diary = root / "tools/diary.py"
+            diary.write_bytes(b"current relation diary")
+            diary_hash = digest(diary)
+            with (
+                patch.object(ob_install, "BASELINE", baseline),
+                patch.object(ob_install, "RELIABLE_V1_SHA256", previous_hash),
+                patch.object(ob_install, "RELATION_DIARY_SHA256", diary_hash),
+            ):
+                self.assertEqual(ob_install.current_state(root)[0], "upgrade")
+                server_hash = digest(server)
+                ob_install.install(root)
+                ob_install.install(root)
+                self.assertEqual(ob_install.current_state(root)[0], "installed")
+                self.assertEqual(digest(server), server_hash)
+                self.assertEqual(digest(diary), diary_hash)
+                ob_install.rollback(root)
+                self.assertEqual(ob_install.current_state(root)[0], "baseline")
+                self.assertEqual(digest(diary), diary_hash)
+
     def test_recovery_finishes_if_cleanup_was_interrupted_after_restore(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()

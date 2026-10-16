@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import time
 
 from errors import ToolInputError
 from ombrebrain.policy.surfacing import SurfacePolicyVM
@@ -42,6 +43,52 @@ def _result_key(candidate: dict) -> tuple:
         -(score if isinstance(score, float) else 0.0),
         candidate["candidate_rank"],
     )
+
+
+def _manual_same_event_targets(bucket: dict) -> set[str]:
+    links = (bucket.get("metadata") or {}).get("relation_links") or []
+    if not isinstance(links, list):
+        return set()
+    return {
+        link["target_bucket_id"]
+        for link in links
+        if isinstance(link, dict)
+        and isinstance(link.get("target_bucket_id"), str)
+        and link.get("type") == "same_event"
+        and link.get("status") == "active"
+        and not link.get("auto")
+    }
+
+
+def _diverse_admitted(admitted: list[tuple[dict, dict]], max_results: int) -> list[tuple[dict, dict]]:
+    """Defer only mutually confirmed manual same-event links, then backfill."""
+    by_id = {candidate["bucket_id"]: bucket for candidate, bucket in admitted}
+    links = {bucket_id: _manual_same_event_targets(bucket) for bucket_id, bucket in by_id.items()}
+    if not any(links.values()):
+        return admitted[:max_results]
+    groups = {bucket_id: bucket_id for bucket_id in by_id}
+
+    def root(bucket_id: str) -> str:
+        while groups[bucket_id] != bucket_id:
+            bucket_id = groups[bucket_id]
+        return bucket_id
+
+    for bucket_id, targets in links.items():
+        for target in targets:
+            if target in groups and bucket_id in links[target]:
+                groups[root(target)] = root(bucket_id)
+
+    selected: list[tuple[dict, dict]] = []
+    deferred: list[tuple[dict, dict]] = []
+    seen_groups: set[str] = set()
+    for pair in admitted:
+        group = root(pair[0]["bucket_id"])
+        if group in seen_groups:
+            deferred.append(pair)
+        else:
+            selected.append(pair)
+            seen_groups.add(group)
+    return (selected + deferred)[:max_results]
 
 
 def build_contract(
@@ -119,7 +166,7 @@ def build_contract(
 
     admitted.sort(key=lambda item: _result_key(item[0]))
     results = []
-    for result_rank, (candidate, bucket) in enumerate(admitted[:max_results], start=1):
+    for result_rank, (candidate, bucket) in enumerate(_diverse_admitted(admitted, max_results), start=1):
         results.append({
             "bucket_id": candidate["bucket_id"],
             "candidate_rank": candidate["candidate_rank"],
@@ -165,9 +212,12 @@ async def dispatch(query: str, max_results: int = 5) -> str:
     except (TypeError, ValueError):
         raise ToolInputError("max_results must be an integer") from None
     max_results = min(10, max(1, max_results))
-    candidate_limit = min(50, max(20, max_results * 5))
+    # Native search already scores the full pool; keep its top 50 for the evidence gate.
+    candidate_limit = 50
 
+    semantic_started = time.monotonic()
     vector_scores, semantic_notice = await _semantic_scores(query, top_k=50)
+    semantic_ms = round((time.monotonic() - semantic_started) * 1000)
     diagnostics = _semantic_diagnostics(query, vector_scores, semantic_notice)
     search_kwargs = {
         "limit": candidate_limit,
@@ -176,6 +226,7 @@ async def dispatch(query: str, max_results: int = 5) -> str:
         "query_arousal": None,
         "vector_scores": vector_scores,
     }
+    search_started = time.monotonic()
     try:
         try:
             buckets = await rt.bucket_mgr.search(
@@ -192,13 +243,33 @@ async def dispatch(query: str, max_results: int = 5) -> str:
 
     if not isinstance(buckets, list):
         raise ToolInputError("Reliable memory candidate response is invalid")
+    search_ms = round((time.monotonic() - search_started) * 1000)
+    gate_started = time.monotonic()
     contract = build_contract(query, buckets, vector_scores, diagnostics, max_results)
+    gate_ms = round((time.monotonic() - gate_started) * 1000)
     if rt.logger:
         rt.logger.info(
-            "op=breath_reliable query_hash=%s recalled=%s admitted=%s returned=%s",
+            "op=breath_reliable query_hash=%s recalled=%s admitted=%s returned=%s semantic_ms=%s search_ms=%s gate_ms=%s",
             contract["query_hash"],
             contract["counts"]["recalled"],
             contract["counts"]["admitted"],
             contract["counts"]["returned"],
+            semantic_ms, search_ms, gate_ms,
         )
+        if contract["counts"]["recalled"] > contract["counts"]["returned"]:
+            returned = {item["bucket_id"] for item in contract["results"]}
+            rt.logger.info(
+                "op=breath_reliable_candidates query_hash=%s trace=%s",
+                contract["query_hash"],
+                json.dumps([
+                    {
+                        "id_hash": hashlib.sha256(item["bucket_id"].encode()).hexdigest()[:12],
+                        "rank": item["candidate_rank"],
+                        "status": item["admission"]["status"],
+                        "reason": item["admission"]["reason"],
+                        "returned": item["bucket_id"] in returned,
+                    }
+                    for item in contract["candidates"]
+                ], separators=(",", ":")),
+            )
     return json.dumps(contract, ensure_ascii=False, sort_keys=True)

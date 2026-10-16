@@ -16,6 +16,8 @@ BASELINE = {
     "tools/breath/__init__.py": "4f22c2285bfbbc0ed19c08762eed5d9b3ebb6951634429131d42c65948dab955",
     "tools/diary.py": "1dacceb4c767a587b91b8f330bb33d8b354f41b45730a0f6f78efcf7c514ebaa",
 }
+RELATION_DIARY_SHA256 = "6ece1f7788b67dd794c9b0ad6b8419d7cc2c8d0effaf64bfa004893acbf52607"
+RELIABLE_V1_SHA256 = "68fa1915b5407030af1d9efa0159b6ba5ffd8e894ba92799329255366a425233"
 ANCHOR = "@mcp.tool()\nasync def breath_advanced("
 STRICT_ANCHOR = '    "breath_search",\n    "breath_advanced",'
 STRICT_PATCHED = '    "breath_search",\n    "breath_reliable",\n    "breath_advanced",'
@@ -52,7 +54,8 @@ def verify_dependencies(root: Path) -> None:
     for name, expected in BASELINE.items():
         if name == "server.py":
             continue
-        if digest(root / name) != expected:
+        allowed = {expected, RELATION_DIARY_SHA256} if name == "tools/diary.py" else {expected}
+        if digest(root / name) not in allowed:
             raise SystemExit(f"Unrecognized OB baseline: {name}; do not overwrite")
 
 
@@ -100,12 +103,12 @@ def current_state(root: Path) -> tuple[str, bytes]:
     package_module = Path(__file__).with_name("reliable.py")
     if digest(server_path) == BASELINE["server.py"] and not target.exists():
         return "baseline", patched_server(server)
-    if not target.is_file() or digest(target) != digest(package_module):
+    if not target.is_file() or digest(target) not in {digest(package_module), RELIABLE_V1_SHA256}:
         raise SystemExit("OB reliable retrieval state is incomplete or unrecognized")
     restored = restored_server(server)
     if hashlib.sha256(restored).hexdigest() != BASELINE["server.py"]:
         raise SystemExit("OB reliable retrieval state is incomplete or unrecognized")
-    return "installed", restored
+    return ("installed" if digest(target) == digest(package_module) else "upgrade"), restored
 
 
 def install(root: Path) -> None:
@@ -118,13 +121,17 @@ def install(root: Path) -> None:
             print(f"Recovered prior OB transaction: {recovered}")
         print("OB reliable retrieval v1 overlay already installed")
         return
+    if state == "upgrade":
+        changes = [(root / "tools/breath/reliable.py", Path(__file__).with_name("reliable.py").read_bytes())]
+    else:
+        changes = [
+            (root / "server.py", desired_server),
+            (root / "tools/breath/reliable.py", Path(__file__).with_name("reliable.py").read_bytes()),
+        ]
     apply_transaction(
         root,
         "OB reliable retrieval install",
-        [
-            (root / "server.py", desired_server),
-            (root / "tools/breath/reliable.py", Path(__file__).with_name("reliable.py").read_bytes()),
-        ],
+        changes,
     )
     if current_state(root)[0] != "installed":
         raise TransactionError("OB install committed but final state is invalid")
