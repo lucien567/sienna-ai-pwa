@@ -53,10 +53,21 @@ class MemoryPlanError(ValueError):
 
 
 def memory_plan_prompt(evidence: dict[str, object]) -> str:
+    if evidence.get("native_gate_only"):
+        instruction = (
+            "Apply the Memory Write Policy only to decide whether this canonical "
+            "conversation window is worth handing to OB's native grow. Do not "
+            "extract, paraphrase, or draft memory items. Return one JSON object "
+            "with decision (remember, skip, need_more_history, or "
+            "needs_confirmation) and a short reason.\n\n"
+        )
+    else:
+        instruction = (
+            "Apply the Memory Write Policy to this canonical SQLite evidence. "
+            "Return exactly one JSON object and no Markdown.\n\n"
+        )
     return (
-        "Apply the Memory Write Policy to this canonical SQLite evidence. "
-        "Return exactly one JSON object and no Markdown.\n\n"
-        "<evidence>\n"
+        instruction + "<evidence>\n"
         + json.dumps(evidence, ensure_ascii=False, separators=(",", ":"))
         + "\n</evidence>"
     )
@@ -107,6 +118,8 @@ class MemoryWriteCoordinator:
         debounce_seconds: float = 1.0,
         autonomous_delay_seconds: float = 25.0,
         autonomous_enabled: bool = True,
+        native_grow_enabled: bool = False,
+        native_grow_approved_host: str = "",
     ) -> None:
         self.storage = storage
         self.memory = memory
@@ -119,6 +132,8 @@ class MemoryWriteCoordinator:
         self.debounce_seconds = debounce_seconds
         self.autonomous_delay_seconds = autonomous_delay_seconds
         self.autonomous_enabled = autonomous_enabled
+        self.native_grow_enabled = native_grow_enabled
+        self.native_grow_approved_host = native_grow_approved_host.strip().lower()
         self._pending: dict[str, set[int]] = {}
         self._suppressed_through: dict[str, int] = {}
         self._latest_activity: dict[str, int] = {}
@@ -128,10 +143,14 @@ class MemoryWriteCoordinator:
             if not self.policy:
                 raise ValueError("empty policy")
             self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
+            self.native_policy_version = hashlib.sha256(
+                (self.policy_version + ":native-grow-v1").encode("utf-8")
+            ).hexdigest()
         except (OSError, ValueError):
             _LOG.exception("Memory Write policy is unavailable")
             self.policy = ""
             self.policy_version = ""
+            self.native_policy_version = ""
 
     @staticmethod
     def intent(text: str) -> str:
@@ -214,12 +233,17 @@ class MemoryWriteCoordinator:
         if not self.policy:
             raise MemoryPlanError("memory policy is unavailable")
         route = chat_route if _retry else self.route_selector(chat_route or {})
+        task_policy_version = (
+            self.native_policy_version
+            if mode == "autonomous" and self.native_grow_enabled
+            else self.policy_version
+        )
         task_key = _task_key or _memory_task_key(
             conversation_id,
             user_message_id,
             assistant_message_id,
             mode,
-            self.policy_version,
+            task_policy_version,
         )
         created = self.storage.create_memory_write_task(
             task_key,
@@ -227,7 +251,7 @@ class MemoryWriteCoordinator:
             user_message_id,
             assistant_message_id,
             mode,
-            self.policy_version,
+            task_policy_version,
             route,
         )
         if not created and not _retry:
@@ -311,6 +335,8 @@ class MemoryWriteCoordinator:
                 False,
                 mode,
             )
+            if mode == "autonomous" and self.native_grow_enabled:
+                evidence["native_gate_only"] = True
             self._observe_attempt(
                 task_key,
                 attempt_number,
@@ -337,6 +363,8 @@ class MemoryWriteCoordinator:
                         True,
                         mode,
                     )
+                    if mode == "autonomous" and self.native_grow_enabled:
+                        evidence["native_gate_only"] = True
                     self._observe_attempt(
                         task_key,
                         attempt_number,
@@ -347,7 +375,13 @@ class MemoryWriteCoordinator:
                     )
                     plan = await self.writer(self.policy, evidence, route)
 
-                decision, memories = _validate_plan(plan, evidence, self.policy)
+                if mode == "autonomous" and self.native_grow_enabled:
+                    decision = str(plan.get("decision") or "")
+                    if decision not in {"remember", "skip", "need_more_history", "needs_confirmation"}:
+                        raise MemoryPlanError("native gate returned an invalid decision")
+                    memories = []
+                else:
+                    decision, memories = _validate_plan(plan, evidence, self.policy)
             except Exception as error:
                 self._observe_attempt(
                     task_key, attempt_number, "writer_failed",
@@ -381,6 +415,13 @@ class MemoryWriteCoordinator:
                     task_key, "completed", outcome, plan,
                 )
                 return MemoryWriteResult(outcome, str(plan.get("reason") or "writer skipped"))
+            if mode == "autonomous" and self.native_grow_enabled:
+                result = await self._deliver_native_source(
+                    task_key, attempt_number, plan, evidence,
+                    conversation_id, user_message_id,
+                )
+                attempt_finished = True
+                return result
             if not memories:
                 raise MemoryPlanError("remember decision has no memories")
             if self.is_suppressed(conversation_id, user_message_id):
@@ -619,6 +660,78 @@ class MemoryWriteCoordinator:
             if mode == "explicit":
                 self.finish(conversation_id, user_message_id)
 
+    async def _deliver_native_source(
+        self,
+        task_key: str,
+        attempt_number: int | None,
+        plan: dict[str, object],
+        evidence: dict[str, object],
+        conversation_id: str,
+        user_message_id: int,
+    ) -> MemoryWriteResult:
+        if self.is_suppressed(conversation_id, user_message_id) or not self.is_current_activity(
+            conversation_id, user_message_id,
+        ):
+            self._observe_attempt(task_key, attempt_number, "cancelled", completed=True)
+            self.storage.finish_memory_write_task(task_key, "cancelled", "skipped", plan)
+            return MemoryWriteResult("skipped")
+        if not self.native_grow_approved_host:
+            self._observe_attempt(task_key, attempt_number, "needs_confirmation",
+                                  reason="native digest destination is not approved", completed=True)
+            self.storage.finish_memory_write_task(task_key, "completed", "needs_confirmation", plan)
+            return MemoryWriteResult("needs_confirmation", "native digest destination is not approved")
+        try:
+            source_content, source_ids = _native_source_document(evidence)
+        except MemoryPlanError as error:
+            self._observe_attempt(task_key, attempt_number, "needs_confirmation",
+                                  reason=str(error), completed=True)
+            self.storage.finish_memory_write_task(
+                task_key, "completed", "needs_confirmation", plan,
+            )
+            return MemoryWriteResult("needs_confirmation", str(error))
+        source_sha = hashlib.sha256(source_content.encode("utf-8")).hexdigest()
+        key = hashlib.sha256(
+            f"native-grow-v1|{conversation_id}|{self.native_policy_version}|{source_sha}".encode()
+        ).hexdigest()
+        job = {"idempotency_key": key, "source_message_ids": source_ids,
+               "plan": {"backend": "native_grow", "source_sha256": source_sha}}
+        self.storage.finish_memory_write_task(task_key, "planned", plan=job["plan"])
+        self._observe_attempt(task_key, attempt_number, "planned", decision="remember")
+        reserved = self.storage.reserve_memory_write_jobs(
+            conversation_id, "autonomous", self.native_policy_version, [job],
+        )
+        if not reserved:
+            saved = self.storage.get_memory_write_job(key)
+            if saved and saved.get("status") == "written":
+                self._observe_attempt(task_key, attempt_number, "written", completed=True)
+                self.storage.finish_memory_write_task(task_key, "completed", "written", job_keys=[])
+                return MemoryWriteResult("written", receipt={"tool": "dedupe", "success": True})
+            self._observe_attempt(task_key, attempt_number, "failed",
+                                  reason="native grow prior outcome uncertain", completed=True)
+            self.storage.finish_memory_write_task(task_key, "completed", "failed", job_keys=[])
+            return MemoryWriteResult("failed", "native grow prior outcome uncertain; no automatic retry")
+        if self.is_suppressed(conversation_id, user_message_id) or not self.is_current_activity(
+            conversation_id, user_message_id,
+        ):
+            self.storage.finish_memory_write_jobs([key], "failed", error="cancelled before native grow")
+            self.storage.finish_memory_write_task(task_key, "cancelled", "skipped", plan)
+            self._observe_attempt(task_key, attempt_number, "cancelled", completed=True)
+            return MemoryWriteResult("skipped")
+        try:
+            receipt = await self.memory.grow_raw_source(source_content, self.native_grow_approved_host)
+        except Exception as error:
+            self.storage.finish_memory_write_jobs([key], "failed", error=str(error))
+            self.storage.finish_memory_write_task(task_key, "completed", "ob_failed",
+                                                  job_keys=[key], error=str(error))
+            self._observe_attempt(task_key, attempt_number, "ob_failed",
+                                  error=str(error), completed=True)
+            return MemoryWriteResult("ob_failed", "native grow outcome uncertain; manual review required")
+        self.storage.finish_memory_write_jobs([key], "written", "grow", receipt)
+        self.storage.finish_memory_write_task(task_key, "completed", "written", job_keys=[key])
+        self._observe_attempt(task_key, attempt_number, "written", decision="remember",
+                              ob_tool="grow", receipt=receipt, completed=True)
+        return MemoryWriteResult("written", receipt=receipt)
+
     async def retry_task(self, task_key: str) -> MemoryWriteResult:
         saved = self.storage.get_memory_write_task(task_key)
         if saved is None:
@@ -629,7 +742,12 @@ class MemoryWriteCoordinator:
             raise MemoryPlanError("memory write task route is invalid") from error
         if not isinstance(route, dict):
             raise MemoryPlanError("memory write task route is invalid")
-        if str(saved["policy_version"]) != self.policy_version:
+        expected_version = (
+            self.native_policy_version
+            if saved["mode"] == "autonomous" and self.native_grow_enabled
+            else self.policy_version
+        )
+        if str(saved["policy_version"]) != expected_version:
             raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
         intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
         return await self.observe_turn(
@@ -938,3 +1056,44 @@ def _source_document(messages: list[dict[str, object]]) -> tuple[str, dict[int, 
                         lines.append(f"[attachment: {name}]")
         ranges[int(message["id"])] = [start, len(lines)]
     return "\n".join(lines), ranges
+
+
+_NATIVE_OUTBOUND_SENSITIVE = re.compile(
+    r"(?i)api[_ -]?key|token|password|bearer\s+\S+|sk-[a-z0-9]+|https?://|www\.|```|身份证|手机号"
+)
+
+
+def _native_source_document(evidence: dict[str, object]) -> tuple[str, list[int]]:
+    """Package canonical text only; attachments and likely secrets stay local."""
+    conversation_id = str(evidence.get("conversation_id") or "")
+    messages = evidence.get("messages")
+    if not conversation_id or not isinstance(messages, list) or not 2 <= len(messages) <= 80:
+        raise MemoryPlanError("native source window is invalid")
+    lines: list[str] = []
+    ids: list[int] = []
+    roles: set[str] = set()
+    for message in messages:
+        if not isinstance(message, dict) or message.get("role") not in {"user", "assistant"}:
+            raise MemoryPlanError("native source contains an invalid message")
+        if message.get("attachments"):
+            raise MemoryPlanError("native source has attachments; external digest is not permitted")
+        raw = message.get("text")
+        if not isinstance(raw, str) or not raw.strip() or _NATIVE_OUTBOUND_SENSITIVE.search(raw):
+            raise MemoryPlanError("native source needs privacy review before external digest")
+        message_id = message.get("id")
+        if isinstance(message_id, bool) or not isinstance(message_id, int) or message_id <= 0 or message_id in ids:
+            raise MemoryPlanError("native source message IDs are invalid")
+        ids.append(message_id)
+        roles.add(message["role"])
+        lines.extend([
+            f"[conversation_id={conversation_id} message_id={message_id} "
+            f"role={message['role']} at={message.get('created_at')}]",
+            raw,
+            "",
+        ])
+    if roles != {"user", "assistant"}:
+        raise MemoryPlanError("native source needs both sides of the conversation")
+    source = "\n".join(lines).rstrip()
+    if len(source.encode("utf-8")) > 16_000:
+        raise MemoryPlanError("native source exceeds the bounded outbound window")
+    return source, ids

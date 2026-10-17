@@ -539,6 +539,37 @@ class MemoryService:
             "policy_version": evidence.get("policy_version") or "",
         }
 
+    async def grow_raw_source(self, source_content: str, approved_host: str) -> dict[str, object]:
+        """Let OB digest canonical source; accept only its verified machine receipt."""
+        raw = await self._tool(
+            "grow", {"content": source_content, "verified_source": True,
+                     "machine_receipt": True,
+                     "approved_dehydration_host": approved_host}, timeout=90,
+        )
+        try:
+            receipt = json.loads(raw)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise RuntimeError("OB native grow result is uncertain") from error
+        source_ref = "src_" + hashlib.sha256(source_content.encode("utf-8")).hexdigest()
+        items = receipt.get("items") if isinstance(receipt, dict) else None
+        if (
+            not isinstance(receipt, dict) or receipt.get("schema") != 1
+            or receipt.get("tool") != "grow" or receipt.get("success") is not True
+            or receipt.get("source_ref") != source_ref
+            or not re.fullmatch(r"g_[a-f0-9]{12}", str(receipt.get("batch_id") or ""))
+            or not isinstance(items, list) or not 1 <= len(items) <= 6
+            or receipt.get("expected_items") != len(items)
+            or receipt.get("embedding_warnings") != 0
+            or any(not isinstance(item, dict)
+                   or item.get("action") not in {"created", "merged"}
+                   or not re.fullmatch(r"[a-f0-9]{12}", str(item.get("bucket_id") or ""))
+                   for item in items)
+        ):
+            raise RuntimeError("OB native grow receipt is incomplete; write result is uncertain")
+        return {"tool": "grow", "success": True, "batch_id": receipt["batch_id"],
+                "source_ref": source_ref, "items": items,
+                "duplicate_request": receipt.get("duplicate_request") is True}
+
     async def record(self, event: dict[str, object]) -> None:
         await self.request(
             f"{self.base_url}/v1/conversation-event",
@@ -554,11 +585,11 @@ class MemoryService:
             },
         )
 
-    async def _tool(self, name: str, arguments: dict[str, object]) -> str:
+    async def _tool(self, name: str, arguments: dict[str, object], *, timeout: float = 30) -> str:
         result = await self.request(
             f"{self.base_url}/mcp",
             method="POST",
-            timeout=30,
+            timeout=timeout,
             headers={
                 **self.headers,
                 "Accept": "application/json, text/event-stream",

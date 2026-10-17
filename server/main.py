@@ -149,6 +149,8 @@ memory_write_coordinator = MemoryWriteCoordinator(
     generate_routed_memory_plan,
     select_memory_writer_route,
     local_executor.writer_route_is_approved,
+    native_grow_enabled=os.environ.get("SIENNA_NATIVE_GROW_ENABLED", "0") == "1",
+    native_grow_approved_host=os.environ.get("SIENNA_NATIVE_GROW_APPROVED_HOST", ""),
 )
 memory_observability = MemoryObservability(storage)
 
