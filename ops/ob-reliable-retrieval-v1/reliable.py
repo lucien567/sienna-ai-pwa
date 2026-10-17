@@ -61,7 +61,7 @@ def _manual_same_event_targets(bucket: dict) -> set[str]:
 
 
 def _diverse_admitted(admitted: list[tuple[dict, dict]], max_results: int) -> list[tuple[dict, dict]]:
-    """Defer only mutually confirmed manual same-event links, then backfill."""
+    """Defer only reciprocal, active, non-auto same-event links, then backfill."""
     by_id = {candidate["bucket_id"]: bucket for candidate, bucket in admitted}
     links = {bucket_id: _manual_same_event_targets(bucket) for bucket_id, bucket in by_id.items()}
     if not any(links.values()):

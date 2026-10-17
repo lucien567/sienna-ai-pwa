@@ -165,11 +165,42 @@ def rollback(root: Path) -> None:
     print("OB reliable retrieval v1 overlay rolled back")
 
 
+def restore_previous(root: Path, backup: Path) -> None:
+    """Restore the exact pre-upgrade module while keeping the live tool registration."""
+    verify_version(root)
+    recover_pending(root)
+    verify_dependencies(root)
+    if not backup.is_file() or digest(backup) != RELIABLE_V1_SHA256:
+        raise SystemExit("Previous reliable.py backup hash is invalid; refusing restore")
+    state, _ = current_state(root)
+    if state == "upgrade":
+        print("OB previous reliable retrieval overlay already restored")
+        return
+    if state != "installed":
+        raise SystemExit("OB reliable retrieval state is not an installed upgrade")
+    apply_transaction(
+        root, "OB reliable retrieval restore previous",
+        [(root / "tools/breath/reliable.py", backup.read_bytes())],
+    )
+    if current_state(root)[0] != "upgrade":
+        raise TransactionError("OB previous overlay restore committed but final state is invalid")
+    print("OB previous reliable retrieval overlay restored")
+
+
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--rollback"):
-        raise SystemExit("usage: install.py <ob-runtime-src> [--rollback]")
+    if not (
+        len(sys.argv) == 2
+        or (len(sys.argv) == 3 and sys.argv[2] == "--rollback")
+        or (len(sys.argv) == 4 and sys.argv[2] == "--restore-v1")
+    ):
+        raise SystemExit("usage: install.py <ob-runtime-src> [--rollback | --restore-v1 <backup-reliable.py>]")
     source_root = Path(sys.argv[1]).resolve()
     try:
-        rollback(source_root) if len(sys.argv) == 3 else install(source_root)
+        if len(sys.argv) == 4:
+            restore_previous(source_root, Path(sys.argv[3]).resolve())
+        elif len(sys.argv) == 3:
+            rollback(source_root)
+        else:
+            install(source_root)
     except TransactionError as exc:
         raise SystemExit(str(exc)) from None

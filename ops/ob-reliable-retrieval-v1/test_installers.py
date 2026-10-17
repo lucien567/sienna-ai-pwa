@@ -103,6 +103,8 @@ class InstallerTransactionTest(unittest.TestCase):
             reliable = root / "tools/breath/reliable.py"
             reliable.write_bytes(b"previous reviewed reliable overlay")
             previous_hash = digest(reliable)
+            backup = Path(temporary) / "previous-reliable.py"
+            backup.write_bytes(reliable.read_bytes())
             diary = root / "tools/diary.py"
             diary.write_bytes(b"current relation diary")
             diary_hash = digest(diary)
@@ -113,11 +115,28 @@ class InstallerTransactionTest(unittest.TestCase):
             ):
                 self.assertEqual(ob_install.current_state(root)[0], "upgrade")
                 server_hash = digest(server)
+                with (
+                    patch.object(atomic_install, "_replace_target", side_effect=OSError("upgrade interrupted")),
+                    self.assertRaises(atomic_install.TransactionError),
+                ):
+                    ob_install.install(root)
+                self.assertEqual(digest(reliable), previous_hash)
                 ob_install.install(root)
                 ob_install.install(root)
                 self.assertEqual(ob_install.current_state(root)[0], "installed")
                 self.assertEqual(digest(server), server_hash)
                 self.assertEqual(digest(diary), diary_hash)
+                invalid = Path(temporary) / "invalid-reliable.py"
+                invalid.write_bytes(b"unknown overlay")
+                with self.assertRaises(SystemExit):
+                    ob_install.restore_previous(root, invalid)
+                self.assertEqual(ob_install.current_state(root)[0], "installed")
+                ob_install.restore_previous(root, backup)
+                ob_install.restore_previous(root, backup)
+                self.assertEqual(ob_install.current_state(root)[0], "upgrade")
+                self.assertEqual(digest(server), server_hash)
+                self.assertEqual(digest(diary), diary_hash)
+                ob_install.install(root)
                 ob_install.rollback(root)
                 self.assertEqual(ob_install.current_state(root)[0], "baseline")
                 self.assertEqual(digest(diary), diary_hash)

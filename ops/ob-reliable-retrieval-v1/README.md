@@ -27,12 +27,14 @@ tool failures return an empty result. Display text is never treated as evidence.
 - OB `server.py`: `c1c161dee6270782bde97b5fc27a3942b2a817261229543b0be83da58918a3f2`
 - OB `tools/breath/evidence.py`: `bd2a6fcd3fd89dc331d84f4e6982b5a666527fdc49d030a017877fd9800056c6`
 - OB `tools/breath/search.py`: `f1b0b2f5f746ddcc493ff21bd920e3cc1ddde03ada93ac5f1085734570f80ed5`
-- Final `diary_write` runtime: `1dacceb4c767a587b91b8f330bb33d8b354f41b45730a0f6f78efcf7c514ebaa`
+- `diary_write` V1: `1dacceb4c767a587b91b8f330bb33d8b354f41b45730a0f6f78efcf7c514ebaa`
+- MV2-03 relation diary: `6ece1f7788b67dd794c9b0ad6b8419d7cc2c8d0effaf64bfa004893acbf52607`
+- Previously deployed reliable overlay: `68fa1915b5407030af1d9efa0159b6ba5ffd8e894ba92799329255366a425233`
 
-The installers fail closed if these baselines do not match. The diary hash is a
-precondition only: this package does not install, change, or roll back the diary
-overlay. Restore OB 3.6.14 and the final diary overlay from the accepted recovery
-set before applying this package.
+The OB installer accepts either pinned diary version and upgrades only the
+recognized previous reliable overlay. The diary hash is a precondition only:
+this package never changes or rolls back the diary. Verify the live OB 3.6.14
+runtime and keep a restricted copy of the previous `reliable.py` before upgrading.
 
 ## Isolated install and rollback
 
@@ -41,13 +43,19 @@ requires separate approval.
 
 ```powershell
 python ops/ob-reliable-retrieval-v1/install.py <ob-runtime>\_app\src
+python ops/ob-reliable-retrieval-v1/install.py <ob-runtime>\_app\src --restore-v1 <saved-previous-reliable.py>
 python ops/ob-reliable-retrieval-v1/install.py <ob-runtime>\_app\src --rollback
 
 python ops/ob-reliable-retrieval-v1/install_gateway.py <xinchao-source>
 python ops/ob-reliable-retrieval-v1/install_gateway.py <xinchao-source> --rollback
 ```
 
-After installing OB, run `test_reliable.py` inside the saved OB 3.6.14 image.
+For an existing production installation, `--restore-v1` is the code rollback:
+it verifies the previous module hash, leaves the `breath_reliable` registration
+and MV2-03 diary intact, and atomically restores that module. `--rollback`
+removes the tool entirely and is only for undoing a fresh installation, not for
+restoring daily recall after an upgrade. After installing OB, run
+`test_reliable.py` inside the saved OB 3.6.14 image.
 After installing the gateway, run its full `npm test`. A rollback must restore
 the pinned hashes; reinstall and rerun both suites before considering the
 package recoverable.
@@ -67,8 +75,9 @@ guessed at; the installer stops and preserves the recovery material. Repeated
 install and rollback commands are safe no-ops. Do not delete a transaction
 directory by hand, and do not run two installer processes concurrently.
 
-This overlay does not connect reliable retrieval to `server/replies.py`.
-Topic-triggered chat retrieval belongs to MV2-02.
+The Relay now invokes this tool for approved daily recall. An OB-only rollback
+can leave the Relay requesting an unavailable tool; restore both code layers
+together during a production recovery.
 
 ## Windows read-only mount gate
 
