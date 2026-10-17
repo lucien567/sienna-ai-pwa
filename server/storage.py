@@ -1241,6 +1241,19 @@ class ChatStorage:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    def evidence_messages(self, conversation_id: str, message_ids: list[int]) -> list[dict[str, object]]:
+        self.initialize()
+        if not message_ids:
+            return []
+        placeholders = ",".join("?" for _ in message_ids)
+        with self._database() as db:
+            rows = db.execute(
+                f"SELECT id, sender_id, agent_id, role, text, created_at, reply_status FROM messages "
+                f"WHERE conversation_id = ? AND id IN ({placeholders}) ORDER BY id",
+                (conversation_id, *message_ids),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def messages_between(
         self,
         conversation_id: str,
