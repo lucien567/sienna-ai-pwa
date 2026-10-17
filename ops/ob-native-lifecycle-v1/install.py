@@ -23,9 +23,9 @@ BASELINE = {
     "tools/i/core.py": "f048160cbccf668fcefdeb63ffbcc26fb233943ae5b3e317004044742c2a54e3",
 }
 INSTALLED = {
-    "server.py": "570eccbf80c0dc36e330f82ae05309e23f451cf69db1c99d607e1e68024bdb12",
+    "server.py": "aedabd16c5355aa2e7d4cf971d14b89fef48986e4958c03a6ea9399aa13ed108",
     "bucket_manager.py": "529a6549b875cd3f39b6465ed78901e6f931581de9ff397c5d7a4666de7c3a33",
-    "tools/grow/__init__.py": "b28e73bc11119235d852f99d6375cacf7242119684bc6625c3877d2991d01468",
+    "tools/grow/__init__.py": "f095608815ac28c0a118ff6830d98e262fb7125a23be43c2671a389c10c4bfbd",
     "tools/grow/core.py": "b1d4632c8cc841b9d205953bb8ae23747863f7d67ddb3241576b8a810d1ed362",
     "tools/i/core.py": "872bf6dfd0af2e051b6c1a1d217d2131d780e39cc2329c53bf579b8c70b3800c",
 }
@@ -99,15 +99,13 @@ def patched(name: str, original: bytes) -> bytes:
             text,
             'async def grow(\n    content: str = "", items: Optional[list] = None, test_data: Optional[bool] = False\n) -> str:',
             'async def grow(\n    content: str = "", items: Optional[list] = None, test_data: Optional[bool] = False,\n'
-            '    verified_source: Optional[bool] = False, machine_receipt: Optional[bool] = False,\n'
-            '    approved_dehydration_host: Optional[str] = "",\n) -> str:',
+            '    verified_source: Optional[bool] = False, machine_receipt: Optional[bool] = False,\n) -> str:',
         )
         text = replace_once(
             text,
             '        _t_grow.dispatch(content, items=items, test_data=test_data),',
             '        _t_grow.dispatch(content, items=items, test_data=test_data,\n'
-            '                         verified_source=verified_source, machine_receipt=machine_receipt,\n'
-            '                         approved_dehydration_host=approved_dehydration_host),',
+            '                         verified_source=verified_source, machine_receipt=machine_receipt),',
         )
         text = replace_once(
             text,
@@ -116,13 +114,12 @@ def patched(name: str, original: bytes) -> bytes:
             '        return await _t_grow.dispatch(\n'
             '            content, items=items, test_data=test_data,\n'
             '            verified_source=verified_source, machine_receipt=True,\n'
-            '            approved_dehydration_host=approved_dehydration_host,\n'
             '        )\n'
             '    return await _with_notice(\n        _t_grow.dispatch(content, items=items, test_data=test_data,',
         )
     elif name == "tools/grow/__init__.py":
         text = replace_once(text, 'from typing import Optional\n',
-                            'from typing import Optional\nimport hashlib\nimport json\nimport re\nfrom urllib.parse import urlsplit\n')
+                            'from typing import Optional\nimport hashlib\nimport json\n')
         text = replace_once(
             text,
             'from .retry_guard import request_fingerprint, run_once',
@@ -132,21 +129,14 @@ def patched(name: str, original: bytes) -> bytes:
             text,
             'async def dispatch(\n    content: str = "", items: Optional[list] = None, test_data: bool = False\n) -> str:',
             'async def dispatch(\n    content: str = "", items: Optional[list] = None, test_data: bool = False,\n'
-            '    verified_source: bool = False, machine_receipt: bool = False,\n'
-            '    approved_dehydration_host: str = "",\n) -> str:',
+            '    verified_source: bool = False, machine_receipt: bool = False,\n) -> str:',
         )
         text = replace_once(
             text,
             '    await rt.decay_engine.ensure_started()\n\n    # 预拆分模式',
             '    await rt.decay_engine.ensure_started()\n'
             '    if (verified_source or machine_receipt) and (not verified_source or not machine_receipt or items):\n'
-            '        raise ToolInputError("verified_source and machine_receipt require raw content without items")\n'
-            '    if verified_source:\n'
-            '        destination = urlsplit(str(getattr(rt.dehydrator, "base_url", "")))\n'
-            '        approved = str(approved_dehydration_host or "").strip().lower()\n'
-            '        if (destination.scheme != "https" or destination.hostname != approved\n'
-            '                or not re.fullmatch(r"[a-z0-9.-]+", approved)):\n'
-            '            raise ToolInputError("native digest destination is not explicitly approved")\n\n'
+            '        raise ToolInputError("verified_source and machine_receipt require raw content without items")\n\n'
             '    # 预拆分模式',
         )
         text = replace_once(

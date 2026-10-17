@@ -119,7 +119,6 @@ class MemoryWriteCoordinator:
         autonomous_delay_seconds: float = 25.0,
         autonomous_enabled: bool = True,
         native_grow_enabled: bool = False,
-        native_grow_approved_host: str = "",
     ) -> None:
         self.storage = storage
         self.memory = memory
@@ -133,7 +132,6 @@ class MemoryWriteCoordinator:
         self.autonomous_delay_seconds = autonomous_delay_seconds
         self.autonomous_enabled = autonomous_enabled
         self.native_grow_enabled = native_grow_enabled
-        self.native_grow_approved_host = native_grow_approved_host.strip().lower()
         self._pending: dict[str, set[int]] = {}
         self._suppressed_through: dict[str, int] = {}
         self._latest_activity: dict[str, int] = {}
@@ -675,11 +673,6 @@ class MemoryWriteCoordinator:
             self._observe_attempt(task_key, attempt_number, "cancelled", completed=True)
             self.storage.finish_memory_write_task(task_key, "cancelled", "skipped", plan)
             return MemoryWriteResult("skipped")
-        if not self.native_grow_approved_host:
-            self._observe_attempt(task_key, attempt_number, "needs_confirmation",
-                                  reason="native digest destination is not approved", completed=True)
-            self.storage.finish_memory_write_task(task_key, "completed", "needs_confirmation", plan)
-            return MemoryWriteResult("needs_confirmation", "native digest destination is not approved")
         try:
             source_content, source_ids = _native_source_document(evidence)
         except MemoryPlanError as error:
@@ -718,7 +711,7 @@ class MemoryWriteCoordinator:
             self._observe_attempt(task_key, attempt_number, "cancelled", completed=True)
             return MemoryWriteResult("skipped")
         try:
-            receipt = await self.memory.grow_raw_source(source_content, self.native_grow_approved_host)
+            receipt = await self.memory.grow_raw_source(source_content)
         except Exception as error:
             self.storage.finish_memory_write_jobs([key], "failed", error=str(error))
             self.storage.finish_memory_write_task(task_key, "completed", "ob_failed",

@@ -28,11 +28,9 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         class Memory:
             def __init__(self):
                 self.sources = []
-                self.approved_hosts = []
 
-            async def grow_raw_source(self, source, approved_host):
+            async def grow_raw_source(self, source):
                 self.sources.append(source)
-                self.approved_hosts.append(approved_host)
                 return {"tool": "grow", "success": True, "items": [{"bucket_id": "abcdef123456"}]}
 
         memory = Memory()
@@ -42,14 +40,13 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
 
         coordinator = MemoryWriteCoordinator(
             self.storage, memory, gate, autonomous_delay_seconds=0,
-            native_grow_enabled=True, native_grow_approved_host="api.deepseek.com",
+            native_grow_enabled=True,
         )
         result = await coordinator.observe_turn(
             "main", self.user["id"], self.reply["id"], "autonomous",
         )
         self.assertEqual(result.status, "written")
         self.assertEqual(len(memory.sources), 1)
-        self.assertEqual(memory.approved_hosts, ["api.deepseek.com"])
         self.assertIn(f"message_id={self.user['id']} role=user", memory.sources[0])
         self.assertIn("今天我画了纸船", memory.sources[0])
         self.assertNotIn("source_message_ids", memory.sources[0])
@@ -66,32 +63,11 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         with self.assertRaisesRegex(ValueError, "attachments"):
             _native_source_document(evidence)
 
-    async def test_native_digest_without_approved_destination_never_calls_ob(self):
-        class Memory:
-            calls = 0
-
-            async def grow_raw_source(self, *_args):
-                self.calls += 1
-                raise AssertionError("unapproved outbound")
-
-        async def gate(*_args):
-            return {"decision": "remember"}
-        memory = Memory()
-        coordinator = MemoryWriteCoordinator(
-            self.storage, memory, gate, autonomous_delay_seconds=0,
-            native_grow_enabled=True,
-        )
-        result = await coordinator.observe_turn(
-            "main", self.user["id"], self.reply["id"], "autonomous",
-        )
-        self.assertEqual(result.status, "needs_confirmation")
-        self.assertEqual(memory.calls, 0)
-
     async def test_uncertain_native_write_is_never_reissued(self):
         class Memory:
             calls = 0
 
-            async def grow_raw_source(self, _source, _approved_host):
+            async def grow_raw_source(self, _source):
                 self.calls += 1
                 raise TimeoutError("synthetic response timeout")
 
@@ -100,7 +76,7 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
             return {"decision": "remember"}
         coordinator = MemoryWriteCoordinator(
             self.storage, memory, gate, autonomous_delay_seconds=0,
-            native_grow_enabled=True, native_grow_approved_host="api.deepseek.com",
+            native_grow_enabled=True,
         )
         first = await coordinator.observe_turn(
             "main", self.user["id"], self.reply["id"], "autonomous",
@@ -142,17 +118,17 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
                 "items": [{"bucket_id": "abcdef123456", "action": "created"}],
             })
         service._tool = fake_tool
-        result = await service.grow_raw_source(source, "api.deepseek.com")
+        result = await service.grow_raw_source(source)
         self.assertTrue(result["success"])
         self.assertEqual(calls[0][0], "grow")
         self.assertEqual(calls[0][1]["content"], source)
-        self.assertEqual(calls[0][1]["approved_dehydration_host"], "api.deepseek.com")
+        self.assertNotIn("approved_dehydration_host", calls[0][1])
         self.assertEqual(calls[0][2], 90)
         async def wrong_ref(*_args, **_kwargs):
             return (await fake_tool(*_args, **_kwargs)).replace(result["source_ref"], "src_" + "0" * 64)
         service._tool = wrong_ref
         with self.assertRaisesRegex(RuntimeError, "incomplete"):
-            await service.grow_raw_source(source, "api.deepseek.com")
+            await service.grow_raw_source(source)
 
 
 if __name__ == "__main__":

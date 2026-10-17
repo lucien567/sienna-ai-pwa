@@ -575,7 +575,8 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(
                 await relay_health(),
                 {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2},
-                 "reliable_recall": {"enabled": True, "mode": "trial"}},
+                 "reliable_recall": {"enabled": True, "mode": "trial"},
+                 "native_memory": {"enabled": False, "backend": "diary_write"}},
             )
 
     def test_recall_configuration_on_fresh_process_start(self):
@@ -613,6 +614,26 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                         "enabled": mode in {"daily", "trial"}, "mode": mode,
                     })
                     self.assertEqual(result["reliable_recall_trial"]["enabled"], mode == "trial")
+
+    def test_native_memory_configuration_on_fresh_process_start(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {k: v for k, v in os.environ.items() if k != "SIENNA_NATIVE_GROW_ENABLED"}
+            env.update(SIENNA_NATIVE_GROW_ENABLED="1",
+                       SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
+                       SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"))
+            process = subprocess.run(
+                [sys.executable, "-B", "-c",
+                 "import asyncio,json; from unittest.mock import patch; "
+                 "from server.integrations import LocalExecutor\n"
+                 "with patch.object(LocalExecutor, '_read_settings', return_value={}):\n"
+                 " from server.main import relay_health\n"
+                 "print(json.dumps(asyncio.run(relay_health())))"],
+                cwd=WEB_ROOT.parent, env=env, capture_output=True, text=True, timeout=15,
+            )
+            self.assertEqual(process.returncode, 0, process.stderr)
+            self.assertEqual(json.loads(process.stdout)["native_memory"], {
+                "enabled": True, "backend": "ob_grow",
+            })
 
 
 class FakeCoordinator:

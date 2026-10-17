@@ -150,7 +150,6 @@ memory_write_coordinator = MemoryWriteCoordinator(
     select_memory_writer_route,
     local_executor.writer_route_is_approved,
     native_grow_enabled=os.environ.get("SIENNA_NATIVE_GROW_ENABLED", "0") == "1",
-    native_grow_approved_host=os.environ.get("SIENNA_NATIVE_GROW_APPROVED_HOST", ""),
 )
 memory_observability = MemoryObservability(storage)
 
@@ -167,6 +166,10 @@ async def relay_health() -> dict[str, object]:
         "ok": True,
         "reliable_recall": reply_coordinator.reliable_recall_status(),
         "reliable_recall_trial": reply_coordinator.reliable_trial_status(),
+        "native_memory": {
+            "enabled": memory_write_coordinator.native_grow_enabled,
+            "backend": "ob_grow" if memory_write_coordinator.native_grow_enabled else "diary_write",
+        },
     }
 
 

@@ -32,7 +32,6 @@ class LocalDigest:
         self.items = items
         self.calls = 0
         self.api_available = True
-        self.base_url = "https://api.deepseek.com"
 
     async def digest(self, _content):
         self.calls += 1
@@ -73,8 +72,7 @@ class NativeGrowTest(unittest.IsolatedAsyncioTestCase):
             bucket_type="dynamic", source_tool="sienna_diary",
         )
         old_before = await rt.bucket_mgr.get(old_id)
-        receipt = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                                            approved_dehydration_host="api.deepseek.com"))
+        receipt = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True))
         self.assertTrue(receipt["success"], receipt)
         self.assertEqual(receipt["tool"], "grow")
         self.assertEqual(len(receipt["items"]), 2)
@@ -85,8 +83,7 @@ class NativeGrowTest(unittest.IsolatedAsyncioTestCase):
             bucket = await rt.bucket_mgr.get(item["bucket_id"])
             self.assertEqual(bucket["metadata"]["source_tool"], "grow")
             self.assertIn(receipt["source_ref"], str(bucket["metadata"]["source_refs"]))
-        again = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                                          approved_dehydration_host="api.deepseek.com"))
+        again = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True))
         self.assertTrue(again["duplicate_request"])
         self.assertEqual(again["batch_id"], receipt["batch_id"])
         self.assertEqual(rt.dehydrator.calls, 1)
@@ -94,15 +91,13 @@ class NativeGrowTest(unittest.IsolatedAsyncioTestCase):
     async def test_missing_source_range_prevents_any_bucket(self):
         rt.dehydrator.items[0]["source_ranges"] = []
         with self.assertRaises(ToolInputError):
-            await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                           approved_dehydration_host="api.deepseek.com")
+            await dispatch(SOURCE, verified_source=True, machine_receipt=True)
         self.assertEqual(await rt.bucket_mgr.list_all(include_archive=False), [])
 
-    async def test_unapproved_or_changed_provider_never_receives_source(self):
-        for host in ("", "api.siliconflow.cn"):
-            with self.assertRaises(ToolInputError):
-                await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                               approved_dehydration_host=host)
+    async def test_caller_cannot_override_ob_model_destination(self):
+        with self.assertRaises(TypeError):
+            await dispatch(SOURCE, verified_source=True, machine_receipt=True,
+                           approved_dehydration_host="attacker.invalid")
         self.assertEqual(rt.dehydrator.calls, 0)
         self.assertEqual(await rt.bucket_mgr.list_all(include_archive=False), [])
 
@@ -112,8 +107,7 @@ class NativeGrowTest(unittest.IsolatedAsyncioTestCase):
                 raise OSError("synthetic storage failure")
         rt.source_store = BrokenStore()
         with self.assertRaises(ToolInputError):
-            await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                           approved_dehydration_host="api.deepseek.com")
+            await dispatch(SOURCE, verified_source=True, machine_receipt=True)
         self.assertEqual(await rt.bucket_mgr.list_all(include_archive=False), [])
 
     async def test_similar_but_distinct_event_is_not_merged(self):
@@ -127,8 +121,7 @@ class NativeGrowTest(unittest.IsolatedAsyncioTestCase):
             return [{"id": old_id, "score": 99}]
         rt.bucket_mgr.search = high_similarity
         rt.dehydrator.items = rt.dehydrator.items[:1]
-        receipt = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True,
-                                            approved_dehydration_host="api.deepseek.com"))
+        receipt = json.loads(await dispatch(SOURCE, verified_source=True, machine_receipt=True))
         self.assertTrue(receipt["success"])
         self.assertNotEqual(receipt["items"][0]["bucket_id"], old_id)
         self.assertEqual((await rt.bucket_mgr.get(old_id))["content"], old_before["content"])

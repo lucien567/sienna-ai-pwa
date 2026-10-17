@@ -539,12 +539,11 @@ class MemoryService:
             "policy_version": evidence.get("policy_version") or "",
         }
 
-    async def grow_raw_source(self, source_content: str, approved_host: str) -> dict[str, object]:
+    async def grow_raw_source(self, source_content: str) -> dict[str, object]:
         """Let OB digest canonical source; accept only its verified machine receipt."""
         raw = await self._tool(
             "grow", {"content": source_content, "verified_source": True,
-                     "machine_receipt": True,
-                     "approved_dehydration_host": approved_host}, timeout=90,
+                     "machine_receipt": True}, timeout=90,
         )
         try:
             receipt = json.loads(raw)
