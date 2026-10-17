@@ -82,6 +82,17 @@ def memory_intent(text: str) -> str:
     return "remember" if _REMEMBER.search(compact) else ""
 
 
+def _autonomous_window(messages: list[dict[str, object]], reviewed_through: int) -> list[dict[str, object]]:
+    floor = max(
+        [reviewed_through] + [
+            int(item["id"]) for item in messages
+            if item["role"] == "user"
+            and memory_intent(str(item.get("text") or "")) == "suppress"
+        ]
+    )
+    return [item for item in messages if int(item["id"]) > floor]
+
+
 class MemoryWriteCoordinator:
     """Validated explicit memory writes with durable idempotency."""
 
@@ -267,6 +278,10 @@ class MemoryWriteCoordinator:
                 assistant_message_id,
                 limit=80,
             )
+            review_floor = 0
+            if mode == "autonomous":
+                review_floor = self.storage.autonomous_review_floor(conversation_id, user_message_id)
+                messages = _autonomous_window(messages, review_floor)
             by_id = {int(item["id"]): item for item in messages}
             trigger = by_id.get(user_message_id)
             if trigger is None or trigger.get("role") != "user":
@@ -310,6 +325,8 @@ class MemoryWriteCoordinator:
                         assistant_message_id,
                         limit=400,
                     )
+                    if mode == "autonomous":
+                        messages = _autonomous_window(messages, review_floor)
                     by_id = {int(item["id"]): item for item in messages}
                     evidence = _evidence(
                         conversation_id,

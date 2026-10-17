@@ -394,6 +394,21 @@ class ChatStorage:
             ).fetchone()
         return dict(row) if row else None
 
+    def autonomous_review_floor(self, conversation_id: str, user_message_id: int) -> int:
+        """Only completed autonomous decisions close an evidence review window."""
+        self.initialize()
+        with self._database() as db:
+            reviewed = db.execute(
+                """
+                SELECT MAX(assistant_message_id) FROM memory_write_tasks
+                WHERE conversation_id = ? AND mode = 'autonomous'
+                  AND user_message_id < ? AND status = 'completed'
+                  AND outcome IN ('written', 'skipped')
+                """,
+                (conversation_id, user_message_id),
+            ).fetchone()[0]
+        return int(reviewed) if reviewed is not None else 0
+
     def retryable_memory_write_tasks(self) -> list[dict[str, object]]:
         self.initialize()
         with self._database() as db:

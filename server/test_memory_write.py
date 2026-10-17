@@ -267,7 +267,7 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
                             "decision": "remember",
                             "memories": [{
                                 "content": f"搜索期间取消的日记不应写入。{intent}/{search_fails}",
-                                "source_message_ids": [self.first["id"]],
+                                "source_message_ids": [trigger["id"]],
                                 "quotes": [], "tags": [], "domain": [], "importance": 5,
                             }],
                         }
@@ -629,6 +629,89 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.status, "skipped")
         self.assertFalse(called)
+
+    async def test_cancelled_autonomous_turn_is_reviewed_with_next_completed_reply(self):
+        seen = []
+
+        async def writer(_policy, evidence, _route):
+            seen.append([message["id"] for message in evidence["messages"]])
+            if len(seen) == 1:
+                return {
+                    "decision": "remember", "reason": "earlier shared decision",
+                    "memories": [{
+                        "content": "我记得我们决定先暂停 Funnel。",
+                        "source_message_ids": [self.first["id"], self.second["id"]],
+                        "quotes": [], "tags": [], "domain": ["项目"], "importance": 5,
+                    }],
+                }
+            return {"decision": "skip", "reason": "ordinary chatter", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, autonomous_delay_seconds=0.02,
+        )
+        coordinator.note_activity("main", self.trigger["id"])
+        old = asyncio.create_task(coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "autonomous",
+        ))
+        next_user = self.storage.save_message(
+            "main", "sienna", "codex", "user", "后来我们又聊了点日常。", [],
+        )
+        next_reply = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "嗯，我在听。", [],
+        )
+        coordinator.note_activity("main", next_user["id"])
+        self.assertEqual((await old).status, "skipped")
+        result = await coordinator.observe_turn(
+            "main", next_user["id"], next_reply["id"], "autonomous",
+        )
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(seen), 1)
+        self.assertIn(self.first["id"], seen[0])
+        self.assertIn(next_reply["id"], seen[0])
+        self.assertEqual(len(self.memory.calls), 1)
+
+        last_user = self.storage.save_message(
+            "main", "sienna", "codex", "user", "晚饭吃什么？", [],
+        )
+        last_reply = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "做点简单的。", [],
+        )
+        coordinator.note_activity("main", last_user["id"])
+        await coordinator.observe_turn(
+            "main", last_user["id"], last_reply["id"], "autonomous",
+        )
+        self.assertEqual(seen[-1], [last_user["id"], last_reply["id"]])
+        self.assertEqual(len(self.memory.calls), 1)
+
+    async def test_suppressed_history_is_not_reconsidered_by_later_autonomous_turn(self):
+        seen = []
+
+        async def writer(_policy, evidence, _route):
+            seen.append([message["id"] for message in evidence["messages"]])
+            return {
+                "decision": "need_more_history" if len(seen) == 1 else "skip",
+                "memories": [],
+            }
+
+        stop = self.storage.save_message(
+            "main", "sienna", "codex", "user", "这段别记。", [],
+        )
+        current = self.storage.save_message(
+            "main", "sienna", "codex", "user", "今天晚饭吃什么？", [],
+        )
+        answer = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "煮点面吧。", [],
+        )
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, autonomous_delay_seconds=0,
+        )
+        coordinator.note_activity("main", current["id"])
+        result = await coordinator.observe_turn(
+            "main", current["id"], answer["id"], "autonomous",
+        )
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(seen, [[current["id"], answer["id"]]] * 2)
+        self.assertNotIn(stop["id"], seen[1])
 
     async def test_autonomous_remember_uses_shared_pipeline_and_ledger_mode(self):
         async def writer(_policy, _evidence, _route):
