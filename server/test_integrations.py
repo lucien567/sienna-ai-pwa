@@ -175,7 +175,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             return {"result": {"content": [{"text": json.dumps(contract)}]}}
 
         service = MemoryService("http://test", "secret", [], None, request=request)
-        result = await service.retrieve_reliable_memories(query, max_results=3)
+        with self.assertLogs("server.integrations", level="INFO") as logs:
+            result = await service.retrieve_reliable_memories(query, max_results=3)
 
         self.assertEqual(calls[0]["params"], {
             "name": "breath_reliable",
@@ -185,6 +186,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["items"][0]["bucket_id"], "memory-1")
         self.assertFalse(result["items"][0]["historical_fact_proof"])
         self.assertNotIn("memory-2", [item["bucket_id"] for item in result["items"]])
+        self.assertIn("reliable_gateway status=ok elapsed_ms=", "\n".join(logs.output))
+        self.assertNotIn(query, "\n".join(logs.output))
 
     async def test_reliable_retrieval_fails_closed_on_malformed_machine_evidence(self):
         query = "海洋馆"

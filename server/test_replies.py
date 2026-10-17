@@ -438,7 +438,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.submit("main", "sienna", "codex", "codex", "one", [])
         await self.coordinator.submit("main", "sienna", "codex", "codex", "two", [])
         await self.coordinator.submit("elsewhere", "sienna", "codex", "codex", "other", [])
-        await asyncio.sleep(0)
+        for _ in range(20):
+            if "one" in started and "other" in started:
+                break
+            await asyncio.sleep(0.01)
 
         self.assertIn("one", started)
         self.assertIn("other", started)
@@ -854,12 +857,75 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.submit("natural", "sienna", "codex", "codex", message, [])
         await self.coordinator.wait_idle("natural")
 
-        self.assertEqual(self.memory.reliable_calls, [(message, 2)])
+        self.assertEqual(self.memory.reliable_calls, [(message, 4)])
         ob = self.codex_calls[-1][2]["ob_memory"]
         self.assertIn("study-01", ob)
         self.assertNotEqual(ob, "OB")
         self.assertIn("do not merge separate events", ob)
         self.assertEqual(self.storage.history("natural", 0, 10)[-1]["text"], "CODEX:ok")
+
+    async def test_long_natural_topic_without_personal_pronoun_can_recall(self):
+        self.coordinator.reliable_recall_enabled = True
+        message = "能一直放在身边的小东西，比当时听到的安慰话更容易让人安心。晚饭吃什么？"
+        await self.coordinator.submit("implicit", "sienna", "codex", "codex", message, [])
+        await self.coordinator.wait_idle("implicit")
+
+        self.assertEqual(
+            self.memory.reliable_calls,
+            [("能一直放在身边的小东西，比当时听到的安慰话更容易让人安心。", 4)],
+        )
+
+    async def test_more_than_two_admitted_memories_fit_same_body_budget(self):
+        self.coordinator.reliable_recall_enabled = True
+        self.memory.reliable_result["items"] = [
+            self._admitted("same-event-1", "甲" * 2_000),
+            self._admitted("same-event-2", "乙" * 2_000),
+            self._admitted("other-event", "丙" * 2_000),
+            self._admitted("over-budget", "丁" * 3_000),
+        ]
+        await self.coordinator.submit(
+            "multi-event", "sienna", "codex", "codex", "我以前经历过不止一次类似的乌龙。", [],
+        )
+        await self.coordinator.wait_idle("multi-event")
+
+        ob = self.codex_calls[-1][2]["ob_memory"]
+        for bucket_id in ("same-event-1", "same-event-2", "other-event"):
+            self.assertIn(bucket_id, ob)
+        self.assertNotIn("over-budget", ob)
+        self.assertEqual(self.memory.reliable_calls, [("我以前经历过不止一次类似的乌龙。", 4)])
+        with self.storage._database() as db:
+            observed = {
+                row[0] for row in db.execute(
+                    "SELECT source_id FROM memory_injection_items WHERE source_type = 'ob_breath_reliable' "
+                    "AND selection_status = 'selected'"
+                ).fetchall()
+            }
+        self.assertEqual(observed, {"same-event-1", "same-event-2", "other-event"})
+
+    async def test_recall_and_independent_context_reads_overlap_without_private_logs(self):
+        self.coordinator.reliable_recall_enabled = True
+        started = set()
+        release = asyncio.Event()
+
+        async def wait_for_peers(name, value):
+            started.add(name)
+            if len(started) == 4:
+                release.set()
+            await asyncio.wait_for(release.wait(), timeout=1)
+            return value
+
+        self.memory.retrieve_reliable_memories = lambda *_args, **_kwargs: wait_for_peers("recall", self.memory.reliable_result)
+        self.memory.read_now = lambda: wait_for_peers("now", "NOW")
+        self.memory.read_home = lambda: wait_for_peers("home", "HOME")
+        self.memory.read_shared = lambda: wait_for_peers("shared", "SHARED")
+        with self.assertLogs("server.replies", level="INFO") as captured:
+            await self.coordinator.submit(
+                "overlap", "sienna", "codex", "codex", "我以前读过的东西又忘了。", [],
+            )
+            await asyncio.wait_for(self.coordinator.wait_idle("overlap"), timeout=2)
+        self.assertEqual(started, {"recall", "now", "home", "shared"})
+        self.assertIn("reply_timing provider=codex", "\n".join(captured.output))
+        self.assertNotIn("我以前读过", "\n".join(captured.output))
 
     async def test_trial_only_allows_exact_messages_in_one_conversation(self):
         allowed = "我以前读过很多书，后来有些内容忘了。"
@@ -873,7 +939,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.submit("trial", "sienna", "codex", "codex", other, [])
         await self.coordinator.wait_idle("trial")
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "OB")
-        self.assertEqual(self.memory.reliable_calls, [(allowed, 2)])
+        self.assertEqual(self.memory.reliable_calls, [(allowed, 4)])
         self.assertEqual(self.coordinator.reliable_trial_status(), {"enabled": True, "gateway_requests": 1})
 
     async def test_daily_mode_has_no_trial_allowlist_limit_or_writer_suppression(self):
@@ -1039,7 +1105,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "reflection", "sienna", "codex", "codex", "学完之后总是忘掉。", [],
         )
         await self.coordinator.wait_idle("reflection")
-        self.assertEqual(self.memory.reliable_calls, [("学完之后总是忘掉。", 2)])
+        self.assertEqual(self.memory.reliable_calls, [("学完之后总是忘掉。", 4)])
 
     async def test_local_trigger_curated_positive_and_negative_cases(self):
         self.coordinator.reliable_recall_enabled = True
@@ -1333,6 +1399,13 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.memory.reliable_calls[-1][0], "我以前读过很多教材。 这件事我现在又想起来了。")
         self.assertNotIn("CODEX:ok", self.memory.reliable_calls[-1][0])
 
+    async def test_short_deictic_followup_uses_safe_previous_topic(self):
+        self.coordinator.reliable_recall_enabled = True
+        for message in ("我以前读过很多教材。", "那件事呢？"):
+            await self.coordinator.submit("short-followup", "sienna", "codex", "codex", message, [])
+            await self.coordinator.wait_idle("short-followup")
+        self.assertEqual(self.memory.reliable_calls[-1][0], "我以前读过很多教材。 那件事呢？")
+
     async def test_sensitive_or_unrelated_previous_user_turn_is_never_joined(self):
         self.coordinator.reliable_recall_enabled = False
         previous = (
@@ -1382,7 +1455,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.wait_idle("focused")
         self.assertEqual(
             self.memory.reliable_calls,
-            [("晚上我又想起以前读书时总忘记内容。", 2)],
+            [("晚上我又想起以前读书时总忘记内容。", 4)],
         )
         self.assertEqual(
             self.coordinator._reliable_query(

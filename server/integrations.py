@@ -463,16 +463,19 @@ class MemoryService:
         if isinstance(max_results, bool) or not isinstance(max_results, int):
             return _empty_reliable_retrieval("invalid_request")
         max_results = min(10, max(1, max_results))
+        started = time.monotonic()
         try:
             raw_response = await self._tool(
                 _RELIABLE_RETRIEVAL_TOOL,
                 {"query": query, "max_results": max_results},
             )
         except (RuntimeError, OSError, TimeoutError, ValueError):
-            _LOG.warning("Reliable memory retrieval unavailable")
+            _LOG.warning("Reliable memory retrieval unavailable elapsed_ms=%d", round((time.monotonic() - started) * 1000))
             return _empty_reliable_retrieval("unavailable")
         parsed = _parse_reliable_retrieval(raw_response, query, max_results)
-        return parsed or _empty_reliable_retrieval("invalid_response")
+        status = "ok" if parsed else "invalid_response"
+        _LOG.info("reliable_gateway status=%s elapsed_ms=%d", status, round((time.monotonic() - started) * 1000))
+        return parsed or _empty_reliable_retrieval(status)
 
     async def hold_memory(
         self,

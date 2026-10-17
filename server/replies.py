@@ -39,6 +39,8 @@ _RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _RELIABLE_WAIT_SECONDS = 11  # The observed successful gateway call took about 8.5s.
+_RELIABLE_MAX_ITEMS = 4
+_RELIABLE_CONTEXT_CHARS = 8_000  # Same worst-case body budget as the former two 4k items.
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
     r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
@@ -384,6 +386,7 @@ class ReplyCoordinator:
         attachments: list[dict[str, object]],
         reply_message_id: int | None = None,
     ) -> None:
+        reply_started = time.monotonic()
         memory_intent = ""
         injection_event_id = None
         route: dict[str, object] = {"provider_id": provider_id}
@@ -397,12 +400,29 @@ class ReplyCoordinator:
                 reliable_query = self._reliable_query(
                     conversation_id, message_id, text, attachments, reply_message_id,
                 )
-                reliable_ob = await self._reliable_ob_input(conversation_id, reliable_query)
             except asyncio.CancelledError:
                 raise
             except Exception:
                 _LOG.warning("reliable_recall status=failed gateway_request=unknown embedding_outbound=unknown injected=0")
-                reliable_ob = None
+                reliable_query = ""
+
+            async def safe_reliable_input() -> dict[str, object] | None:
+                try:
+                    return await self._reliable_ob_input(conversation_id, reliable_query)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    _LOG.warning("reliable_recall status=failed gateway_request=unknown embedding_outbound=unknown injected=0")
+                    return None
+
+            async with asyncio.TaskGroup() as tasks:
+                reliable_task = tasks.create_task(safe_reliable_input())
+                now_task = tasks.create_task(self._xinchao_input())
+                home_task = tasks.create_task(self._memory_input("home")) if include_memory else None
+                shared_task = tasks.create_task(self._memory_input("shared")) if include_memory else None
+            reliable_ob = reliable_task.result()
+            now_result = now_task.result()
+            prefetch_done = time.monotonic()
             if reliable_ob and reliable_ob["text"]:
                 include_memory = True
             delivery_mode = (
@@ -414,15 +434,14 @@ class ReplyCoordinator:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
                 )
-            now_result = await self._xinchao_input()
             now = str(now_result["text"])
             if include_memory:
-                home_result = await self._memory_input("home")
+                home_result = home_task.result() if home_task else await self._memory_input("home")
                 ob_result = reliable_ob or (
                     self._not_requested_memory("ob") if self._reliable_enabled_for(conversation_id, text)
                     else await self._memory_input("ob")
                 )
-                shared_result = await self._memory_input("shared")
+                shared_result = shared_task.result() if shared_task else await self._memory_input("shared")
             else:
                 home_result = self._not_requested_memory("home")
                 ob_result = reliable_ob or self._not_requested_memory("ob")
@@ -442,6 +461,8 @@ class ReplyCoordinator:
                     ],
                 )
 
+            phase_times: dict[str, float] = {}
+
             def context_prepared(
                 context_items: list[dict[str, object]] | None = None,
             ) -> None:
@@ -451,6 +472,7 @@ class ReplyCoordinator:
                     )
 
             def submission_attempted() -> None:
+                phase_times["submission"] = time.monotonic()
                 if self.memory_observability:
                     self.memory_observability.submission_attempted(injection_event_id)
 
@@ -467,6 +489,7 @@ class ReplyCoordinator:
             prior, vision_attachments = self._history_with_vision(
                 conversation_id, message_id, text, attachments,
             )
+            provider_started = time.monotonic()
             if provider_id == "codex":
                 result = await self.codex_reply(
                     conversation_id, message_id, external, vision_attachments,
@@ -505,6 +528,17 @@ class ReplyCoordinator:
                     "model": "",
                 })
                 next_thread_id = str(result.get("thread_id") or "")
+
+            provider_done = time.monotonic()
+            submitted_at = phase_times.get("submission")
+            _LOG.info(
+                "reply_timing provider=%s prefetch_ms=%d context_ms=%d provider_ms=%d total_ms=%d",
+                provider_id,
+                round((prefetch_done - reply_started) * 1000),
+                round((submitted_at - provider_started) * 1000) if submitted_at else -1,
+                round((provider_done - submitted_at) * 1000) if submitted_at else -1,
+                round((provider_done - reply_started) * 1000),
+            )
 
             if self.memory_observability:
                 self.memory_observability.finish(
@@ -806,21 +840,22 @@ class ReplyCoordinator:
         if _RECALL_CORRECTION.match(current):
             _LOG.info("reliable_recall status=skipped_correction gateway_request=0 embedding_outbound=0 injected=0")
             return ""
+        deictic = bool(_RECALL_CONTEXT.match(current))
         if (
-            len(current) < 8
+            (len(current) < 8 and not deictic)
             or _RECALL_GREETING.fullmatch(current)
             or _RECALL_SENSITIVE.search(current)
             or (_RECALL_TASK.match(current) and not re.search(r"还记得|回忆|以前|过去", current))
-            or not _RECALL_PERSONAL.search(current)
+            or (not _RECALL_PERSONAL.search(current) and len(current) < 28 and not deictic)
             or (self.memory_writer and self.memory_writer.intent(current) == "remember")
         ):
             _LOG.info("reliable_recall status=skipped_local gateway_request=0 embedding_outbound=0 injected=0")
             return ""
         query = self._focused_recall_sentence(current, 240)
-        if len(query) < 8:
+        if len(query) < 8 and not deictic:
             return ""
         # Only a short deictic sentence needs the immediately preceding user turn.
-        if len(query) < 45 and _RECALL_CONTEXT.match(query):
+        if len(query) < 45 and deictic:
             if self._trial_hashes is not None:
                 return ""  # Trial queries never include an unapproved earlier message.
             prior = self.storage.history_before(conversation_id, message_id, 4)
@@ -841,7 +876,7 @@ class ReplyCoordinator:
             if len(previous_query) < 8 or not _RECALL_PERSONAL.search(previous_query):
                 return ""
             query = f"{previous_query} {query}"
-        return query
+        return query if len(query) >= 8 else ""
 
     @staticmethod
     def _focused_recall_sentence(text: str, limit: int) -> str:
@@ -858,7 +893,7 @@ class ReplyCoordinator:
                 bool(_RECALL_PAST.search(pair[1])),
                 bool(_RECALL_TOPIC.search(pair[1])),
                 bool(_RECALL_PERSONAL.search(pair[1])),
-                pair[0],
+                len(pair[1]),
             )
         )[1]
         return sentence if len(sentence) <= limit else ""
@@ -890,7 +925,7 @@ class ReplyCoordinator:
         if self._trial_hashes is not None:
             self._trial_gateway_requests += 1
         self._recent_reliable_queries[conversation_id] = (query, started)
-        task = asyncio.create_task(retrieve(query, max_results=2))
+        task = asyncio.create_task(retrieve(query, max_results=_RELIABLE_MAX_ITEMS))
         self._reliable_inflight = task
         timed_out = False
 
@@ -923,20 +958,26 @@ class ReplyCoordinator:
         items = result.get("items") if isinstance(result, dict) else None
         if status != "ok" or not isinstance(items, list):
             items = []
-        selected = [
-            item for item in items[:2]
-            if isinstance(item, dict)
-            and isinstance(item.get("bucket_id"), str)
-            and isinstance(item.get("content"), str)
-            and 0 < len(item["content"]) <= 4_000
-            and isinstance(item.get("admission"), dict)
-            and item["admission"].get("status") == "admitted"
-            and item.get("historical_fact_proof") is False
-        ]
+        selected = []
+        remaining = _RELIABLE_CONTEXT_CHARS
+        for item in items:
+            if len(selected) >= _RELIABLE_MAX_ITEMS:
+                break
+            if (
+                isinstance(item, dict)
+                and isinstance(item.get("bucket_id"), str)
+                and isinstance(item.get("content"), str)
+                and 0 < len(item["content"]) <= min(4_000, remaining)
+                and isinstance(item.get("admission"), dict)
+                and item["admission"].get("status") == "admitted"
+                and item.get("historical_fact_proof") is False
+            ):
+                selected.append(item)
+                remaining -= len(item["content"])
         text = ""
         if selected:
             text = (
-                "Potentially relevant OB memories, not independent proof of every historical detail. "
+                "Possibly relevant memories; separate records may describe the same event. "
                 "Use only if natural here; do not merge separate events or invent missing details.\n"
                 + "\n".join(json.dumps({"bucket_id": item["bucket_id"], "content": item["content"]}, ensure_ascii=False) for item in selected)
             )
