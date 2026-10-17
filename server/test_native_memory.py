@@ -88,6 +88,87 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second.status, "failed")
         self.assertEqual(memory.calls, 1)
 
+    async def test_autonomous_i_candidate_does_not_need_sienna_approval_or_grow(self):
+        class Memory:
+            def __init__(self):
+                self.i_calls = []
+
+            async def write_i_candidate(self, name, arguments):
+                self.i_calls.append((name, arguments))
+                return "🌱 我觉得 [patterns] →abcdef123456\n仍是候选"
+
+        memory = Memory()
+
+        async def gate(_policy, evidence, _route):
+            return {
+                "decision": "skip",
+                "reason": "no durable shared event",
+                "i_candidate": {
+                    "statement": "我倾向把不确定说清楚，再继续判断。",
+                    "aspect": "patterns",
+                    "reason": "双方原话支持这是一种可继续观察的回应方式。",
+                    "source_message_ids": [self.user["id"], self.reply["id"]],
+                    "quotes": [
+                        {"message_id": self.user["id"], "text": "今天我画了纸船"},
+                        {"message_id": self.reply["id"], "text": "我说可以给它留一个角落"},
+                    ],
+                },
+            }
+
+        review_dir = Path(self.temp.name) / "personality"
+        coordinator = MemoryWriteCoordinator(
+            self.storage, memory, gate, autonomous_delay_seconds=0,
+            native_grow_enabled=True, personality_review_dir=review_dir,
+        )
+        result = await coordinator.observe_turn(
+            "main", self.user["id"], self.reply["id"], "autonomous",
+        )
+        self.assertEqual(result.status, "skipped")
+        self.assertEqual(len(memory.i_calls), 1)
+        self.assertEqual(memory.i_calls[0][0], "sienna_i_candidate")
+        self.assertNotIn("supersedes", memory.i_calls[0][1])
+        self.assertEqual(len(list(review_dir.glob("*-candidate-result.json"))), 1)
+
+    async def test_candidate_failure_does_not_change_successful_native_memory_write(self):
+        class Memory:
+            def __init__(self):
+                self.sources = []
+
+            async def write_i_candidate(self, _name, _arguments):
+                raise TimeoutError("synthetic uncertain candidate")
+
+            async def grow_raw_source(self, source):
+                self.sources.append(source)
+                return {"tool": "grow", "success": True,
+                        "items": [{"bucket_id": "abcdef123456"}]}
+
+        async def gate(_policy, _evidence, _route):
+            return {
+                "decision": "remember", "reason": "durable scene",
+                "i_candidate": {
+                    "statement": "我倾向把不确定说清楚，再继续判断。",
+                    "aspect": "patterns", "reason": "合成的双方原话支持。",
+                    "source_message_ids": [self.user["id"], self.reply["id"]],
+                    "quotes": [
+                        {"message_id": self.user["id"], "text": "今天我画了纸船"},
+                        {"message_id": self.reply["id"], "text": "我说可以给它留一个角落"},
+                    ],
+                },
+            }
+
+        memory = Memory()
+        coordinator = MemoryWriteCoordinator(
+            self.storage, memory, gate, autonomous_delay_seconds=0,
+            native_grow_enabled=True,
+            personality_review_dir=Path(self.temp.name) / "personality-failure",
+        )
+        with self.assertLogs("server.memory_write", level="WARNING"):
+            result = await coordinator.observe_turn(
+                "main", self.user["id"], self.reply["id"], "autonomous",
+            )
+        self.assertEqual(result.status, "written")
+        self.assertEqual(len(memory.sources), 1)
+
     async def test_native_backend_will_not_replay_legacy_autonomous_task(self):
         async def skip(*_args):
             return {"decision": "skip", "reason": "synthetic"}
@@ -129,6 +210,34 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         service._tool = wrong_ref
         with self.assertRaisesRegex(RuntimeError, "incomplete"):
             await service.grow_raw_source(source)
+
+    async def test_i_candidate_inspection_contract_fails_closed(self):
+        service = MemoryService("http://local.invalid", "x", [], None)
+        bucket_id = "abcdef123456"
+
+        async def valid(name, arguments, *, timeout=30):
+            self.assertEqual((name, arguments), (
+                "sienna_i_inspect", {"bucket_id": bucket_id},
+            ))
+            return json.dumps({
+                "schema": 1, "tool": "I", "operation": "inspect_candidate",
+                "bucket_id": bucket_id, "stage": "candidate", "aspect": "patterns",
+                "dream_dates": ["2026-10-17", "2026-10-18", "2026-10-19"],
+                "promotion_threshold": 3, "promotion_ready": True,
+                "promoted_to": "", "supersedes": "",
+            })
+        service._tool = valid
+        self.assertTrue((await service.inspect_i_candidate(bucket_id))["promotion_ready"])
+
+        async def malformed(*_args, **_kwargs):
+            return json.dumps({
+                "schema": 1, "tool": "I", "operation": "inspect_candidate",
+                "bucket_id": bucket_id, "stage": "candidate",
+                "dream_dates": [], "promotion_threshold": 3, "promotion_ready": True,
+            })
+        service._tool = malformed
+        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+            await service.inspect_i_candidate(bucket_id)
 
 
 if __name__ == "__main__":

@@ -1,137 +1,158 @@
-import asyncio
 import json
 import tempfile
 import unittest
 from pathlib import Path
 
 from server.personality_review import (
-    draft_i_proposal,
-    promote_i_candidate,
-    publish_i_candidate,
-    record_i_approval,
+    draft_i_proposal, list_personality_reviews, promote_i_candidate,
+    publish_i_candidate, record_promotion_decision, refresh_i_candidate,
 )
 from server.storage import ChatStorage
 
 
 class PersonalityReviewTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary.name)
-        self.storage = ChatStorage(self.root / "relay.db")
+        self.temp = tempfile.TemporaryDirectory()
+        root = Path(self.temp.name)
+        self.review_dir = root / "reviews"
+        self.storage = ChatStorage(root / "relay.db")
         self.storage.bind_conversation("source", "codex", "codex")
         self.user = self.storage.save_message(
-            "source", "sienna", "codex", "user", "你可以不同意我，但要认真说为什么。", [],
+            "source", "sienna", "codex", "user",
+            "你不确定的时候会先说清楚，不会装作知道。", [],
         )
         self.assistant = self.storage.save_message(
-            "source", "lucien", "codex", "assistant", "好，我会把自己的判断说清楚。", [],
+            "source", "lucien", "codex", "assistant",
+            "嗯，我宁可承认没弄清楚，再陪你一起找答案。", [],
         )
-        self.review_dir = self.root / "reviews"
         self.request = {
             "conversation_id": "source",
             "source_message_ids": [self.user["id"], self.assistant["id"]],
-            "quotes": [{"message_id": self.user["id"], "text": "你可以不同意我，但要认真说为什么。"}],
-            "statement": "我愿意认真说出自己的判断，而不是一味附和。",
-            "aspect": "stance",
-            "supersedes": "a" * 12,
-            "reason": "这是一条待双方讨论的相处变化，不是自动认定的人格事实。",
+            "quotes": [
+                {"message_id": self.user["id"], "text": "不会装作知道"},
+                {"message_id": self.assistant["id"], "text": "我宁可承认没弄清楚"},
+            ],
+            "statement": "我倾向先承认不确定，再继续判断。",
+            "aspect": "patterns",
+            "reason": "双方原话共同支持这是一种反复可观察的回应方式。",
+            "supersedes": "",
         }
 
     def tearDown(self):
-        self.temporary.cleanup()
+        self.temp.cleanup()
 
-    def approval(self, review_id, stage):
-        return self.storage.save_message(
-            "source", "sienna", "codex", "user",
-            f"确认人格{'候选' if stage == 'candidate' else '晋升'} {review_id}", [],
-        )
-
-    async def test_two_distinct_confirmations_gate_native_candidate_and_promotion(self):
-        review_id = draft_i_proposal(self.storage, self.review_dir, self.request)
-        draft = json.loads((self.review_dir / f"i-{review_id}-draft.json").read_text(encoding="utf-8"))
-        self.assertEqual(draft["status"], "pending_sienna_review")
-        self.assertEqual(draft["source_messages"][0]["id"], self.user["id"])
-        self.assertEqual(draft_i_proposal(self.storage, self.review_dir, self.request), review_id)
+    async def _candidate(self):
         calls = []
 
-        async def tool(name, arguments):
-            calls.append((name, arguments))
-            return (
-                "🌱 我觉得 [stance] →" + "b" * 12 + "\n这还只是一个念头。"
-                if "promote" not in arguments else
-                "🪞I [stance] →" + "c" * 12 + "\n经过 3 次 dream 沉淀。"
+        async def tool(name, args):
+            calls.append((name, args))
+            return "🌱 我觉得 [patterns] →abcdef123456\n仍是候选"
+
+        review_id = draft_i_proposal(self.storage, self.review_dir, self.request)
+        result = await publish_i_candidate(self.storage, self.review_dir, review_id, tool)
+        return review_id, result, calls
+
+    async def test_candidate_is_autonomous_deduplicated_and_never_supersedes(self):
+        review_id, result, calls = await self._candidate()
+        self.assertEqual(result["bucket_id"], "abcdef123456")
+        self.assertEqual(calls, [("sienna_i_candidate", {
+            "content": self.request["statement"], "aspect": "patterns", "review_id": review_id,
+        })])
+        self.assertNotIn("supersedes", calls[0][1])
+        self.assertEqual(draft_i_proposal(self.storage, self.review_dir, self.request), review_id)
+
+        async def forbidden(*_args):
+            raise AssertionError("duplicate must not call OB again")
+        self.assertEqual(
+            await publish_i_candidate(self.storage, self.review_dir, review_id, forbidden),
+            result,
+        )
+
+    async def test_candidate_requires_exact_lucien_evidence(self):
+        request = dict(self.request, quotes=[self.request["quotes"][0]])
+        with self.assertRaisesRegex(ValueError, "Lucien quote"):
+            draft_i_proposal(self.storage, self.review_dir, request)
+
+    async def test_three_witnesses_create_proposal_but_not_promotion(self):
+        review_id, _, _ = await self._candidate()
+
+        async def not_ready(bucket_id):
+            return {"bucket_id": bucket_id, "stage": "candidate", "dream_dates": ["2026-10-17"],
+                    "promotion_threshold": 3, "promotion_ready": False}
+        status = await refresh_i_candidate(self.review_dir, review_id, not_ready)
+        self.assertFalse(status["promotion_ready"])
+        self.assertEqual(list_personality_reviews(self.review_dir)[0]["state"], "dreaming")
+
+        async def ready(bucket_id):
+            return {"bucket_id": bucket_id, "stage": "candidate",
+                    "dream_dates": ["2026-10-17", "2026-10-18", "2026-10-19"],
+                    "promotion_threshold": 3, "promotion_ready": True}
+        proposal = await refresh_i_candidate(self.review_dir, review_id, ready)
+        self.assertEqual(proposal["status"], "awaiting_sienna_promotion_review")
+        self.assertIn("not personality truth", proposal["witness_note"])
+        self.assertEqual(list_personality_reviews(self.review_dir)[0]["state"], "awaiting_sienna")
+
+        async def forbidden(*_args):
+            raise AssertionError("readiness alone must not promote")
+        with self.assertRaises(FileNotFoundError):
+            await promote_i_candidate(self.storage, self.review_dir, review_id, forbidden)
+
+    async def test_only_explicit_settings_approval_promotes(self):
+        review_id, _, _ = await self._candidate()
+
+        async def ready(bucket_id):
+            return {"bucket_id": bucket_id, "stage": "candidate",
+                    "dream_dates": ["2026-10-17", "2026-10-18", "2026-10-19"],
+                    "promotion_threshold": 3, "promotion_ready": True}
+        await refresh_i_candidate(self.review_dir, review_id, ready)
+        with self.assertRaisesRegex(ValueError, "explicit"):
+            record_promotion_decision(self.review_dir, review_id, "approve", "好")
+        record_promotion_decision(
+            self.review_dir, review_id, "approve", f"确认人格晋升 {review_id}",
+        )
+        calls = []
+
+        async def tool(name, args):
+            calls.append((name, args))
+            return "🪞I [patterns] →123456abcdef\n已沉淀"
+
+        result = await promote_i_candidate(self.storage, self.review_dir, review_id, tool)
+        self.assertEqual(result["status"], "promoted")
+        self.assertEqual(calls[0][0], "sienna_i_promote")
+        self.assertEqual(calls[0][1]["promote"], "abcdef123456")
+        with self.assertRaisesRegex(ValueError, "cannot be changed"):
+            record_promotion_decision(self.review_dir, review_id, "reject", "")
+
+    async def test_postpone_and_reject_never_call_promotion(self):
+        review_id, _, _ = await self._candidate()
+
+        async def ready(bucket_id):
+            return {"bucket_id": bucket_id, "stage": "candidate",
+                    "dream_dates": ["2026-10-17", "2026-10-18", "2026-10-19"],
+                    "promotion_threshold": 3, "promotion_ready": True}
+        await refresh_i_candidate(self.review_dir, review_id, ready)
+        self.assertEqual(record_promotion_decision(
+            self.review_dir, review_id, "postpone", "",
+        )["decision"], "postpone")
+        self.assertEqual(list_personality_reviews(self.review_dir)[0]["state"], "postponed")
+        self.assertEqual(record_promotion_decision(
+            self.review_dir, review_id, "reject", "",
+        )["decision"], "reject")
+        with self.assertRaisesRegex(ValueError, "silent reversal"):
+            record_promotion_decision(
+                self.review_dir, review_id, "approve", f"确认人格晋升 {review_id}",
             )
 
-        with self.assertRaises(FileNotFoundError):
-            await publish_i_candidate(self.storage, self.review_dir, review_id, tool)
-        self.assertEqual(calls, [])
-        first = self.approval(review_id, "candidate")
-        record_i_approval(self.storage, self.review_dir, review_id, "candidate", "source", first["id"])
-        candidate = await publish_i_candidate(self.storage, self.review_dir, review_id, tool)
-        self.assertEqual(candidate["bucket_id"], "b" * 12)
-        self.assertEqual(calls[0], ("I", {
-            "content": self.request["statement"], "aspect": "stance",
-        }))
-        with self.assertRaises(FileExistsError):
-            await publish_i_candidate(self.storage, self.review_dir, review_id, tool)
-        with self.assertRaises(FileNotFoundError):
-            await promote_i_candidate(self.storage, self.review_dir, review_id, tool)
-        self.assertEqual(len(calls), 1)
-
-        second = self.approval(review_id, "promotion")
-        record_i_approval(self.storage, self.review_dir, review_id, "promotion", "source", second["id"])
-        promoted = await promote_i_candidate(self.storage, self.review_dir, review_id, tool)
-        self.assertEqual(promoted["bucket_id"], "c" * 12)
-        self.assertEqual(calls[-1], ("I", {
-            "promote": "b" * 12, "content": self.request["statement"],
-            "supersedes": "a" * 12,
-        }))
-        with self.assertRaises(FileExistsError):
-            await promote_i_candidate(self.storage, self.review_dir, review_id, tool)
-        self.assertEqual(len(calls), 2)
-
-    async def test_model_discussion_and_wrong_approval_do_not_authorize_write(self):
+    async def test_uncertain_candidate_is_not_retried(self):
         review_id = draft_i_proposal(self.storage, self.review_dir, self.request)
-        wrong = self.storage.save_message(
-            "source", "sienna", "codex", "user", "我觉得可以吧。", [],
-        )
-        with self.assertRaises(ValueError):
-            record_i_approval(self.storage, self.review_dir, review_id, "candidate", "source", wrong["id"])
-        assistant = self.storage.save_message(
-            "source", "lucien", "codex", "assistant", f"确认人格候选 {review_id}", [],
-        )
-        with self.assertRaises(ValueError):
-            record_i_approval(self.storage, self.review_dir, review_id, "candidate", "source", assistant["id"])
-        self.assertFalse(list(self.review_dir.glob("*approval*")))
 
-    async def test_uncertain_native_result_blocks_blind_retry(self):
-        review_id = draft_i_proposal(self.storage, self.review_dir, self.request)
-        approval = self.approval(review_id, "candidate")
-        record_i_approval(self.storage, self.review_dir, review_id, "candidate", "source", approval["id"])
-        calls = 0
-
-        async def malformed(_name, _arguments):
-            nonlocal calls
-            calls += 1
-            return "⚠️ 候选已落盘，但状态标记失败。"
-
-        with self.assertRaises(RuntimeError):
+        async def malformed(*_args):
+            return json.dumps({"status": "unknown"})
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
             await publish_i_candidate(self.storage, self.review_dir, review_id, malformed)
-        with self.assertRaises(FileExistsError):
+        with self.assertRaisesRegex(RuntimeError, "uncertain"):
             await publish_i_candidate(self.storage, self.review_dir, review_id, malformed)
-        self.assertEqual(calls, 1)
-        self.assertTrue((self.review_dir / f"i-{review_id}-candidate-attempt.json").exists())
-        self.assertFalse((self.review_dir / f"i-{review_id}-candidate-result.json").exists())
 
-    async def test_changed_evidence_blocks_native_call(self):
-        review_id = draft_i_proposal(self.storage, self.review_dir, self.request)
-        approval = self.approval(review_id, "candidate")
-        record_i_approval(self.storage, self.review_dir, review_id, "candidate", "source", approval["id"])
-        with self.storage._database() as db:
-            db.execute("UPDATE messages SET text = ? WHERE id = ?", ("被改过的原话", self.user["id"]))
 
-        async def forbidden(_name, _arguments):
-            self.fail("native I must not be called")
-
-        with self.assertRaises(ValueError):
-            await publish_i_candidate(self.storage, self.review_dir, review_id, forbidden)
-        self.assertFalse((self.review_dir / f"i-{review_id}-candidate-attempt.json").exists())
+if __name__ == "__main__":
+    unittest.main()

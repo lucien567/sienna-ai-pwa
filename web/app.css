@@ -133,6 +133,10 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .primary-button, .secondary-button { min-height: 44px; padding: 10px 16px; }
 .primary-button { background: #778c78; }
 .secondary-button { flex-shrink: 0; border: 1px solid #8c796554; background: transparent; color: #583a2a; white-space: nowrap; }
+.personality-growth-list { display: grid; gap: 12px; }
+.personality-growth-card { padding: 14px; border: 1px solid #a28b7038; border-radius: 16px; background: #fff; }
+.personality-growth-card p { margin: 8px 0 12px; line-height: 1.55; }
+.personality-growth-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 #settingsForm, #memoryWriterForm { margin-top: 14px; }
 #messages { padding: 20px 14px; }
 .message { max-width: 84%; font-size: 16px; box-shadow: 0 7px 22px #53677910; }

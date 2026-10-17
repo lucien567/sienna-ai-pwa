@@ -46,6 +46,8 @@ const memoryListStatus = document.querySelector("#memoryListStatus");
 const memoryLoadMore = document.querySelector("#memoryLoadMore");
 const memoryDetailDialog = document.querySelector("#memoryDetailDialog");
 const memoryDetailBody = document.querySelector("#memoryDetailBody");
+const personalityGrowthList = document.querySelector("#personalityGrowthList");
+const personalityGrowthStatus = document.querySelector("#personalityGrowthStatus");
 const views = {
   home: document.querySelector("#homeView"),
   chat: document.querySelector("#chatView"),
@@ -751,6 +753,77 @@ function showMemoryWriterSettings() {
     : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
 }
 
+function renderPersonalityGrowth(items) {
+  const visible = items.filter(item => ["awaiting_sienna", "postponed", "approved_pending_result"].includes(item.state));
+  const pending = visible.filter(item => item.state === "awaiting_sienna");
+  personalityGrowthStatus.textContent = visible.length
+    ? `${pending.length} 条认识等待决定；暂缓和需要人工核对的记录也保留在这里。`
+    : "目前没有需要你确认的正式人格晋升。";
+  personalityGrowthList.replaceChildren(...visible.map(item => {
+    const card = document.createElement("article");
+    card.className = "personality-growth-card";
+    const title = document.createElement("strong");
+    title.textContent = item.statement;
+    const detail = document.createElement("p");
+    detail.className = "muted";
+    const stateNote = item.state === "postponed"
+      ? " · 已暂缓，可稍后重新决定"
+      : item.state === "approved_pending_result" ? " · 晋升结果不确定，需要人工核对，系统不会自动重试" : "";
+    detail.textContent = `${item.aspect} · dream 见证 ${item.dream_dates.length}/${item.promotion_threshold} · ${item.reason}${stateNote}`;
+    const source = document.createElement("p");
+    source.className = "muted";
+    source.textContent = `来源消息：${item.source_message_ids.join("、")}${item.supersedes ? ` · 拟取代：${item.supersedes}` : ""}`;
+    const actions = document.createElement("div");
+    actions.className = "personality-growth-actions";
+    const decisions = item.state === "approved_pending_result"
+      ? []
+      : [["approve", "同意晋升"], ["postpone", "暂缓"], ["reject", "拒绝"]];
+    for (const [decision, label] of decisions) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = decision === "approve" ? "primary-button" : "secondary-button";
+      button.textContent = label;
+      button.addEventListener("click", async () => {
+        if (decision === "approve" && !window.confirm(`确认把这条认识正式晋升为 Lucien 的人格？\n\n${item.statement}`)) return;
+        button.disabled = true;
+        personalityGrowthStatus.textContent = "正在保存你的决定…";
+        try {
+          const response = await fetch(`${API}/app/settings/personality-growth/${item.review_id}`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              decision,
+              confirmation: decision === "approve" ? `确认人格晋升 ${item.review_id}` : "",
+            }),
+          });
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || "保存失败");
+          renderPersonalityGrowth(result.candidates || []);
+        } catch (error) {
+          personalityGrowthStatus.textContent = `保存失败：${error.message}`;
+          button.disabled = false;
+        }
+      });
+      actions.append(button);
+    }
+    card.append(title, detail, source, actions);
+    return card;
+  }));
+}
+
+async function loadPersonalityGrowth() {
+  personalityGrowthStatus.textContent = "正在查看成长候选…";
+  try {
+    const response = await fetch(`${API}/app/settings/personality-growth`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "读取失败");
+    renderPersonalityGrowth(result.candidates || []);
+  } catch (error) {
+    personalityGrowthStatus.textContent = `成长候选暂时不可用：${error.message}`;
+    personalityGrowthList.replaceChildren();
+  }
+}
+
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
@@ -766,6 +839,7 @@ async function loadSettings() {
     codexModels = result.codex_models || [];
     showSettingsProviders();
     showMemoryWriterSettings();
+    loadPersonalityGrowth();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
     settingsProvider.disabled = false;

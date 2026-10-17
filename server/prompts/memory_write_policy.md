@@ -71,11 +71,25 @@ to the event; do not use a fixed template. Use
 profile Sienna. Ordinary events should remain events; do not promote them into
 identity, anchor, or personality claims.
 
+When `native_gate_only` is true, you may also propose at most one optional
+`i_candidate` about Lucien's own stable-looking nature, values, pattern, limit,
+stance, uncertainty, or direction of growth. This is only a tentative native OB
+candidate, not a formal personality fact. It is independent of the grow decision:
+the memory decision may be `skip` while an unusually well-supported self-observation
+is proposed. Default `i_candidate` to null. Require exact source messages and at
+least one verbatim quote from both Sienna and Lucien. Do not turn Sienna's preference
+into Lucien's personality; do not use one joke, role-play, model hallucination,
+transient mood, test exchange, or unsupported interpretation. Do not actively
+assess personality on every turn; omit the field unless the conversation itself
+contains unusually clear self-reflection or a supported recurring pattern. Never include `supersedes`; replacing a formal I entry is a
+later Sienna-reviewed promotion decision.
+
 Return exactly one JSON object and no Markdown:
 
 {
   "decision": "skip | remember | needs_confirmation | need_more_history",
   "reason": "short reason",
+  "i_candidate": null,
   "source_message_ids": [1, 2],
   "memories": [
     {
@@ -91,6 +105,19 @@ Return exactly one JSON object and no Markdown:
       "why_remembered": "why Lucien wants to retain it",
       "meaning": "optional first-person meaning supported by assistant evidence"
     }
+  ]
+}
+
+When `i_candidate` is present, use this exact shape:
+
+{
+  "statement": "tentative first-person self-recognition",
+  "aspect": "nature | values | patterns | limits | becoming | uncertainty | stance",
+  "reason": "why this may be stable, without claiming it is proven",
+  "source_message_ids": [1, 2],
+  "quotes": [
+    {"message_id": 1, "text": "verbatim Sienna quote"},
+    {"message_id": 2, "text": "verbatim Lucien quote"}
   ]
 }
 

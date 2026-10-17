@@ -569,6 +569,39 @@ class MemoryService:
                 "source_ref": source_ref, "items": items,
                 "duplicate_request": receipt.get("duplicate_request") is True}
 
+    async def write_i_candidate(self, name: str, arguments: dict[str, object]) -> str:
+        if name != "sienna_i_candidate":
+            raise ValueError("unsupported I candidate operation")
+        return await self._tool(name, arguments)
+
+    async def inspect_i_candidate(self, bucket_id: str) -> dict[str, object]:
+        raw = await self._tool("sienna_i_inspect", {"bucket_id": bucket_id})
+        try:
+            receipt = json.loads(raw)
+        except (TypeError, json.JSONDecodeError) as error:
+            raise RuntimeError("OB I inspection result is invalid") from error
+        dates = receipt.get("dream_dates") if isinstance(receipt, dict) else None
+        threshold = receipt.get("promotion_threshold") if isinstance(receipt, dict) else None
+        if (
+            not isinstance(receipt, dict) or receipt.get("schema") != 1
+            or receipt.get("tool") != "I" or receipt.get("operation") != "inspect_candidate"
+            or receipt.get("bucket_id") != bucket_id
+            or receipt.get("stage") not in {"candidate", "promoted"}
+            or not isinstance(dates, list) or len(set(dates)) != len(dates)
+            or any(not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)) for value in dates)
+            or isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1
+            or receipt.get("promotion_ready") is not (
+                receipt.get("stage") == "candidate" and len(dates) >= threshold
+            )
+        ):
+            raise RuntimeError("OB I inspection contract is incomplete")
+        return receipt
+
+    async def promote_i(self, name: str, arguments: dict[str, object]) -> str:
+        if name != "sienna_i_promote":
+            raise ValueError("unsupported I promotion operation")
+        return await self._tool(name, arguments)
+
     async def record(self, event: dict[str, object]) -> None:
         await self.request(
             f"{self.base_url}/v1/conversation-event",

@@ -1,4 +1,4 @@
-"""Keep OB I writes behind Sienna's reviewed, direct-OB path."""
+"""Keep OB I writes behind narrow, hidden PWA backend operations."""
 
 from __future__ import annotations
 
@@ -11,16 +11,49 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ob-reliable-retrie
 from atomic_install import TransactionError, apply_transaction, recover_pending  # noqa: E402
 
 
-BASELINE = "6a32ab16d730eb3cf0135f786b1f3a1af80482b3c460f0a231a613eca59f725b"
-INSTALLED = "cf7f9545fdcc4046a38eef1b19e71ad86bc16f7405fe3f8aebc1cfad4ad22070"
-ANCHOR = "  if (OB_PROXY_SET.has(name)) {\n    if (!handlers.callOb)"
-GUARD = (
-    "  if (OB_PROXY_SET.has(name)) {\n"
-    "    if (name === 'I' && ['content', 'promote', 'supersedes'].some((field) => String(args?.[field] ?? '').trim())) {\n"
-    "      throw new Error('I writes require Sienna-reviewed direct OB approval');\n"
-    "    }\n"
-    "    if (!handlers.callOb)"
-)
+BASELINE = "cf7f9545fdcc4046a38eef1b19e71ad86bc16f7405fe3f8aebc1cfad4ad22070"
+INSTALLED = "75ec4fd51eef4ecc8dbe452acb72d35095c5e641d305d95a4f7c8502258f9a2a"
+ANCHOR = "  if (OB_PROXY_SET.has(name)) {"
+CONTROLLED = r"""  if (name === 'sienna_i_candidate') {
+    if (!handlers.callOb) throw new Error('OB 记忆后端未接入');
+    const keys = Object.keys(args ?? {}).sort().join(',');
+    const content = String(args?.content ?? '').trim();
+    const aspect = String(args?.aspect ?? '').trim();
+    const reviewId = String(args?.review_id ?? '').trim();
+    if (keys !== 'aspect,content,review_id' || content.length < 5 || content.length > 2000
+        || !['nature', 'values', 'patterns', 'limits', 'becoming', 'uncertainty', 'stance'].includes(aspect)
+        || !/^[0-9a-f]{20}$/.test(reviewId)) throw new Error('invalid controlled I candidate');
+    const raw = await handlers.callOb('I', { content, aspect });
+    const payload = raw?.result ?? raw;
+    if (payload && Array.isArray(payload.content)) return payload;
+    return toolText(typeof payload === 'string' ? payload : JSON.stringify(payload ?? {}));
+  }
+  if (name === 'sienna_i_inspect') {
+    if (!handlers.callOb) throw new Error('OB 记忆后端未接入');
+    const keys = Object.keys(args ?? {}).sort().join(',');
+    const bucketId = String(args?.bucket_id ?? '').trim();
+    if (keys !== 'bucket_id' || !/^(?:[0-9a-f]{12}|[0-9a-f]{32})$/.test(bucketId)) throw new Error('invalid I candidate inspection');
+    const raw = await handlers.callOb('I', { inspect: bucketId });
+    const payload = raw?.result ?? raw;
+    if (payload && Array.isArray(payload.content)) return payload;
+    return toolText(typeof payload === 'string' ? payload : JSON.stringify(payload ?? {}));
+  }
+  if (name === 'sienna_i_promote') {
+    if (!handlers.callOb) throw new Error('OB 记忆后端未接入');
+    const keys = Object.keys(args ?? {}).sort().join(',');
+    const promote = String(args?.promote ?? '').trim();
+    const content = String(args?.content ?? '').trim();
+    const supersedes = String(args?.supersedes ?? '').trim();
+    const reviewId = String(args?.review_id ?? '').trim();
+    if (keys !== 'content,promote,review_id,supersedes' || !/^(?:[0-9a-f]{12}|[0-9a-f]{32})$/.test(promote)
+        || content.length < 5 || content.length > 2000 || !/^[0-9a-f]{20}$/.test(reviewId)
+        || (supersedes && !/^(?:[0-9a-f]{12}|[0-9a-f]{32})$/.test(supersedes))) throw new Error('invalid controlled I promotion');
+    const raw = await handlers.callOb('I', { promote, content, supersedes });
+    const payload = raw?.result ?? raw;
+    if (payload && Array.isArray(payload.content)) return payload;
+    return toolText(typeof payload === 'string' ? payload : JSON.stringify(payload ?? {}));
+  }
+""" + ANCHOR
 
 
 def digest(value: bytes) -> str:
@@ -29,13 +62,13 @@ def digest(value: bytes) -> str:
 
 def patch(original: bytes) -> bytes:
     if digest(original) != BASELINE:
-        raise ValueError("Xinchao gateway baseline hash is not the reviewed 3.3.9 file")
+        raise ValueError("Xinchao gateway baseline is not the deployed 3.3.9 I guard")
     source = original.decode("utf-8")
     newline = "\r\n" if "\r\n" in source else "\n"
     anchor = ANCHOR.replace("\n", newline)
     if source.count(anchor) != 1:
-        raise ValueError("Xinchao I proxy anchor is missing or ambiguous")
-    return source.replace(anchor, GUARD.replace("\n", newline)).encode("utf-8")
+        raise ValueError("Xinchao controlled I anchor is missing or ambiguous")
+    return source.replace(anchor, CONTROLLED.replace("\n", newline)).encode("utf-8")
 
 
 def main(root: Path, rollback_file: Path | None = None) -> None:
@@ -47,27 +80,27 @@ def main(root: Path, rollback_file: Path | None = None) -> None:
     current = target.read_bytes()
     if rollback_file:
         if digest(current) == BASELINE:
-            print("Xinchao I write guard already rolled back")
+            print("Xinchao controlled I gateway already rolled back")
             return
         original = rollback_file.read_bytes()
         if digest(original) != BASELINE or digest(current) != INSTALLED or current != patch(original):
-            raise SystemExit("Unrecognized Xinchao I write guard state")
+            raise SystemExit("Unrecognized Xinchao controlled I state")
         desired = original
     else:
         if digest(current) == BASELINE:
             desired = patch(current)
         elif digest(current) == INSTALLED:
-            print("Xinchao I write guard already installed")
+            print("Xinchao controlled I gateway already installed")
             return
         else:
             raise SystemExit("Xinchao gateway baseline changed; preserve local edits and re-review")
     if digest(desired) != (BASELINE if rollback_file else INSTALLED):
-        raise SystemExit("Prepared gateway guard hash mismatch")
-    apply_transaction(root, "Xinchao I write guard rollback" if rollback_file else
-                      "Xinchao I write guard install", [(target, desired)])
+        raise SystemExit("Prepared controlled I gateway hash mismatch")
+    apply_transaction(root, "Xinchao controlled I rollback" if rollback_file else
+                      "Xinchao controlled I install", [(target, desired)])
     if target.read_bytes() != desired:
-        raise TransactionError("Xinchao I write guard final hash mismatch")
-    print("Xinchao I write guard " + ("rolled back" if rollback_file else "installed"))
+        raise TransactionError("Xinchao controlled I final hash mismatch")
+    print("Xinchao controlled I gateway " + ("rolled back" if rollback_file else "installed"))
 
 
 if __name__ == "__main__":

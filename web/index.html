@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=21">
+  <link rel="stylesheet" href="app.css?v=22">
 </head>
 <body>
   <section id="login" class="login">
@@ -126,6 +126,12 @@
           <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
           <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
         </section>
+        <section class="settings-section">
+          <h2>记忆与成长</h2>
+          <p class="muted">Lucien 可以自己形成候选；只有沉淀成熟、准备正式写入人格时才请你决定。</p>
+          <p id="personalityGrowthStatus" class="muted" role="status"></p>
+          <div id="personalityGrowthList" class="personality-growth-list"></div>
+        </section>
         <section class="settings-section settings-row">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
           <button id="pushButton" class="secondary-button" type="button">通知</button>
@@ -171,6 +177,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=32"></script>
+  <script type="module" src="app.js?v=33"></script>
 </body>
 </html>

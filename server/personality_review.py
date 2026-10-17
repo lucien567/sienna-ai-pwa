@@ -1,4 +1,4 @@
-"""Human-gated local review ledger for OB's native I candidate and promotion flow."""
+"""Evidence-bound autonomous I candidates and Sienna-gated promotion."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Awaitable, Callable
+from datetime import datetime, timezone
 from pathlib import Path
 
 from server.review_evidence import checked_source, source_manifest
@@ -18,6 +19,7 @@ _BUCKET_ID = re.compile(r"^(?:[0-9a-f]{12}|[0-9a-f]{32})$")
 _CANDIDATE_REPLY = re.compile(r"^🌱 我觉得 (?:\[[a-z]+\] )?→([0-9a-f]{12}|[0-9a-f]{32})\n")
 _PROMOTION_REPLY = re.compile(r"^🪞I (?:\[[a-z]+\] )?→([0-9a-f]{12}|[0-9a-f]{32})\n")
 ITool = Callable[[str, dict[str, object]], Awaitable[str]]
+IInspect = Callable[[str], Awaitable[dict[str, object]]]
 
 
 def _save_once(path: Path, document: dict[str, object]) -> Path:
@@ -41,13 +43,24 @@ def _draft(review_dir: Path, review_id: str) -> dict[str, object]:
     draft = _read(review_dir, review_id, "draft")
     identity = dict(draft)
     identity.pop("review_id", None)
+    expected = str(identity.pop("identity_sha256", ""))
     canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    if hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20] != review_id:
+    digest = hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+    if expected:
+        if expected != digest:
+            raise ValueError("review draft was modified")
+    elif digest[:20] != review_id:  # compatibility with pre-autonomy drafts
         raise ValueError("review draft was modified")
     return draft
 
 
+def _candidate_key(statement: str, aspect: str) -> str:
+    normalized = " ".join(statement.split()).casefold()
+    return hashlib.sha256(f"{aspect}\0{normalized}".encode("utf-8")).hexdigest()
+
+
 def draft_i_proposal(storage: ChatStorage, review_dir: Path, request: dict[str, object]) -> str:
+    """Create one evidence-bound autonomous candidate draft."""
     conversation_id, messages, quotes = checked_source(storage, request)
     statement, aspect, supersedes = (
         request.get("statement"), request.get("aspect"), request.get("supersedes", "")
@@ -61,20 +74,27 @@ def draft_i_proposal(storage: ChatStorage, review_dir: Path, request: dict[str, 
         raise ValueError("supersedes must be an OB bucket ID")
     if not isinstance(reason, str) or not reason.strip() or len(reason) > 1_000:
         raise ValueError("proposal needs a concise reason")
+    if not any(quote["role"] == "assistant" for quote in quotes):
+        raise ValueError("I candidate needs a verbatim Lucien quote")
+    key = _candidate_key(statement.strip(), aspect)
+    review_id = key[:20]
     identity = {
-        "schema": 1, "kind": "i_proposal", "status": "pending_sienna_review",
-        "statement": statement.strip(), "aspect": aspect, "supersedes": supersedes,
-        "reason": reason.strip(), "conversation_id": conversation_id,
-        "source_messages": source_manifest(messages), "quotes": quotes,
-        "fact_status": "human_review_required",
+        "schema": 2, "kind": "i_candidate", "status": "autonomous_candidate",
+        "candidate_key": key, "statement": statement.strip(), "aspect": aspect,
+        # Retained only for a later human-reviewed promotion. Sending it while
+        # creating the candidate would immediately dispute an existing formal I.
+        "supersedes": supersedes, "reason": reason.strip(),
+        "conversation_id": conversation_id, "source_messages": source_manifest(messages),
+        "quotes": quotes, "fact_status": "candidate_not_formal_personality",
     }
     canonical = json.dumps(identity, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
-    review_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:20]
+    document = {**identity, "identity_sha256": hashlib.sha256(canonical.encode("utf-8")).hexdigest(),
+                "review_id": review_id}
     path = review_dir / f"i-{review_id}-draft.json"
     if path.exists():
         _draft(review_dir, review_id)
         return review_id
-    _save_once(path, {**identity, "review_id": review_id})
+    _save_once(path, document)
     return review_id
 
 
@@ -89,76 +109,103 @@ def _source_unchanged(storage: ChatStorage, draft: dict[str, object]) -> None:
         raise ValueError("canonical evidence changed; prepare a new draft")
 
 
-def record_i_approval(
-    storage: ChatStorage,
-    review_dir: Path,
-    review_id: str,
-    stage: str,
-    approval_conversation_id: str,
-    approval_message_id: int,
-) -> Path:
-    """An exact Sienna message is required; model discussion is never consent."""
-    if stage not in {"candidate", "promotion"}:
-        raise ValueError("invalid approval stage")
-    if not isinstance(approval_message_id, int) or isinstance(approval_message_id, bool):
-        raise ValueError("invalid approval message ID")
-    draft = _draft(review_dir, review_id)
-    _source_unchanged(storage, draft)
-    if stage == "promotion":
-        _read(review_dir, review_id, "candidate-result")
-    messages = storage.evidence_messages(approval_conversation_id, [approval_message_id])
-    expected = f"确认人格{'候选' if stage == 'candidate' else '晋升'} {review_id}"
-    if (
-        len(messages) != 1 or messages[0]["role"] != "user"
-        or messages[0]["sender_id"] != "sienna"
-        or str(messages[0]["text"]).strip() != expected
-    ):
-        raise ValueError("Sienna's exact stage-specific approval is missing")
-    if stage == "promotion":
-        first = _read(review_dir, review_id, "candidate-approval")
-        if approval_message_id <= first["message_id"]:
-            raise ValueError("promotion needs a later separate approval")
-    return _save_once(review_dir / f"i-{review_id}-{stage}-approval.json", {
-        "review_id": review_id, "stage": stage,
-        "conversation_id": approval_conversation_id,
-        "message_id": approval_message_id,
-        "message_sha256": hashlib.sha256(str(messages[0]["text"]).encode("utf-8")).hexdigest(),
-        "created_at": messages[0]["created_at"],
-    })
-
-
-def _approval_unchanged(storage: ChatStorage, approval: dict[str, object]) -> None:
-    messages = storage.evidence_messages(str(approval["conversation_id"]), [int(approval["message_id"])])
-    if (
-        len(messages) != 1 or messages[0]["role"] != "user"
-        or messages[0]["sender_id"] != "sienna"
-        or str(messages[0]["text"]).strip() != f"确认人格{'候选' if approval['stage'] == 'candidate' else '晋升'} {approval['review_id']}"
-        or hashlib.sha256(str(messages[0]["text"]).encode("utf-8")).hexdigest() != approval["message_sha256"]
-    ):
-        raise ValueError("approval message changed")
-
-
 async def publish_i_candidate(
     storage: ChatStorage, review_dir: Path, review_id: str, tool: ITool,
 ) -> dict[str, object]:
+    """Publish an ordinary native I candidate without human approval."""
     draft = _draft(review_dir, review_id)
     _source_unchanged(storage, draft)
-    approval = _read(review_dir, review_id, "candidate-approval")
-    if approval.get("stage") != "candidate":
-        raise ValueError("candidate approval artifact is invalid")
-    _approval_unchanged(storage, approval)
+    result_path = review_dir / f"i-{review_id}-candidate-result.json"
+    if result_path.exists():
+        return _read(review_dir, review_id, "candidate-result")
+    if (review_dir / f"i-{review_id}-candidate-attempt.json").exists():
+        raise RuntimeError("I candidate outcome is uncertain; inspect OB before any retry")
     _save_once(review_dir / f"i-{review_id}-candidate-attempt.json", {
         "review_id": review_id, "status": "submitted", "operation": "candidate",
     })
-    # Passing supersedes here would immediately dispute the old formal I.
-    response = await tool("I", {"content": draft["statement"], "aspect": draft["aspect"]})
+    response = await tool("sienna_i_candidate", {
+        "content": draft["statement"], "aspect": draft["aspect"], "review_id": review_id,
+    })
     match = _CANDIDATE_REPLY.match(response) if isinstance(response, str) and "⚠️" not in response else None
     if not match:
         raise RuntimeError("I candidate outcome is uncertain; inspect OB before any retry")
     result = {"review_id": review_id, "status": "candidate", "bucket_id": match[1],
               "response_sha256": hashlib.sha256(response.encode("utf-8")).hexdigest()}
-    _save_once(review_dir / f"i-{review_id}-candidate-result.json", result)
+    _save_once(result_path, result)
     return result
+
+
+async def refresh_i_candidate(
+    review_dir: Path, review_id: str, inspect: IInspect,
+) -> dict[str, object]:
+    """Refresh dream witnesses and create a proposal only when eligible."""
+    draft = _draft(review_dir, review_id)
+    candidate = _read(review_dir, review_id, "candidate-result")
+    bucket_id = str(candidate.get("bucket_id") or "")
+    if not _BUCKET_ID.fullmatch(bucket_id):
+        raise ValueError("candidate bucket ID is invalid")
+    status = await inspect(bucket_id)
+    if status.get("bucket_id") != bucket_id:
+        raise RuntimeError("I candidate inspection does not match the requested bucket")
+    if status.get("stage") == "promoted":
+        return status
+    if status.get("stage") != "candidate":
+        raise RuntimeError("I candidate is no longer eligible for review")
+    dates = status.get("dream_dates")
+    threshold = status.get("promotion_threshold")
+    if not isinstance(dates, list) or any(not isinstance(value, str) for value in dates):
+        raise RuntimeError("I candidate witness contract is invalid")
+    if isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1:
+        raise RuntimeError("I candidate threshold contract is invalid")
+    if status.get("promotion_ready") is not True:
+        return status
+    path = review_dir / f"i-{review_id}-promotion-proposal.json"
+    proposal = {
+        "review_id": review_id, "status": "awaiting_sienna_promotion_review",
+        "candidate_bucket_id": bucket_id, "statement": draft["statement"],
+        "aspect": draft["aspect"], "reason": draft["reason"],
+        "conversation_id": draft["conversation_id"],
+        "source_messages": draft["source_messages"], "quotes": draft["quotes"],
+        "dream_dates": dates, "promotion_threshold": threshold,
+        "supersedes": draft["supersedes"],
+        "witness_note": "dream witnesses establish eligibility, not personality truth",
+    }
+    if path.exists():
+        existing = _read(review_dir, review_id, "promotion-proposal")
+        if existing != proposal:
+            raise RuntimeError("promotion proposal changed; inspect before continuing")
+    else:
+        _save_once(path, proposal)
+    return proposal
+
+
+def record_promotion_decision(
+    review_dir: Path, review_id: str, decision: str, confirmation: str,
+) -> dict[str, object]:
+    if decision not in {"approve", "postpone", "reject"}:
+        raise ValueError("invalid promotion decision")
+    _read(review_dir, review_id, "promotion-proposal")
+    if decision == "approve" and confirmation.strip() != f"确认人格晋升 {review_id}":
+        raise ValueError("Sienna's explicit promotion confirmation is missing")
+    if decision != "approve" and confirmation.strip():
+        raise ValueError("only approval accepts a confirmation phrase")
+    path = review_dir / f"i-{review_id}-promotion-{decision}.json"
+    if path.exists():
+        return _read(review_dir, review_id, f"promotion-{decision}")
+    if (review_dir / f"i-{review_id}-promotion-reject.json").exists():
+        raise ValueError("rejected promotion needs a new candidate, not silent reversal")
+    if any((review_dir / f"i-{review_id}-{suffix}.json").exists() for suffix in (
+        "promotion-approve", "promotion-attempt", "promotion-result",
+    )):
+        raise ValueError("approved promotion decision cannot be changed")
+    record = {
+        "review_id": review_id, "decision": decision, "source": "authenticated_settings",
+        "created_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+        "confirmation_sha256": hashlib.sha256(confirmation.encode("utf-8")).hexdigest()
+        if confirmation else "",
+    }
+    _save_once(path, record)
+    return record
 
 
 async def promote_i_candidate(
@@ -166,26 +213,68 @@ async def promote_i_candidate(
 ) -> dict[str, object]:
     draft = _draft(review_dir, review_id)
     _source_unchanged(storage, draft)
-    candidate = _read(review_dir, review_id, "candidate-result")
-    if not isinstance(candidate.get("bucket_id"), str) or not _BUCKET_ID.fullmatch(candidate["bucket_id"]):
-        raise ValueError("candidate bucket ID is invalid")
-    approval = _read(review_dir, review_id, "promotion-approval")
-    if approval.get("stage") != "promotion":
+    proposal = _read(review_dir, review_id, "promotion-proposal")
+    approval = _read(review_dir, review_id, "promotion-approve")
+    if approval.get("decision") != "approve":
         raise ValueError("promotion approval artifact is invalid")
-    _approval_unchanged(storage, approval)
+    candidate = _read(review_dir, review_id, "candidate-result")
+    bucket_id = str(candidate.get("bucket_id") or "")
+    if proposal.get("candidate_bucket_id") != bucket_id or not _BUCKET_ID.fullmatch(bucket_id):
+        raise ValueError("candidate bucket ID is invalid")
+    result_path = review_dir / f"i-{review_id}-promotion-result.json"
+    if result_path.exists():
+        return _read(review_dir, review_id, "promotion-result")
+    if (review_dir / f"i-{review_id}-promotion-attempt.json").exists():
+        raise RuntimeError("I promotion outcome is uncertain; inspect OB before any retry")
     _save_once(review_dir / f"i-{review_id}-promotion-attempt.json", {
         "review_id": review_id, "status": "submitted", "operation": "promotion",
-        "candidate_bucket_id": candidate["bucket_id"],
+        "candidate_bucket_id": bucket_id,
     })
-    response = await tool("I", {
-        "promote": candidate["bucket_id"], "content": draft["statement"],
-        "supersedes": draft["supersedes"],
+    response = await tool("sienna_i_promote", {
+        "promote": bucket_id, "content": draft["statement"],
+        "supersedes": draft["supersedes"], "review_id": review_id,
     })
     match = _PROMOTION_REPLY.match(response) if isinstance(response, str) and "⚠️" not in response else None
     if not match:
         raise RuntimeError("I promotion outcome is uncertain; inspect OB before any retry")
     result = {"review_id": review_id, "status": "promoted", "bucket_id": match[1],
-              "candidate_bucket_id": candidate["bucket_id"], "supersedes": draft["supersedes"],
+              "candidate_bucket_id": bucket_id, "supersedes": draft["supersedes"],
               "response_sha256": hashlib.sha256(response.encode("utf-8")).hexdigest()}
-    _save_once(review_dir / f"i-{review_id}-promotion-result.json", result)
+    _save_once(result_path, result)
     return result
+
+
+def list_personality_reviews(review_dir: Path) -> list[dict[str, object]]:
+    reviews = []
+    paths = sorted(review_dir.glob("i-*-draft.json")) if review_dir.exists() else []
+    for path in paths:
+        review_id = path.name.removeprefix("i-").removesuffix("-draft.json")
+        try:
+            draft = _draft(review_dir, review_id)
+            candidate = _read(review_dir, review_id, "candidate-result")
+        except (OSError, ValueError, json.JSONDecodeError):
+            continue
+        proposal_path = review_dir / f"i-{review_id}-promotion-proposal.json"
+        proposal = _read(review_dir, review_id, "promotion-proposal") if proposal_path.exists() else None
+        if (review_dir / f"i-{review_id}-promotion-result.json").exists():
+            state = "promoted"
+        elif (review_dir / f"i-{review_id}-promotion-reject.json").exists():
+            state = "rejected"
+        elif (review_dir / f"i-{review_id}-promotion-approve.json").exists():
+            state = "approved_pending_result"
+        elif (review_dir / f"i-{review_id}-promotion-postpone.json").exists():
+            state = "postponed"
+        elif proposal is not None:
+            state = "awaiting_sienna"
+        else:
+            state = "dreaming"
+        reviews.append({
+            "review_id": review_id, "state": state, "statement": draft["statement"],
+            "aspect": draft["aspect"], "reason": draft["reason"],
+            "candidate_bucket_id": candidate["bucket_id"],
+            "source_message_ids": [item["id"] for item in draft["source_messages"]],
+            "dream_dates": proposal.get("dream_dates", []) if proposal else [],
+            "promotion_threshold": proposal.get("promotion_threshold", 3) if proposal else 3,
+            "supersedes": draft["supersedes"],
+        })
+    return reviews

@@ -61,7 +61,24 @@ for (const args of [{ content: 'candidate' }, { promote: 'abcdef123456' },
 assert.equal(forwarded.length, 0);
 assert.equal((await call('I', { read: true })).isError, undefined);
 assert.equal((await call('grow', { content: 'synthetic' })).isError, undefined);
-assert.deepEqual(forwarded.map((item) => item.name), ['I', 'grow']);
+assert.equal((await call('sienna_i_candidate', {
+  content: '我倾向先承认不确定，再继续判断。', aspect: 'patterns', review_id: 'a'.repeat(20),
+})).isError, undefined);
+assert.equal((await call('sienna_i_inspect', { bucket_id: 'b'.repeat(12) })).isError, undefined);
+assert.equal((await call('sienna_i_promote', {
+  promote: 'b'.repeat(12), content: '我倾向先承认不确定，再继续判断。',
+  supersedes: '', review_id: 'a'.repeat(20),
+})).isError, undefined);
+for (const [name, args] of [
+  ['sienna_i_candidate', { content: 'too short', aspect: 'patterns', review_id: 'bad' }],
+  ['sienna_i_candidate', { content: '我倾向先承认不确定，再继续判断。', aspect: 'patterns', review_id: 'a'.repeat(20), supersedes: 'b'.repeat(12) }],
+  ['sienna_i_inspect', { bucket_id: 'wrong' }],
+  ['sienna_i_promote', { promote: 'b'.repeat(12), content: '我倾向先承认不确定，再继续判断。', supersedes: 'wrong', review_id: 'a'.repeat(20) }],
+]) assert.equal((await call(name, args)).isError, true);
+assert.deepEqual(forwarded.map((item) => item.name), ['I', 'grow', 'I', 'I', 'I']);
+assert.deepEqual(forwarded[2].args, { content: '我倾向先承认不确定，再继续判断。', aspect: 'patterns' });
+assert.deepEqual(forwarded[3].args, { inspect: 'b'.repeat(12) });
+assert.deepEqual(forwarded[4].args, { promote: 'b'.repeat(12), content: '我倾向先承认不确定，再继续判断。', supersedes: '' });
 """],
             cwd=self.root, capture_output=True, text=True, timeout=20, check=False,
         )

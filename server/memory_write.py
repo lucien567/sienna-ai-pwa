@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Awaitable, Callable
 
 from server.storage import ChatStorage
+from server.personality_review import draft_i_proposal, publish_i_candidate
 
 
 _LOG = logging.getLogger(__name__)
@@ -57,7 +58,9 @@ def memory_plan_prompt(evidence: dict[str, object]) -> str:
         instruction = (
             "Apply the Memory Write Policy only to decide whether this canonical "
             "conversation window is worth handing to OB's native grow. Do not "
-            "extract, paraphrase, or draft memory items. Return one JSON object "
+            "extract, paraphrase, or draft memory items. You may separately include "
+            "one evidence-bound Lucien self-recognition as i_candidate, or null. "
+            "Never include supersedes. Return one JSON object "
             "with decision (remember, skip, need_more_history, or "
             "needs_confirmation) and a short reason.\n\n"
         )
@@ -119,6 +122,7 @@ class MemoryWriteCoordinator:
         autonomous_delay_seconds: float = 25.0,
         autonomous_enabled: bool = True,
         native_grow_enabled: bool = False,
+        personality_review_dir: Path | None = None,
     ) -> None:
         self.storage = storage
         self.memory = memory
@@ -132,6 +136,10 @@ class MemoryWriteCoordinator:
         self.autonomous_delay_seconds = autonomous_delay_seconds
         self.autonomous_enabled = autonomous_enabled
         self.native_grow_enabled = native_grow_enabled
+        self.personality_review_dir = (
+            personality_review_dir
+            or Path(__file__).resolve().parents[1] / "output" / "personality-reviews"
+        )
         self._pending: dict[str, set[int]] = {}
         self._suppressed_through: dict[str, int] = {}
         self._latest_activity: dict[str, int] = {}
@@ -377,9 +385,11 @@ class MemoryWriteCoordinator:
                     decision = str(plan.get("decision") or "")
                     if decision not in {"remember", "skip", "need_more_history", "needs_confirmation"}:
                         raise MemoryPlanError("native gate returned an invalid decision")
+                    candidate_request = _validate_i_candidate(plan, evidence)
                     memories = []
                 else:
                     decision, memories = _validate_plan(plan, evidence, self.policy)
+                    candidate_request = None
             except Exception as error:
                 self._observe_attempt(
                     task_key, attempt_number, "writer_failed",
@@ -390,6 +400,32 @@ class MemoryWriteCoordinator:
                     task_key, "failed", error=str(error),
                 )
                 raise
+            if candidate_request is not None:
+                if self.is_suppressed(conversation_id, user_message_id) or not self.is_current_activity(
+                    conversation_id, user_message_id,
+                ):
+                    self._observe_attempt(task_key, attempt_number, "cancelled", completed=True)
+                    self.storage.finish_memory_write_task(task_key, "cancelled", "skipped", plan)
+                    return MemoryWriteResult("skipped")
+                review_id = draft_i_proposal(
+                    self.storage, self.personality_review_dir, candidate_request,
+                )
+                try:
+                    result = await publish_i_candidate(
+                        self.storage, self.personality_review_dir, review_id,
+                        self.memory.write_i_candidate,
+                    )
+                    plan["i_candidate_status"] = {
+                        "status": "candidate", "review_id": review_id,
+                        "bucket_id": result["bucket_id"],
+                    }
+                except Exception as error:
+                    _LOG.warning("Autonomous I candidate delivery failed review_id=%s", review_id,
+                                 exc_info=True)
+                    plan["i_candidate_status"] = {
+                        "status": "failed", "review_id": review_id,
+                        "reason": str(error),
+                    }
             if decision in {"needs_confirmation", "need_more_history"}:
                 self._observe_attempt(
                     task_key, attempt_number, "needs_confirmation",
@@ -876,6 +912,62 @@ def _public_evidence_message(message: dict[str, object]) -> dict[str, object]:
         "text": str(message.get("text") or ""),
         "created_at": str(message.get("created_at") or ""),
         "attachments": attachments,
+    }
+
+
+def _validate_i_candidate(
+    plan: dict[str, object], evidence: dict[str, object],
+) -> dict[str, object] | None:
+    candidate = plan.get("i_candidate")
+    if candidate is None:
+        return None
+    if not isinstance(candidate, dict):
+        raise MemoryPlanError("i_candidate must be an object or null")
+    if "supersedes" in candidate:
+        raise MemoryPlanError("autonomous I candidate cannot use supersedes")
+    allowed = {"statement", "aspect", "reason", "source_message_ids", "quotes"}
+    if set(candidate) - allowed:
+        raise MemoryPlanError("i_candidate contains unsupported fields")
+    messages = evidence.get("messages")
+    if not isinstance(messages, list):
+        raise MemoryPlanError("evidence messages are missing")
+    by_id = {
+        int(item["id"]): item for item in messages
+        if isinstance(item, dict) and isinstance(item.get("id"), int)
+    }
+    source_ids = candidate.get("source_message_ids")
+    if (
+        not isinstance(source_ids, list) or not 2 <= len(source_ids) <= 24
+        or any(isinstance(value, bool) or not isinstance(value, int) or value not in by_id
+               for value in source_ids)
+        or len(set(source_ids)) != len(source_ids)
+    ):
+        raise MemoryPlanError("i_candidate source IDs are invalid")
+    roles = {by_id[value].get("role") for value in source_ids}
+    if roles != {"user", "assistant"}:
+        raise MemoryPlanError("i_candidate needs Sienna and Lucien evidence")
+    quotes = candidate.get("quotes")
+    if not isinstance(quotes, list) or not 2 <= len(quotes) <= 6:
+        raise MemoryPlanError("i_candidate needs exact quotes from both speakers")
+    quote_roles = set()
+    for quote in quotes:
+        if not isinstance(quote, dict) or set(quote) - {"message_id", "text"}:
+            raise MemoryPlanError("i_candidate quote is invalid")
+        message_id, text = quote.get("message_id"), quote.get("text")
+        if (
+            isinstance(message_id, bool) or not isinstance(message_id, int)
+            or message_id not in source_ids or not isinstance(text, str)
+            or not 1 <= len(text) <= 200 or text not in str(by_id[message_id].get("text") or "")
+        ):
+            raise MemoryPlanError("i_candidate quote does not match canonical evidence")
+        quote_roles.add(by_id[message_id].get("role"))
+    if quote_roles != {"user", "assistant"}:
+        raise MemoryPlanError("i_candidate needs exact Sienna and Lucien quotes")
+    return {
+        **candidate,
+        "conversation_id": str(evidence.get("conversation_id") or ""),
+        "source_message_ids": source_ids,
+        "supersedes": "",
     }
 
 

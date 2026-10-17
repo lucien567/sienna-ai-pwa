@@ -82,6 +82,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="memoryWriterModel"', html)
         self.assertIn('<select id="apiModel">', html)
         self.assertIn('id="visionEnabled"', html)
+        self.assertIn('id="personalityGrowthList"', html)
 
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
@@ -89,6 +90,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('go(settingsReturnView)', script)
         self.assertIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/memory-writer/retry', script)
+        self.assertIn('/app/settings/personality-growth', script)
+        self.assertIn('确认人格晋升', script)
         self.assertIn('confirm_external_evidence', script)
         self.assertIn('codexModels = result.codex_models', script)
         self.assertIn('loadMemoryWriterModels', script)

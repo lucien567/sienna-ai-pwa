@@ -30,11 +30,18 @@ from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator
+from server.personality_review import (
+    list_personality_reviews,
+    promote_i_candidate,
+    record_promotion_decision,
+    refresh_i_candidate,
+)
 from server.replies import ReplyCoordinator, ReplyError, public_message
 from server.storage import ChatStorage
 
 
 _ROOT = Path(__file__).resolve().parents[1]
+_PERSONALITY_REVIEW_DIR = _ROOT / "output" / "personality-reviews"
 
 
 class PwaStaticFiles(StaticFiles):
@@ -150,6 +157,7 @@ memory_write_coordinator = MemoryWriteCoordinator(
     select_memory_writer_route,
     local_executor.writer_route_is_approved,
     native_grow_enabled=os.environ.get("SIENNA_NATIVE_GROW_ENABLED", "0") == "1",
+    personality_review_dir=_PERSONALITY_REVIEW_DIR,
 )
 memory_observability = MemoryObservability(storage)
 
@@ -226,6 +234,11 @@ class MemoryWriterSettingsUpdate(BaseModel):
     profile_id: str = Field(default="", max_length=64)
     model: str = Field(default="", max_length=200)
     confirm_external_evidence: bool = False
+
+
+class PersonalityPromotionDecision(BaseModel):
+    decision: Literal["approve", "postpone", "reject"]
+    confirmation: str = Field(default="", max_length=200)
 
 
 class PushKeys(BaseModel):
@@ -547,6 +560,49 @@ async def update_memory_writer_settings(body: MemoryWriterSettingsUpdate):
 @app.post("/relay/app/settings/memory-writer/retry", status_code=202)
 async def retry_memory_writer_tasks():
     return {"accepted": reply_coordinator.retry_memory_writes()}
+
+
+async def _personality_growth_state() -> list[dict[str, object]]:
+    for review in list_personality_reviews(_PERSONALITY_REVIEW_DIR):
+        if review["state"] != "dreaming":
+            continue
+        try:
+            await refresh_i_candidate(
+                _PERSONALITY_REVIEW_DIR,
+                str(review["review_id"]),
+                memory_service.inspect_i_candidate,
+            )
+        except (OSError, RuntimeError, ValueError):
+            # A settings read must not turn a temporary OB outage into a chat outage.
+            continue
+    return list_personality_reviews(_PERSONALITY_REVIEW_DIR)
+
+
+@app.get("/relay/app/settings/personality-growth")
+async def get_personality_growth():
+    return {"candidates": await _personality_growth_state()}
+
+
+@app.post("/relay/app/settings/personality-growth/{review_id}")
+async def decide_personality_growth(review_id: str, body: PersonalityPromotionDecision):
+    try:
+        decision = record_promotion_decision(
+            _PERSONALITY_REVIEW_DIR, review_id, body.decision, body.confirmation,
+        )
+        result = None
+        if body.decision == "approve":
+            result = await promote_i_candidate(
+                storage, _PERSONALITY_REVIEW_DIR, review_id, memory_service.promote_i,
+            )
+        return {
+            "decision": decision,
+            "result": result,
+            "candidates": await _personality_growth_state(),
+        }
+    except FileNotFoundError:
+        return JSONResponse({"error": "personality proposal not found"}, status_code=404)
+    except (OSError, RuntimeError, ValueError) as error:
+        return JSONResponse({"error": str(error)}, status_code=409)
 
 
 @app.post("/relay/app/settings/claude/{provider}/models")
