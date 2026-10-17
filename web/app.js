@@ -48,6 +48,7 @@ const memoryDetailDialog = document.querySelector("#memoryDetailDialog");
 const memoryDetailBody = document.querySelector("#memoryDetailBody");
 const personalityGrowthList = document.querySelector("#personalityGrowthList");
 const personalityGrowthStatus = document.querySelector("#personalityGrowthStatus");
+const personalityGrowthNotice = document.querySelector("#personalityGrowthNotice");
 const views = {
   home: document.querySelector("#homeView"),
   chat: document.querySelector("#chatView"),
@@ -113,6 +114,7 @@ function showView() {
   if (active === "chat") {
     requestAnimationFrame(() => scrollToLatest(false));
     if (!document.hidden) input.focus();
+    loadPersonalityGrowthNotice();
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
@@ -754,6 +756,7 @@ function showMemoryWriterSettings() {
 }
 
 function renderPersonalityGrowth(items) {
+  updatePersonalityGrowthNotice(items);
   const visible = items.filter(item => ["awaiting_sienna", "postponed", "approved_pending_result"].includes(item.state));
   const pending = visible.filter(item => item.state === "awaiting_sienna");
   personalityGrowthStatus.textContent = visible.length
@@ -811,6 +814,25 @@ function renderPersonalityGrowth(items) {
   }));
 }
 
+function updatePersonalityGrowthNotice(items) {
+  const uncertain = items.some(item => item.state === "approved_pending_result");
+  const ready = items.some(item => item.state === "awaiting_sienna");
+  personalityGrowthNotice.textContent = uncertain
+    ? "有一条人格晋升需要人工核对"
+    : ready ? "有一条成长认识，等你决定" : "";
+  personalityGrowthNotice.classList.toggle("hidden", !uncertain && !ready);
+}
+
+async function loadPersonalityGrowthNotice() {
+  try {
+    const response = await fetch(`${API}/app/settings/personality-growth`);
+    if (!response.ok) return;
+    updatePersonalityGrowthNotice((await response.json()).candidates || []);
+  } catch (_error) {
+    // A reminder must never interrupt ordinary chat.
+  }
+}
+
 async function loadPersonalityGrowth() {
   personalityGrowthStatus.textContent = "正在查看成长候选…";
   try {
@@ -823,6 +845,8 @@ async function loadPersonalityGrowth() {
     personalityGrowthList.replaceChildren();
   }
 }
+
+personalityGrowthNotice.addEventListener("click", () => openSettings("chat"));
 
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;

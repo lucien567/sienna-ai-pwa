@@ -83,6 +83,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<select id="apiModel">', html)
         self.assertIn('id="visionEnabled"', html)
         self.assertIn('id="personalityGrowthList"', html)
+        self.assertIn('id="personalityGrowthNotice"', html)
 
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
