@@ -579,7 +579,7 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
-            if not publication["active_subscribers"]:
+            if not publication["active_subscribers"] and not conversation_id.startswith("reading-"):
                 try:
                     await self.executor.notify_reply(int(assistant["id"]))
                 except Exception:
