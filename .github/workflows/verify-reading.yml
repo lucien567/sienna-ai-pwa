@@ -1,0 +1,27 @@
+name: Verify co-reading room
+on:
+  pull_request:
+    paths:
+      - "server/reading.py"
+      - "server/main.py"
+      - "server/test_reading.py"
+      - "requirements.txt"
+      - ".github/workflows/verify-reading.yml"
+  push:
+    branches: [main]
+    paths:
+      - "server/reading.py"
+      - "server/main.py"
+      - "server/test_reading.py"
+jobs:
+  reading-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install server dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run co-reading tests
+        run: python -m unittest server.test_reading -v
