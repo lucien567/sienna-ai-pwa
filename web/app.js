@@ -974,6 +974,29 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.querySelector("#codexStreamEnabled").addEventListener("change", async event => {
+  const checkbox = event.target;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: chatModelSettings.model || "",
+        stream_enabled: checkbox.checked,
+        claude_stream_enabled: chatModelSettings.claude_stream_enabled === true,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "保存失败");
+    chatModelSettings = result.chat_model;
+    settingsMessage.textContent = "Codex 流式设置已保存。";
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    settingsMessage.textContent = `流式设置保存失败：${error.message}`;
+  } finally {
+    checkbox.disabled = false;
+  }
+});
 document.querySelector("#claudeStreamEnabled").addEventListener("change", async event => {
   const checkbox = event.target;
   checkbox.disabled = true;
