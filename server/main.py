@@ -326,6 +326,7 @@ async def collect_codex_reply(
         })
     reply = ""
     succeeded = False
+    usage: dict[str, object] = {}
     image_paths = [
         str(item["path"])
         for item in attachments
@@ -346,11 +347,16 @@ async def collect_codex_reply(
             observer = external.get("_reply_delta_observer")
             if callable(observer):
                 observer(delta)
+        elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
+            usage = dict(event["usage"])
         elif event.get("type") == "done":
             succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
-    return {"text": reply, "route": codex_route(selected_model)}
+    return {"text": reply, "route": codex_route(selected_model), "usage": {
+        "input_tokens": usage.get("inputTokens", usage.get("input_tokens")),
+        "cached_input_tokens": usage.get("cachedInputTokens", usage.get("cached_input_tokens")),
+    }}
 
 
 reply_coordinator = ReplyCoordinator(
