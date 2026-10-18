@@ -579,3 +579,17 @@ dialog::backdrop {
 @media (max-width: 480px) {
   .message-group { gap: 8px; }
 }
+
+
+.chat-identity strong {
+  display: none;
+}
+
+#backHome {
+  font-size: 0;
+}
+
+#backHome::before {
+  content: "‹";
+  font-size: 24px;
+}
