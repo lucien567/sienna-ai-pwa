@@ -1506,6 +1506,53 @@ class LocalExecutor:
         }
 
     @staticmethod
+    async def _run_process_stream(
+        args: list[str], input_data: bytes | None, on_delta,
+    ) -> dict[str, object]:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=subprocess.PIPE if input_data is not None else None,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        result: dict[str, object] | None = None
+        async def consume() -> None:
+            nonlocal result
+            if input_data is not None and process.stdin:
+                process.stdin.write(input_data)
+                await process.stdin.drain()
+                process.stdin.close()
+            assert process.stdout is not None
+            async for line in process.stdout:
+                try:
+                    item = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "stream_event":
+                    event = item.get("event")
+                    if isinstance(event, dict) and event.get("type") == "content_block_delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            text = delta.get("text")
+                            if isinstance(text, str) and text:
+                                on_delta(text)
+                if item.get("type") == "result":
+                    result = item
+            await process.wait()
+        try:
+            await asyncio.wait_for(consume(), timeout=120)
+        except (TimeoutError, asyncio.CancelledError):
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            raise ProviderError(f"Claude CLI streaming exited with {process.returncode}")
+        if not isinstance(result, dict) or result.get("is_error"):
+            raise ProviderError("Claude CLI stream returned no successful result")
+        return result
+
+    @staticmethod
     async def _run_process(args: list[str], input_data: bytes | None = None) -> dict[str, object]:
         process = await asyncio.create_subprocess_exec(
             *args,
