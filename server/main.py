@@ -869,6 +869,12 @@ async def delete_reading_annotation(book_id: str, annotation_id: str):
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@app.get("/relay/app/reading/books/{book_id}/status")
+async def reading_reply_status(book_id: str):
+    book = _reading_book(book_id, include_content=False)
+    return {"busy": reply_coordinator.is_busy(str(book["conversation_id"]))}
+
+
 @app.get("/relay/app/reading/books/{book_id}/discussion")
 async def reading_discussion(book_id: str):
     book = _reading_book(book_id, include_content=False)
