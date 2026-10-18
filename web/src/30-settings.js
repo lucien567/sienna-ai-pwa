@@ -396,6 +396,8 @@ async function loadSettings() {
     const result = await response.json();
     settingsData = result.claude;
     chatModelSettings = result.chat_model || {};
+    const codexStreamToggle = document.querySelector("#codexStreamEnabled");
+    if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
