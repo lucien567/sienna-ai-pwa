@@ -943,6 +943,7 @@ class LocalExecutor:
             "default_model": default_codex_model,
             "resolved_model": model or default_codex_model,
             "legacy_default": not bool(model),
+            "stream_enabled": self.chat.get("stream_enabled") is True,
         }
 
     def update_chat_settings(
@@ -953,7 +954,10 @@ class LocalExecutor:
         model = str(settings.get("model") or "").strip()
         if len(model) > 200 or "\r" in model or "\n" in model:
             raise ProviderError("invalid model")
-        self.chat = {"model": model} if model else {}
+        stream_enabled = settings.get("stream_enabled", self.chat.get("stream_enabled", False))
+        if not isinstance(stream_enabled, bool):
+            raise ProviderError("stream_enabled must be true or false")
+        self.chat = {"model": model, "stream_enabled": stream_enabled}
         self._save_settings()
         return self.chat_settings(default_codex_model)
 
