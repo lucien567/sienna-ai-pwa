@@ -193,6 +193,24 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.library.update_position(self.book["id"], 550)
         self.library.set_active(self.book["id"], True)
 
+    async def test_annotation_routes_accept_write_methods_not_405(self):
+        from server.main import app
+        from starlette.routing import Match
+
+        book_id = self.book["id"]
+        annotation_id = "a" * 32
+        cases = [
+            ("GET", f"/relay/app/reading/books/{book_id}/annotations"),
+            ("POST", f"/relay/app/reading/books/{book_id}/annotations"),
+            ("PATCH", f"/relay/app/reading/books/{book_id}/annotations/{annotation_id}"),
+            ("DELETE", f"/relay/app/reading/books/{book_id}/annotations/{annotation_id}"),
+            ("POST", f"/relay/app/reading/books/{book_id}/toc"),
+        ]
+        for method, path in cases:
+            with self.subTest(method=method, path=path):
+                scope = {"type": "http", "path": path, "method": method, "root_path": ""}
+                self.assertTrue(any(route.matches(scope)[0] == Match.FULL for route in app.router.routes))
+
     async def test_manual_discussion_uses_shared_reply_coordinator_and_read_boundary(self):
         from server import main
         from server.main import ReadingTalk
