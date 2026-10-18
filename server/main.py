@@ -87,15 +87,8 @@ _HOME_ROOT = os.environ.get("SIENNA_HOME")
 memory_service = MemoryService(
     os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
     os.environ.get("DYNAMIC_MIND_TOKEN", ""),
-    [
-        Path(_HOME_ROOT) / relative
-        for relative in (
-            "01 记忆/短期记忆.md",
-            "01 记忆/我们.md",
-            "01 记忆/关于她.md",
-            "01 记忆/我们是怎么相处的.md",
-        )
-    ] if _HOME_ROOT else [],
+    [],  # Keep the original Markdown files on disk; stop the automatic injection.
+
     Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
 )
 local_executor = LocalExecutor(
@@ -241,6 +234,10 @@ class PersonalityPromotionDecision(BaseModel):
     confirmation: str = Field(default="", max_length=200)
 
 
+class PersonalizationUpdate(BaseModel):
+    instructions: str = Field(default="", max_length=4_000)
+
+
 class PushKeys(BaseModel):
     p256dh: str = Field(min_length=1, max_length=512)
     auth: str = Field(min_length=1, max_length=512)
@@ -326,7 +323,12 @@ async def collect_codex_reply(
     submission_observer = external.get("_submission_observer")
     if callable(submission_observer):
         submission_observer()
-    async for event in stream_chat_events(prompt, image_paths):
+    personalization = str(external.get("personalization") or "")
+    events = (
+        stream_chat_events(prompt, image_paths, personalization=personalization)
+        if personalization else stream_chat_events(prompt, image_paths)
+    )
+    async for event in events:
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
             reply += str(event["content"])
         elif event.get("type") == "done":
@@ -525,9 +527,17 @@ async def get_settings():
             "memory_writer": local_executor.writer_settings(codex_route()["model"]),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
+            "personalization": {"instructions": storage.get_custom_instructions()},
         }
     except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.put("/relay/app/settings/personalization")
+async def update_personalization(body: PersonalizationUpdate):
+    return {"personalization": {
+        "instructions": storage.set_custom_instructions(body.instructions),
+    }}
 
 
 @app.put("/relay/app/settings/claude/{provider}")
