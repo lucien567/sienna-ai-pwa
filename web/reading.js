@@ -66,6 +66,10 @@ export function createReadingRoom({ api, getRoute }) {
 
   function pagePosition() { return pages[index]?.end ?? 0; }
 
+  function reachedPageEnd() {
+    return page.scrollTop + page.clientHeight >= page.scrollHeight - 32;
+  }
+
   function updateMode() {
     const active = Boolean(book?.active);
     toggle.disabled = !book;
@@ -132,7 +136,7 @@ export function createReadingRoom({ api, getRoute }) {
     const expectedPage = index;
     commentTimer = setTimeout(async () => {
       if (!entered || document.hidden || !book?.active ||
-          book.id !== expectedId || index !== expectedPage || busy) return;
+          book.id !== expectedId || index !== expectedPage || busy || !reachedPageEnd()) return;
       const current = book;
       try {
         await saveProgress(pagePosition());
@@ -338,6 +342,9 @@ export function createReadingRoom({ api, getRoute }) {
     previous.addEventListener("click", () => movePage(-1));
     next.addEventListener("click", () => movePage(1));
     form.addEventListener("submit", talk);
+    page.addEventListener("scroll", () => {
+      if (reachedPageEnd()) scheduleComment();
+    }, { passive: true });
     document.querySelector("#readingReturn").addEventListener("click", () => { location.hash = "#/home"; });
     document.addEventListener("visibilitychange", () => {
       if (!entered) return;
