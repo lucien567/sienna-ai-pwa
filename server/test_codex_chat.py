@@ -175,7 +175,11 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             rebuild=True,
         )
 
-        with patch("server.codex_chat.stream_codex_app_server", new=fake_stream):
+        # This transport is mocked; no installed Codex CLI should be required.
+        with (
+            patch("server.codex_chat.stream_codex_app_server", new=fake_stream),
+            patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe"),
+        ):
             result = await summarize_context(request)
             await summarize_context(rebuild)
 
