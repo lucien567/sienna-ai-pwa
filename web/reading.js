@@ -107,8 +107,8 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function setPosition(position) {
-    index = Math.max(0, pages.findIndex(item => position < item.end));
-    if (index < 0 || index >= pages.length) index = pages.length - 1;
+    const target = pages.findIndex(item => position < item.end);
+    index = target < 0 ? pages.length - 1 : target;
     page.scrollTop = 0;
     showPage();
     return saveProgress(position);
@@ -304,6 +304,8 @@ export function createReadingRoom({ api, getRoute }) {
   function clearConnection() {
     clearTimeout(commentTimer);
     clearTimeout(previewTimer);
+    clearInterval(pendingPoll);
+    pendingPoll = null;
     bubble.classList.add("hidden");
     stream?.close();
     stream = null;
@@ -401,6 +403,7 @@ export function createReadingRoom({ api, getRoute }) {
     clearConnection();
     setPanel(false);
     reader.classList.add("hidden");
+    el("readingView").classList.remove("reading-has-book");
     shelfView.classList.remove("hidden");
     if (book) localStorage.setItem("reading_book_id", book.id);
     book = null;
@@ -451,7 +454,10 @@ export function createReadingRoom({ api, getRoute }) {
             position: readingPosition(), agent_id: route.agentId, provider_id: route.providerId
           })
         });
-        if (result.started) say("Lucien 正在想这一页有什么值得讨论的地方…");
+        if (result.started) {
+          setReplyPending(true, result.id);
+          beginPendingPoll();
+        }
       } catch (error) { say("主动评论暂时不可用：" + error.message); }
     }, 45_000);
   }
@@ -512,11 +518,37 @@ export function createReadingRoom({ api, getRoute }) {
         thread.append(card);
       }
       const maxId = Math.max(0, ...result.messages.map(x => Number(x.id)));
+      if (incoming.length) {
+        currentPending.clear();
+        fab.classList.remove("reading-thinking");
+      }
       if (announce && discussionLoaded) incoming.forEach(previewReply);
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
       thread.scrollTop = thread.scrollHeight;
     } catch (error) { say("共读讨论暂时加载失败：" + error.message); }
+  }
+
+  function beginPendingPoll() {
+    clearInterval(pendingPoll);
+    pendingPoll = setInterval(async () => {
+      if (!entered || !book?.active || !currentPending.size) {
+        clearInterval(pendingPoll); pendingPoll = null; return;
+      }
+      const id = book.id;
+      try {
+        const result = await request(endpoint(id) + "/status");
+        if (book?.id !== id) return;
+        if (!result.busy) {
+          currentPending.clear();
+          fab.classList.remove("reading-thinking");
+          await refreshDiscussion(true);
+          clearInterval(pendingPoll); pendingPoll = null;
+        }
+      } catch {
+        // Keep the pending indicator until the connection recovers.
+      }
+    }, 3200);
   }
 
   function connect() {
@@ -525,8 +557,15 @@ export function createReadingRoom({ api, getRoute }) {
     if (!entered || !book?.active || document.hidden) return;
     const id = book.id;
     stream = new EventSource(api + "/app/stream?conversation_id=" + encodeURIComponent(book.conversation_id));
-    stream.onmessage = () => {
-      if (book?.id === id && entered) refreshDiscussion(true);
+    stream.onmessage = event => {
+      if (book?.id !== id || !entered) return;
+      let incoming = {};
+      try { incoming = JSON.parse(event.data); } catch {}
+      if (incoming.from === "ai") {
+        currentPending.clear();
+        fab.classList.remove("reading-thinking");
+      }
+      refreshDiscussion(true);
     };
     stream.onerror = () => say("共读连接暂时中断，正在尝试恢复…");
   }
@@ -535,6 +574,8 @@ export function createReadingRoom({ api, getRoute }) {
     const run = ++generation;
     clearConnection();
     setPanel(false);
+    toolbarHidden = false;
+    updateToolbar();
     annotations = [];
     say("正在打开书籍…");
     const result = await request(endpoint(id));
@@ -550,11 +591,20 @@ export function createReadingRoom({ api, getRoute }) {
     localStorage.setItem("reading_book_id", book.id);
     shelfView.classList.add("hidden");
     reader.classList.remove("hidden");
+    el("readingView").classList.add("reading-has-book");
     showPage();
     restoreFabPosition();
     loadAnnotations().catch(e => say("批注加载失败：" + e.message, 6000));
     refreshDiscussion(false).catch(() => {});
-    if (book.active) connect();
+    if (book.active) {
+      connect();
+      request(endpoint(id) + "/status").then(x => {
+        if (book?.id === id && x.busy) {
+          setReplyPending(true, "restored");
+          beginPendingPoll();
+        }
+      }).catch(() => {});
+    }
     say(book.active ? "Lucien 已加入共读" : "独自阅读中");
   }
 
@@ -655,16 +705,17 @@ export function createReadingRoom({ api, getRoute }) {
     try {
       await saveProgress(readingPosition());
       const route = getRoute();
-      await request(endpoint(id) + "/talk", {
+      const response = await request(endpoint(id) + "/talk", {
         method: "POST", headers: JSON_HEADERS,
         body: JSON.stringify({
           text, position: readingPosition(), agent_id: route.agentId, provider_id: route.providerId
         })
       });
       message.value = "";
+      setReplyPending(true, response.id);
+      beginPendingPoll();
       await refreshDiscussion();
-      say("Lucien 正在回复你…");
-    } catch (error) { say("发送失败：" + error.message); }
+    } catch (error) { say("发送失败：" + error.message, 6500); }
     finally { busy = false; send.disabled = false; }
   }
 
