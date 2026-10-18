@@ -824,7 +824,12 @@ export function createReadingRoom({ api, getRoute }) {
     const id = book.id;
     setConnection("connecting");
     stream = new EventSource(api + "/app/stream?conversation_id=" + encodeURIComponent(book.conversation_id));
-    stream.onopen = () => { if (book?.id === id && entered) setConnection("connected"); };
+    stream.onopen = () => {
+      if (book?.id === id && entered) {
+        setConnection("connected");
+        refreshDiscussion(false);
+      }
+    };
     stream.onmessage = event => {
       if (book?.id !== id || !entered) return;
       let incoming = {};
