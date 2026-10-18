@@ -1375,6 +1375,39 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
+        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+            loop = asyncio.get_running_loop()
+            callback = job["_reply_delta_observer"]
+            def emit(delta: str) -> None:
+                loop.call_soon_threadsafe(callback, delta)
+            try:
+                stream_body = {**body, "stream": True}
+                if not anthropic:
+                    stream_body["stream_options"] = {"include_usage": True}
+                reply, raw_usage = await asyncio.to_thread(
+                    self._stream_api_response, endpoint, headers, stream_body, anthropic, emit,
+                )
+            except HTTPError as error:
+                raise _http_error(error, provider) from error
+            thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
+            if anthropic:
+                uncached = raw_usage.get("input_tokens")
+                cache_read = raw_usage.get("cache_read_input_tokens")
+                cache_create = raw_usage.get("cache_creation_input_tokens")
+                input_tokens = sum(
+                    value for value in (uncached, cache_read, cache_create)
+                    if isinstance(value, int) and value >= 0
+                ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
+                cached_tokens = cache_read if isinstance(cache_read, int) and cache_read >= 0 else None
+            else:
+                input_tokens = raw_usage.get("prompt_tokens")
+                details = raw_usage.get("prompt_tokens_details")
+                details = details if isinstance(details, dict) else {}
+                cached_tokens = details.get("cached_tokens")
+            return {
+                "text": reply, "thread_id": thread_id,
+                "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
+            }
         try:
             result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
         except HTTPError as error:
