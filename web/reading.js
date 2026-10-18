@@ -577,30 +577,45 @@ export function createReadingRoom({ api, getRoute }) {
     return progressQueue.catch(error => say("进度保存失败：" + error.message));
   }
 
+  // Use reading-progress checkpoints instead of a mandatory timed literary comment.
   function scheduleComment() {
     clearTimeout(commentTimer);
     if (!entered || document.hidden || !book?.active || panelOpen) return;
+    const position = readingPosition();
+    if (position < 200 || (lastCheckPosition >= 0 && position < lastCheckPosition + 520)) return;
+    if (Date.now() - lastAutoCheckAt < 70_000) return;
     const id = book.id;
-    const originalPage = index;
-    commentTimer = setTimeout(async () => {
-      if (!entered || document.hidden || !book?.active || book.id !== id ||
-          index !== originalPage || panelOpen || busy || !reachedPageEnd() ||
-          Date.now() - lastManualAt < 180_000) return;
-      try {
-        await saveProgress(readingPosition());
-        const route = getRoute();
-        const result = await request(endpoint(id) + "/comment", {
-          method: "POST", headers: JSON_HEADERS,
-          body: JSON.stringify({
-            position: readingPosition(), agent_id: route.agentId, provider_id: route.providerId
-          })
-        });
-        if (result.started) {
-          setReplyPending(true, result.id);
-          beginPendingPoll();
-        }
-      } catch (error) { say("主动评论暂时不可用：" + error.message); }
-    }, 45_000);
+    commentTimer = setTimeout(() => requestAutoComment(id, position), 1700);
+  }
+
+  async function requestAutoComment(id, position, annotationId = "") {
+    if (!entered || document.hidden || !book?.active || book.id !== id ||
+        panelOpen || busy || currentPending.size || Date.now() - lastManualAt < 180_000) return;
+    lastAutoCheckAt = Date.now();
+    lastCheckPosition = position;
+    try {
+      await saveProgress(Math.max(readingPosition(), position));
+      if (book?.id !== id) return;
+      const route = getRoute();
+      const result = await request(endpoint(id) + "/comment", {
+        method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({
+          position, annotation_id: annotationId,
+          agent_id: route.agentId, provider_id: route.providerId
+        })
+      });
+      if (result.started) { setReplyPending(true, result.id); beginPendingPoll(); }
+    } catch (error) { say("主动评论暂时不可用：" + error.message); }
+  }
+
+  function considerAnnotation(item) {
+    if (!book?.active || panelOpen || currentPending.size || !item?.note?.trim()) return;
+    if (Date.now() - lastSeenAnnotationAt < 120_000) return;
+    lastSeenAnnotationAt = Date.now();
+    const id = book.id;
+    setTimeout(() => {
+      if (book?.id === id) requestAutoComment(id, Math.max(readingPosition(), item.end_offset), item.id);
+    }, 2600);
   }
 
   async function movePage(delta) {
@@ -650,6 +665,9 @@ export function createReadingRoom({ api, getRoute }) {
         thread.append(empty);
       }
       for (const item of result.messages) {
+        if (item.origin === "auto" && item.text?.trim() === "[SKIP]") continue;
+        const portions = item.from === "ai"
+          ? item.text.split(/\n\s*【分条】\s*\n/).filter(Boolean) : [item.text];
         const card = document.createElement("div");
         card.className = "reading-comment " + (item.from === "ai" ? "reading-lucien" : "reading-sienna");
         const label = document.createElement("strong");
@@ -660,17 +678,22 @@ export function createReadingRoom({ api, getRoute }) {
           note.textContent = " · 读至约 " + Math.round(item.reading_position / Math.max(1, book.length) * 100) + "%";
           label.append(note);
         }
-        const text = document.createElement("p");
-        text.textContent = item.text;
-        card.append(label, text);
-        thread.append(card);
+        for (const [partIndex, part] of portions.entries()) {
+          const segment = partIndex ? document.createElement("div") : card;
+          if (partIndex) segment.className = card.className + " reading-followup";
+          const text = document.createElement("p");
+          text.textContent = part.trim();
+          if (partIndex === 0) segment.append(label);
+          segment.append(text);
+          thread.append(segment);
+        }
       }
       const maxId = Math.max(0, ...result.messages.map(x => Number(x.id)));
       if (incoming.length) {
         currentPending.clear();
         fab.classList.remove("reading-thinking");
       }
-      if (announce && discussionLoaded) incoming.forEach(previewReply);
+      if (announce && discussionLoaded) incoming.filter(x => x.text?.trim() !== "[SKIP]").forEach(previewReply);
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
       thread.scrollTop = thread.scrollHeight;
@@ -738,6 +761,8 @@ export function createReadingRoom({ api, getRoute }) {
     index = pages.findIndex(x => book.position < x.end);
     if (index === -1) index = pages.length - 1;
     lastMessageId = 0;
+    lastCheckPosition = Math.max(0, (book.position || 0) - 520);
+    lastAutoCheckAt = 0;
     discussionLoaded = false;
     unreadCount = 0;
     unread.classList.add("hidden");
