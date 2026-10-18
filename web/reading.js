@@ -88,6 +88,7 @@ export function createReadingRoom({ api, getRoute }) {
     const diameter = 55;
     const top = Math.max(70, Math.min(Math.max(70, height - diameter - 92), Math.round(fraction * height)));
     zone.style.left = (side === "left" ? margin : Math.max(margin, width - diameter - margin)) + "px";
+    zone.classList.toggle("at-left", side === "left");
     zone.style.top = top + "px";
     zone.style.right = "auto";
     zone.style.bottom = "auto";
