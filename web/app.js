@@ -1670,6 +1670,7 @@ pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
+document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter("writes"));
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
