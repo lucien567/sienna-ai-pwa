@@ -719,6 +719,21 @@ async def reading_book(book_id: str):
     return {"book": _reading_book(book_id)}
 
 
+@app.delete("/relay/app/reading/books/{book_id}")
+async def delete_reading_book(book_id: str):
+    book = _reading_book(book_id, include_content=False)
+    conversation_id = str(book["conversation_id"])
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="请等待共读回复完成后再删除")
+    if storage.get_conversation(conversation_id) is not None:
+        try:
+            await reply_coordinator.delete_conversation(conversation_id)
+        except ReplyError as error:
+            return JSONResponse({"error": str(error)}, status_code=error.status_code)
+    reading_library.delete(book_id)
+    return {"ok": True}
+
+
 @app.put("/relay/app/reading/books/{book_id}/progress")
 async def reading_progress(book_id: str, body: ReadingPosition):
     _reading_book(book_id, include_content=False)
