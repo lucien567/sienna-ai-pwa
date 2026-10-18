@@ -3,12 +3,38 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
-from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.integrations import LocalExecutor, MemoryService, ProviderError, request_json
 from server.storage import ChatStorage
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_internal_json_request_is_ascii_safe_across_chunk_boundaries(self):
+        seen = []
+
+        class Response:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return None
+
+            def read(self):
+                return b'{"ok":true}'
+
+        def open_request(request, timeout):
+            seen.append((request.data, timeout))
+            return Response()
+
+        body = {"text": "跨块汉字", "nested": ["仍须原样"]}
+        with patch("server.integrations.urlopen", side_effect=open_request):
+            result = await request_json("http://127.0.0.1/internal", method="POST", body=body)
+
+        self.assertEqual(result, {"ok": True})
+        self.assertTrue(seen[0][0].isascii())
+        self.assertEqual(json.loads(seen[0][0].decode("ascii")), body)
+
     async def test_memory_service_uses_existing_xinchao_and_ob_contracts(self):
         calls = []
 

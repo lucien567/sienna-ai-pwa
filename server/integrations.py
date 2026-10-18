@@ -303,7 +303,9 @@ async def request_json(
     timeout: float = 8,
 ) -> dict[str, object]:
     def send() -> dict[str, object]:
-        data = json.dumps(body, ensure_ascii=False).encode("utf-8") if body is not None else None
+        # Xinchao 3.3.9 concatenates incoming request chunks as strings. ASCII
+        # JSON prevents a chunk boundary from splitting a multibyte character.
+        data = json.dumps(body, ensure_ascii=True).encode("ascii") if body is not None else None
         request = Request(
             url,
             data=data,
