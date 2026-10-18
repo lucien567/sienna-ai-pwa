@@ -46,6 +46,8 @@ export function createReadingRoom({ api, getRoute }) {
   const thread = el("readingThread");
   const form = el("readingForm");
   const message = el("readingMessage");
+  const toLatest = el("readingToLatest");
+  const connection = el("readingConnection");
   const send = el("readingSend");
   const notice = el("readingNotice");
   const importInput = el("readingImport");
@@ -79,6 +81,7 @@ export function createReadingRoom({ api, getRoute }) {
   let lastCheckPosition = -1;
   let lastAutoCheckAt = 0;
   let lastSeenAnnotationAt = 0;
+  let readingScrollFollowing = true;
   let generation = 0;
   let progressQueue = Promise.resolve();
   let lastMessageId = 0;
@@ -169,6 +172,46 @@ export function createReadingRoom({ api, getRoute }) {
     else currentPending.delete(id);
     fab.classList.toggle("reading-thinking", currentPending.size > 0);
     fab.setAttribute("aria-busy", String(currentPending.size > 0));
+    renderReplyIndicator();
+  }
+
+  function setConnection(state) {
+    connection.dataset.state = state;
+    const descriptions = {
+      idle: "共读尚未连接", connecting: "共读连接中",
+      connected: "消息连接正常（不代表模型一定可用）",
+      disconnected: "消息连接中断，正在尝试重连",
+      failed: "模型回复失败"
+    };
+    connection.title = descriptions[state] || descriptions.idle;
+    connection.setAttribute("aria-label", connection.title);
+  }
+
+  function isNearThreadEnd() {
+    return thread.scrollHeight - thread.scrollTop - thread.clientHeight <= 70;
+  }
+
+  function updateLatestButton() {
+    const atEnd = isNearThreadEnd();
+    if (atEnd) readingScrollFollowing = true;
+    toLatest.classList.toggle("hidden", atEnd);
+  }
+
+  function renderReplyIndicator() {
+    thread.querySelector(".reading-pending-bubble")?.remove();
+    if (!currentPending.size) return;
+    const pending = document.createElement("div");
+    pending.className = "reading-comment reading-lucien reading-pending-bubble";
+    pending.setAttribute("role", "status");
+    pending.setAttribute("aria-label", "Lucien 正在回复");
+    for (let i = 0; i < 3; i++) {
+      const dot = document.createElement("span");
+      dot.className = "reading-pending-dot";
+      pending.append(dot);
+    }
+    thread.append(pending);
+    if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
+    updateLatestButton();
   }
 
   function updateToolbar() {
@@ -447,6 +490,7 @@ export function createReadingRoom({ api, getRoute }) {
     bubble.classList.add("hidden");
     stream?.close();
     stream = null;
+    setConnection("idle");
   }
 
   function setPanel(open) {
@@ -461,7 +505,8 @@ export function createReadingRoom({ api, getRoute }) {
       unreadCount = 0;
       unread.classList.add("hidden");
       bubble.classList.add("hidden");
-      thread.scrollTop = thread.scrollHeight;
+      if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
+      updateLatestButton();
       message.focus();
     }
   }
@@ -474,8 +519,7 @@ export function createReadingRoom({ api, getRoute }) {
     form.classList.toggle("hidden", !book?.active);
     fab.classList.toggle("hidden", !book?.active);
     if (!book?.active) { currentPending.clear(); fab.classList.remove("reading-thinking"); }
-    el("readingCompanionCaption").textContent = book?.active
-      ? "我会偶尔主动分享，也会回应你的问题" : "开启共读后可以随时讨论";
+    if (!book?.active) setConnection("idle");
     if (!book?.active) setPanel(false);
   }
 
@@ -657,6 +701,9 @@ export function createReadingRoom({ api, getRoute }) {
       const result = await request(endpoint(id) + "/discussion");
       if (!entered || book?.id !== id) return;
       const incoming = result.messages.filter(x => Number(x.id) > lastMessageId && x.from === "ai");
+      const followBefore = readingScrollFollowing && isNearThreadEnd();
+      const oldHeight = thread.scrollHeight;
+      const oldTop = thread.scrollTop;
       thread.replaceChildren();
       if (!result.messages.length) {
         const empty = document.createElement("p");
@@ -670,14 +717,12 @@ export function createReadingRoom({ api, getRoute }) {
           ? item.text.split(/\n\s*【分条】\s*\n/).filter(Boolean) : [item.text];
         const card = document.createElement("div");
         card.className = "reading-comment " + (item.from === "ai" ? "reading-lucien" : "reading-sienna");
-        const label = document.createElement("strong");
-        label.textContent = item.from !== "ai" ? "你" :
-          item.origin === "auto" ? "Lucien · 主动分享" : "Lucien · 回复你的问题";
-        if (item.from === "ai" && item.origin === "auto" && item.reading_position != null) {
-          const note = document.createElement("small");
-          note.textContent = " · 读至约 " + Math.round(item.reading_position / Math.max(1, book.length) * 100) + "%";
-          label.append(note);
-        }
+        const automatic = item.from === "ai" && item.origin === "auto";
+        const autoMarker = document.createElement("span");
+        autoMarker.className = "reading-auto-marker";
+        autoMarker.textContent = "♧";
+        autoMarker.title = "Lucien 主动分享";
+        autoMarker.setAttribute("aria-label", "Lucien 主动分享");
         for (const [partIndex, part] of portions.entries()) {
           const segment = partIndex ? document.createElement("div") : card;
           if (partIndex) segment.className = card.className + " reading-followup";
@@ -688,21 +733,52 @@ export function createReadingRoom({ api, getRoute }) {
           }
           const text = document.createElement("p");
           text.textContent = part.trim();
-          if (partIndex === 0) segment.append(label);
+          if (partIndex === 0 && automatic) segment.append(autoMarker);
           segment.append(text);
           thread.append(segment);
+        }
+        if (item.from === "ai" && item.meta?.reply_status === "failed") {
+          const retry = document.createElement("button");
+          retry.type = "button";
+          retry.className = "reading-retry";
+          retry.textContent = "↻ 重试";
+          retry.setAttribute("aria-label", "重新尝试失败的回复");
+          retry.addEventListener("click", () => retryReadingReply(item.id, retry));
+          card.append(retry);
         }
       }
       const maxId = Math.max(0, ...result.messages.map(x => Number(x.id)));
       if (incoming.length) {
         currentPending.clear();
         fab.classList.remove("reading-thinking");
+        if (incoming.some(x => x.meta?.reply_status === "failed")) setConnection("failed");
       }
       if (announce && discussionLoaded) incoming.filter(x => x.text?.trim() !== "[SKIP]").forEach(previewReply);
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
-      thread.scrollTop = thread.scrollHeight;
+      renderReplyIndicator();
+      if (followBefore || (!oldHeight && readingScrollFollowing)) thread.scrollTop = thread.scrollHeight;
+      else thread.scrollTop = oldTop;
+      updateLatestButton();
     } catch (error) { say("共读讨论暂时加载失败：" + error.message); }
+  }
+
+  async function retryReadingReply(messageId, button) {
+    if (busy || currentPending.size) return;
+    button.disabled = true;
+    try {
+      const result = await request(api + "/app/messages/" + messageId + "/retry", {
+        method: "POST", headers: JSON_HEADERS,
+        body: JSON.stringify({ mode: "failure_retry" })
+      });
+      setConnection("connected");
+      setReplyPending(true, result?.id || "retry-" + messageId);
+      beginPendingPoll();
+      await refreshDiscussion();
+    } catch (error) {
+      say("重试失败：" + error.message, 6500);
+      button.disabled = false;
+    }
   }
 
   function beginPendingPoll() {
@@ -732,7 +808,9 @@ export function createReadingRoom({ api, getRoute }) {
     stream = null;
     if (!entered || !book?.active || document.hidden) return;
     const id = book.id;
+    setConnection("connecting");
     stream = new EventSource(api + "/app/stream?conversation_id=" + encodeURIComponent(book.conversation_id));
+    stream.onopen = () => { if (book?.id === id && entered) setConnection("connected"); };
     stream.onmessage = event => {
       if (book?.id !== id || !entered) return;
       let incoming = {};
@@ -743,7 +821,7 @@ export function createReadingRoom({ api, getRoute }) {
       }
       refreshDiscussion(true);
     };
-    stream.onerror = () => say("共读连接暂时中断，正在尝试恢复…");
+    stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
   }
 
   async function openBook(id) {
@@ -756,7 +834,9 @@ export function createReadingRoom({ api, getRoute }) {
     contentChars = [];
     noteSelection = null;
     currentPending.clear();
+    readingScrollFollowing = true;
     fab.classList.remove("reading-thinking");
+    setConnection("idle");
     say("正在打开书籍…");
     const result = await request(endpoint(id));
     if (run !== generation || !entered) return;
@@ -899,6 +979,7 @@ export function createReadingRoom({ api, getRoute }) {
         })
       });
       message.value = "";
+      readingScrollFollowing = true;
       setReplyPending(true, response.id);
       beginPendingPoll();
       await refreshDiscussion();
@@ -910,6 +991,8 @@ export function createReadingRoom({ api, getRoute }) {
     if (initialized) return;
     initialized = true;
     updateAppearance();
+    thread.addEventListener("scroll", updateLatestButton, { passive: true });
+    toLatest.addEventListener("click", () => { readingScrollFollowing = true; thread.scrollTo({ top: thread.scrollHeight, behavior: "smooth" }); toLatest.classList.add("hidden"); });
     el("readingAppearanceButton").addEventListener("click", () => appearanceDialog.showModal());
     el("readingAppearanceClose").addEventListener("click", () => appearanceDialog.close());
     appearanceDialog.addEventListener("click", event => { if (event.target === appearanceDialog) appearanceDialog.close(); });
