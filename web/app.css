@@ -1108,3 +1108,29 @@ dialog::backdrop {
 .reading-thread .reading-comment strong + p { margin-top: 5px; }
 .reading-thread .reading-comment.reading-new-bubble { animation: readingBubbleIn .24s ease both; }
 @keyframes readingBubbleIn { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
+
+/* Co-reading V4.1: quiet status, bottom jump and typing indicator. */
+.reading-companion { position: relative; }
+.reading-companion-top { gap: 8px; flex-wrap: nowrap; }
+.reading-connection { display: inline-flex; width: 14px; height: 14px; align-items: center; justify-content: center;
+  font-size: .72rem; color: #9aafbe; line-height: 1; flex: none; }
+.reading-connection[data-state="connected"] { color: #58a889; }
+.reading-connection[data-state="connecting"] { color: #d0a75d; animation: readingPulse 1.15s infinite; }
+.reading-connection[data-state="disconnected"],.reading-connection[data-state="failed"] { color: #c77979; }
+.reading-companion-top .reading-close-chat { margin-left: auto; }
+.reading-auto-marker { display: block; color: #90aac0; font-size: .73rem; opacity: .75; line-height: 1; margin-bottom: 5px; }
+.reading-thread .reading-comment p { margin: 0; }
+.reading-thread .reading-retry { display: block; margin-top: 7px; border: 0; background: #edf2f6; color: #567c9d;
+  border-radius: 9px; padding: 5px 9px; font-size: .76rem; }
+.reading-pending-bubble { display: flex; align-items: center; gap: 5px; min-width: 60px; width: fit-content; min-height: 37px; }
+.reading-pending-dot { display: block; width: 6px; height: 6px; border-radius: 50%; background: #90aec6;
+  animation: readingPulse 1.15s infinite ease-in-out; }
+.reading-pending-dot:nth-child(2) { animation-delay: .18s; }
+.reading-pending-dot:nth-child(3) { animation-delay: .36s; }
+@keyframes readingPulse { 0%,65%,100% { opacity: .32; transform: translateY(0); } 32% { opacity: 1; transform: translateY(-2px); } }
+.reading-to-latest { position: absolute; z-index: 8; bottom: 77px; left: 50%; transform: translateX(-50%);
+  display: flex; justify-content: center; align-items: center; width: 36px; height: 36px; border-radius: 50%;
+  background: #fcffffc7; border: 1px solid #ccdfedb3; color: #5b88ae; box-shadow: 0 3px 13px #3f6b8c19;
+  backdrop-filter: blur(8px); cursor: pointer; font-size: 1.25rem; transition: opacity .18s; }
+.reading-to-latest.hidden { display: none; }
+@media (max-width:760px) { .reading-to-latest { bottom: 70px; } }
