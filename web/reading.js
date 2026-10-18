@@ -1,4 +1,4 @@
-"""Frontend co-reading room. One Lucien, a dedicated book discussion thread."""
+// Co-reading room. One Lucien, a dedicated book discussion thread.
 
 const JSON_HEADERS = { "Content-Type": "application/json" };
 const PAGE_CHARS = 1500;
