@@ -681,6 +681,38 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("secret", saved)
         self.assertNotIn("secret", json.dumps(configured))
 
+    async def test_chat_model_persists_independently_from_memory_writer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            settings_path = root / "provider-settings.json"
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                settings_path,
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+            legacy = executor.chat_settings("default-model")
+            executor.update_writer_settings({
+                "mode": "dedicated", "provider_id": "codex", "model": "writer-model",
+            }, "default-model")
+            selected = executor.update_chat_settings({"model": "chat-model"}, "default-model")
+            reloaded = LocalExecutor(
+                ChatStorage(root / "relay-2.db"),
+                settings_path,
+                {"claude_code_cli": {}, "anthropic_compatible": {}, "openai_compatible": {}},
+            )
+
+            self.assertTrue(legacy["legacy_default"])
+            self.assertEqual(legacy["resolved_model"], "default-model")
+            self.assertEqual(selected["resolved_model"], "chat-model")
+            self.assertEqual(reloaded.chat_settings("default-model")["model"], "chat-model")
+            self.assertEqual(reloaded.writer_settings("default-model")["model"], "writer-model")
+
+            cleared = reloaded.update_chat_settings({"model": ""}, "default-model")
+
+        self.assertTrue(cleared["legacy_default"])
+        self.assertEqual(cleared["resolved_model"], "default-model")
+        self.assertEqual(reloaded.writer_settings("default-model")["model"], "writer-model")
+
     async def test_model_list_uses_provider_credentials_and_common_response_shapes(self):
         calls = []
 

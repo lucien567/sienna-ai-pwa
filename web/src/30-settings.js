@@ -29,11 +29,58 @@ function showSettingsProviders() {
   showProviderFields();
 }
 
+function currentChatModel() {
+  return document.querySelector("#chatModelManualRow").classList.contains("hidden")
+    ? document.querySelector("#chatModelSelect").value
+    : document.querySelector("#chatModel").value.trim();
+}
+
+function showChatModelInput(manual, value = "") {
+  document.querySelector("#chatModelSelectRow").classList.toggle("hidden", manual);
+  document.querySelector("#chatModelManualRow").classList.toggle("hidden", !manual);
+  const toggle = document.querySelector("#toggleChatModelInput");
+  toggle.classList.toggle("hidden", codexModels.length === 0);
+  toggle.textContent = manual ? "使用模型列表" : "手动输入模型 ID";
+  if (manual) {
+    document.querySelector("#chatModel").value = value;
+  } else {
+    document.querySelector("#chatModelSelect").value = value;
+  }
+}
+
+function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
+  const defaultModel = chatModelSettings.default_model || "当前 Codex 默认模型";
+  const models = [...new Set(codexModels.filter(Boolean))];
+  const preferredMissing = preferredModel && !models.includes(preferredModel);
+  if (preferredMissing) models.unshift(preferredModel);
+  const defaultOption = document.createElement("option");
+  defaultOption.value = "";
+  defaultOption.textContent = `默认（${defaultModel}）`;
+  const options = models.map(model => {
+    const option = document.createElement("option");
+    option.value = model;
+    option.textContent = preferredMissing && model === preferredModel
+      ? `${model}（当前模型）`
+      : model;
+    return option;
+  });
+  document.querySelector("#chatModelSelect").replaceChildren(defaultOption, ...options);
+  if (models.length) {
+    showChatModelInput(false, preferredModel);
+    document.querySelector("#chatModelMessage").textContent = "模型列表来自本机 Codex 目录；选择默认可继续沿用原有行为。";
+  } else {
+    showChatModelInput(true, preferredModel);
+    document.querySelector("#chatModelMessage").textContent = "本机模型列表暂不可用，可手动输入模型 ID，留空则沿用默认模型。";
+  }
+}
+
 function showProviderFields() {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
   document.querySelector("#apiFields").classList.toggle("hidden", !api);
+  document.querySelector("#codexModelFields").classList.toggle("hidden", provider !== "codex");
+  if (provider === "codex") showChatModelSettings();
   const config = settingsData.find(item => item.provider_id === provider);
   const profiles = config?.profiles || [];
   const profileOptions = profiles.map(profile => {
@@ -229,14 +276,18 @@ function showMemoryWriterSettings() {
   providerSelect.value = memoryWriterSettings.provider_id || "codex";
   document.querySelector("#memoryWriterDedicated").classList.toggle("hidden", mode !== "dedicated");
   showMemoryWriterProviderFields(true);
+  showMemoryWriterRetryCount();
+  document.querySelector("#memoryWriterMessage").textContent = memoryWriterSettings.legacy_default
+    ? "当前沿用原有 Codex Writer；保存后才会切换。"
+    : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
+}
+
+function showMemoryWriterRetryCount() {
   const retry = document.querySelector("#retryMemoryWriter");
   retry.disabled = memoryWriterRetryableCount === 0;
   retry.textContent = memoryWriterRetryableCount
     ? `重试待处理任务（${memoryWriterRetryableCount}）`
     : "没有待重试任务";
-  document.querySelector("#memoryWriterMessage").textContent = memoryWriterSettings.legacy_default
-    ? "当前沿用原有 Codex Writer；保存后才会切换。"
-    : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
 }
 
 function renderPersonalityGrowth(items) {
@@ -335,6 +386,7 @@ personalityGrowthNotice.addEventListener("click", () => openSettings("chat"));
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
+  document.querySelector("#saveChatModel").disabled = true;
   settingsProvider.disabled = true;
   settingsMessage.textContent = "加载中…";
   try {
@@ -342,6 +394,7 @@ async function loadSettings() {
     if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
     const result = await response.json();
     settingsData = result.claude;
+    chatModelSettings = result.chat_model || {};
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
@@ -350,6 +403,7 @@ async function loadSettings() {
     loadPersonalityGrowth();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
+    document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
   } catch (error) { settingsMessage.textContent = error.message; }
 }
@@ -368,6 +422,28 @@ document.querySelector("#memoryWriterProfile").addEventListener("change", event 
   const config = settingsData.find(item => item.provider_id === document.querySelector("#memoryWriterProvider").value);
   const profile = config?.profiles?.find(item => item.id === event.target.value);
   loadMemoryWriterModels(profile?.model || config?.model || "");
+});
+document.querySelector("#refreshChatModels").addEventListener("click", async () => {
+  const button = document.querySelector("#refreshChatModels");
+  const preferred = currentChatModel();
+  button.disabled = true;
+  document.querySelector("#chatModelMessage").textContent = "正在读取本机 Codex 模型目录…";
+  try {
+    const response = await fetch(`${API}/app/settings`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "模型列表不可用");
+    codexModels = result.codex_models || [];
+    showChatModelSettings(preferred);
+  } catch (error) {
+    showChatModelInput(true, preferred);
+    document.querySelector("#chatModelMessage").textContent = `刷新失败：${error.message}。仍可手动输入模型 ID。`;
+  } finally {
+    button.disabled = false;
+  }
+});
+document.querySelector("#toggleChatModelInput").addEventListener("click", () => {
+  const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
+  showChatModelInput(manual, currentChatModel());
 });
 document.querySelector("#refreshMemoryWriterModels").addEventListener("click", () => {
   loadMemoryWriterModels(currentMemoryWriterModel());
@@ -407,10 +483,25 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
+  const saveChatModel = document.querySelector("#saveChatModel");
   save.disabled = true;
+  saveChatModel.disabled = true;
   settingsProvider.disabled = true;
   document.querySelector("#useProvider").disabled = true;
   try {
+    if (settingsProvider.value === "codex") {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: currentChatModel() }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
+      chatModelSettings = result.chat_model;
+      showChatModelSettings();
+      settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
+      return;
+    }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked }),
@@ -426,6 +517,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
   finally {
     apiKey.value = "";
     save.disabled = false;
+    saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
   }
@@ -512,8 +604,13 @@ document.querySelector("#retryMemoryWriter").addEventListener("click", async () 
     message.textContent = result.accepted
       ? `已开始重试 ${result.accepted} 个任务；原聊天内容不会扩展到任务边界之后。`
       : "目前没有可重试任务。";
-    memoryWriterRetryableCount = 0;
-    button.textContent = "没有待重试任务";
+    const settingsResponse = await fetch(`${API}/app/settings`);
+    if (settingsResponse.ok) {
+      memoryWriterRetryableCount = (await settingsResponse.json()).memory_writer_retryable_count || 0;
+    } else {
+      memoryWriterRetryableCount = Math.max(0, memoryWriterRetryableCount - result.accepted);
+    }
+    showMemoryWriterRetryCount();
   } catch (error) {
     message.textContent = `重试启动失败：${error.message}`;
     button.disabled = false;

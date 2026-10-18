@@ -823,12 +823,42 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         result = await coordinator.observe_turn(
             "main", self.trigger["id"], self.reply["id"], "remember",
         )
-        task = coordinator.retryable_tasks()[0]
+        task = self.storage.retryable_memory_write_tasks()[0]
 
         self.assertEqual(result.status, "needs_confirmation")
         self.assertFalse(called)
         self.assertEqual(task["status"], "awaiting_consent")
         self.assertEqual(task["attempt_count"], 0)
+        self.assertEqual(coordinator.retryable_tasks(), [])
+
+    def test_retryable_tasks_exclude_old_policy_and_unapproved_routes(self):
+        approved = {"provider_id": "codex", "profile_id": "", "model": "writer-model"}
+        unapproved = {
+            "provider_id": "openai_compatible", "profile_id": "old",
+            "model": "writer-model", "destination_fingerprint": "old-destination",
+        }
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            lambda *_: None,
+            route_approved=lambda route: route.get("provider_id") == "codex",
+            debounce_seconds=0,
+        )
+        for key, policy, route, status in (
+            ("current", coordinator.policy_version, approved, "failed"),
+            ("old-policy", "old-policy", approved, "failed"),
+            ("unapproved", coordinator.policy_version, unapproved, "awaiting_consent"),
+        ):
+            self.storage.create_memory_write_task(
+                key, "main", self.trigger["id"], self.reply["id"],
+                "explicit", policy, route,
+            )
+            self.storage.finish_memory_write_task(key, status)
+
+        self.assertEqual(
+            [item["task_key"] for item in coordinator.retryable_tasks()],
+            ["current"],
+        )
 
     async def test_follow_mode_uses_the_route_that_generated_the_reply(self):
         captured = []

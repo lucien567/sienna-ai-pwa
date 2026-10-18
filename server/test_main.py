@@ -80,6 +80,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="memoryWriterConsentCheck"', html)
         self.assertIn('id="memoryWriterModelSelect"', html)
         self.assertIn('id="memoryWriterModel"', html)
+        self.assertIn('id="chatModelSelect"', html)
+        self.assertIn('id="chatModel"', html)
         self.assertIn('<select id="apiModel">', html)
         self.assertIn('id="visionEnabled"', html)
         self.assertIn('id="personalityGrowthList"', html)
@@ -91,6 +93,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('go(settingsReturnView)', script)
         self.assertIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/memory-writer/retry', script)
+        self.assertIn('/app/settings/chat-model', script)
         self.assertIn('/app/settings/personality-growth', script)
         self.assertIn('确认人格晋升', script)
         self.assertIn('confirm_external_evidence', script)
@@ -147,7 +150,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(marker, script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
-        self.assertIn('const CACHE = "sienna-ai-v32"', worker)
+        self.assertIn('const CACHE = "sienna-ai-v40"', worker)
 
 
 class PublicMemory:
@@ -183,6 +186,24 @@ class PublicServices:
         return {
             "mode": "dedicated", "provider_id": "codex", "profile_id": "",
             "model": "codex-model", "legacy_default": True, "evidence_approved": True,
+        }
+
+    def chat_settings(self, default_codex_model):
+        return {
+            "model": "chat-model",
+            "default_model": default_codex_model,
+            "resolved_model": "chat-model",
+            "legacy_default": False,
+        }
+
+    def update_chat_settings(self, body, default_codex_model):
+        self.calls.append(("update_chat_settings", (body,)))
+        model = str(body.get("model") or "")
+        return {
+            "model": model,
+            "default_model": default_codex_model,
+            "resolved_model": model or default_codex_model,
+            "legacy_default": not bool(model),
         }
 
     def update_writer_settings(self, body, _default_codex_model):
@@ -495,6 +516,11 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             settings = await self.request("GET", "/relay/app/settings", headers=headers)
         self.assertEqual(settings.status_code, 200)
         self.assertEqual(settings.json()["codex_models"], ["codex-a"])
+        self.assertEqual(settings.json()["chat_model"]["model"], "chat-model")
+        chat_model = await self.request("PUT", "/relay/app/settings/chat-model", {
+            "model": "codex-selected",
+        }, headers)
+        self.assertEqual(chat_model.json()["chat_model"]["resolved_model"], "codex-selected")
         updated = await self.request("PUT", "/relay/app/settings/claude/anthropic_compatible", {
             "base_url": "https://gateway.test/v1", "api_key": "key", "model": "model",
             "vision_enabled": True,
@@ -524,8 +550,8 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.services.calls[:8]], [
-            "settings", "update_settings", "update_writer_settings", "list_models",
+        self.assertEqual([name for name, _ in self.services.calls[:9]], [
+            "settings", "update_chat_settings", "update_settings", "update_writer_settings", "list_models",
             "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 

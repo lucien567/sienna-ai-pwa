@@ -29,6 +29,18 @@ class HistCImportTest(unittest.TestCase):
         self.assertEqual(len({item["candidate_id"] for item in manifest["items"]}), 160)
         self.assertEqual(sum(item["human_accepted"] for item in manifest["items"]), 10)
 
+    def test_sienna_approval_releases_only_the_21_manual_deferrals(self):
+        before = module.build_manifest()
+        after = module.build_manifest(approve_deferred=True)
+        self.assertEqual(before["counts"]["deferred"], 21)
+        self.assertEqual(after["counts"]["deferred"], 0)
+        self.assertEqual(after["counts"]["eligible"], before["counts"]["eligible"] + 21)
+        approved = [item for item in after["items"] if item["manual_review_approved"]]
+        self.assertEqual(len(approved), 21)
+        self.assertEqual({item["candidate_id"] for item in approved}, set(module.MANUAL_DEFER))
+        self.assertTrue(all(item["manual_review_reason"] for item in approved))
+        self.assertEqual(after["deferred_approval"], "sienna_final_closure_2026-10-18")
+
     def test_source_ids_use_conversation_and_node_without_collisions(self):
         candidates, conversations = module.load_candidates()
         seen = {}
