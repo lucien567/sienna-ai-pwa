@@ -556,3 +556,26 @@ dialog::backdrop {
 @media (prefers-reduced-motion: reduce) {
   button:not(:disabled) { transition: none; }
 }
+
+
+/* WeChat-like paragraph bubbles: several visual bubbles, one real reply. */
+.message-group {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+}
+.message-group.human-group { align-items: flex-end; }
+.message-group .message {
+  width: fit-content;
+  max-width: 100%;
+  margin: 0;
+}
+.message-group .message-tools {
+  align-self: flex-start;
+  margin-top: 0;
+}
+.message-group.human-group .message-tools { align-self: flex-end; }
+@media (max-width: 480px) {
+  .message-group { gap: 8px; }
+}
