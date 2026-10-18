@@ -69,11 +69,51 @@ export function createReadingRoom({ api, getRoute }) {
   let unreadCount = 0;
   let previewTimer = null;
   let lastManualAt = 0;
+  let drag = null;
+  let suppressFabClick = false;
+  const fabPositionKey = "sienna-reading-fab-position-v1";
 
   function say(value) { notice.textContent = value; }
   function endpoint(id = book?.id) { return api + "/app/reading/books/" + encodeURIComponent(id); }
   function readingPosition() { return pages[index]?.end ?? 0; }
   function reachedPageEnd() { return page.scrollTop + page.clientHeight >= page.scrollHeight - 32; }
+
+  // Keep the bubble and its preview together; only the circular handle moves.
+  function locateFab(side = "right", fraction = 0.56) {
+    const zone = el("readingFloatZone");
+    if (!zone || !reader || reader.classList.contains("hidden")) return;
+    const width = reader.clientWidth;
+    const height = reader.clientHeight;
+    const margin = 10;
+    const diameter = 55;
+    const top = Math.max(70, Math.min(Math.max(70, height - diameter - 92), Math.round(fraction * height)));
+    zone.style.left = (side === "left" ? margin : Math.max(margin, width - diameter - margin)) + "px";
+    zone.style.top = top + "px";
+    zone.style.right = "auto";
+    zone.style.bottom = "auto";
+  }
+
+  function restoreFabPosition() {
+    let value = {};
+    try { value = JSON.parse(localStorage.getItem(fabPositionKey) || "{}"); } catch {}
+    locateFab(value.side === "left" ? "left" : "right",
+      Number.isFinite(value.y) ? Math.max(0, Math.min(1, value.y)) : 0.56);
+  }
+
+  function finishFabDrag(event) {
+    if (!drag || event.pointerId !== drag.id) return;
+    const last = drag;
+    drag = null;
+    fab.releasePointerCapture?.(event.pointerId);
+    if (!last.moved) return;
+    suppressFabClick = true;
+    const zone = el("readingFloatZone");
+    const bounds = reader.getBoundingClientRect();
+    const side = parseFloat(zone.style.left) + 27.5 < bounds.width / 2 ? "left" : "right";
+    const y = parseFloat(zone.style.top) / Math.max(1, bounds.height);
+    locateFab(side, y);
+    localStorage.setItem(fabPositionKey, JSON.stringify({ side, y }));
+  }
 
   function clearConnection() {
     clearTimeout(commentTimer);
@@ -323,7 +363,8 @@ export function createReadingRoom({ api, getRoute }) {
     shelfView.classList.add("hidden");
     reader.classList.remove("hidden");
     showPage();
-    await refreshDiscussion(false);
+    restoreFabPosition();
+    refreshDiscussion(false).catch(() => {});
     if (book.active) connect();
     say(book.active ? "Lucien 已加入共读" : "独自阅读中");
   }
@@ -459,7 +500,34 @@ export function createReadingRoom({ api, getRoute }) {
     previous.addEventListener("click", () => movePage(-1));
     next.addEventListener("click", () => movePage(1));
     form.addEventListener("submit", talk);
-    fab.addEventListener("click", () => setPanel(!panelOpen));
+    fab.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || !book?.active) return;
+      const zone = el("readingFloatZone");
+      drag = {
+        id: event.pointerId, x: event.clientX, y: event.clientY,
+        left: zone.offsetLeft, top: zone.offsetTop, moved: false
+      };
+      fab.setPointerCapture(event.pointerId);
+    });
+    fab.addEventListener("pointermove", event => {
+      if (!drag || drag.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) <= 7) return;
+      drag.moved = true;
+      const zone = el("readingFloatZone");
+      zone.style.left = Math.min(Math.max(10, drag.left + dx), reader.clientWidth - 65) + "px";
+      zone.style.top = Math.min(Math.max(70, drag.top + dy), Math.max(70, reader.clientHeight - 147)) + "px";
+      zone.style.right = "auto";
+      zone.style.bottom = "auto";
+    });
+    fab.addEventListener("pointerup", finishFabDrag);
+    fab.addEventListener("pointercancel", finishFabDrag);
+    fab.addEventListener("click", () => {
+      if (suppressFabClick) { suppressFabClick = false; return; }
+      setPanel(!panelOpen);
+    });
+    window.addEventListener("resize", restoreFabPosition);
     bubble.addEventListener("click", () => setPanel(true));
     backdrop.addEventListener("click", () => setPanel(false));
     el("readingCloseChat").addEventListener("click", () => setPanel(false));
