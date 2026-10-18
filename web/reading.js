@@ -51,6 +51,10 @@ export function createReadingRoom({ api, getRoute }) {
   const backdrop = el("readingBackdrop");
   const editDialog = el("readingEditDialog");
   const editForm = el("readingEditForm");
+  const selectionTools = el("readingSelectionTools");
+  const tocDialog = el("readingTocDialog");
+  const notesDialog = el("readingNotesDialog");
+  const noteDialog = el("readingNoteDialog");
 
   let books = [];
   let book = null;
@@ -69,11 +73,192 @@ export function createReadingRoom({ api, getRoute }) {
   let unreadCount = 0;
   let previewTimer = null;
   let lastManualAt = 0;
+  let annotations = [];
+  let selectedRange = null;
+  let editingNoteId = null;
+  let currentPending = new Set();
+  let pendingPoll = null;
+  let statusTimer = null;
+  let toolbarHidden = false;
   let drag = null;
   let suppressFabClick = false;
   const fabPositionKey = "sienna-reading-fab-position-v1";
 
-  function say(value) { notice.textContent = value; }
+  function say(value, duration = 2700) {
+    clearTimeout(statusTimer);
+    notice.textContent = value;
+    notice.classList.toggle("hidden", !value);
+    if (value && duration > 0) statusTimer = setTimeout(() => {
+      notice.textContent = "";
+      notice.classList.add("hidden");
+    }, duration);
+  }
+
+  function setReplyPending(value, id) {
+    if (value) currentPending.add(id);
+    else currentPending.delete(id);
+    fab.classList.toggle("reading-thinking", currentPending.size > 0);
+    fab.setAttribute("aria-busy", String(currentPending.size > 0));
+  }
+
+  function updateToolbar() {
+    el("readingToolbar").classList.toggle("reading-toolbar-collapsed", toolbarHidden);
+    el("readingReader").classList.toggle("reading-immersive", toolbarHidden);
+  }
+
+  function setPosition(position) {
+    index = Math.max(0, pages.findIndex(item => position < item.end));
+    if (index < 0 || index >= pages.length) index = pages.length - 1;
+    page.scrollTop = 0;
+    showPage();
+    return saveProgress(position);
+  }
+
+  function hideSelection() {
+    selectionTools.classList.add("hidden");
+    selectedRange = null;
+  }
+
+  function getSelectionOffsets() {
+    if (!book) return null;
+    const selection = window.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount) return null;
+    const range = selection.getRangeAt(0);
+    if (!page.contains(range.commonAncestorContainer)) return null;
+    const prefix = range.cloneRange();
+    prefix.selectNodeContents(page);
+    prefix.setEnd(range.startContainer, range.startOffset);
+    const start = pages[index].start + prefix.toString().length;
+    const end = start + range.toString().length;
+    const quote = range.toString();
+    if (!quote.trim() || quote.length > 2000 || book.content.slice(start, end) !== quote) return null;
+    return { start_offset: start, end_offset: end, quote };
+  }
+
+  function showSelectionTools() {
+    const selected = getSelectionOffsets();
+    if (!selected) { hideSelection(); return; }
+    selectedRange = selected;
+    selectionTools.classList.remove("hidden");
+  }
+
+  function renderAnnotations() {
+    if (!book || !pages.length) return;
+    const visible = pages[index];
+    const relevant = annotations.filter(a => a.end_offset > visible.start &&
+      a.start_offset < visible.end).sort((a,b) => a.start_offset-b.start_offset);
+    page.replaceChildren();
+    let cursor = visible.start;
+    for (const item of relevant) {
+      const start = Math.max(cursor, visible.start, item.start_offset);
+      const end = Math.min(visible.end, item.end_offset);
+      if (end <= start) continue;
+      if (start > cursor) page.append(document.createTextNode(book.content.slice(cursor, start)));
+      const marked = document.createElement("mark");
+      marked.className = "reading-highlight";
+      marked.textContent = book.content.slice(start,end);
+      marked.title = item.note || "我的划线";
+      marked.addEventListener("click", event => {
+        event.stopPropagation();
+        openNote(item);
+      });
+      page.append(marked);
+      cursor = end;
+    }
+    if (cursor < visible.end) page.append(document.createTextNode(book.content.slice(cursor, visible.end)));
+    if (!page.childNodes.length) page.textContent = "（空白页）";
+  }
+
+  function openNote(item = null) {
+    editingNoteId = item?.id || null;
+    el("readingNoteTitle").textContent = item ? "编辑批注" : "给这段文字写批注";
+    el("readingNoteQuote").textContent = item?.quote || selectedRange?.quote || "";
+    el("readingNoteText").value = item?.note || "";
+    noteDialog.showModal();
+  }
+
+  async function createAnnotation(note = "") {
+    if (!selectedRange || !book) return;
+    const response = await request(endpoint() + "/annotations", {
+      method: "POST", headers: JSON_HEADERS,
+      body: JSON.stringify({ ...selectedRange, note })
+    });
+    annotations.push(response.annotation);
+    window.getSelection()?.removeAllRanges();
+    hideSelection();
+    renderAnnotations();
+    say(note ? "批注已保存" : "划线已保存");
+  }
+
+  async function loadAnnotations() {
+    if (!book) return;
+    const id = book.id;
+    const result = await request(endpoint(id) + "/annotations");
+    if (book?.id !== id) return;
+    annotations = result.annotations;
+    renderAnnotations();
+  }
+
+  function showToc() {
+    if (!book) return;
+    const list = el("readingTocList");
+    list.replaceChildren();
+    for (const entry of book.toc || []) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "reading-chapter";
+      button.textContent = entry.title;
+      button.addEventListener("click", () => {
+        tocDialog.close();
+        setPosition(entry.position).catch(e => say(e.message, 6000));
+      });
+      list.append(button);
+    }
+    if (!list.childElementCount) {
+      const p = document.createElement("p");
+      p.textContent = "这本书暂无可识别章节，可以在当前阅读位置手动添加。";
+      list.append(p);
+    }
+    tocDialog.showModal();
+  }
+
+  function showNotes() {
+    const list = el("readingNotesList");
+    list.replaceChildren();
+    for (const item of annotations) {
+      const card = document.createElement("div");
+      card.className = "reading-note-card";
+      const quote = document.createElement("button");
+      quote.type = "button";
+      quote.textContent = item.quote.slice(0, 110);
+      quote.addEventListener("click", () => {
+        notesDialog.close();
+        setPosition(item.start_offset).catch(e => say(e.message, 6000));
+      });
+      const note = document.createElement("p");
+      note.textContent = item.note || "已划线";
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "编辑";
+      edit.addEventListener("click", () => { notesDialog.close(); openNote(item); });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "删除";
+      remove.addEventListener("click", async () => {
+        if (!window.confirm("删除这条划线及批注？")) return;
+        try {
+          await request(endpoint() + "/annotations/" + item.id, { method: "DELETE" });
+          annotations = annotations.filter(a => a.id !== item.id);
+          renderAnnotations();
+          showNotes();
+        } catch (e) { say(e.message, 6000); }
+      });
+      card.append(quote, note, edit, remove);
+      list.append(card);
+    }
+    if (!annotations.length) list.textContent = "还没有划线或笔记。选中文字就可以开始。";
+    if (!notesDialog.open) notesDialog.showModal();
+  }
   function endpoint(id = book?.id) { return api + "/app/reading/books/" + encodeURIComponent(id); }
   function readingPosition() { return pages[index]?.end ?? 0; }
   function reachedPageEnd() { return page.scrollTop + page.clientHeight >= page.scrollHeight - 32; }
@@ -145,6 +330,7 @@ export function createReadingRoom({ api, getRoute }) {
     toggle.textContent = book?.active ? "共读中 · 关闭" : "开启与 Lucien 共读";
     form.classList.toggle("hidden", !book?.active);
     fab.classList.toggle("hidden", !book?.active);
+    if (!book?.active) { currentPending.clear(); fab.classList.remove("reading-thinking"); }
     el("readingCompanionCaption").textContent = book?.active
       ? "我会偶尔主动分享，也会回应你的问题" : "开启共读后可以随时讨论";
     if (!book?.active) setPanel(false);
@@ -226,7 +412,7 @@ export function createReadingRoom({ api, getRoute }) {
     if (!book) return;
     const visible = pages[index];
     title.textContent = book.title;
-    page.textContent = visible.text.trim() || "（空白页）";
+    renderAnnotations();
     progress.textContent = "第 " + (index + 1) + " / " + pages.length + " 页 · " +
       Math.round(visible.end / Math.max(1, book.length) * 100) + "%";
     previous.disabled = index === 0;
@@ -349,6 +535,7 @@ export function createReadingRoom({ api, getRoute }) {
     const run = ++generation;
     clearConnection();
     setPanel(false);
+    annotations = [];
     say("正在打开书籍…");
     const result = await request(endpoint(id));
     if (run !== generation || !entered) return;
@@ -365,6 +552,7 @@ export function createReadingRoom({ api, getRoute }) {
     reader.classList.remove("hidden");
     showPage();
     restoreFabPosition();
+    loadAnnotations().catch(e => say("批注加载失败：" + e.message, 6000));
     refreshDiscussion(false).catch(() => {});
     if (book.active) connect();
     say(book.active ? "Lucien 已加入共读" : "独自阅读中");
