@@ -193,7 +193,7 @@ export function createReadingRoom({ api, getRoute }) {
 
   function updateLatestButton() {
     const atEnd = isNearThreadEnd();
-    if (atEnd) readingScrollFollowing = true;
+    readingScrollFollowing = atEnd;
     toLatest.classList.toggle("hidden", atEnd);
   }
 
@@ -701,8 +701,7 @@ export function createReadingRoom({ api, getRoute }) {
       const result = await request(endpoint(id) + "/discussion");
       if (!entered || book?.id !== id) return;
       const incoming = result.messages.filter(x => Number(x.id) > lastMessageId && x.from === "ai");
-      const followBefore = readingScrollFollowing && isNearThreadEnd();
-      const oldHeight = thread.scrollHeight;
+      const followBefore = readingScrollFollowing;
       const oldTop = thread.scrollTop;
       thread.replaceChildren();
       if (!result.messages.length) {
@@ -757,7 +756,7 @@ export function createReadingRoom({ api, getRoute }) {
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
       renderReplyIndicator();
-      if (followBefore || (!oldHeight && readingScrollFollowing)) thread.scrollTop = thread.scrollHeight;
+      if (followBefore) thread.scrollTop = thread.scrollHeight;
       else thread.scrollTop = oldTop;
       updateLatestButton();
     } catch (error) { say("共读讨论暂时加载失败：" + error.message); }
@@ -816,6 +815,7 @@ export function createReadingRoom({ api, getRoute }) {
       let incoming = {};
       try { incoming = JSON.parse(event.data); } catch {}
       if (incoming.from === "ai") {
+        if (incoming.meta?.reply_status === "failed") setConnection("failed");
         currentPending.clear();
         fab.classList.remove("reading-thinking");
       }
@@ -846,6 +846,7 @@ export function createReadingRoom({ api, getRoute }) {
     index = pages.findIndex(x => book.position < x.end);
     if (index === -1) index = pages.length - 1;
     lastMessageId = 0;
+    readingScrollFollowing = true;
     lastCheckPosition = Math.max(0, (book.position || 0) - 520);
     lastAutoCheckAt = 0;
     discussionLoaded = false;
