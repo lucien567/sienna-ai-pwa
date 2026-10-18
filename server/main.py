@@ -236,6 +236,7 @@ class ProviderModelsRequest(BaseModel):
 class ChatModelSettingsUpdate(BaseModel):
     model: str = Field(default="", max_length=200)
     stream_enabled: bool = False
+    claude_stream_enabled: bool = False
 
 
 class MemoryWriterSettingsUpdate(BaseModel):
