@@ -185,9 +185,11 @@
         <div id="readingShelfGrid" class="reading-shelf-grid" aria-label="私人书架"></div>
       </div>
       <div id="readingReader" class="reading-reader hidden">
-        <div class="reading-toolbar">
+        <div id="readingToolbar" class="reading-toolbar">
           <button id="readingBackShelf" type="button" class="reading-back-shelf">‹ 返回书架</button>
           <button id="readingEditBook" type="button" class="reading-book-edit">编辑书籍</button>
+          <button id="readingTocButton" type="button" class="reading-book-edit">目录</button>
+          <button id="readingNotesButton" type="button" class="reading-book-edit">笔记</button>
           <button id="readingToggle" type="button" class="reading-toggle" aria-pressed="false" disabled>开启与 Lucien 共读</button>
         </div>
         <p class="reading-privacy">开启共读后，当前已读片段可能发送到所选模型通道用于讨论。</p>
@@ -197,6 +199,11 @@
               <h2 id="readingBookTitle">书籍</h2><span id="readingProgress"></span>
             </div>
             <div id="readingPage" class="reading-page" tabindex="0"></div>
+            <div id="readingSelectionTools" class="reading-selection-tools hidden" role="toolbar" aria-label="选中文字操作">
+              <button id="readingHighlight" type="button">划线</button>
+              <button id="readingAnnotate" type="button">批注</button>
+              <button id="readingQuoteChat" type="button">和 Lucien 聊</button>
+            </div>
             <nav class="reading-pager" aria-label="翻页">
               <button id="readingPrevious" class="secondary-button" type="button">‹ 上一页</button>
               <button id="readingNext" class="secondary-button" type="button">下一页 ›</button>
@@ -223,6 +230,9 @@
         </div>
       </div>
       <div id="readingNotice" class="reading-notice" role="status"></div>
+      <dialog id="readingTocDialog" class="reading-side-dialog"><div class="reading-dialog-head"><strong>本书目录</strong><button id="readingTocClose" type="button">关闭</button></div><div id="readingTocList" class="reading-dialog-body"></div><form id="readingTocForm" class="reading-add-chapter"><input id="readingTocTitle" maxlength="100" placeholder="手动添加当前章节标题" aria-label="章节标题"><button type="submit">添加</button></form></dialog>
+      <dialog id="readingNotesDialog" class="reading-side-dialog"><div class="reading-dialog-head"><strong>划线与笔记</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
+      <dialog id="readingNoteDialog" class="reading-note-dialog"><form id="readingNoteForm" method="dialog"><strong id="readingNoteTitle">写批注</strong><blockquote id="readingNoteQuote"></blockquote><textarea id="readingNoteText" rows="5" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteCancel" type="button">取消</button><button type="submit">保存</button></div></form></dialog>
       <dialog id="readingEditDialog" class="reading-edit-dialog">
         <form id="readingEditForm" method="dialog" class="reading-edit-form">
           <h2>编辑书籍</h2>
