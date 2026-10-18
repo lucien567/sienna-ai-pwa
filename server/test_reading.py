@@ -247,6 +247,28 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(submit.await_args.args[1], "co-reading")
             self.assertNotIn("UNREAD_SECRET", submit.await_args.args[4])
 
+    async def test_annotation_auto_comment_uses_notes_and_preserves_selected_provider(self):
+        from server import main
+        from server.main import ReadingTalk
+
+        quote = "x" * 12
+        saved = self.library.save_annotation(self.book["id"], 12, 24, quote, "她这样做公平吗？")
+        body = ReadingTalk(position=550, annotation_id=saved["id"],
+                           agent_id="claude", provider_id="openai_compatible")
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock
+        ) as submit, patch.object(main.reply_coordinator, "is_busy", return_value=False):
+            submit.return_value = {"id": 5}
+            response = await main.reading_auto_comment(self.book["id"], body)
+        self.assertTrue(response["started"])
+        args = submit.await_args.args
+        self.assertEqual(args[1], "co-reading")
+        self.assertEqual(args[2:4], ("claude", "openai_compatible"))
+        self.assertIn("她这样做公平吗？", args[4])
+        self.assertIn("[SKIP]", args[4])
+        self.assertNotIn("UNREAD_SECRET", args[4])
+
+
 
 if __name__ == "__main__":
     unittest.main()
