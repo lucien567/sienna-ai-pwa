@@ -38,7 +38,7 @@ from server.personality_review import (
     record_promotion_decision,
     refresh_i_candidate,
 )
-from server.replies import ReplyCoordinator, ReplyError, public_message
+from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
 
@@ -534,6 +534,11 @@ def download_attachment(stored_name: str) -> FileResponse:
         media_type=mime,
         headers={"Cache-Control": "private, max-age=86400"},
     )
+
+
+@app.get("/relay/app/reply-diagnostics")
+async def get_reply_diagnostics():
+    return {"items": recent_reply_diagnostics()}
 
 
 @app.get("/relay/app/settings")
