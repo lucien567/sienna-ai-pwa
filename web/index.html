@@ -99,6 +99,14 @@
             <label>模型通道<select id="settingsProvider"></select></label>
             <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>Codex 流式显示回复（默认关闭）</span></label>
             <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>Claude CLI 流式显示回复（默认关闭）</span></label>
+            <fieldset id="codexModelFields" class="hidden">
+              <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
+              <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
+              <button id="refreshChatModels" class="secondary-button" type="button">刷新 Codex 模型</button>
+              <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
+              <p id="chatModelMessage" class="muted" role="status"></p>
+              <button id="saveChatModel" class="secondary-button" type="submit">保存 Codex 模型设置</button>
+            </fieldset>
             <fieldset id="apiFields" class="hidden">
               <label>已保存配置<select id="settingsProfile"></select></label>
               <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
