@@ -1128,6 +1128,7 @@ class LocalExecutor:
                         "model": str(item.get("model") or ""),
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
+                        "stream_enabled": item.get("stream_enabled") is True,
                     }
                     for item in profiles if isinstance(item, dict)
                 ],
@@ -1141,7 +1142,7 @@ class LocalExecutor:
     ) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled"}
+        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled", "stream_enabled"}
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -1161,6 +1162,10 @@ class LocalExecutor:
         if not isinstance(vision_enabled, bool):
             raise ProviderError("vision_enabled must be true or false")
         updated["vision_enabled"] = vision_enabled
+        stream_enabled = settings.get("stream_enabled", previous.get("stream_enabled", False))
+        if not isinstance(stream_enabled, bool):
+            raise ProviderError("stream_enabled must be true or false")
+        updated["stream_enabled"] = stream_enabled
         parsed = urlsplit(updated["base_url"])
         local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
         if (
