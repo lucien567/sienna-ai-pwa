@@ -317,6 +317,14 @@ class ReadingLibrary:
                 for col, typ in (("author", "TEXT NOT NULL DEFAULT ''"), ("cover", "BLOB"), ("cover_mime", "TEXT"), ("toc_json", "TEXT NOT NULL DEFAULT '[]'"), ("manual_at", "REAL NOT NULL DEFAULT 0")):
                     if col not in columns:
                         db.execute(f"ALTER TABLE reading_books ADD COLUMN {col} {typ}")
+                # Existing imported books only have normalized text, not original EPUB NAV.
+                # Recover recognizable chapter headings on the one-time schema migration.
+                if "toc_json" not in columns:
+                    for prior in db.execute("SELECT id,format,content FROM reading_books").fetchall():
+                        chapters = _detect_toc(prior["content"], prior["format"])
+                        if chapters:
+                            db.execute("UPDATE reading_books SET toc_json=? WHERE id=?",
+                                       (json.dumps(chapters, ensure_ascii=False), prior["id"]))
                 db.execute("""CREATE TABLE IF NOT EXISTS reading_annotations (
                     id TEXT PRIMARY KEY, book_id TEXT NOT NULL,
                     start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL,
