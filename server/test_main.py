@@ -147,7 +147,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(marker, script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
-        self.assertIn('const CACHE = "sienna-ai-v32"', worker)
+        self.assertIn('const CACHE = "sienna-ai-v39"', worker)
 
 
 class PublicMemory:
