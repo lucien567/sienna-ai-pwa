@@ -944,6 +944,7 @@ class LocalExecutor:
             "resolved_model": model or default_codex_model,
             "legacy_default": not bool(model),
             "stream_enabled": self.chat.get("stream_enabled") is True,
+            "claude_stream_enabled": self.chat.get("claude_stream_enabled") is True,
         }
 
     def update_chat_settings(
@@ -957,7 +958,10 @@ class LocalExecutor:
         stream_enabled = settings.get("stream_enabled", self.chat.get("stream_enabled", False))
         if not isinstance(stream_enabled, bool):
             raise ProviderError("stream_enabled must be true or false")
-        self.chat = {"model": model, "stream_enabled": stream_enabled}
+        claude_stream_enabled = settings.get("claude_stream_enabled", self.chat.get("claude_stream_enabled", False))
+        if not isinstance(claude_stream_enabled, bool):
+            raise ProviderError("claude_stream_enabled must be true or false")
+        self.chat = {"model": model, "stream_enabled": stream_enabled, "claude_stream_enabled": claude_stream_enabled}
         self._save_settings()
         return self.chat_settings(default_codex_model)
 
@@ -1123,6 +1127,7 @@ class LocalExecutor:
                 "api_key_configured": bool(config.get("api_key")),
                 "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
+                "stream_enabled": self.chat.get("claude_stream_enabled") is True if provider == "claude_code_cli" else config.get("stream_enabled") is True,
                 "memory_configured": False,
                 "active_profile_id": str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else "",
                 "profiles": [
