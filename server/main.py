@@ -687,6 +687,22 @@ class ReadingDetails(BaseModel):
     author: str = Field(default="",max_length=100)
 
 
+class ReadingTocItem(BaseModel):
+    title: str = Field(min_length=1, max_length=100)
+    position: int = Field(ge=0)
+
+
+class ReadingAnnotationInput(BaseModel):
+    start_offset: int = Field(ge=0)
+    end_offset: int = Field(gt=0)
+    quote: str = Field(min_length=1, max_length=2000)
+    note: str = Field(default="", max_length=3000)
+
+
+class ReadingAnnotationUpdate(BaseModel):
+    note: str = Field(max_length=3000)
+
+
 class ReadingTalk(BaseModel):
     position: int = Field(ge=0)
     text: str = Field(default="", max_length=3000)
@@ -801,6 +817,58 @@ async def reading_mode(book_id: str, body: ReadingMode):
     return {"book": reading_library.set_active(book_id, body.active)}
 
 
+@app.post("/relay/app/reading/books/{book_id}/toc")
+async def add_reading_toc_item(book_id: str, body: ReadingTocItem):
+    try:
+        return {"toc": reading_library.add_toc_item(book_id, body.title, body.position)}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.get("/relay/app/reading/books/{book_id}/annotations")
+async def list_reading_annotations(book_id: str):
+    try:
+        return {"annotations": reading_library.annotations(book_id)}
+    except (ReadingError, LookupError) as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.post("/relay/app/reading/books/{book_id}/annotations", status_code=201)
+async def create_reading_annotation(book_id: str, body: ReadingAnnotationInput):
+    try:
+        return {"annotation": reading_library.save_annotation(
+            book_id, body.start_offset, body.end_offset, body.quote, body.note
+        )}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.patch("/relay/app/reading/books/{book_id}/annotations/{annotation_id}")
+async def update_reading_annotation(book_id: str, annotation_id: str, body: ReadingAnnotationUpdate):
+    try:
+        reading_library.edit_annotation(book_id, annotation_id, body.note)
+        return {"ok": True}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.delete("/relay/app/reading/books/{book_id}/annotations/{annotation_id}")
+async def delete_reading_annotation(book_id: str, annotation_id: str):
+    try:
+        reading_library.remove_annotation(book_id, annotation_id)
+        return {"ok": True}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
 @app.get("/relay/app/reading/books/{book_id}/discussion")
 async def reading_discussion(book_id: str):
     book = _reading_book(book_id, include_content=False)
@@ -845,6 +913,7 @@ async def reading_talk(book_id: str, body: ReadingTalk):
     if body.position > int(book["position"]):
         raise HTTPException(status_code=409, detail="阅读位置尚未保存")
     _, excerpt = reading_library.excerpt(book_id, body.position)
+    reading_library.note_manual_activity(book_id)
     prompt = _reading_context(book, excerpt) + "\n【Sienna 的话】\n" + body.text.strip()
     try:
         message = await reply_coordinator.submit(
