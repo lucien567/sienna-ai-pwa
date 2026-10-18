@@ -1,6 +1,8 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import os
+import gzip
+import json
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
@@ -720,8 +722,21 @@ async def import_reading_book(request: Request, name: str = Query(min_length=1, 
 
 
 @app.get("/relay/app/reading/books/{book_id}")
-async def reading_book(book_id: str):
-    return {"book": _reading_book(book_id)}
+async def reading_book(book_id: str, request: Request):
+    payload = {"book": _reading_book(book_id)}
+    if "gzip" in request.headers.get("accept-encoding", "").lower():
+        serialized = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        if len(serialized) >= 4096:
+            return Response(
+                gzip.compress(serialized, compresslevel=5),
+                media_type="application/json",
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Cache-Control": "private, no-store",
+                },
+            )
+    return payload
 
 
 @app.patch("/relay/app/reading/books/{book_id}")
