@@ -76,6 +76,20 @@ class ReadingLibraryTest(unittest.TestCase):
         self.assertFalse(self.library.reserve_auto(key, 1500, now=1000))
         self.assertEqual(self.library.get(key)["position"], 1500)
 
+    def test_metadata_cover_and_old_schema_migration(self):
+        book = self.library.add("test.txt", "一本书".encode())
+        identifier = book["id"]
+        changed = self.library.update_details(identifier, "新书名", "作者")
+        self.assertEqual(changed["author"], "作者")
+        self.assertEqual(changed["title"], "新书名")
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 20
+        changed = self.library.set_cover(identifier, png)
+        self.assertTrue(changed["cover_url"].endswith("/cover"))
+        self.assertEqual(self.library.get_cover(identifier), (png, "image/png"))
+        with self.assertRaises(ReadingError):
+            self.library.set_cover(identifier, b"<svg>unsafe</svg>")
+        self.assertEqual(self.library.get(identifier)["position"], 0)
+
     def test_deleting_a_book_removes_private_text(self):
         book = self.library.add("temporary.txt", b"private reading passage")
         self.assertEqual(len(self.library.list_books()), 1)
