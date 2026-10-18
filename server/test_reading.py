@@ -1,0 +1,134 @@
+"""Co-reading parser, local persistence, opt-in and context-boundary regression tests."""
+import io
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from server.reading import ReadingError, ReadingLibrary, parse_book
+
+
+def small_epub() -> bytes:
+    output = io.BytesIO()
+    with zipfile.ZipFile(output, "w") as archive:
+        archive.writestr(
+            "META-INF/container.xml",
+            '<container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+            '<rootfiles><rootfile full-path="OEBPS/content.opf" /></rootfiles></container>',
+        )
+        archive.writestr(
+            "OEBPS/content.opf",
+            '<package xmlns="http://www.idpf.org/2007/opf">'
+            '<manifest><item id="c1" href="one.xhtml" media-type="application/xhtml+xml"/>'
+            '<item id="c2" href="two.xhtml" media-type="application/xhtml+xml"/></manifest>'
+            '<spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>',
+        )
+        archive.writestr("OEBPS/one.xhtml", "<html><body><h2>第一章</h2><p>很久以前</p><script>bad()</script></body></html>")
+        archive.writestr("OEBPS/two.xhtml", "<html><body><p>第二章</p></body></html>")
+    return output.getvalue()
+
+
+class ReadingLibraryTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.library = ReadingLibrary(Path(self.directory.name) / "home.db")
+
+    def test_import_text_markdown_and_epub(self):
+        book = self.library.add("demo.txt", "第一段\n\n第二段".encode())
+        self.assertEqual(book["title"], "demo")
+        self.assertEqual(book["position"], 0)
+        self.assertFalse(book["active"])
+        self.assertNotIn("content", book)
+        self.assertIn("第二段", self.library.get(book["id"])["content"])
+        self.assertEqual(parse_book("memo.md", b"# Hello")[1], "md")
+        _, kind, content = parse_book("novel.epub", small_epub())
+        self.assertEqual(kind, "epub")
+        self.assertLess(content.index("第一章"), content.index("第二章"))
+        self.assertNotIn("bad()", content)
+
+    def test_reject_unknown_format_bad_id_and_limits(self):
+        with self.assertRaises(ReadingError):
+            parse_book("private.pdf", b"%PDF-test")
+        with self.assertRaises(ReadingError):
+            parse_book("too-large.txt", b"a" * (8 * 1024 * 1024 + 1))
+        with self.assertRaises(ReadingError):
+            self.library.get("../../memory")
+        with self.assertRaises(ReadingError):
+            parse_book("empty.txt", b"  \n")
+
+    def test_progress_persists_and_auto_comments_are_gated(self):
+        book = self.library.add("demo.txt", ("这是一段中文。" * 300).encode())
+        key = book["id"]
+        self.assertFalse(self.library.reserve_auto(key, 500, now=200))
+        with self.assertRaises(ReadingError):
+            self.library.update_position(key, 1_000_000)
+        self.library.update_position(key, 500)
+        self.assertFalse(self.library.reserve_auto(key, 500, now=200))
+        self.library.set_active(key, True)
+        self.assertTrue(self.library.reserve_auto(key, 500, now=200))
+        self.assertFalse(self.library.reserve_auto(key, 500, now=400))  # no progress
+        self.library.update_position(key, 980)
+        self.assertTrue(self.library.reserve_auto(key, 980, now=500))
+        self.library.set_active(key, False)
+        self.library.update_position(key, 1500)
+        self.assertFalse(self.library.reserve_auto(key, 1500, now=1000))
+        self.assertEqual(self.library.get(key)["position"], 1500)
+
+    def test_excerpt_never_includes_unread_suffix(self):
+        book = self.library.add("novel.txt", b"A" * 600 + b"SECRET_FUTURE")
+        self.library.update_position(book["id"], 400)
+        _, excerpt = self.library.excerpt(book["id"], 400)
+        self.assertEqual(excerpt, "A" * 400)
+        self.assertNotIn("SECRET_FUTURE", excerpt)
+
+
+class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.library = ReadingLibrary(Path(self.directory.name) / "room.db")
+        self.book = self.library.add("chapters.txt", b"x" * 650 + b"UNREAD_SECRET")
+        self.library.update_position(self.book["id"], 550)
+        self.library.set_active(self.book["id"], True)
+
+    async def test_manual_discussion_uses_shared_reply_coordinator_and_read_boundary(self):
+        from server import main
+        from server.main import ReadingTalk
+
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock
+        ) as submit:
+            submit.return_value = {"id": 3}
+            response = await main.reading_talk(
+                self.book["id"],
+                ReadingTalk(position=500, text="这段你怎么看？", agent_id="codex", provider_id="codex"),
+            )
+        self.assertEqual(response, {"id": 3})
+        args = submit.await_args.args
+        self.assertEqual(args[0], "reading-" + self.book["id"])
+        self.assertEqual(args[1], "sienna")
+        self.assertIn("这段你怎么看？", args[4])
+        self.assertNotIn("UNREAD_SECRET", args[4])
+
+    async def test_proactive_uses_system_origin_and_does_not_repeat(self):
+        from server import main
+        from server.main import ReadingTalk
+
+        body = ReadingTalk(position=500, agent_id="codex", provider_id="codex")
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock
+        ) as submit, patch.object(main.reply_coordinator, "is_busy", return_value=False):
+            submit.return_value = {"id": 4}
+            first = await main.reading_auto_comment(self.book["id"], body)
+            second = await main.reading_auto_comment(self.book["id"], body)
+            self.assertTrue(first["started"])
+            self.assertFalse(second["started"])
+            self.assertEqual(submit.await_count, 1)
+            self.assertEqual(submit.await_args.args[1], "co-reading")
+            self.assertNotIn("UNREAD_SECRET", submit.await_args.args[4])
+
+
+if __name__ == "__main__":
+    unittest.main()
