@@ -836,6 +836,35 @@ export function createReadingRoom({ api, getRoute }) {
       }
       refreshDiscussion(true);
     };
+    stream.addEventListener("reply_delta", event => {
+      if (book?.id !== id || !entered) return;
+      let delta;
+      try { delta = JSON.parse(event.data); } catch { return; }
+      if (!Number.isInteger(delta.message_id) || typeof delta.delta !== "string") return;
+      let preview = thread.querySelector(".reading-live-preview");
+      if (!preview || preview.dataset.messageId !== String(delta.message_id)) {
+        preview?.remove();
+        preview = document.createElement("div");
+        preview.className = "reading-live-preview";
+        preview.dataset.messageId = String(delta.message_id);
+        thread.append(preview);
+      }
+      const expected = Number(preview.dataset.sequence || 0) + 1;
+      if (delta.sequence !== expected) {
+        preview.remove();
+        return;
+      }
+      preview.dataset.sequence = String(delta.sequence);
+      preview.dataset.text = (preview.dataset.text || "") + delta.delta;
+      const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+      preview.replaceChildren(...parts.map(part => {
+        const node = document.createElement("div");
+        node.className = "reading-comment reading-lucien";
+        node.textContent = part;
+        return node;
+      }));
+      if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
+    });
     stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
   }
 
