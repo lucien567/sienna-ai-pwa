@@ -1504,10 +1504,22 @@ class LocalExecutor:
         usage = result.get("modelUsage") or result.get("model_usage")
         reported_models = list(usage) if isinstance(usage, dict) else []
         resolved_model = reported_models[0] if len(reported_models) == 1 else config.get("model", "")
+        reported_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        uncached = reported_usage.get("input_tokens")
+        cache_read = reported_usage.get("cache_read_input_tokens")
+        cache_create = reported_usage.get("cache_creation_input_tokens")
+        input_tokens = sum(
+            value for value in (uncached, cache_read, cache_create)
+            if isinstance(value, int) and value >= 0
+        ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
         return {
             "text": reply,
             "thread_id": next_thread,
             "resolved_model": resolved_model,
+            "usage": {
+                "input_tokens": input_tokens,
+                "cached_input_tokens": cache_read if isinstance(cache_read, int) and cache_read >= 0 else None,
+            },
         }
 
     @staticmethod
