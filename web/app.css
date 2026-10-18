@@ -259,3 +259,300 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 @media (prefers-reduced-motion: reduce) {
   .desktop-app:hover .desktop-icon { transform: none; }
 }
+
+
+/* Shared ice-blue / pearl-white glass theme for existing functional views.
+   Overrides only presentation; chat, memory and provider logic stay intact. */
+:root {
+  --ice-ink: #294c70;
+  --ice-muted: #62839e;
+  --ice-accent: #4a90e2;
+  --ice-line: rgba(255,255,255,.75);
+  --ice-glass: rgba(255,255,255,.68);
+  --ice-shadow: 0 14px 38px rgba(62,119,174,.12);
+  background: #eaf4ff;
+  color: var(--ice-ink);
+  color-scheme: light;
+}
+body {
+  color: var(--ice-ink);
+  background: linear-gradient(145deg, #f6fbff, #dfefff);
+}
+.muted, .conversation-meta, .memory-record-time, .memory-record-meta,
+.memory-facts dt, .memory-evidence-note {
+  color: var(--ice-muted);
+}
+:where(button, summary, .attach-button, [role="tab"]):focus-visible {
+  outline-color: var(--ice-accent);
+}
+button:not(:disabled) { transition: background-color .18s ease, border-color .18s ease, box-shadow .18s ease, transform .18s ease; }
+input:focus-visible, textarea:focus-visible, select:focus-visible {
+  border-color: var(--ice-accent) !important;
+  outline: 2px solid rgba(74,144,226,.30);
+  outline-offset: 1px;
+  box-shadow: 0 0 0 4px rgba(74,144,226,.10);
+}
+input[type="checkbox"] { accent-color: var(--ice-accent); }
+:where(input, textarea, select) { color: var(--ice-ink); }
+:where(input, textarea)::placeholder { color: #7c9db8; }
+
+/* Login: the same atmosphere before entering the home. */
+.login {
+  background: radial-gradient(circle at 17% 15%, #ffffff 0, transparent 40%),
+              radial-gradient(circle at 85% 75%, #b4d4ffb8 0, transparent 47%),
+              linear-gradient(155deg,#f7fcff,#dcefff 70%,#c6e6e8);
+}
+.login .card {
+  border: 1px solid rgba(255,255,255,.90);
+  color: var(--ice-ink);
+  background: rgba(255,255,255,.62);
+  box-shadow: 0 26px 64px rgba(70,130,184,.16), inset 0 1px 0 #fff;
+  backdrop-filter: blur(26px);
+  -webkit-backdrop-filter: blur(26px);
+}
+.login .card h1 { color: #416f9e; }
+.login #secret {
+  background: rgba(255,255,255,.82);
+  border-color: rgba(137,183,226,.42);
+}
+#loginForm button, .primary-button {
+  background: linear-gradient(140deg,#66a8ec,#427fc8);
+  color: #fff;
+  box-shadow: 0 8px 20px rgba(74,144,226,.23);
+}
+#loginForm button:hover, .primary-button:not(:disabled):hover {
+  background: linear-gradient(140deg,#75b6f7,#3e79c5);
+}
+.error { color: #a94f5f; }
+
+/* Chat: a quiet ice-blue conversation canvas. */
+.chat-view {
+  background: radial-gradient(ellipse at 8% 20%, rgba(255,255,255,.92), transparent 47%),
+              radial-gradient(ellipse at 94% 76%, rgba(180,212,255,.57), transparent 52%),
+              linear-gradient(155deg,#f5fbff,#eaf5ff 55%,#dbecf8);
+  color: var(--ice-ink);
+}
+.chat-header, .page-header {
+  border-bottom: 1px solid rgba(255,255,255,.82);
+  background: rgba(248,252,255,.73);
+  box-shadow: 0 7px 22px rgba(72,129,182,.055);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+.chat-identity strong, .page-header h1 { color: #356898; }
+#status { color: #507d9f; }
+.icon-button, .plain-button {
+  color: #47779f;
+  border-radius: 14px;
+}
+.icon-button:hover, .plain-button:hover {
+  background: rgba(180,212,255,.32);
+}
+#messages {
+  min-height: 0;
+  scrollbar-color: #a9cde8 transparent;
+}
+.empty { color: #7393ac; }
+.message {
+  color: #284963;
+  border: 1px solid rgba(255,255,255,.8);
+  box-shadow: 0 9px 28px rgba(77,134,183,.105);
+}
+.human {
+  background: rgba(180,212,255,.76);
+  border-color: rgba(255,255,255,.67);
+}
+.ai {
+  background: rgba(255,255,255,.81);
+  border-color: rgba(255,255,255,.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+.message-tool { color: #678dac; }
+.message-tool:hover, .message-tool:focus-visible {
+  color: #316da5;
+  background: rgba(180,212,255,.28);
+}
+.attachment { color: #326eab; }
+.attachment img { background: rgba(255,255,255,.54); }
+.upload-state, .pending { color: #5c829e; }
+.upload-failed { color: #a94f5f; }
+.composer {
+  border-top: 1px solid rgba(255,255,255,.87);
+  background: rgba(247,252,255,.81);
+  box-shadow: 0 -7px 27px rgba(70,127,178,.06);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
+}
+.composer textarea, .attach-button {
+  color: var(--ice-ink);
+  background: rgba(255,255,255,.83);
+  border: 1px solid rgba(139,185,226,.46);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.95);
+}
+.attach-button { color: #4e86bd; }
+.attach-button:hover { background: #fff; }
+.composer #send {
+  background: linear-gradient(145deg,#75b7f7,#4a90e2);
+  color: #fff;
+  box-shadow: 0 6px 16px rgba(74,144,226,.28);
+}
+.composer #send:not(:disabled):hover { background: #387ec8; }
+.pending button { color: #a55869; }
+.scroll-to-latest {
+  border: 1px solid rgba(255,255,255,.88);
+  background: rgba(255,255,255,.88);
+  color: #477aa7;
+  box-shadow: 0 8px 22px rgba(74,144,226,.18);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+}
+.growth-notice {
+  border: 1px solid rgba(111,170,223,.46);
+  background: rgba(223,240,255,.94);
+  color: #2d668e;
+}
+
+/* Settings and memory: frosted panels over the same light landscape. */
+.settings-view, .memory-view {
+  background: radial-gradient(ellipse at 85% 15%, rgba(255,255,255,.95), transparent 48%),
+              radial-gradient(ellipse at 12% 90%, rgba(198,230,232,.7), transparent 50%),
+              linear-gradient(150deg,#eef8ff,#dceeff);
+  color: var(--ice-ink);
+  scrollbar-color: #abcde7 transparent;
+}
+.settings-section, .personality-growth-card,
+.memory-record, .memory-detail-section {
+  border: 1px solid rgba(255,255,255,.87);
+  background: rgba(255,255,255,.68);
+  box-shadow: var(--ice-shadow), inset 0 1px 0 rgba(255,255,255,.95);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+.settings-section h2, .memory-record-head strong, .memory-detail-section > h3 {
+  color: #356893;
+}
+#settingsForm label, #memoryWriterForm label { color: #3f6888; }
+#settingsForm select, #memoryWriterForm select,
+#settingsForm input:not([type="checkbox"]),
+#memoryWriterForm input:not([type="checkbox"]) {
+  background: rgba(255,255,255,.84);
+  border: 1px solid rgba(130,177,220,.48);
+  color: var(--ice-ink);
+}
+.secondary-button, .new-chat {
+  border: 1px solid rgba(139,185,226,.52);
+  background: rgba(255,255,255,.53);
+  color: #3d79af;
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.72);
+}
+.secondary-button:not(:disabled):hover, .new-chat:not(:disabled):hover {
+  background: rgba(225,243,255,.91);
+  border-color: #88b9e2;
+}
+.privacy-confirm, #memoryWriterConsent {
+  border-color: rgba(120,173,222,.38);
+  background: rgba(225,240,255,.65);
+  color: #426985;
+}
+.memory-tabs {
+  border: 1px solid rgba(255,255,255,.9);
+  background: rgba(186,216,244,.44);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+}
+.memory-tabs button { color: #557f9f; }
+.memory-tabs button[aria-selected="true"] {
+  color: #2c669b;
+  background: rgba(255,255,255,.94);
+  box-shadow: 0 5px 15px rgba(71,137,197,.15);
+}
+.memory-record:hover, .memory-record:focus-visible {
+  border-color: #91bce3;
+  background: rgba(255,255,255,.92);
+}
+.memory-pill {
+  background: rgba(198,230,232,.76);
+  color: #386f7e;
+}
+.memory-pill.danger { background: #f9e0e6; color: #9c5063; }
+.memory-item {
+  border: 1px solid rgba(145,190,229,.36);
+  background: rgba(248,252,255,.72);
+}
+.memory-note, .memory-evidence-note, .memory-text {
+  background: rgba(229,242,255,.82);
+  color: #355976;
+}
+.memory-text-block h4, .memory-quotes h4 { color: #497d9d; }
+.memory-quotes blockquote {
+  border-left: 3px solid #86b9e4;
+  background: rgba(224,240,255,.72);
+  color: #355976;
+}
+.memory-error { background: #f9e5e9; color: #984c61; }
+
+/* All existing modal dialogs share the frosted treatment. */
+dialog {
+  border: 1px solid rgba(255,255,255,.92);
+  background: rgba(241,249,255,.94);
+  color: var(--ice-ink);
+  box-shadow: 0 25px 80px rgba(24,71,115,.26);
+  backdrop-filter: blur(28px);
+  -webkit-backdrop-filter: blur(28px);
+}
+dialog::backdrop {
+  background: rgba(33,80,121,.31);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+}
+.dialog-head {
+  background: rgba(245,251,255,.89);
+  border-bottom: 1px solid rgba(155,196,231,.37);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+}
+.dialog-head strong { color: #356893; }
+.dialog-head button, .conversation-actions button {
+  color: #4078aa;
+}
+.dialog-head button:hover, .conversation-actions button:hover {
+  background: rgba(180,212,255,.35);
+}
+.dialog-footer { border-top: 1px solid rgba(150,192,229,.35); }
+.chat-menu button {
+  background: rgba(255,255,255,.66);
+  border: 1px solid rgba(144,190,228,.4);
+  color: #386e9b;
+}
+.chat-menu button:hover { background: #e6f4ff; }
+.conversation-actions nav {
+  background: rgba(249,253,255,.97);
+  border-color: rgba(134,185,229,.45);
+  box-shadow: var(--ice-shadow);
+}
+.conversation-item[aria-current="true"] {
+  border-color: rgba(123,177,226,.49);
+  background: rgba(201,227,252,.56);
+}
+.memory-toast {
+  background: rgba(49,112,165,.94);
+  box-shadow: 0 10px 27px rgba(36,94,146,.25);
+}
+.memory-toast-failed { background: rgba(156,72,91,.94); }
+
+@media (min-width: 900px) {
+  .chat-view { box-shadow: 0 0 60px rgba(74,144,226,.09); }
+  .settings-content, .memory-content { padding-top: 32px; padding-bottom: 54px; }
+  .settings-section { padding: 24px 28px; }
+  .composer { padding-inline: max(22px, calc((100% - 940px)/2)); }
+  #messages { padding-inline: max(24px, calc((100% - 960px)/2)); }
+}
+@media (max-width: 480px) {
+  .login .card { padding: 28px 20px; }
+  .settings-section { background: rgba(255,255,255,.76); }
+  .message { box-shadow: 0 6px 20px rgba(67,126,178,.10); }
+}
+@media (prefers-reduced-motion: reduce) {
+  button:not(:disabled) { transition: none; }
+}
