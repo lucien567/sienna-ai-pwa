@@ -7,6 +7,10 @@ on:
       - "server/replies.py"
       - "server/main.py"
       - "server/test_reading.py"
+      - "server/test_streaming.py"
+      - "server/integrations.py"
+      - "server/codex_chat.py"
+      - "server/codex_app_server.py"
       - "web/**"
       - "scripts/build_web_app.py"
       - "requirements.txt"
@@ -43,4 +47,4 @@ jobs:
       - name: Install server dependencies
         run: python -m pip install -r requirements.txt
       - name: Run co-reading tests
-        run: python -m unittest server.test_reading server.test_replies server.test_main.ReplyRouteTest -v
+        run: python -m unittest server.test_reading server.test_replies server.test_streaming server.test_main.ReplyRouteTest -v
