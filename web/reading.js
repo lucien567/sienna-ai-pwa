@@ -32,6 +32,21 @@ function pagesFor(text, pageChars = PAGE_CHARS) {
   return result.length ? result : [{ start: 0, end: 0, text: "" }];
 }
 
+// Explicit model boundaries take precedence. Short conversational paragraphs may
+// also become separate bubbles without requiring a special model token.
+function splitReadingBubbles(value) {
+  const text = String(value || "").trim();
+  if (!text) return [""];
+  const explicit = text.split(/\n\s*【分条】\s*\n/).map(s => s.trim()).filter(Boolean);
+  if (explicit.length > 1) return explicit.slice(0, 2).concat(explicit.slice(2).join("\n\n")).filter(Boolean);
+  const paragraphs = text.split(/\n\s*\n+/).map(s => s.trim()).filter(Boolean);
+  if (paragraphs.length >= 2 && paragraphs.length <= 3 &&
+      text.length <= 420 && paragraphs.every(s => s.length <= 220)) {
+    return paragraphs;
+  }
+  return [text];
+}
+
 export function createReadingRoom({ api, getRoute }) {
   const el = id => document.getElementById(id);
   const shelfView = el("readingLibrary");
@@ -712,8 +727,8 @@ export function createReadingRoom({ api, getRoute }) {
       }
       for (const item of result.messages) {
         if (item.origin === "auto" && item.text?.trim() === "[SKIP]") continue;
-        const portions = item.from === "ai"
-          ? item.text.split(/\n\s*【分条】\s*\n/).filter(Boolean) : [item.text];
+        const portions = item.from === "ai" && item.meta?.reply_status !== "failed"
+          ? splitReadingBubbles(item.text) : [item.text];
         const card = document.createElement("div");
         card.className = "reading-comment " + (item.from === "ai" ? "reading-lucien" : "reading-sienna");
         const automatic = item.from === "ai" && item.origin === "auto";
