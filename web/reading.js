@@ -722,6 +722,73 @@ export function createReadingRoom({ api, getRoute }) {
   function setup() {
     if (initialized) return;
     initialized = true;
+    el("readingTocButton").addEventListener("click", showToc);
+    el("readingNotesButton").addEventListener("click", showNotes);
+    el("readingTocClose").addEventListener("click", () => tocDialog.close());
+    el("readingNotesClose").addEventListener("click", () => notesDialog.close());
+    el("readingTocForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!book) return;
+      try {
+        const response = await request(endpoint() + "/toc", {
+          method: "POST", headers: JSON_HEADERS,
+          body: JSON.stringify({title: el("readingTocTitle").value, position: pages[index].start})
+        });
+        book.toc = response.toc;
+        tocDialog.close();
+        el("readingTocTitle").value = "";
+        say("章节已加入目录");
+      } catch (e) { say(e.message, 6000); }
+    });
+    selectionTools.addEventListener("pointerdown", event => event.preventDefault());
+    el("readingHighlight").addEventListener("click", () => {
+      createAnnotation().catch(error => say(error.message, 6500));
+    });
+    el("readingAnnotate").addEventListener("click", () => {
+      if (selectedRange) openNote();
+    });
+    el("readingQuoteChat").addEventListener("click", () => {
+      if (!selectedRange || !book?.active) {
+        say("先打开共读，再来讨论选中的原文"); return;
+      }
+      const quote = selectedRange.quote;
+      hideSelection();
+      window.getSelection()?.removeAllRanges();
+      setPanel(true);
+      message.value = "我想和你讨论这段原文：\\n「" + quote + "」\\n";
+      message.focus();
+    });
+    el("readingNoteCancel").addEventListener("click", () => noteDialog.close());
+    el("readingNoteForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const note = el("readingNoteText").value;
+      try {
+        if (editingNoteId) {
+          await request(endpoint() + "/annotations/" + editingNoteId, {
+            method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ note })
+          });
+          const item = annotations.find(a => a.id === editingNoteId);
+          if (item) item.note = note;
+          renderAnnotations();
+          say("批注已更新");
+        } else await createAnnotation(note);
+        noteDialog.close();
+      } catch (error) { say("批注保存失败：" + error.message, 6500); }
+    });
+    page.addEventListener("pointerup", () => setTimeout(showSelectionTools, 0));
+    page.addEventListener("touchend", () => setTimeout(showSelectionTools, 110), {passive:true});
+    document.addEventListener("selectionchange", () => {
+      if (!entered || !book || reader.classList.contains("hidden")) return;
+      if (window.getSelection()?.isCollapsed) return;
+      setTimeout(showSelectionTools, 0);
+    });
+    page.addEventListener("click", event => {
+      if (event.target.closest("mark")) return;
+      if (window.getSelection()?.toString().trim()) return;
+      if (!selectionTools.classList.contains("hidden")) { hideSelection(); return; }
+      toolbarHidden = !toolbarHidden;
+      updateToolbar();
+    });
     importInput.addEventListener("change", importBook);
     importButton.addEventListener("click", () => importInput.click());
     el("readingReturn").addEventListener("click", () => { location.hash = "#/home"; });
