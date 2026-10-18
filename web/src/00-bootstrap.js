@@ -1,4 +1,4 @@
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=39";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=40";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
