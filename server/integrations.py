@@ -1061,7 +1061,7 @@ class LocalExecutor:
             self.ensure_vision(provider, profile_id)
         try:
             if provider == "claude_code_cli":
-                result = await self._execute_cli(job, config)
+                result = await self._execute_cli(job, {**config, "stream_enabled": self.chat.get("claude_stream_enabled") is True})
             else:
                 result = await self._execute_api(job, config, provider)
             resolved_model = str(result.pop("resolved_model", "") or model)
