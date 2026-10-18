@@ -251,9 +251,9 @@ class ReadingLibrary:
             "id": row["id"],
             "title": row["title"],
             "author": row["author"],
-            "cover_url": f"/relay/app/reading/books/{row['id']}/cover" if row["cover"] is not None else None,
+            "cover_url": f"/relay/app/reading/books/{row['id']}/cover" if row["has_cover"] else None,
             "format": row["format"],
-            "length": len(row["content"]),
+            "length": row["content_length"],
             "position": row["position"],
             "active": bool(row["active"]),
             "conversation_id": f"reading-{row['id']}",
@@ -262,6 +262,14 @@ class ReadingLibrary:
         if include_content:
             result["content"] = row["content"]
         return result
+
+    @staticmethod
+    def _fields(include_content: bool = False) -> str:
+        fields = (
+            "id,title,author,format,position,active,updated_at,"
+            "LENGTH(content) AS content_length,(cover IS NOT NULL) AS has_cover"
+        )
+        return fields + (",content" if include_content else "")
 
     def add(self, filename: str, payload: bytes) -> dict[str, object]:
         title, format_name, content = parse_book(filename, payload)
@@ -281,14 +289,18 @@ class ReadingLibrary:
     def list_books(self) -> list[dict[str, object]]:
         self.initialize()
         with self._database() as db:
-            rows = db.execute("SELECT * FROM reading_books ORDER BY updated_at DESC LIMIT 100").fetchall()
+            rows = db.execute(
+                f"SELECT {self._fields()} FROM reading_books ORDER BY updated_at DESC LIMIT 100"
+            ).fetchall()
         return [self._public(row) for row in rows]
 
     def get(self, book_id: str, *, include_content: bool = True) -> dict[str, object]:
         self._valid_id(book_id)
         self.initialize()
         with self._database() as db:
-            row = db.execute("SELECT * FROM reading_books WHERE id=?", (book_id,)).fetchone()
+            row = db.execute(
+                f"SELECT {self._fields(include_content)} FROM reading_books WHERE id=?", (book_id,)
+            ).fetchone()
         if row is None:
             raise LookupError("这本书不存在")
         return self._public(row, include_content)
