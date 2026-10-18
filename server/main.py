@@ -680,6 +680,11 @@ class ReadingMode(BaseModel):
     active: bool
 
 
+class ReadingDetails(BaseModel):
+    title: str = Field(min_length=1,max_length=100)
+    author: str = Field(default="",max_length=100)
+
+
 class ReadingTalk(BaseModel):
     position: int = Field(ge=0)
     text: str = Field(default="", max_length=3000)
@@ -717,6 +722,37 @@ async def import_reading_book(request: Request, name: str = Query(min_length=1, 
 @app.get("/relay/app/reading/books/{book_id}")
 async def reading_book(book_id: str):
     return {"book": _reading_book(book_id)}
+
+
+@app.patch("/relay/app/reading/books/{book_id}")
+async def reading_details(book_id: str, body: ReadingDetails):
+    try:
+        return {"book": reading_library.update_details(book_id, body.title, body.author)}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.put("/relay/app/reading/books/{book_id}/cover")
+async def reading_cover_upload(book_id: str, request: Request):
+    _reading_book(book_id, include_content=False)
+    data = await request.body()
+    try:
+        return {"book": reading_library.set_cover(book_id, data)}
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get("/relay/app/reading/books/{book_id}/cover")
+async def reading_cover_image(book_id: str):
+    try:
+        data, mime = reading_library.get_cover(book_id)
+    except ReadingError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return Response(content=data, media_type=mime, headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"})
 
 
 @app.delete("/relay/app/reading/books/{book_id}")
@@ -757,6 +793,11 @@ async def reading_discussion(book_id: str):
     messages = []
     for row in rows:
         item = public_message(row)
+        source = storage.message_by_id(int(row["reply_to_message_id"])) if row["role"] == "assistant" and row.get("reply_to_message_id") else None
+        item["origin"] = ("auto" if source and source.get("sender_id") == "co-reading" else "manual")
+        if source and source.get("sender_id") == "co-reading":
+            match = __import__("re").search(r"已读进度：(\d+)/", str(source.get("text", "")))
+            item["reading_position"] = int(match.group(1)) if match else None
         if item["from"] == "human":
             # Generated prompts are internal triggers, not things Sienna said.
             if item["meta"].get("sender_id") != "sienna":
