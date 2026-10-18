@@ -1307,7 +1307,29 @@ class LocalExecutor:
         if not reply.strip():
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
-        return {"text": reply.strip(), "thread_id": thread_id}
+        raw_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        if anthropic:
+            uncached = raw_usage.get("input_tokens")
+            cache_read = raw_usage.get("cache_read_input_tokens")
+            cache_create = raw_usage.get("cache_creation_input_tokens")
+            input_tokens = sum(
+                value for value in (uncached, cache_read, cache_create)
+                if isinstance(value, int) and value >= 0
+            ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
+            cached_tokens = cache_read if isinstance(cache_read, int) and cache_read >= 0 else None
+        else:
+            input_tokens = raw_usage.get("prompt_tokens")
+            details = raw_usage.get("prompt_tokens_details")
+            details = details if isinstance(details, dict) else {}
+            cached_tokens = details.get("cached_tokens")
+        return {
+            "text": reply.strip(),
+            "thread_id": thread_id,
+            "usage": {
+                "input_tokens": input_tokens,
+                "cached_input_tokens": cached_tokens,
+            },
+        }
 
     async def _execute_cli(self, job: dict[str, object], config: dict[str, str]) -> dict[str, object]:
         thread_id = str(job.get("thread_id") or "")
