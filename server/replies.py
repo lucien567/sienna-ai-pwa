@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import time
+from collections import deque
 from collections.abc import Awaitable, Callable
 
 from server.attachments import AttachmentStore
@@ -19,6 +20,11 @@ from server.storage import ChatStorage
 
 
 _LOG = logging.getLogger(__name__)
+_RECENT_REPLY_DIAGNOSTICS: deque[dict[str, object]] = deque(maxlen=50)
+
+
+def recent_reply_diagnostics() -> list[dict[str, object]]:
+    return list(reversed(_RECENT_REPLY_DIAGNOSTICS))
 _PROVIDER_AGENTS = {
     "codex": "codex",
     "claude_code_cli": "claude",
@@ -561,6 +567,16 @@ class ReplyCoordinator:
                 and isinstance(cached_tokens, int) and 0 <= cached_tokens <= input_tokens
                 else None
             )
+            _RECENT_REPLY_DIAGNOSTICS.append({
+                "provider": provider_id, "message_id": message_id, "status": "succeeded",
+                "memory_ms": round((prefetch_done - reply_started) * 1000),
+                "context_ms": round((submitted_at - provider_started) * 1000) if submitted_at else None,
+                "model_ms": round((provider_done - submitted_at) * 1000) if submitted_at else None,
+                "total_ms": round((provider_done - reply_started) * 1000),
+                "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
+                "cached_input_tokens": cached_tokens if isinstance(cached_tokens, int) else None,
+                "cache_hit_percent": cache_percent,
+            })
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s "
                 "prefetch_ms=%d context_ms=%d provider_ms=%d total_ms=%d "
