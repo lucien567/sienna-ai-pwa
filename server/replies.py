@@ -487,6 +487,8 @@ class ReplyCoordinator:
             stream_enabled = (
                 self.executor.chat_settings("")["stream_enabled"] is True
                 if provider_id == "codex"
+                else self.executor.chat_settings("")["claude_stream_enabled"] is True
+                if provider_id == "claude_code_cli"
                 else (self.executor._config(provider_id) or {}).get("stream_enabled") is True
             )
             delta_sequence = 0
