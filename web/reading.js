@@ -755,7 +755,7 @@ export function createReadingRoom({ api, getRoute }) {
       hideSelection();
       window.getSelection()?.removeAllRanges();
       setPanel(true);
-      message.value = "我想和你讨论这段原文：\\n「" + quote + "」\\n";
+      message.value = "我想和你讨论这段原文：\n「" + quote + "」\n";
       message.focus();
     });
     el("readingNoteCancel").addEventListener("click", () => noteDialog.close());
