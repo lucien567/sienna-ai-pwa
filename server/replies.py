@@ -484,12 +484,13 @@ class ReplyCoordinator:
                     self.memory_observability.submission_attempted(injection_event_id)
 
             memory_intent = self.memory_writer.intent(text) if self.memory_writer and not conversation_id.startswith("reading-") else ""
+            chat_options = self.executor.chat_settings("") if hasattr(self.executor, "chat_settings") else {}
             stream_enabled = (
-                self.executor.chat_settings("")["stream_enabled"] is True
+                chat_options.get("stream_enabled") is True
                 if provider_id == "codex"
-                else self.executor.chat_settings("")["claude_stream_enabled"] is True
+                else chat_options.get("claude_stream_enabled") is True
                 if provider_id == "claude_code_cli"
-                else (self.executor._config(provider_id) or {}).get("stream_enabled") is True
+                else (self.executor._config(provider_id) or {}).get("stream_enabled") is True if hasattr(self.executor, "_config") else False
             )
             delta_sequence = 0
 
