@@ -224,9 +224,10 @@ class ReplyCoordinator:
             text,
             public_attachments,
         )
-        if self.memory_writer:
+        reading_turn = conversation_id.startswith("reading-")
+        if self.memory_writer and not reading_turn:
             self.memory_writer.note_activity(conversation_id, int(row["id"]))
-        memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
+        memory_intent = self.memory_writer.intent(text) if self.memory_writer and not reading_turn else ""
         if not self._trial_message(conversation_id, text):
             if memory_intent == "remember":
                 self.memory_writer.begin(conversation_id, int(row["id"]))
@@ -476,7 +477,7 @@ class ReplyCoordinator:
                 if self.memory_observability:
                     self.memory_observability.submission_attempted(injection_event_id)
 
-            memory_intent = self.memory_writer.intent(text) if self.memory_writer else ""
+            memory_intent = self.memory_writer.intent(text) if self.memory_writer and not conversation_id.startswith("reading-") else ""
             external = {
                 "home_memory": home,
                 "ob_memory": ob,
@@ -584,7 +585,8 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Web Push notification failed", exc_info=True)
             try:
-                await self.memory.record(
+                if not conversation_id.startswith("reading-"):
+                    await self.memory.record(
                     {
                         "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
                         "session_id": f"sienna-pwa:lucien:{conversation_id}",
@@ -621,6 +623,7 @@ class ReplyCoordinator:
                 not memory_intent
                 and self.memory_writer
                 and self.memory_writer.autonomous_enabled
+                and not conversation_id.startswith("reading-")
                 and not self._trial_message(conversation_id, text)
             ):
                 self._start_memory_write(
