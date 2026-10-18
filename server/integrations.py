@@ -1382,8 +1382,6 @@ class LocalExecutor:
                 loop.call_soon_threadsafe(callback, delta)
             try:
                 stream_body = {**body, "stream": True}
-                if not anthropic:
-                    stream_body["stream_options"] = {"include_usage": True}
                 reply, raw_usage = await asyncio.to_thread(
                     self._stream_api_response, endpoint, headers, stream_body, anthropic, emit,
                 )
