@@ -116,6 +116,7 @@ function showProfileFields() {
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
+  document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -493,7 +494,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       const response = await fetch(`${API}/app/settings/chat-model`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: currentChatModel() }),
+        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
@@ -504,7 +505,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;
