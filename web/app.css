@@ -702,3 +702,10 @@ dialog::backdrop {
   .reading-toggle { padding-inline: 9px; }
   .home-icons .desktop-app { font-size: .72rem; }
 }
+
+.reading-privacy { margin: 0; padding: 0 18px 3px; color: #7790a7; font-size: .72rem; line-height: 1.4; }
+#readingDeleteButton { color: #8a6670; }
+@media (max-width: 760px) { .reading-privacy { padding-inline: 12px; } }
+@media (max-height: 660px) and (max-width: 760px) {
+  .reading-layout { grid-template-rows: minmax(115px,1fr) minmax(145px,.78fr); }
+}
