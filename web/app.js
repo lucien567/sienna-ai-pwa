@@ -1522,7 +1522,10 @@ function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
-  stream.onopen = () => status.textContent = "在家";
+  stream.onopen = () => {
+    status.textContent = "在家";
+    history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
+  };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.from === "ai") {
