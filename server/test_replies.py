@@ -233,6 +233,21 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         )
         await stream.aclose()
 
+    async def test_personalization_changes_on_next_turn_and_is_global_across_providers(self):
+        self.storage.set_custom_instructions("少用 emoji")
+        await self.coordinator.submit("daily", "sienna", "codex", "codex", "你好", [])
+        await self.coordinator.wait_idle("daily")
+        self.assertEqual(self.codex_calls[-1][2]["personalization"], "少用 emoji")
+
+        self.storage.set_custom_instructions("自然聊天")
+        await self.coordinator.submit("other", "sienna", "claude", "openai_compatible", "你好", [])
+        await self.coordinator.wait_idle("other")
+        self.assertEqual(self.executor.jobs[-1]["personalization"], "自然聊天")
+
+        await self.coordinator.submit("daily", "sienna", "codex", "codex", "继续", [])
+        await self.coordinator.wait_idle("daily")
+        self.assertEqual(self.codex_calls[-1][2]["personalization"], "自然聊天")
+
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
 
