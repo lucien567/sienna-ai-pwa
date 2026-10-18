@@ -11,15 +11,17 @@ async function request(url, options = {}) {
 }
 
 function pagesFor(text) {
+  // Python's SQLite positions count Unicode code points, not UTF-16 code units.
+  const chars = Array.from(text);
   const result = [];
   let start = 0;
-  while (start < text.length) {
-    let end = Math.min(text.length, start + PAGE_CHARS);
-    if (end < text.length) {
-      const stop = text.lastIndexOf("\n", end);
+  while (start < chars.length) {
+    let end = Math.min(chars.length, start + PAGE_CHARS);
+    if (end < chars.length) {
+      const stop = chars.lastIndexOf("\n", end);
       if (stop > start + 700) end = stop + 1;
     }
-    result.push({ start, end, text: text.slice(start, end) });
+    result.push({ start, end, text: chars.slice(start, end).join("") });
     start = end;
   }
   return result.length ? result : [{ start: 0, end: 0, text: "" }];
@@ -74,6 +76,8 @@ export function createReadingRoom({ api, getRoute }) {
   let previewTimer = null;
   let lastManualAt = 0;
   let annotations = [];
+  let contentChars = [];
+  let noteSelection = null;
   let selectedRange = null;
   let editingNoteId = null;
   let currentPending = new Set();
@@ -128,10 +132,10 @@ export function createReadingRoom({ api, getRoute }) {
     const prefix = range.cloneRange();
     prefix.selectNodeContents(page);
     prefix.setEnd(range.startContainer, range.startOffset);
-    const start = pages[index].start + prefix.toString().length;
-    const end = start + range.toString().length;
+    const start = pages[index].start + Array.from(prefix.toString()).length;
+    const end = start + Array.from(range.toString()).length;
     const quote = range.toString();
-    if (!quote.trim() || quote.length > 2000 || book.content.slice(start, end) !== quote) return null;
+    if (!quote.trim() || Array.from(quote).length > 2000 || contentChars.slice(start, end).join("") !== quote) return null;
     return { start_offset: start, end_offset: end, quote };
   }
 
@@ -153,10 +157,10 @@ export function createReadingRoom({ api, getRoute }) {
       const start = Math.max(cursor, visible.start, item.start_offset);
       const end = Math.min(visible.end, item.end_offset);
       if (end <= start) continue;
-      if (start > cursor) page.append(document.createTextNode(book.content.slice(cursor, start)));
+      if (start > cursor) page.append(document.createTextNode(contentChars.slice(cursor, start).join("")));
       const marked = document.createElement("mark");
       marked.className = "reading-highlight";
-      marked.textContent = book.content.slice(start,end);
+      marked.textContent = contentChars.slice(start,end).join("");
       marked.title = item.note || "我的划线";
       marked.addEventListener("click", event => {
         event.stopPropagation();
@@ -165,12 +169,13 @@ export function createReadingRoom({ api, getRoute }) {
       page.append(marked);
       cursor = end;
     }
-    if (cursor < visible.end) page.append(document.createTextNode(book.content.slice(cursor, visible.end)));
+    if (cursor < visible.end) page.append(document.createTextNode(contentChars.slice(cursor, visible.end).join("")));
     if (!page.childNodes.length) page.textContent = "（空白页）";
   }
 
   function openNote(item = null) {
     editingNoteId = item?.id || null;
+    noteSelection = item ? null : selectedRange && { ...selectedRange };
     el("readingNoteTitle").textContent = item ? "编辑批注" : "给这段文字写批注";
     el("readingNoteQuote").textContent = item?.quote || selectedRange?.quote || "";
     el("readingNoteText").value = item?.note || "";
@@ -178,14 +183,16 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   async function createAnnotation(note = "") {
-    if (!selectedRange || !book) return;
+    const chosen = selectedRange || noteSelection;
+    if (!chosen || !book) return;
     const response = await request(endpoint() + "/annotations", {
       method: "POST", headers: JSON_HEADERS,
-      body: JSON.stringify({ ...selectedRange, note })
+      body: JSON.stringify({ ...chosen, note })
     });
     annotations.push(response.annotation);
     window.getSelection()?.removeAllRanges();
     hideSelection();
+    noteSelection = null;
     renderAnnotations();
     say(note ? "批注已保存" : "划线已保存");
   }
@@ -577,10 +584,15 @@ export function createReadingRoom({ api, getRoute }) {
     toolbarHidden = false;
     updateToolbar();
     annotations = [];
+    contentChars = [];
+    noteSelection = null;
+    currentPending.clear();
+    fab.classList.remove("reading-thinking");
     say("正在打开书籍…");
     const result = await request(endpoint(id));
     if (run !== generation || !entered) return;
     book = result.book;
+    contentChars = Array.from(book.content);
     pages = pagesFor(book.content);
     index = pages.findIndex(x => book.position < x.end);
     if (index === -1) index = pages.length - 1;
