@@ -344,7 +344,8 @@ async def stream_codex_app_server(
 
             if method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage") or {}
-                usage = token_usage.get("total") or token_usage
+                # Per-turn diagnostics must not treat cumulative thread usage as this reply.
+                usage = token_usage.get("last") or {}
                 if isinstance(usage, dict):
                     yield CodexAppServerEvent("usage", usage=usage)
                 yield CodexAppServerEvent("activity")
