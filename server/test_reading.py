@@ -142,6 +142,32 @@ class ReadingLibraryTest(unittest.TestCase):
         self.assertNotIn("content", items[0])
         self.assertNotIn("content", result)
 
+    def test_toc_and_persistent_annotations_with_original_offsets(self):
+        content = "# 开篇\n" + "第一段中文。" * 100 + "\n## 第二章\n" + "之后的文字。" * 60
+        book = self.library.add("sample.md", content.encode("utf-8"))
+        toc = self.library.get(book["id"])["toc"]
+        self.assertEqual(len(toc), 2)
+        self.assertEqual(toc[0]["title"], "开篇")
+        self.assertEqual(toc[1]["title"], "第二章")
+        extra = self.library.add_toc_item(book["id"], "回头看看", 10)
+        self.assertEqual(len(extra), 3)
+        quote = content[8:14]
+        annotation = self.library.save_annotation(book["id"], 8, 14, quote, "我的想法")
+        self.assertEqual(self.library.annotations(book["id"])[0]["quote"], quote)
+        self.library.edit_annotation(book["id"], annotation["id"], "重新理解")
+        self.assertEqual(self.library.annotations(book["id"])[0]["note"], "重新理解")
+        with self.assertRaises(ReadingError):
+            self.library.save_annotation(book["id"], 8, 14, "WRONG!", "")
+        self.library.remove_annotation(book["id"], annotation["id"])
+        self.assertFalse(self.library.annotations(book["id"]))
+
+    def test_manual_chat_cooldown_blocks_proactive_comment(self):
+        book = self.library.add("essay.txt", b"A" * 1200)
+        self.library.set_active(book["id"], True)
+        self.library.update_position(book["id"], 600)
+        self.library.note_manual_activity(book["id"])
+        self.assertFalse(self.library.reserve_auto(book["id"], 600))
+
     def test_deleting_a_book_removes_private_text(self):
         book = self.library.add("temporary.txt", b"private reading passage")
         self.assertEqual(len(self.library.list_books()), 1)
