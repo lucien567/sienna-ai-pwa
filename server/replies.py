@@ -493,11 +493,14 @@ class ReplyCoordinator:
                 else (self.executor._config(provider_id) or {}).get("stream_enabled") is True if hasattr(self.executor, "_config") else False
             )
             delta_sequence = 0
+            first_delta_at: float | None = None
 
             def reply_delta(delta: str) -> None:
-                nonlocal delta_sequence
+                nonlocal delta_sequence, first_delta_at
                 if not stream_enabled or not delta:
                     return
+                if first_delta_at is None:
+                    first_delta_at = time.monotonic()
                 delta_sequence += 1
                 self.events.publish_event(
                     conversation_id, "reply_delta",
@@ -576,6 +579,7 @@ class ReplyCoordinator:
                 "context_ms": round((submitted_at - provider_started) * 1000) if submitted_at else None,
                 "model_ms": round((provider_done - submitted_at) * 1000) if submitted_at else None,
                 "total_ms": round((provider_done - reply_started) * 1000),
+                "first_delta_ms": round((first_delta_at - reply_started) * 1000) if first_delta_at is not None else None,
                 "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
                 "cached_input_tokens": cached_tokens if isinstance(cached_tokens, int) else None,
                 "cache_hit_percent": cache_percent,
