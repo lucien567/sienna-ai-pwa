@@ -345,6 +345,8 @@ async function loadSettings() {
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
+    document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
+    document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
     showMemoryWriterSettings();
     loadPersonalityGrowth();
@@ -353,6 +355,28 @@ async function loadSettings() {
     settingsProvider.disabled = false;
   } catch (error) { settingsMessage.textContent = error.message; }
 }
+document.querySelector("#personalizationForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = document.querySelector("#savePersonalization");
+  const message = document.querySelector("#personalizationMessage");
+  const instructions = document.querySelector("#personalizationText").value;
+  button.disabled = true;
+  message.textContent = "正在保存…";
+  try {
+    const response = await fetch(`${API}/app/settings/personalization`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ instructions }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.detail || "保存失败");
+    message.textContent = "已保存，下一轮回复生效。";
+  } catch (error) {
+    message.textContent = `保存失败：${error.message}`;
+  } finally {
+    button.disabled = false;
+  }
+});
 document.querySelector("#agentButton").addEventListener("click", () => {
   if (chatMenuDialog.open) chatMenuDialog.close();
   openSettings("chat");
