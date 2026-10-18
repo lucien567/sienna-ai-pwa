@@ -1491,7 +1491,12 @@ class LocalExecutor:
             args.append(prompt)
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
+        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+            args[args.index("json")] = "stream-json"
+            args.extend(("--verbose", "--include-partial-messages"))
+            result = await self._run_process_stream(args, input_data, job["_reply_delta_observer"])
+        else:
+            result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
         reply = str(result.get("result") or "").strip()
         next_thread = str(result.get("session_id") or thread_id)
         if not reply or not next_thread:
