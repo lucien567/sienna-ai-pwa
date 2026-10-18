@@ -19,6 +19,7 @@ from pathlib import Path
 from xml.etree import ElementTree
 
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+MAX_COVER_BYTES = 1024 * 1024
 MAX_BOOK_CHARS = 1_200_000
 MAX_EPUB_UNCOMPRESSED = 24 * 1024 * 1024
 _BOOK_ID = re.compile(r"^[0-9a-f]{32}$")
@@ -124,6 +125,43 @@ def _epub_text(payload: bytes) -> str:
         return _clean_text("\n\n".join(fragments))
 
 
+def _cover_type(data: bytes) -> str:
+    if len(data) < 12 or len(data) > MAX_COVER_BYTES:
+        raise ReadingError("封面图片需小于 1MB")
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
+        return "image/webp"
+    raise ReadingError("仅支持 PNG、JPG 和 WEBP 封面")
+
+
+def _epub_cover(data: bytes) -> tuple[bytes, str] | None:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if len(archive.infolist()) > 600 or sum(x.file_size for x in archive.infolist()) > MAX_EPUB_UNCOMPRESSED:
+                return None
+            container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
+            root = container.find(".//{*}rootfile")
+            if root is None:
+                return None
+            opf_path = root.attrib["full-path"]
+            opf = ElementTree.fromstring(archive.read(opf_path))
+            cover_id = next((x.get("content", "") for x in opf.findall(".//{*}meta") if x.get("name") == "cover"), "")
+            for item in opf.findall(".//{*}manifest/{*}item"):
+                if item.get("id") != cover_id and "cover-image" not in item.get("properties", "").split():
+                    continue
+                name = posixpath.normpath(posixpath.join(posixpath.dirname(opf_path), item.get("href", "").split("#", 1)[0]))
+                if name.startswith("../") or name not in archive.namelist() or archive.getinfo(name).file_size > MAX_COVER_BYTES:
+                    continue
+                art = archive.read(name)
+                return art, _cover_type(art)
+    except (KeyError, ValueError, RuntimeError, ElementTree.ParseError, zipfile.BadZipFile, ReadingError):
+        pass
+    return None
+
+
 def parse_book(filename: str, payload: bytes) -> tuple[str, str, str]:
     if not payload or len(payload) > MAX_UPLOAD_BYTES:
         raise ReadingError("书籍文件需小于 8 MB")
@@ -185,6 +223,10 @@ class ReadingLibrary:
                         updated_at TEXT NOT NULL
                     )
                 """)
+                columns = {row[1] for row in db.execute("PRAGMA table_info(reading_books)")}
+                for col, typ in (("author", "TEXT NOT NULL DEFAULT ''"), ("cover", "BLOB"), ("cover_mime", "TEXT")):
+                    if col not in columns:
+                        db.execute(f"ALTER TABLE reading_books ADD COLUMN {col} {typ}")
             self._initialized = True
 
     @staticmethod
@@ -197,6 +239,8 @@ class ReadingLibrary:
         result: dict[str, object] = {
             "id": row["id"],
             "title": row["title"],
+            "author": row["author"],
+            "cover_url": f"/relay/app/reading/books/{row['id']}/cover" if row["cover"] is not None else None,
             "format": row["format"],
             "length": len(row["content"]),
             "position": row["position"],
@@ -213,11 +257,14 @@ class ReadingLibrary:
         self.initialize()
         book_id = uuid.uuid4().hex
         now = _now()
+        cover = _epub_cover(payload) if format_name == "epub" else None
         with self._connect() as db:
             db.execute(
                 "INSERT INTO reading_books (id,title,format,content,created_at,updated_at) VALUES (?,?,?,?,?,?)",
                 (book_id, title, format_name, content, now, now),
             )
+            if cover:
+                db.execute("UPDATE reading_books SET cover=?,cover_mime=? WHERE id=?", (*cover, book_id))
         return self.get(book_id, include_content=False)
 
     def list_books(self) -> list[dict[str, object]]:
@@ -234,6 +281,32 @@ class ReadingLibrary:
         if row is None:
             raise LookupError("这本书不存在")
         return self._public(row, include_content)
+
+    def update_details(self, book_id: str, title: str, author: str) -> dict[str, object]:
+        self.get(book_id, include_content=False)
+        if not title.strip() or len(title) > 100 or len(author) > 100:
+            raise ReadingError("书名或作者长度不正确")
+        with self._connect() as db:
+            db.execute("UPDATE reading_books SET title=?,author=?,updated_at=? WHERE id=?",
+                       (title.strip(), author.strip(), _now(), book_id))
+        return self.get(book_id, include_content=False)
+
+    def set_cover(self, book_id: str, data: bytes) -> dict[str, object]:
+        self.get(book_id, include_content=False)
+        mime = _cover_type(data)
+        with self._connect() as db:
+            db.execute("UPDATE reading_books SET cover=?,cover_mime=?,updated_at=? WHERE id=?",
+                       (data, mime, _now(), book_id))
+        return self.get(book_id, include_content=False)
+
+    def get_cover(self, book_id: str) -> tuple[bytes, str]:
+        self._valid_id(book_id)
+        self.initialize()
+        with self._connect() as db:
+            row = db.execute("SELECT cover,cover_mime FROM reading_books WHERE id=?", (book_id,)).fetchone()
+        if row is None or row["cover"] is None:
+            raise LookupError("封面不存在")
+        return bytes(row["cover"]), str(row["cover_mime"])
 
     def delete(self, book_id: str) -> None:
         self.get(book_id, include_content=False)
