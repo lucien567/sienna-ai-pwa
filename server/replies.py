@@ -687,6 +687,12 @@ class ReplyCoordinator:
                     visible=False,
                 )
         except asyncio.CancelledError:
+            _RECENT_REPLY_DIAGNOSTICS.append({
+                "provider": provider_id, "message_id": message_id, "status": "cancelled",
+                "memory_ms": None, "context_ms": None, "model_ms": None,
+                "total_ms": round((time.monotonic() - reply_started) * 1000),
+                "input_tokens": None, "cached_input_tokens": None, "cache_hit_percent": None,
+            })
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s status=cancelled total_ms=%d",
                 provider_id, conversation_id, message_id,
@@ -706,6 +712,12 @@ class ReplyCoordinator:
                 self.events.publish_message(conversation_id, public_message(cancelled))
             raise
         except Exception as error:
+            _RECENT_REPLY_DIAGNOSTICS.append({
+                "provider": provider_id, "message_id": message_id, "status": "failed",
+                "memory_ms": None, "context_ms": None, "model_ms": None,
+                "total_ms": round((time.monotonic() - reply_started) * 1000),
+                "input_tokens": None, "cached_input_tokens": None, "cache_hit_percent": None,
+            })
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s status=failed total_ms=%d",
                 provider_id, conversation_id, message_id,
