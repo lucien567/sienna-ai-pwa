@@ -566,6 +566,8 @@ function showProviderFields() {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
+  document.querySelector("#codexStreamRow").classList.toggle("hidden", provider !== "codex");
+  document.querySelector("#claudeStreamRow").classList.toggle("hidden", provider !== "claude_code_cli");
   document.querySelector("#apiFields").classList.toggle("hidden", !api);
   document.querySelector("#codexModelFields").classList.toggle("hidden", provider !== "codex");
   if (provider === "codex") showChatModelSettings();
@@ -604,6 +606,7 @@ function showProfileFields() {
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
+  document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -883,6 +886,9 @@ async function loadSettings() {
     const result = await response.json();
     settingsData = result.claude;
     chatModelSettings = result.chat_model || {};
+    const codexStreamToggle = document.querySelector("#codexStreamEnabled");
+    if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
+    document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
@@ -968,6 +974,51 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.querySelector("#claudeStreamEnabled").addEventListener("change", async event => {
+  const checkbox = event.target;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: chatModelSettings.model || "",
+        stream_enabled: chatModelSettings.stream_enabled === true,
+        claude_stream_enabled: checkbox.checked,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "保存失败");
+    chatModelSettings = result.chat_model;
+    settingsMessage.textContent = "Claude CLI 流式设置已保存。";
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    settingsMessage.textContent = `流式设置保存失败：${error.message}`;
+  } finally {
+    checkbox.disabled = false;
+  }
+});
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+  const target = document.querySelector("#replyDiagnostics");
+  target.textContent = "正在读取…";
+  try {
+    const response = await fetch(`${API}/app/reply-diagnostics`);
+    if (!response.ok) throw new Error("诊断数据不可用");
+    const { items = [] } = await response.json();
+    target.replaceChildren();
+    if (!items.length) {
+      target.textContent = "还没有本次服务启动后的回复记录。";
+      return;
+    }
+    for (const item of items) {
+      const line = document.createElement("p");
+      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
+      line.textContent = `${item.provider} · ${item.status} · 总耗时 ${(item.total_ms / 1000).toFixed(1)} 秒 · 记忆 ${(item.memory_ms / 1000).toFixed(1)} 秒 · ${cache}`;
+      target.append(line);
+    }
+  } catch (error) {
+    target.textContent = error.message;
+  }
+});
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
@@ -981,7 +1032,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       const response = await fetch(`${API}/app/settings/chat-model`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: currentChatModel() }),
+        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true, claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
@@ -992,7 +1043,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;
@@ -1447,7 +1498,42 @@ function connectStream() {
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
   stream.onopen = () => status.textContent = "在家";
-  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.from === "ai") {
+      document.querySelector("#liveReplyPreview")?.remove();
+    }
+    render(message);
+  };
+  stream.addEventListener("reply_delta", event => {
+    const update = JSON.parse(event.data);
+    if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
+    let preview = document.querySelector("#liveReplyPreview");
+    if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      preview?.remove();
+      preview = document.createElement("div");
+      preview.id = "liveReplyPreview";
+      preview.dataset.messageId = String(update.message_id);
+      preview.className = "message-group ai-reply";
+      messages.append(preview);
+    }
+    const expected = Number(preview.dataset.sequence || 0) + 1;
+    if (update.sequence !== expected) {
+      preview.remove();
+      status.textContent = "流式连接已重建，等待完整回复…";
+      return;
+    }
+    preview.dataset.sequence = String(update.sequence);
+    preview.dataset.text = (preview.dataset.text || "") + update.delta;
+    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+    preview.replaceChildren(...parts.map(part => {
+      const bubble = document.createElement("div");
+      bubble.className = "message ai";
+      bubble.textContent = part;
+      return bubble;
+    }));
+    if (followLatest) scrollToLatest(false);
+  });
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
