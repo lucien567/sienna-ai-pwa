@@ -478,6 +478,23 @@ class ReplyCoordinator:
                     self.memory_observability.submission_attempted(injection_event_id)
 
             memory_intent = self.memory_writer.intent(text) if self.memory_writer and not conversation_id.startswith("reading-") else ""
+            stream_enabled = (
+                self.executor.chat_settings("")["stream_enabled"] is True
+                if provider_id == "codex"
+                else (self.executor._config(provider_id) or {}).get("stream_enabled") is True
+            )
+            delta_sequence = 0
+
+            def reply_delta(delta: str) -> None:
+                nonlocal delta_sequence
+                if not stream_enabled or not delta:
+                    return
+                delta_sequence += 1
+                self.events.publish_event(
+                    conversation_id, "reply_delta",
+                    {"message_id": message_id, "sequence": delta_sequence, "delta": delta},
+                )
+
             external = {
                 "home_memory": home,
                 "ob_memory": ob,
@@ -485,6 +502,7 @@ class ReplyCoordinator:
                 "request_context": now,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
+                "_reply_delta_observer": reply_delta,
             }
 
             prior, vision_attachments = self._history_with_vision(
@@ -520,6 +538,7 @@ class ReplyCoordinator:
                         "attachments": attachments,
                         "_context_prepared_observer": context_prepared,
                         "_submission_observer": submission_attempted,
+                        "_reply_delta_observer": reply_delta,
                     }
                 )
                 reply_text = str(result["text"])
