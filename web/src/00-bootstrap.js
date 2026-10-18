@@ -1,5 +1,5 @@
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=46";
-import { createReadingRoom } from "./reading.js?v=46";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=47";
+import { createReadingRoom } from "./reading.js?v=47";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
