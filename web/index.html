@@ -191,6 +191,7 @@
           <button id="readingTocButton" type="button" class="reading-book-edit">目录</button>
           <button id="readingNotesButton" type="button" class="reading-book-edit">笔记</button>
           <button id="readingToggle" type="button" class="reading-toggle" role="switch" aria-checked="false" aria-label="开启与 Lucien 共读" disabled><span class="reading-toggle-track"><span class="reading-toggle-knob"></span></span><span class="reading-toggle-label">共读</span></button>
+          <button id="readingAppearanceButton" type="button" class="reading-appearance-button" aria-label="阅读设置：纸张颜色和字号" title="阅读设置">Aa</button>
         </div>
         <div class="reading-layout">
           <section class="reading-book-panel" aria-label="书籍正文">
@@ -229,6 +230,17 @@
         </div>
       </div>
       <div id="readingNotice" class="reading-notice" role="status"></div>
+      <dialog id="readingAppearanceDialog" class="reading-appearance-dialog" aria-labelledby="readingAppearanceTitle">
+        <div class="reading-dialog-head"><strong id="readingAppearanceTitle">阅读设置</strong><button id="readingAppearanceClose" type="button" aria-label="关闭阅读设置">关闭</button></div>
+        <p class="reading-appearance-description">选择喜欢的纸张颜色，调到舒服的字号。</p>
+        <div class="reading-palette-options" role="group" aria-label="纸张配色">
+          <button type="button" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>原版冰蓝</span></button>
+          <button type="button" class="reading-palette-choice reading-palette-day" data-reading-theme="day" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>日间暖白</span></button>
+          <button type="button" class="reading-palette-choice reading-palette-warm" data-reading-theme="warm" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>夜间暖纸</span></button>
+        </div>
+        <div class="reading-font-controls"><span>正文大小</span><div class="reading-font-buttons"><button id="readingFontDecrease" type="button" aria-label="缩小字号">−</button><output id="readingFontValue" aria-live="polite">17px</output><button id="readingFontIncrease" type="button" aria-label="放大字号">＋</button></div></div>
+        <p class="reading-appearance-description">仅调整书页；共读对话与小家的外观保持不变。选择会自动保存。</p>
+      </dialog>
       <dialog id="readingTocDialog" class="reading-side-dialog reading-toc-drawer"><div class="reading-dialog-head"><strong>本书目录</strong><button id="readingTocClose" type="button">关闭</button></div><div id="readingTocList" class="reading-dialog-body"></div><form id="readingTocForm" class="reading-add-chapter"><input id="readingTocTitle" maxlength="100" placeholder="手动添加当前章节标题" aria-label="章节标题"><button type="submit">添加</button></form></dialog>
       <dialog id="readingNotesDialog" class="reading-side-dialog"><div class="reading-dialog-head"><strong>划线与笔记</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
       <dialog id="readingNoteDialog" class="reading-note-dialog"><form id="readingNoteForm" method="dialog"><strong id="readingNoteTitle">写批注</strong><blockquote id="readingNoteQuote"></blockquote><textarea id="readingNoteText" rows="5" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteCancel" type="button">取消</button><button type="submit">保存</button></div></form></dialog>
