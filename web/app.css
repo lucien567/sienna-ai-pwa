@@ -809,3 +809,4 @@ dialog::backdrop {
   }
   .reading-float-zone:has(.reading-fab[aria-expanded="true"]) { z-index: 44; }
 }
+@media (max-width: 760px) { .reading-float-zone.at-left .reading-bubble { right: auto; left: 0; border-radius: 17px 17px 17px 6px; } }
