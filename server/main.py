@@ -417,7 +417,10 @@ async def delete_reply_conversation(conversation_id: str):
 
 @app.get("/relay/app/conversations")
 async def list_conversations() -> dict[str, object]:
-    return {"conversations": storage.list_conversations()}
+    return {"conversations": [
+        item for item in storage.list_conversations()
+        if not str(item["id"]).startswith("reading-")
+    ]}
 
 
 @app.get("/relay/app/history")
