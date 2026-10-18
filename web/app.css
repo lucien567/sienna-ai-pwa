@@ -884,3 +884,79 @@ dialog::backdrop {
 @media (prefers-reduced-motion: reduce) {
   .reading-fab.reading-thinking { animation: none; outline: 2px solid #8bc3e9; }
 }
+
+/* Reading V3.1: one-row controls, edge-peeking Lucien and native ebook drawer. */
+.reading-toc-drawer {
+  position: fixed; inset: 0 auto 0 0; margin: 0;
+  width: min(80vw,370px); max-width: none; height: 100dvh; max-height: none;
+  border-radius: 0 22px 22px 0;
+  padding: max(16px, env(safe-area-inset-top)) 14px max(14px, env(safe-area-inset-bottom));
+  background: #edf6ffed; backdrop-filter: blur(24px); -webkit-backdrop-filter: blur(24px);
+  box-shadow: 15px 0 45px #25497144;
+}
+.reading-toc-drawer[open] { animation: reading-drawer-in .22s ease-out both; }
+.reading-toc-drawer::backdrop { background: #1b35484d; }
+.reading-toc-drawer .reading-dialog-body { max-height: calc(100dvh - 170px); }
+.reading-toc-drawer .reading-chapter.is-current {
+  color: #3b6890; background: #bcdaf4bc; font-weight: 650;
+  border-left: 3px solid #6b9dcc;
+}
+@keyframes reading-drawer-in { from { transform: translateX(-100%); } to { transform: translateX(0); } }
+.reading-reader .reading-toolbar {
+  display: flex; align-items: center; flex-wrap: nowrap; gap: 7px;
+  min-width: 0; padding: 9px 12px 7px; max-height: 72px;
+}
+.reading-reader .reading-back-shelf, .reading-reader .reading-book-edit {
+  min-width: 0; flex: 0 0 auto; padding: 7px 9px; min-height: 34px;
+  font-size: .78rem; border-radius: 11px;
+}
+.reading-reader .reading-toolbar .reading-toggle {
+  display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto;
+  margin-left: auto; padding: 5px; min-height: 34px;
+  border: none; background: transparent; color: #60819d;
+  box-shadow: none; font-size: .75rem; white-space: nowrap;
+}
+.reading-toggle-track {
+  display: flex; align-items: center; width: 33px; height: 19px;
+  border-radius: 20px; padding: 2px; background: #b8c9d6;
+  transition: background .18s;
+}
+.reading-toggle-knob {
+  width: 15px; height: 15px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 3px #3c61763a; transition: transform .18s;
+}
+.reading-toggle[aria-checked="true"] .reading-toggle-track { background: #6b9dc3; }
+.reading-toggle[aria-checked="true"] .reading-toggle-knob { transform: translateX(14px); }
+.reading-reader .reading-layout { padding-top: 0; }
+.reading-privacy { display: none !important; }
+@media (max-width:760px) {
+  .reading-reader .reading-toolbar {
+    gap: clamp(3px,1.5vw,8px); padding: 7px 6px 6px; max-height: 54px;
+  }
+  .reading-reader .reading-back-shelf, .reading-reader .reading-book-edit {
+    padding: 6px 5px; min-height: 32px; font-size: clamp(.69rem, 2.7vw, .82rem);
+    border-radius: 9px;
+  }
+  .reading-reader .reading-toolbar .reading-toggle {
+    padding: 3px 2px; gap: 4px; min-height: 32px; font-size: .7rem;
+  }
+  .reading-toggle-track { width: 29px; height: 18px; }
+  .reading-toggle-knob { width: 14px; height: 14px; }
+  .reading-toggle[aria-checked="true"] .reading-toggle-knob { transform: translateX(11px); }
+  .reading-reader .reading-layout { padding: 0 6px calc(7px + env(safe-area-inset-bottom)); }
+  .reading-page { padding: 13px 15px; }
+  .reading-paper-top { padding: 9px 13px; }
+  .reading-float-zone {
+    transition: transform .23s ease; will-change: transform;
+  }
+  .reading-float-zone.is-docked.at-right { transform: translateX(36px); }
+  .reading-float-zone.is-docked.at-left { transform: translateX(-36px); }
+  .reading-float-zone.is-docked .reading-fab { opacity: .86; }
+  .reading-float-zone.reading-has-preview { transform: translateX(0) !important; }
+  .reading-float-zone.at-right .reading-bubble { right: 0; left: auto; }
+  .reading-float-zone.at-left .reading-bubble { left: 0; right: auto; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reading-toc-drawer[open] { animation: none; }
+  .reading-float-zone { transition: none; }
+}
