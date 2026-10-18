@@ -1,0 +1,126 @@
+async function history(scrollAfterLoad = false, resetPage = false) {
+  const requestedId = conversationId;
+  const params = new URLSearchParams({ conversation_id: conversationId });
+  if (!resetPage && messageNodes.size) {
+    params.set("since", String(Math.max(...messageNodes.keys())));
+  }
+  const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
+  if (!response.ok) throw new Error(String(response.status));
+  const result = await response.json();
+  if (requestedId !== conversationId) return;
+  if (resetPage) {
+    historyHasMore = Boolean(result.pagination?.has_more);
+    historyBefore = result.pagination?.before || null;
+  }
+  historyRendering = true;
+  for (const message of result.messages) render(message, { autoScroll: false });
+  historyRendering = false;
+  if (scrollAfterLoad) scrollToLatest(false);
+  else updateScrollButton();
+  return result.conversation;
+}
+
+async function loadOlderHistory() {
+  if (historyLoading || !historyHasMore || !historyBefore) return;
+  historyLoading = true;
+  const requestedId = conversationId;
+  const params = new URLSearchParams({
+    conversation_id: conversationId,
+    before: String(historyBefore),
+  });
+  const previousHeight = messages.scrollHeight;
+  const anchor = messages.firstElementChild;
+  try {
+    const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
+    if (!response.ok) throw new Error(String(response.status));
+    const result = await response.json();
+    if (requestedId !== conversationId) return;
+    historyRendering = true;
+    for (const message of result.messages) {
+      render(message, { autoScroll: false, beforeNode: anchor });
+    }
+    historyRendering = false;
+    historyHasMore = Boolean(result.pagination?.has_more);
+    historyBefore = result.pagination?.before || null;
+    requestAnimationFrame(() => {
+      messages.scrollTop += messages.scrollHeight - previousHeight;
+      updateScrollButton();
+    });
+  } finally {
+    historyRendering = false;
+    historyLoading = false;
+  }
+}
+
+function connectStream() {
+  stream?.close();
+  const params = new URLSearchParams({ conversation_id: conversationId });
+  stream = new EventSource(`${API}/app/stream?${params}`);
+  stream.onopen = () => status.textContent = "在家";
+  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onerror = () => status.textContent = "正在重新连接…";
+  stream.addEventListener("memory_status", event => {
+    const memory = JSON.parse(event.data);
+    if (!["written", "failed"].includes(memory.status)) return;
+    const key = `${memory.message_id}:${memory.status}`;
+    if (shownMemoryStatuses.has(key)) return;
+    shownMemoryStatuses.add(key);
+    showMemoryToast(
+      memory.status === "written" ? "记忆保存成功" : "记忆保存失败",
+      memory.status === "failed",
+    );
+  });
+  stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
+}
+
+async function enter(forceHome = false) {
+  await loadConversation();
+  login.classList.add("hidden");
+  app.classList.remove("hidden");
+  if (forceHome || !/^#\/(home|chat|settings|memory)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
+  updateHomeTime();
+  showView();
+  refreshPushButton().catch(() => {
+    pushButton.disabled = true;
+    pushButton.title = "通知状态读取失败";
+  });
+}
+
+async function loadConversation() {
+  const requestedId = conversationId;
+  send.disabled = true;
+  stream?.close();
+  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  messageNodes.clear();
+  messageCache.clear();
+  lastHumanMessage = undefined;
+  followLatest = true;
+  historyBefore = null;
+  historyHasMore = false;
+  historyLoading = false;
+  messages.classList.add("messages-loading");
+  messages.replaceChildren(empty);
+  status.textContent = "连接中";
+  try {
+    const conversation = await history(true, true);
+    if (requestedId !== conversationId) return;
+    if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
+    connectStream();
+  } finally {
+    if (requestedId === conversationId) {
+      send.disabled = false;
+      requestAnimationFrame(() => messages.classList.remove("messages-loading"));
+    }
+  }
+}
+
+async function switchConversation(id) {
+  selectedFiles = [];
+  files.value = "";
+  showSelectedFiles();
+  conversationId = id;
+  localStorage.setItem(CONVERSATION_KEY, conversationId);
+  await loadConversation();
+  input.focus();
+}
+
