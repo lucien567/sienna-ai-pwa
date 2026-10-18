@@ -84,6 +84,9 @@ export function createReadingRoom({ api, getRoute }) {
   let pendingPoll = null;
   let statusTimer = null;
   let toolbarHidden = false;
+  let fabDocked = false;
+  let tocTouchStart = null;
+  let privacyAcknowledged = false;
   let drag = null;
   let suppressFabClick = false;
   const fabPositionKey = "sienna-reading-fab-position-v1";
@@ -215,6 +218,7 @@ export function createReadingRoom({ api, getRoute }) {
       button.type = "button";
       button.className = "reading-chapter";
       button.textContent = entry.title;
+      button.dataset.position = entry.position;
       button.addEventListener("click", () => {
         tocDialog.close();
         setPosition(entry.position).catch(e => say(e.message, 6000));
@@ -226,6 +230,9 @@ export function createReadingRoom({ api, getRoute }) {
       p.textContent = "这本书暂无可识别章节，可以在当前阅读位置手动添加。";
       list.append(p);
     }
+    const current = (book.toc || []).filter(x => x.position <= pages[index].start).at(-1);
+    const active = [...list.querySelectorAll(".reading-chapter")].find(x => Number(x.dataset.position) === current?.position);
+    if (active) { active.classList.add("is-current"); requestAnimationFrame(() => active.scrollIntoView({block:"center"})); }
     tocDialog.showModal();
   }
 
@@ -281,9 +288,15 @@ export function createReadingRoom({ api, getRoute }) {
     const top = Math.max(70, Math.min(Math.max(70, height - diameter - 92), Math.round(fraction * height)));
     zone.style.left = (side === "left" ? margin : Math.max(margin, width - diameter - margin)) + "px";
     zone.classList.toggle("at-left", side === "left");
+    zone.classList.toggle("at-right", side !== "left");
     zone.style.top = top + "px";
     zone.style.right = "auto";
     zone.style.bottom = "auto";
+  }
+
+  function dockFab(dock = true) {
+    fabDocked = dock;
+    el("readingFloatZone").classList.toggle("is-docked", dock && !panelOpen);
   }
 
   function restoreFabPosition() {
@@ -291,6 +304,7 @@ export function createReadingRoom({ api, getRoute }) {
     try { value = JSON.parse(localStorage.getItem(fabPositionKey) || "{}"); } catch {}
     locateFab(value.side === "left" ? "left" : "right",
       Number.isFinite(value.y) ? Math.max(0, Math.min(1, value.y)) : 0.56);
+    dockFab(true);
   }
 
   function finishFabDrag(event) {
@@ -306,6 +320,7 @@ export function createReadingRoom({ api, getRoute }) {
     const y = parseFloat(zone.style.top) / Math.max(1, bounds.height);
     locateFab(side, y);
     localStorage.setItem(fabPositionKey, JSON.stringify({ side, y }));
+    dockFab(true);
   }
 
   function clearConnection() {
@@ -320,6 +335,8 @@ export function createReadingRoom({ api, getRoute }) {
 
   function setPanel(open) {
     panelOpen = Boolean(open && book?.active);
+    if (!panelOpen && book?.active) dockFab(true);
+    if (panelOpen) dockFab(false);
     companion.classList.toggle("reading-chat-open", panelOpen);
     backdrop.classList.toggle("hidden", !panelOpen);
     fab.setAttribute("aria-expanded", String(panelOpen));
@@ -335,8 +352,9 @@ export function createReadingRoom({ api, getRoute }) {
 
   function updateMode() {
     toggle.disabled = !book;
-    toggle.setAttribute("aria-pressed", String(Boolean(book?.active)));
-    toggle.textContent = book?.active ? "共读中 · 关闭" : "开启与 Lucien 共读";
+    toggle.setAttribute("aria-checked", String(Boolean(book?.active)));
+    toggle.setAttribute("aria-label", book?.active ? "关闭与 Lucien 共读" : "开启与 Lucien 共读");
+    toggle.title = book?.active ? "关闭共读" : "开启共读";
     form.classList.toggle("hidden", !book?.active);
     fab.classList.toggle("hidden", !book?.active);
     if (!book?.active) { currentPending.clear(); fab.classList.remove("reading-thinking"); }
@@ -484,6 +502,8 @@ export function createReadingRoom({ api, getRoute }) {
     unreadCount += 1;
     unread.textContent = String(Math.min(9, unreadCount));
     unread.classList.remove("hidden");
+    dockFab(false);
+    clearTimeout(previewTimer);
     if (item.origin === "auto") {
       bubble.textContent = "Lucien · 主动分享：" + item.text.trim().slice(0, 58);
     } else {
@@ -491,7 +511,10 @@ export function createReadingRoom({ api, getRoute }) {
     }
     bubble.classList.remove("hidden");
     clearTimeout(previewTimer);
-    previewTimer = setTimeout(() => bubble.classList.add("hidden"), 8000);
+    previewTimer = setTimeout(() => {
+      bubble.classList.add("hidden");
+      if (!panelOpen) dockFab(true);
+    }, 8000);
   }
 
   async function refreshDiscussion(announce = false) {
@@ -632,6 +655,10 @@ export function createReadingRoom({ api, getRoute }) {
 
   async function toggleReading() {
     if (!book || busy) return;
+    if (!book.active && !localStorage.getItem("reading_privacy_confirmed")) {
+      if (!window.confirm("开启共读后，当前已读片段会发送到你所选的模型通道用于讨论。是否开启？")) return;
+      localStorage.setItem("reading_privacy_confirmed", "yes");
+    }
     busy = true;
     toggle.disabled = true;
     try {
@@ -737,6 +764,12 @@ export function createReadingRoom({ api, getRoute }) {
     el("readingTocButton").addEventListener("click", showToc);
     el("readingNotesButton").addEventListener("click", showNotes);
     el("readingTocClose").addEventListener("click", () => tocDialog.close());
+    tocDialog.addEventListener("click", event => { if (event.target === tocDialog) tocDialog.close(); });
+    tocDialog.addEventListener("touchstart", event => { tocTouchStart = event.touches[0]?.clientX ?? null; }, { passive: true });
+    tocDialog.addEventListener("touchend", event => {
+      if (tocTouchStart != null && tocTouchStart - (event.changedTouches[0]?.clientX ?? tocTouchStart) > 75) tocDialog.close();
+      tocTouchStart = null;
+    }, { passive: true });
     el("readingNotesClose").addEventListener("click", () => notesDialog.close());
     el("readingTocForm").addEventListener("submit", async event => {
       event.preventDefault();
@@ -821,6 +854,7 @@ export function createReadingRoom({ api, getRoute }) {
     form.addEventListener("submit", talk);
     fab.addEventListener("pointerdown", event => {
       if (event.button !== 0 || !book?.active) return;
+      dockFab(false);
       const zone = el("readingFloatZone");
       drag = {
         id: event.pointerId, x: event.clientX, y: event.clientY,
@@ -844,6 +878,7 @@ export function createReadingRoom({ api, getRoute }) {
     fab.addEventListener("pointercancel", finishFabDrag);
     fab.addEventListener("click", () => {
       if (suppressFabClick) { suppressFabClick = false; return; }
+      if (fabDocked) { dockFab(false); return; }
       setPanel(!panelOpen);
     });
     window.addEventListener("resize", restoreFabPosition);
