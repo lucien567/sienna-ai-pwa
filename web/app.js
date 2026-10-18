@@ -1037,7 +1037,9 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
       const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
       const memory = item.memory_ms == null ? "未记录" : `${(item.memory_ms / 1000).toFixed(1)} 秒`;
       const first = item.first_delta_ms == null ? "未提供" : `${(item.first_delta_ms / 1000).toFixed(1)} 秒`;
-      line.textContent = `${item.provider} · ${item.status} · 总耗时 ${(item.total_ms / 1000).toFixed(1)} 秒 · 记忆 ${memory} · 首字 ${first} · ${cache}`;
+      const context = item.context_ms == null ? "未记录" : `${(item.context_ms / 1000).toFixed(1)} 秒`;
+      const model = item.model_ms == null ? "未记录" : `${(item.model_ms / 1000).toFixed(1)} 秒`;
+      line.textContent = `${item.provider} · ${item.status} · 总 ${(item.total_ms / 1000).toFixed(1)} 秒 · 记忆 ${memory} · 上下文 ${context} · 模型 ${model} · 首字 ${first} · ${cache}`;
       target.append(line);
     }
   } catch (error) {
