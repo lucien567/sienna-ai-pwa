@@ -85,6 +85,7 @@ export function createReadingRoom({ api, getRoute }) {
   let statusTimer = null;
   let toolbarHidden = false;
   let fabDocked = false;
+  let fabWasDockedOnDown = false;
   let tocTouchStart = null;
   let privacyAcknowledged = false;
   let drag = null;
@@ -313,6 +314,7 @@ export function createReadingRoom({ api, getRoute }) {
     drag = null;
     fab.releasePointerCapture?.(event.pointerId);
     if (!last.moved) return;
+    fabWasDockedOnDown = false;
     suppressFabClick = true;
     const zone = el("readingFloatZone");
     const bounds = reader.getBoundingClientRect();
@@ -854,6 +856,7 @@ export function createReadingRoom({ api, getRoute }) {
     form.addEventListener("submit", talk);
     fab.addEventListener("pointerdown", event => {
       if (event.button !== 0 || !book?.active) return;
+      fabWasDockedOnDown = fabDocked;
       dockFab(false);
       const zone = el("readingFloatZone");
       drag = {
@@ -878,7 +881,7 @@ export function createReadingRoom({ api, getRoute }) {
     fab.addEventListener("pointercancel", finishFabDrag);
     fab.addEventListener("click", () => {
       if (suppressFabClick) { suppressFabClick = false; return; }
-      if (fabDocked) { dockFab(false); return; }
+      if (fabWasDockedOnDown) { fabWasDockedOnDown = false; dockFab(false); return; }
       setPanel(!panelOpen);
     });
     window.addEventListener("resize", restoreFabPosition);
