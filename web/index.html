@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=39">
+  <link rel="stylesheet" href="app.css?v=40">
 </head>
 <body>
   <section id="login" class="login">
@@ -44,6 +44,9 @@
           </button>
           <button id="homeMemory" class="desktop-app" type="button" aria-label="进入记忆中心">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.3-8.8-8A5 5 0 0 1 12 6a5 5 0 0 1 8.8 6C19 15.7 12 20 12 20Z"/></svg></span><span>记忆</span>
+          </button>
+          <button id="homeReading" class="desktop-app" type="button" aria-label="进入共读室">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/><path d="M12 6v14"/></svg></span><span>共读</span>
           </button>
           <button id="homeSettings" class="desktop-app" type="button" aria-label="进入设置">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
@@ -166,6 +169,50 @@
         <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
       </div>
     </section>
+
+    <section id="readingView" class="view reading-view hidden" aria-label="与 Lucien 共读">
+      <header class="reading-header">
+        <button id="readingReturn" type="button" class="plain-button" aria-label="返回小家">‹</button>
+        <div class="reading-identity"><strong>我们的共读室</strong><span>ONE BOOK · TWO MINDS</span></div>
+        <span aria-hidden="true" class="reading-header-mark">S × L</span>
+      </header>
+      <div class="reading-toolbar">
+        <label class="reading-shelf-label" for="readingShelf">书架
+          <select id="readingShelf" aria-label="选择书籍"></select>
+        </label>
+        <input id="readingImport" type="file" accept=".epub,.txt,.md,text/plain,text/markdown,application/epub+zip" hidden>
+        <button id="readingImportButton" class="secondary-button" type="button">＋ 导入书籍</button>
+        <button id="readingToggle" type="button" class="reading-toggle" aria-pressed="false" disabled>开启与 Lucien 共读</button>
+      </div>
+      <div id="readingNotice" class="reading-notice" role="status">书籍只保存在你的小家里。</div>
+      <div class="reading-layout">
+        <section class="reading-book-panel" aria-label="书籍正文">
+          <div class="reading-paper-top">
+            <h2 id="readingBookTitle">选一本书，开始共读</h2>
+            <span id="readingProgress"></span>
+          </div>
+          <div id="readingPage" class="reading-page" tabindex="0">可以导入 EPUB、TXT 或 Markdown。</div>
+          <nav class="reading-pager" aria-label="翻页">
+            <button id="readingPrevious" class="secondary-button" type="button" disabled>‹ 上一页</button>
+            <button id="readingNext" class="secondary-button" type="button" disabled>下一页 ›</button>
+          </nav>
+        </section>
+        <aside class="reading-companion" aria-label="Lucien 的共读讨论">
+          <div class="reading-companion-top">
+            <strong>Lucien</strong>
+            <p id="readingCompanionCaption">先打开一本书</p>
+          </div>
+          <div id="readingThread" class="reading-thread" aria-live="polite">
+            <p class="reading-thread-empty">从这一页开始，我们慢慢聊。</p>
+          </div>
+          <form id="readingForm" class="reading-form hidden">
+            <textarea id="readingMessage" rows="2" maxlength="3000" placeholder="这段你怎么看？" aria-label="和 Lucien 讨论"></textarea>
+            <button id="readingSend" type="submit" aria-label="发送共读消息">发送</button>
+          </form>
+        </aside>
+      </div>
+    </section>
+
   </main>
 
   <dialog id="chatMenuDialog" aria-label="聊天菜单">
@@ -188,6 +235,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=39"></script>
+  <script type="module" src="app.js?v=40"></script>
 </body>
 </html>
