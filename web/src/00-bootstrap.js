@@ -1,4 +1,4 @@
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=39";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=40";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
@@ -34,6 +34,7 @@ document.body.append(memoryToast);
 const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
+let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];

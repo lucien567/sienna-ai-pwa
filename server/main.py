@@ -228,6 +228,10 @@ class ProviderModelsRequest(BaseModel):
     api_key: str = Field(default="", max_length=8_192)
 
 
+class ChatModelSettingsUpdate(BaseModel):
+    model: str = Field(default="", max_length=200)
+
+
 class MemoryWriterSettingsUpdate(BaseModel):
     mode: str = Field(max_length=20)
     provider_id: str = Field(default="", max_length=50)
@@ -326,14 +330,16 @@ async def collect_codex_reply(
     submission_observer = external.get("_submission_observer")
     if callable(submission_observer):
         submission_observer()
-    async for event in stream_chat_events(prompt, image_paths):
+    chat_settings = local_executor.chat_settings(codex_route()["model"])
+    selected_model = str(chat_settings["resolved_model"])
+    async for event in stream_chat_events(prompt, image_paths, selected_model):
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
             reply += str(event["content"])
         elif event.get("type") == "done":
             succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
-    return {"text": reply, "route": codex_route()}
+    return {"text": reply, "route": codex_route(selected_model)}
 
 
 reply_coordinator = ReplyCoordinator(
@@ -522,12 +528,30 @@ async def get_settings():
     try:
         return {
             "claude": await local_executor.settings(),
+            "chat_model": local_executor.chat_settings(codex_route()["model"]),
             "memory_writer": local_executor.writer_settings(codex_route()["model"]),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
         }
     except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
+
+
+@app.put("/relay/app/settings/chat-model")
+async def update_chat_model_settings(body: ChatModelSettingsUpdate):
+    if reply_coordinator.any_busy:
+        return JSONResponse(
+            {"error": "wait for replies before changing settings"},
+            status_code=409,
+        )
+    try:
+        return {
+            "chat_model": local_executor.update_chat_settings(
+                body.model_dump(), codex_route()["model"],
+            )
+        }
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
 
 
 @app.put("/relay/app/settings/claude/{provider}")

@@ -254,10 +254,11 @@ def build_model_input(
 async def stream_chat_events(
     message: str,
     image_paths: list[str] | tuple[str, ...] = (),
+    model: str = "",
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        async for event in _codex_events(message, image_paths):
+        async for event in _codex_events(message, image_paths, model=model):
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}

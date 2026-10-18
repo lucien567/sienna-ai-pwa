@@ -83,14 +83,17 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_collects_stream_events_inside_fastapi(self):
         calls = []
 
-        async def fake_stream(message, image_paths):
-            calls.append((message, image_paths))
+        async def fake_stream(message, image_paths, model):
+            calls.append((message, image_paths, model))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
 
         with (
             patch("server.main.prepare_chat_prompt", return_value="final prompt"),
             patch("server.main.stream_chat_events", new=fake_stream),
+            patch("server.main.local_executor.chat_settings", return_value={
+                "model": "gpt-selected", "resolved_model": "gpt-selected",
+            }),
         ):
             reply = await collect_codex_reply("main", 7, {
                 "home_memory": "",
@@ -101,8 +104,24 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(reply["text"], "你好")
         self.assertEqual(reply["route"]["provider_id"], "codex")
-        self.assertEqual(reply["route"]["model"], "gpt-5.6-sol")
-        self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"])])
+        self.assertEqual(reply["route"]["model"], "gpt-selected")
+        self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"], "gpt-selected")])
+
+    async def test_stream_forwards_selected_model_to_codex_app_server(self):
+        calls = []
+
+        async def fake_events(*args, **kwargs):
+            calls.append((args, kwargs))
+            yield CodexAppServerEvent("text_delta", text="ok")
+            yield CodexAppServerEvent("completed")
+
+        with patch("server.codex_chat._codex_events", new=fake_events):
+            from server.codex_chat import stream_chat_events
+
+            events = [event async for event in stream_chat_events("prompt", (), "gpt-selected")]
+
+        self.assertTrue(events[-1]["ok"])
+        self.assertEqual(calls[0][1]["model"], "gpt-selected")
 
     async def test_timeout_reaches_reply_coordinator_instead_of_becoming_generic_stream_failure(self):
         async def fake_events(*_args, **_kwargs):

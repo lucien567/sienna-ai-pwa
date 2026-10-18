@@ -825,6 +825,7 @@ class LocalExecutor:
         self.push_subject = push_subject
         self.send_push = send_push or self._send_push
         self.writer = {}
+        self.chat = {}
         self.saved = self._read_settings()
         if required_provider:
             self._config(required_provider, require=True)
@@ -841,9 +842,12 @@ class LocalExecutor:
         writer = value.get("memory_writer")
         if isinstance(writer, dict):
             self.writer = writer
+        chat = value.get("chat")
+        if isinstance(chat, dict):
+            self.chat = chat
         normalized: dict[str, dict[str, object]] = {}
         for provider, saved in value.items():
-            if provider == "memory_writer":
+            if provider in {"memory_writer", "chat"}:
                 continue
             if not isinstance(saved, dict):
                 continue
@@ -871,7 +875,11 @@ class LocalExecutor:
     def _save_settings(self) -> None:
         self.settings_path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.settings_path.with_suffix(self.settings_path.suffix + ".tmp")
-        value = {**self.saved, **({"memory_writer": self.writer} if self.writer else {})}
+        value = {
+            **self.saved,
+            **({"memory_writer": self.writer} if self.writer else {}),
+            **({"chat": self.chat} if self.chat else {}),
+        }
         temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
         os.replace(temporary, self.settings_path)
 
@@ -927,6 +935,27 @@ class LocalExecutor:
                 in (approved if isinstance(approved, list) else [])
             ) if mode == "dedicated" else None,
         }
+
+    def chat_settings(self, default_codex_model: str) -> dict[str, object]:
+        model = str(self.chat.get("model") or "")
+        return {
+            "model": model,
+            "default_model": default_codex_model,
+            "resolved_model": model or default_codex_model,
+            "legacy_default": not bool(model),
+        }
+
+    def update_chat_settings(
+        self,
+        settings: dict[str, object],
+        default_codex_model: str,
+    ) -> dict[str, object]:
+        model = str(settings.get("model") or "").strip()
+        if len(model) > 200 or "\r" in model or "\n" in model:
+            raise ProviderError("invalid model")
+        self.chat = {"model": model} if model else {}
+        self._save_settings()
+        return self.chat_settings(default_codex_model)
 
     def update_writer_settings(
         self,
