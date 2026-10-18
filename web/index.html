@@ -182,8 +182,10 @@
         </label>
         <input id="readingImport" type="file" accept=".epub,.txt,.md,text/plain,text/markdown,application/epub+zip" hidden>
         <button id="readingImportButton" class="secondary-button" type="button">＋ 导入书籍</button>
+        <button id="readingDeleteButton" class="secondary-button" type="button" disabled title="删除当前书籍及其共读记录">删除书籍</button>
         <button id="readingToggle" type="button" class="reading-toggle" aria-pressed="false" disabled>开启与 Lucien 共读</button>
       </div>
+      <p class="reading-privacy">开启共读时，已读片段会发送给当前选择的模型通道用于讨论。</p>
       <div id="readingNotice" class="reading-notice" role="status">书籍只保存在你的小家里。</div>
       <div class="reading-layout">
         <section class="reading-book-panel" aria-label="书籍正文">
