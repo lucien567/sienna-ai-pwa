@@ -15,16 +15,16 @@ async function request(url, options = {}) {
   return result || {};
 }
 
-function pagesFor(text) {
+function pagesFor(text, pageChars = PAGE_CHARS) {
   // Python's SQLite positions count Unicode code points, not UTF-16 code units.
   const chars = Array.from(text);
   const result = [];
   let start = 0;
   while (start < chars.length) {
-    let end = Math.min(chars.length, start + PAGE_CHARS);
+    let end = Math.min(chars.length, start + pageChars);
     if (end < chars.length) {
       const stop = chars.lastIndexOf("\n", end);
-      if (stop > start + 700) end = stop + 1;
+      if (stop > start + Math.floor(pageChars * .46)) end = stop + 1;
     }
     result.push({ start, end, text: chars.slice(start, end).join("") });
     start = end;
@@ -62,6 +62,10 @@ export function createReadingRoom({ api, getRoute }) {
   const tocDialog = el("readingTocDialog");
   const notesDialog = el("readingNotesDialog");
   const noteDialog = el("readingNoteDialog");
+  const appearanceDialog = el("readingAppearanceDialog");
+  const fontValue = el("readingFontValue");
+  const fontDecrease = el("readingFontDecrease");
+  const fontIncrease = el("readingFontIncrease");
 
   let books = [];
   let book = null;
@@ -96,6 +100,56 @@ export function createReadingRoom({ api, getRoute }) {
   let drag = null;
   let suppressFabClick = false;
   const fabPositionKey = "sienna-reading-fab-position-v1";
+  const appearanceKey = "sienna-reading-appearance-v1";
+  const supportedThemes = new Set(["blue", "day", "warm"]);
+  const FONT_MIN = 14;
+  const FONT_MAX = 26;
+  let readingAppearance = { theme: "blue", fontSize: 17 };
+  try {
+    const saved = JSON.parse(localStorage.getItem(appearanceKey) || "{}");
+    if (supportedThemes.has(saved.theme)) readingAppearance.theme = saved.theme;
+    if (Number.isInteger(saved.fontSize) && saved.fontSize >= FONT_MIN && saved.fontSize <= FONT_MAX) {
+      readingAppearance.fontSize = saved.fontSize;
+    }
+  } catch {
+    // Invalid local appearance data falls back to existing ice-blue reader.
+  }
+
+  function pageSizeForFont() {
+    return Math.max(660, Math.min(1900, Math.round(PAGE_CHARS * Math.pow(17 / readingAppearance.fontSize, 1.55))));
+  }
+
+  function updateAppearance() {
+    for (const theme of supportedThemes) reader.classList.toggle("reading-theme-" + theme, readingAppearance.theme === theme);
+    page.style.fontSize = readingAppearance.fontSize + "px";
+    fontValue.textContent = readingAppearance.fontSize + "px";
+    fontDecrease.disabled = readingAppearance.fontSize <= FONT_MIN;
+    fontIncrease.disabled = readingAppearance.fontSize >= FONT_MAX;
+    appearanceDialog.querySelectorAll("[data-reading-theme]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.readingTheme === readingAppearance.theme));
+    });
+  }
+
+  function setAppearance({ theme = readingAppearance.theme, fontSize = readingAppearance.fontSize }) {
+    if (!supportedThemes.has(theme) || !Number.isInteger(fontSize) ||
+        fontSize < FONT_MIN || fontSize > FONT_MAX) return;
+    const changedFont = fontSize !== readingAppearance.fontSize;
+    // Anchor on the first character of the current page, not the page number.
+    const anchor = pages[index]?.start ?? 0;
+    readingAppearance = { theme, fontSize };
+    localStorage.setItem(appearanceKey, JSON.stringify(readingAppearance));
+    updateAppearance();
+    if (book && changedFont) {
+      pages = pagesFor(book.content, pageSizeForFont());
+      const target = pages.findIndex(item => anchor < item.end);
+      index = target === -1 ? pages.length - 1 : target;
+      page.scrollTop = 0;
+      showPage();
+      // The content and its stored reading progress never change.
+      // Only the visual pagination is recalculated.
+    }
+  }
+
 
   function say(value, duration = 2700) {
     clearTimeout(statusTimer);
@@ -625,7 +679,7 @@ export function createReadingRoom({ api, getRoute }) {
     if (run !== generation || !entered) return;
     book = result.book;
     contentChars = Array.from(book.content);
-    pages = pagesFor(book.content);
+    pages = pagesFor(book.content, pageSizeForFont());
     index = pages.findIndex(x => book.position < x.end);
     if (index === -1) index = pages.length - 1;
     lastMessageId = 0;
@@ -770,6 +824,15 @@ export function createReadingRoom({ api, getRoute }) {
   function setup() {
     if (initialized) return;
     initialized = true;
+    updateAppearance();
+    el("readingAppearanceButton").addEventListener("click", () => appearanceDialog.showModal());
+    el("readingAppearanceClose").addEventListener("click", () => appearanceDialog.close());
+    appearanceDialog.addEventListener("click", event => { if (event.target === appearanceDialog) appearanceDialog.close(); });
+    appearanceDialog.querySelectorAll("[data-reading-theme]").forEach(button => {
+      button.addEventListener("click", () => setAppearance({ theme: button.dataset.readingTheme }));
+    });
+    fontDecrease.addEventListener("click", () => setAppearance({ fontSize: Math.max(FONT_MIN, readingAppearance.fontSize - 1) }));
+    fontIncrease.addEventListener("click", () => setAppearance({ fontSize: Math.min(FONT_MAX, readingAppearance.fontSize + 1) }));
     el("readingTocButton").addEventListener("click", showToc);
     el("readingNotesButton").addEventListener("click", showNotes);
     el("readingTocClose").addEventListener("click", () => tocDialog.close());
