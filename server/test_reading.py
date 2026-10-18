@@ -76,6 +76,14 @@ class ReadingLibraryTest(unittest.TestCase):
         self.assertFalse(self.library.reserve_auto(key, 1500, now=1000))
         self.assertEqual(self.library.get(key)["position"], 1500)
 
+    def test_deleting_a_book_removes_private_text(self):
+        book = self.library.add("temporary.txt", b"private reading passage")
+        self.assertEqual(len(self.library.list_books()), 1)
+        self.library.delete(book["id"])
+        self.assertEqual(self.library.list_books(), [])
+        with self.assertRaises(LookupError):
+            self.library.get(book["id"])
+
     def test_excerpt_never_includes_unread_suffix(self):
         book = self.library.add("novel.txt", b"A" * 600 + b"SECRET_FUTURE")
         self.library.update_position(book["id"], 400)
