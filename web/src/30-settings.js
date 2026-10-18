@@ -78,6 +78,7 @@ function showProviderFields() {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
+  document.querySelector("#codexStreamRow").classList.toggle("hidden", provider !== "codex");
   document.querySelector("#apiFields").classList.toggle("hidden", !api);
   document.querySelector("#codexModelFields").classList.toggle("hidden", provider !== "codex");
   if (provider === "codex") showChatModelSettings();
