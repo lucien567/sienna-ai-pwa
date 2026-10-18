@@ -84,7 +84,7 @@ function connectStream() {
     }
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = preview.dataset.text.split(/\\r?\\n[ \\t]*\\r?\\n+/).filter(Boolean);
+    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
     preview.replaceChildren(...parts.map(part => {
       const bubble = document.createElement("div");
       bubble.className = "message ai";
