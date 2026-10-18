@@ -1095,3 +1095,16 @@ dialog::backdrop {
 @media (prefers-reduced-motion: reduce) {
   .reading-reader .reading-book-panel { transition: none; }
 }
+
+/* Reading V4: light-touch note dates and conversation bubble groups. */
+.reading-highlight { background: transparent; border-bottom: 1.5px dashed #92bee4; border-radius: 0; }
+.reading-mark-date { display: inline; vertical-align: baseline; margin: 0 2px 0 3px; padding: 0 3px;
+  border: 0; border-radius: 5px; background: #e7f1fb; color: #658ba9; font-size: .65em; line-height: 1.5; cursor: pointer; }
+.reading-highlight-target { background: #b9dfff70; border-bottom-color: #4d91c5; border-radius: 3px; }
+.reading-note-date { flex-basis: 100%; font-size: .71rem; color: #849bb1; }
+.reading-thread .reading-followup { margin-top: -7px; }
+.reading-thread .reading-comment { max-width: 83%; }
+.reading-thread .reading-comment p { margin-top: 0; }
+.reading-thread .reading-comment strong + p { margin-top: 5px; }
+.reading-thread .reading-comment.reading-new-bubble { animation: readingBubbleIn .24s ease both; }
+@keyframes readingBubbleIn { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: translateY(0); } }
