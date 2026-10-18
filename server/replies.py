@@ -394,6 +394,7 @@ class ReplyCoordinator:
         reply_message_id: int | None = None,
     ) -> None:
         reply_started = time.monotonic()
+        partial_chunks: list[str] = []
         memory_intent = ""
         injection_event_id = None
         route: dict[str, object] = {"provider_id": provider_id}
@@ -501,6 +502,7 @@ class ReplyCoordinator:
                     return
                 if first_delta_at is None:
                     first_delta_at = time.monotonic()
+                partial_chunks.append(delta)
                 delta_sequence += 1
                 self.events.publish_event(
                     conversation_id, "reply_delta",
@@ -737,6 +739,8 @@ class ReplyCoordinator:
                 text = f"模型通道调用失败：{error}"
             else:
                 text = "Lucien 暂时没有成功回复，请稍后重试。"
+            if partial_chunks:
+                text = "".join(partial_chunks) + "\n\n[回复未完成，连接或模型发生错误；可手动重试。]"
             if reply_message_id is None:
                 failure_row = self.storage.save_message(
                     conversation_id,
