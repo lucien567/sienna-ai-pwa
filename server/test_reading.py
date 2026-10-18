@@ -122,6 +122,26 @@ class ReadingLibraryTest(unittest.TestCase):
             self.library.set_cover(identifier, b"<svg>unsafe</svg>")
         self.assertEqual(self.library.get(identifier)["position"], 0)
 
+    def test_bookshelf_and_progress_do_not_fetch_full_book_content(self):
+        book = self.library.add("large.txt", b"A" * 500000)
+        queries = []
+        old_connect = self.library._connect
+
+        def tracked_connect():
+            connection = old_connect()
+            connection.set_trace_callback(queries.append)
+            return connection
+
+        with patch.object(self.library, "_connect", side_effect=tracked_connect):
+            items = self.library.list_books()
+            result = self.library.update_position(book["id"], 5000)
+        self.assertEqual(items[0]["length"], 500000)
+        self.assertEqual(result["position"], 5000)
+        self.assertTrue(any("LENGTH(content)" in sql for sql in queries))
+        self.assertFalse(any("SELECT * FROM reading_books" in sql for sql in queries))
+        self.assertNotIn("content", items[0])
+        self.assertNotIn("content", result)
+
     def test_deleting_a_book_removes_private_text(self):
         book = self.library.add("temporary.txt", b"private reading passage")
         self.assertEqual(len(self.library.list_books()), 1)
