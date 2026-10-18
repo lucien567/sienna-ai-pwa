@@ -76,6 +76,9 @@ export function createReadingRoom({ api, getRoute }) {
   let busy = false;
   let stream = null;
   let commentTimer = null;
+  let lastCheckPosition = -1;
+  let lastAutoCheckAt = 0;
+  let lastSeenAnnotationAt = 0;
   let generation = 0;
   let progressQueue = Promise.resolve();
   let lastMessageId = 0;
@@ -209,6 +212,39 @@ export function createReadingRoom({ api, getRoute }) {
     selectionTools.classList.remove("hidden");
   }
 
+  function readingDate(value, full = false) {
+    if (!value) return "";
+    const date = new Date(typeof value === "number" ? value * 1000 : value);
+    if (!Number.isFinite(date.getTime())) return "";
+    const month = String(date.getMonth() + 1).padStart(2, "0");
+    const day = String(date.getDate()).padStart(2, "0");
+    return full ? date.getFullYear() + "-" + month + "-" + day : month + "." + day;
+  }
+
+  function jumpToAnnotation(item) {
+    notesDialog.close();
+    setPosition(item.start_offset).then(() => {
+      requestAnimationFrame(() => {
+        const marked = [...page.querySelectorAll(".reading-highlight")]
+          .find(node => node.dataset.annotationId === item.id);
+        if (!marked) return;
+        marked.scrollIntoView({ block: "center", behavior: "smooth" });
+        marked.classList.add("reading-highlight-target");
+        setTimeout(() => marked.classList.remove("reading-highlight-target"), 2400);
+      });
+    }).catch(e => say(e.message, 6000));
+  }
+
+  function discussAnnotation(item) {
+    if (!book?.active) { say("先开启共读，再讨论批注"); return; }
+    if (notesDialog.open) notesDialog.close();
+    if (noteDialog.open) noteDialog.close();
+    setPanel(true);
+    message.value = "我想听听你对这条批注的看法。\n【原文摘录】\n「" +
+      item.quote + "」\n【我的批注】\n" + (item.note || "这里只是划线，没有写文字批注。");
+    message.focus();
+  }
+
   function renderAnnotations() {
     if (!book || !pages.length) return;
     const visible = pages[index];
@@ -223,6 +259,7 @@ export function createReadingRoom({ api, getRoute }) {
       if (start > cursor) page.append(document.createTextNode(contentChars.slice(cursor, start).join("")));
       const marked = document.createElement("mark");
       marked.className = "reading-highlight";
+      marked.dataset.annotationId = item.id;
       marked.textContent = contentChars.slice(start,end).join("");
       marked.title = item.note || "我的划线";
       marked.addEventListener("click", event => {
@@ -230,6 +267,16 @@ export function createReadingRoom({ api, getRoute }) {
         openNote(item);
       });
       page.append(marked);
+      if (item.note?.trim() && end === item.end_offset) {
+        const date = document.createElement("button");
+        date.type = "button";
+        date.className = "reading-mark-date";
+        date.dataset.annotationId = item.id;
+        date.textContent = readingDate(item.created_at);
+        date.title = "查看批注";
+        date.addEventListener("click", event => { event.stopPropagation(); openNote(item); });
+        page.append(date);
+      }
       cursor = end;
     }
     if (cursor < visible.end) page.append(document.createTextNode(contentChars.slice(cursor, visible.end).join("")));
@@ -258,6 +305,7 @@ export function createReadingRoom({ api, getRoute }) {
     noteSelection = null;
     renderAnnotations();
     say(note ? "批注已保存" : "划线已保存");
+    if (note.trim()) considerAnnotation(response.annotation);
   }
 
   async function loadAnnotations() {
@@ -307,10 +355,17 @@ export function createReadingRoom({ api, getRoute }) {
       quote.textContent = item.quote.slice(0, 110);
       quote.addEventListener("click", () => {
         notesDialog.close();
-        setPosition(item.start_offset).catch(e => say(e.message, 6000));
+        jumpToAnnotation(item);
       });
       const note = document.createElement("p");
       note.textContent = item.note || "已划线";
+      const date = document.createElement("small");
+      date.className = "reading-note-date";
+      date.textContent = readingDate(item.created_at, true);
+      const discuss = document.createElement("button");
+      discuss.type = "button";
+      discuss.textContent = "听听 Lucien 的看法";
+      discuss.addEventListener("click", () => discussAnnotation(item));
       const edit = document.createElement("button");
       edit.type = "button";
       edit.textContent = "编辑";
@@ -327,7 +382,7 @@ export function createReadingRoom({ api, getRoute }) {
           showNotes();
         } catch (e) { say(e.message, 6000); }
       });
-      card.append(quote, note, edit, remove);
+      card.append(quote, date, note, discuss, edit, remove);
       list.append(card);
     }
     if (!annotations.length) list.textContent = "还没有划线或笔记。选中文字就可以开始。";
@@ -887,6 +942,7 @@ export function createReadingRoom({ api, getRoute }) {
           const item = annotations.find(a => a.id === editingNoteId);
           if (item) item.note = note;
           renderAnnotations();
+          if (item && note.trim()) considerAnnotation(item);
           say("批注已更新");
         } else await createAnnotation(note);
         noteDialog.close();
