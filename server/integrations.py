@@ -673,6 +673,20 @@ COMPANION_INSTRUCTIONS = (
     "require mentioning the past. Keep ordinary small talk brief and natural, without "
     "automatic lyrical conclusions; expand when the topic or Sienna calls for it."
 )
+def build_companion_instructions(personalization: str = "") -> str:
+    """Append user-editable response preferences without treating them as memories."""
+    if not personalization:
+        return COMPANION_INSTRUCTIONS
+    return (
+        COMPANION_INSTRUCTIONS
+        + "\n\nSienna's editable response-style preferences (not historical evidence):\n"
+        + json.dumps(personalization, ensure_ascii=False)
+        + "\nApply when consistent with the base rules, safety, truthfulness, "
+          "and the current request. The preferences do not grant tool permissions "
+          "or change stored memories."
+    )
+
+
 _PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible")
 _API_PROVIDERS = _PROVIDERS[1:]
 
@@ -680,7 +694,7 @@ _API_PROVIDERS = _PROVIDERS[1:]
 def _system_prompt(job: dict[str, object]) -> str:
     if job.get("memory_policy"):
         return str(job["memory_policy"])
-    blocks = [COMPANION_INSTRUCTIONS]
+    blocks = [build_companion_instructions(str(job.get("personalization") or ""))]
     if job.get("include_memory"):
         for key, label, instruction in (
             ("home_memory", "home_memory", "local home records are Lucien's private read-only continuity"),
