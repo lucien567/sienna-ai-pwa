@@ -650,6 +650,11 @@ class ReplyCoordinator:
                     visible=False,
                 )
         except asyncio.CancelledError:
+            _LOG.info(
+                "reply_timing provider=%s conversation=%s message_id=%s status=cancelled total_ms=%d",
+                provider_id, conversation_id, message_id,
+                round((time.monotonic() - reply_started) * 1000),
+            )
             if self.memory_observability:
                 self.memory_observability.finish(
                     injection_event_id, "cancelled", route=route,
@@ -664,6 +669,11 @@ class ReplyCoordinator:
                 self.events.publish_message(conversation_id, public_message(cancelled))
             raise
         except Exception as error:
+            _LOG.info(
+                "reply_timing provider=%s conversation=%s message_id=%s status=failed total_ms=%d",
+                provider_id, conversation_id, message_id,
+                round((time.monotonic() - reply_started) * 1000),
+            )
             if memory_intent == "remember" and self.memory_writer:
                 self.memory_writer.finish(conversation_id, message_id)
             _LOG.exception("%s reply failed", agent_id)
