@@ -339,7 +339,11 @@ async def collect_codex_reply(
     selected_model = str(chat_settings["resolved_model"])
     async for event in stream_chat_events(prompt, image_paths, selected_model):
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
-            reply += str(event["content"])
+            delta = str(event["content"])
+            reply += delta
+            observer = external.get("_reply_delta_observer")
+            if callable(observer):
+                observer(delta)
         elif event.get("type") == "done":
             succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
