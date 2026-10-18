@@ -83,12 +83,10 @@ attachment_store = AttachmentStore(
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
 event_hub = EventHub()
-_HOME_ROOT = os.environ.get("SIENNA_HOME")
 memory_service = MemoryService(
     os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
     os.environ.get("DYNAMIC_MIND_TOKEN", ""),
     [],  # Keep the original Markdown files on disk; stop the automatic injection.
-
     Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
 )
 local_executor = LocalExecutor(
