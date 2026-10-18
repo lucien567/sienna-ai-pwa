@@ -6,6 +6,7 @@ The caller must pass requests through the existing /relay/ cookie middleware.
 from __future__ import annotations
 
 import io
+import json
 import posixpath
 import re
 import sqlite3
@@ -163,6 +164,84 @@ def _epub_cover(data: bytes) -> tuple[bytes, str] | None:
     return None
 
 
+def _detect_toc(content: str, format_name: str) -> list[dict[str, object]]:
+    """Positions refer to normalized Unicode code-point offsets, never visual pages."""
+    entries: list[dict[str, object]] = []
+    offset = 0
+    pattern = (
+        re.compile(r"^#{1,6}\s+(.{2,100}?)\s*#*\s*$")
+        if format_name == "md"
+        else re.compile(
+            r"^\s*((?:第[一二三四五六七八九十百千万零〇\d]+[章节卷回部篇]|"
+            r"Chapter\s+\d+|CHAPTER\s+[IVXLCDM]+)[^\n]{0,80})\s*$", re.I
+        )
+    )
+    for part in content.splitlines(keepends=True):
+        title = pattern.match(part.rstrip("\r\n"))
+        if title and len(entries) < 300:
+            text = title.group(1).strip()
+            if text:
+                entries.append({"title": text, "position": offset})
+        offset += len(part)
+    return entries
+
+
+def _epub_spine_toc(payload: bytes, content: str) -> list[dict[str, object]]:
+    """Map EPUB spine items to the same extracted text using ordered chapter fragments."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(payload)) as archive:
+            container = ElementTree.fromstring(archive.read("META-INF/container.xml"))
+            root = container.find(".//{*}rootfile")
+            if root is None:
+                return []
+            opf_path = root.attrib["full-path"]
+            opf = ElementTree.fromstring(archive.read(opf_path))
+            directory = posixpath.dirname(opf_path)
+            manifest = {x.get("id"): x for x in opf.findall(".//{*}manifest/{*}item")}
+            titles: dict[str, str] = {}
+            for item in opf.findall(".//{*}manifest/{*}item"):
+                if "nav" not in item.get("properties", "").split():
+                    continue
+                href = item.get("href", "")
+                name = posixpath.normpath(posixpath.join(directory, href.split("#", 1)[0]))
+                if name not in archive.namelist():
+                    continue
+                nav = ElementTree.fromstring(archive.read(name))
+                for a in nav.findall(".//{*}a"):
+                    link = a.get("href", "").split("#", 1)[0]
+                    label = " ".join("".join(a.itertext()).split())
+                    if link and label:
+                        titles[posixpath.normpath(posixpath.join(posixpath.dirname(name), link))] = label[:100]
+            fragments: list[tuple[str, str]] = []
+            for itemref in opf.findall(".//{*}spine/{*}itemref"):
+                item = manifest.get(itemref.get("idref"))
+                if item is None or item.get("media-type") not in {"application/xhtml+xml", "text/html"}:
+                    continue
+                name = posixpath.normpath(posixpath.join(directory, item.get("href", "").split("#", 1)[0]))
+                if name not in archive.namelist():
+                    continue
+                parser = _TextFromHtml()
+                parser.feed(archive.read(name).decode("utf-8-sig", errors="replace"))
+                fragment = parser.text().strip()
+                if fragment:
+                    fragments.append((titles.get(name, ""), fragment))
+            out: list[dict[str, object]] = []
+            cursor = 0
+            for label, fragment in fragments:
+                cleaned = _clean_text(fragment)
+                at = content.find(cleaned, cursor)
+                if at < 0:
+                    at = content.find(cleaned[: min(80, len(cleaned))], cursor)
+                if at < 0:
+                    continue
+                if label:
+                    out.append({"title": label, "position": at})
+                cursor = at + len(cleaned)
+            return out[:300]
+    except (KeyError, ValueError, RuntimeError, zipfile.BadZipFile, ElementTree.ParseError, ReadingError):
+        return []
+
+
 def parse_book(filename: str, payload: bytes) -> tuple[str, str, str]:
     if not payload or len(payload) > MAX_UPLOAD_BYTES:
         raise ReadingError("书籍文件需小于 8 MB")
@@ -235,9 +314,17 @@ class ReadingLibrary:
                     )
                 """)
                 columns = {row[1] for row in db.execute("PRAGMA table_info(reading_books)")}
-                for col, typ in (("author", "TEXT NOT NULL DEFAULT ''"), ("cover", "BLOB"), ("cover_mime", "TEXT")):
+                for col, typ in (("author", "TEXT NOT NULL DEFAULT ''"), ("cover", "BLOB"), ("cover_mime", "TEXT"), ("toc_json", "TEXT NOT NULL DEFAULT '[]'"), ("manual_at", "REAL NOT NULL DEFAULT 0")):
                     if col not in columns:
                         db.execute(f"ALTER TABLE reading_books ADD COLUMN {col} {typ}")
+                db.execute("""CREATE TABLE IF NOT EXISTS reading_annotations (
+                    id TEXT PRIMARY KEY, book_id TEXT NOT NULL,
+                    start_offset INTEGER NOT NULL, end_offset INTEGER NOT NULL,
+                    quote TEXT NOT NULL, note TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+                    FOREIGN KEY(book_id) REFERENCES reading_books(id) ON DELETE CASCADE
+                )""")
+                db.execute("CREATE INDEX IF NOT EXISTS reading_annotations_book ON reading_annotations(book_id,start_offset)")
             self._initialized = True
 
     @staticmethod
@@ -258,6 +345,7 @@ class ReadingLibrary:
             "active": bool(row["active"]),
             "conversation_id": f"reading-{row['id']}",
             "updated_at": row["updated_at"],
+            "toc": json.loads(row["toc_json"]),
         }
         if include_content:
             result["content"] = row["content"]
@@ -266,7 +354,7 @@ class ReadingLibrary:
     @staticmethod
     def _fields(include_content: bool = False) -> str:
         fields = (
-            "id,title,author,format,position,active,updated_at,"
+            "id,title,author,format,position,active,updated_at,toc_json,"
             "LENGTH(content) AS content_length,(cover IS NOT NULL) AS has_cover"
         )
         return fields + (",content" if include_content else "")
@@ -277,11 +365,15 @@ class ReadingLibrary:
         book_id = uuid.uuid4().hex
         now = _now()
         cover = _epub_cover(payload) if format_name == "epub" else None
+        toc = _detect_toc(content, format_name)
+        if format_name == "epub":
+            toc = _epub_spine_toc(payload, content) or toc
         with self._database() as db:
             db.execute(
                 "INSERT INTO reading_books (id,title,format,content,created_at,updated_at) VALUES (?,?,?,?,?,?)",
                 (book_id, title, format_name, content, now, now),
             )
+            db.execute("UPDATE reading_books SET toc_json=? WHERE id=?", (json.dumps(toc, ensure_ascii=False), book_id))
             if cover:
                 db.execute("UPDATE reading_books SET cover=?,cover_mime=? WHERE id=?", (*cover, book_id))
         return self.get(book_id, include_content=False)
@@ -331,9 +423,79 @@ class ReadingLibrary:
             raise LookupError("封面不存在")
         return bytes(row["cover"]), str(row["cover_mime"])
 
+    def add_toc_item(self, book_id: str, title: str, position: int) -> list[dict[str, object]]:
+        book = self.get(book_id, include_content=False)
+        if not title.strip() or len(title) > 100 or not 0 <= position < int(book["length"]):
+            raise ReadingError("目录标题或位置无效")
+        items = list(book["toc"])
+        if len(items) >= 300:
+            raise ReadingError("目录条目已达到上限")
+        items.append({"title": title.strip(), "position": position})
+        items.sort(key=lambda item: item["position"])
+        with self._database() as db:
+            db.execute("UPDATE reading_books SET toc_json=? WHERE id=?",
+                       (json.dumps(items, ensure_ascii=False), book_id))
+        return items
+
+    def annotations(self, book_id: str) -> list[dict[str, object]]:
+        self.get(book_id, include_content=False)
+        with self._database() as db:
+            rows = db.execute(
+                "SELECT id,start_offset,end_offset,quote,note,created_at,updated_at "
+                "FROM reading_annotations WHERE book_id=? ORDER BY start_offset LIMIT 1000", (book_id,)
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def save_annotation(self, book_id: str, start: int, end: int, quote: str, note: str) -> dict[str, object]:
+        book = self.get(book_id)
+        if not (0 <= start < end <= len(book["content"])) or end - start > 2000:
+            raise ReadingError("划线范围无效（最多2000字）")
+        if str(book["content"])[start:end] != quote:
+            raise ReadingError("原文位置已变化，请重新选择")
+        if len(note) > 3000:
+            raise ReadingError("批注不能超过3000字")
+        annotation_id = uuid.uuid4().hex
+        now = _now()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO reading_annotations(id,book_id,start_offset,end_offset,quote,note,created_at,updated_at)"
+                " VALUES (?,?,?,?,?,?,?,?)", (annotation_id, book_id, start, end, quote, note, now, now)
+            )
+        return {"id": annotation_id, "start_offset": start, "end_offset": end,
+                "quote": quote, "note": note, "created_at": now, "updated_at": now}
+
+    def edit_annotation(self, book_id: str, annotation_id: str, note: str) -> None:
+        self._valid_id(annotation_id)
+        self.get(book_id, include_content=False)
+        if len(note) > 3000:
+            raise ReadingError("批注不能超过3000字")
+        with self._database() as db:
+            cursor = db.execute(
+                "UPDATE reading_annotations SET note=?,updated_at=? WHERE id=? AND book_id=?",
+                (note, _now(), annotation_id, book_id)
+            )
+        if not cursor.rowcount:
+            raise LookupError("批注不存在")
+
+    def remove_annotation(self, book_id: str, annotation_id: str) -> None:
+        self._valid_id(annotation_id)
+        self.get(book_id, include_content=False)
+        with self._database() as db:
+            cursor = db.execute("DELETE FROM reading_annotations WHERE id=? AND book_id=?",
+                                (annotation_id, book_id))
+        if not cursor.rowcount:
+            raise LookupError("批注不存在")
+
+    def note_manual_activity(self, book_id: str) -> None:
+        self._valid_id(book_id)
+        self.initialize()
+        with self._database() as db:
+            db.execute("UPDATE reading_books SET manual_at=? WHERE id=?", (time.time(), book_id))
+
     def delete(self, book_id: str) -> None:
         self.get(book_id, include_content=False)
         with self._database() as db:
+            db.execute("DELETE FROM reading_annotations WHERE book_id=?", (book_id,))
             db.execute("DELETE FROM reading_books WHERE id=?", (book_id,))
 
     def update_position(self, book_id: str, position: int) -> dict[str, object]:
@@ -366,10 +528,10 @@ class ReadingLibrary:
             cursor = db.execute(
                 """UPDATE reading_books
                    SET last_auto_at=?,last_auto_position=?
-                   WHERE id=? AND active=1 AND position>=?
+                   WHERE id=? AND active=1 AND position>=? AND (? - manual_at)>=180
                      AND (? - last_auto_at)>=120
                      AND (last_auto_position<0 OR ?-last_auto_position>=400)
                      AND ?>=200""",
-                (current, position, book_id, position, current, position, position),
+                (current, position, book_id, position, current, current, position, position),
             )
             return cursor.rowcount == 1
