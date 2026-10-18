@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=46">
+  <link rel="stylesheet" href="app.css?v=47">
 </head>
 <body>
   <section id="login" class="login">
@@ -211,14 +211,15 @@
           </section>
           <aside id="readingCompanion" class="reading-companion" aria-label="Lucien 的共读讨论">
             <div class="reading-companion-top">
-              <strong>Lucien</strong><p id="readingCompanionCaption">开启共读后可以和我讨论</p>
+              <strong>Lucien</strong><span id="readingConnection" class="reading-connection" data-state="idle" role="img" aria-label="未连接" title="未连接">●</span>
               <button id="readingCloseChat" class="reading-close-chat" type="button" aria-label="收起对话">×</button>
             </div>
             <div id="readingThread" class="reading-thread" aria-live="polite">
               <p class="reading-thread-empty">从这一页开始，我们慢慢聊。</p>
             </div>
+            <button id="readingToLatest" class="reading-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
             <form id="readingForm" class="reading-form hidden">
-              <textarea id="readingMessage" rows="2" maxlength="3000" placeholder="这段你怎么看？" aria-label="和 Lucien 讨论"></textarea>
+              <textarea id="readingMessage" rows="2" maxlength="3000" aria-label="和 Lucien 讨论"></textarea>
               <button id="readingSend" type="submit">发送</button>
             </form>
           </aside>
@@ -282,6 +283,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=46"></script>
+  <script type="module" src="app.js?v=47"></script>
 </body>
 </html>
