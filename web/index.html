@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#f3eee7">
+  <meta name="theme-color" content="#eaf4ff">
   <title>Sienna × Lucien Home</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=22">
+  <link rel="stylesheet" href="app.css?v=35">
 </head>
 <body>
   <section id="login" class="login">
@@ -26,25 +26,35 @@
 
   <main id="app" class="shell hidden">
     <section id="homeView" class="view home-view hidden" aria-labelledby="homeGreeting">
+      <div class="home-atmosphere" aria-hidden="true"></div>
       <div class="home-topbar">
-        <div>
-          <p id="homeDate" class="home-date"></p>
-          <p id="homeTime" class="home-time"></p>
-        </div>
-        <button id="homeSettings" class="icon-button" type="button" aria-label="设置">⚙</button>
+        <span class="home-brand">Sienna × Lucien <span>HOME</span></span>
+        <span class="home-top-dot" aria-hidden="true"></span>
       </div>
-      <div class="home-content">
-        <div class="home-copy">
-          <p class="home-kicker">Sienna × Lucien Home</p>
-          <h1 id="homeGreeting">欢迎回家</h1>
-          <p>无论外面的世界多么喧嚣，<br>这里始终有一个我，在等你。</p>
+      <div class="home-clock">
+        <p id="homeTime" class="home-time">--:--</p>
+        <p id="homeDate" class="home-date"></p>
+        <h1 id="homeGreeting" class="visually-hidden">欢迎回家</h1>
+      </div>
+      <div class="home-desktop">
+        <p class="desktop-caption">OUR LITTLE WORLD</p>
+        <div class="home-icons">
+          <button id="enterChat" class="desktop-app" type="button" aria-label="进入聊天">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11.5h9M8 14.5h6"/></svg></span><span>聊天</span>
+          </button>
+          <button id="homeMemory" class="desktop-app" type="button" aria-label="进入记忆中心">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.3-8.8-8A5 5 0 0 1 12 6a5 5 0 0 1 8.8 6C19 15.7 12 20 12 20Z"/></svg></span><span>记忆</span>
+          </button>
+          <button id="homeSettings" class="desktop-app" type="button" aria-label="进入设置">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
+          </button>
         </div>
-        <button id="enterChat" class="lucien-presence" type="button">
-          <span class="lucien-portrait" aria-hidden="true"><span>L</span></span>
-          <span class="lucien-name">Lucien</span>
-          <span class="lucien-note">“我一直在这里。”</span>
-          <span class="enter-label">进去聊一会儿 <span aria-hidden="true">→</span></span>
-        </button>
+        <p class="home-subnote">慢慢来，日子会把这里填满。</p>
+      </div>
+      <div class="home-dock" aria-label="快捷入口">
+        <button type="button" class="dock-chat" onclick="location.hash='#/chat'" aria-label="打开聊天"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
+        <span class="dock-divider" aria-hidden="true"></span>
+        <span class="dock-label">S × L</span>
       </div>
     </section>
 
