@@ -1264,14 +1264,23 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   }
   messageCache.set(message.id, { message });
   empty.remove();
-  const bubble = document.createElement("div");
-  bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
-  bubble.textContent = message.text;
+  // A single saved reply can display as several chat bubbles without splitting
+  // its message ID, attachments, text or reply-level actions.
+  const paragraphs = message.from === "human"
+    ? [message.text || ""]
+    : (message.text || "").split(/\r?\n[ \t]*\r?\n+/).filter(part => part.trim());
+  if (!paragraphs.length) paragraphs.push("");
+  const bubbles = paragraphs.map(paragraph => {
+    const bubble = document.createElement("div");
+    bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
+    bubble.textContent = paragraph;
+    return bubble;
+  });
   if (message.from === "human" && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
   for (const attachment of message.meta?.attachments || []) {
-    appendAttachment(bubble, attachment, attachment.url);
+    appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
   const group = document.createElement("div");
   group.className = `message-group ${message.from === "human" ? "human-group" : "ai-reply"}`;
@@ -1294,7 +1303,7 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
   }
-  group.append(bubble, tools);
+  group.append(...bubbles, tools);
   const existing = messageNodes.get(message.id);
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
@@ -1670,6 +1679,7 @@ pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
+document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter("writes"));
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
