@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=40">
+  <link rel="stylesheet" href="app.css?v=41">
 </head>
 <body>
   <section id="login" class="login">
@@ -176,29 +176,68 @@
         <div class="reading-identity"><strong>我们的共读室</strong><span>ONE BOOK · TWO MINDS</span></div>
         <span aria-hidden="true" class="reading-header-mark">S × L</span>
       </header>
-      <div class="reading-toolbar">
-        <label class="reading-shelf-label" for="readingShelf">书架
-          <select id="readingShelf" aria-label="选择书籍"></select>
-        </label>
+      <div id="readingLibrary" class="reading-library">
+        <div class="reading-library-heading">
+          <div><h2>我们的书架</h2><p>每一本书，都可以接着上次的地方读。</p></div>
+          <button id="readingImportButton" class="secondary-button" type="button">＋ 添加书籍</button>
+        </div>
         <input id="readingImport" type="file" accept=".epub,.txt,.md,text/plain,text/markdown,application/epub+zip" hidden>
-        <button id="readingImportButton" class="secondary-button" type="button">＋ 导入书籍</button>
-        <button id="readingDeleteButton" class="secondary-button" type="button" disabled title="删除当前书籍及其共读记录">删除书籍</button>
-        <button id="readingToggle" type="button" class="reading-toggle" aria-pressed="false" disabled>开启与 Lucien 共读</button>
+        <div id="readingShelfGrid" class="reading-shelf-grid" aria-label="私人书架"></div>
       </div>
-      <p class="reading-privacy">开启共读时，已读片段会发送给当前选择的模型通道用于讨论。</p>
-      <div id="readingNotice" class="reading-notice" role="status">书籍只保存在你的小家里。</div>
-      <div class="reading-layout">
-        <section class="reading-book-panel" aria-label="书籍正文">
-          <div class="reading-paper-top">
-            <h2 id="readingBookTitle">选一本书，开始共读</h2>
-            <span id="readingProgress"></span>
+      <div id="readingReader" class="reading-reader hidden">
+        <div class="reading-toolbar">
+          <button id="readingBackShelf" type="button" class="reading-back-shelf">‹ 返回书架</button>
+          <button id="readingEditBook" type="button" class="reading-book-edit">编辑书籍</button>
+          <button id="readingToggle" type="button" class="reading-toggle" aria-pressed="false" disabled>开启与 Lucien 共读</button>
+        </div>
+        <p class="reading-privacy">开启共读后，当前已读片段可能发送到所选模型通道用于讨论。</p>
+        <div class="reading-layout">
+          <section class="reading-book-panel" aria-label="书籍正文">
+            <div class="reading-paper-top">
+              <h2 id="readingBookTitle">书籍</h2><span id="readingProgress"></span>
+            </div>
+            <div id="readingPage" class="reading-page" tabindex="0"></div>
+            <nav class="reading-pager" aria-label="翻页">
+              <button id="readingPrevious" class="secondary-button" type="button">‹ 上一页</button>
+              <button id="readingNext" class="secondary-button" type="button">下一页 ›</button>
+            </nav>
+          </section>
+          <aside id="readingCompanion" class="reading-companion" aria-label="Lucien 的共读讨论">
+            <div class="reading-companion-top">
+              <strong>Lucien</strong><p id="readingCompanionCaption">开启共读后可以和我讨论</p>
+              <button id="readingCloseChat" class="reading-close-chat" type="button" aria-label="收起对话">×</button>
+            </div>
+            <div id="readingThread" class="reading-thread" aria-live="polite">
+              <p class="reading-thread-empty">从这一页开始，我们慢慢聊。</p>
+            </div>
+            <form id="readingForm" class="reading-form hidden">
+              <textarea id="readingMessage" rows="2" maxlength="3000" placeholder="这段你怎么看？" aria-label="和 Lucien 讨论"></textarea>
+              <button id="readingSend" type="submit">发送</button>
+            </form>
+          </aside>
+        </div>
+        <div id="readingBackdrop" class="reading-chat-backdrop hidden"></div>
+        <div class="reading-float-zone">
+          <button id="readingBubble" class="reading-bubble hidden" type="button" aria-label="查看 Lucien 新消息"></button>
+          <button id="readingFab" class="reading-fab" type="button" aria-label="打开共读对话" aria-expanded="false">L<span id="readingUnread" class="reading-unread hidden"></span></button>
+        </div>
+      </div>
+      <div id="readingNotice" class="reading-notice" role="status"></div>
+      <dialog id="readingEditDialog" class="reading-edit-dialog">
+        <form id="readingEditForm" method="dialog" class="reading-edit-form">
+          <h2>编辑书籍</h2>
+          <label>书名<input id="readingEditTitle" maxlength="100" required></label>
+          <label>作者<input id="readingEditAuthor" maxlength="100"></label>
+          <label>更换封面<input id="readingEditCover" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <p class="muted">封面图片限 1MB；EPUB 若自带封面会自动使用。</p>
+          <div class="reading-edit-actions">
+            <button id="readingDeleteButton" type="button" class="secondary-button">删除这本书</button>
+            <button id="readingEditCancel" type="button" class="secondary-button">取消</button>
+            <button id="readingEditSave" type="submit">保存</button>
           </div>
-          <div id="readingPage" class="reading-page" tabindex="0">可以导入 EPUB、TXT 或 Markdown。</div>
-          <nav class="reading-pager" aria-label="翻页">
-            <button id="readingPrevious" class="secondary-button" type="button" disabled>‹ 上一页</button>
-            <button id="readingNext" class="secondary-button" type="button" disabled>下一页 ›</button>
-          </nav>
-        </section>
+        </form>
+      </dialog>
+    </section>
         <aside class="reading-companion" aria-label="Lucien 的共读讨论">
           <div class="reading-companion-top">
             <strong>Lucien</strong>
@@ -237,6 +276,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=40"></script>
+  <script type="module" src="app.js?v=41"></script>
 </body>
 </html>
