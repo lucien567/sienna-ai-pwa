@@ -1268,6 +1268,83 @@ class LocalExecutor:
             "title": "Lucien", "body": "Lucien 发来一条新消息", "url": "/", "id": message_id,
         })
 
+    @staticmethod
+    def _stream_api_response(
+        endpoint: str, headers: dict[str, str], body: dict[str, object],
+        anthropic: bool, on_delta,
+    ) -> tuple[str, dict[str, object]]:
+        """Consume provider SSE and reject truncated responses."""
+        request = Request(
+            endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={**headers, "Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        chunks: list[str] = []
+        usage: dict[str, object] = {}
+        completed = False
+        with urlopen(request, timeout=120) as response:
+            event_type = ""
+            data_lines: list[str] = []
+
+            def consume() -> None:
+                nonlocal completed, event_type
+                if not data_lines:
+                    return
+                raw = "\n".join(data_lines)
+                data_lines.clear()
+                if raw == "[DONE]":
+                    completed = True
+                    return
+                try:
+                    item = json.loads(raw)
+                except json.JSONDecodeError as error:
+                    raise ProviderError("invalid streaming response") from error
+                if not isinstance(item, dict):
+                    return
+                if item.get("error"):
+                    raise ProviderError("provider streaming error")
+                text = None
+                if anthropic:
+                    kind = str(item.get("type") or event_type)
+                    if kind == "content_block_delta":
+                        delta = item.get("delta")
+                        text = delta.get("text") if isinstance(delta, dict) else None
+                    if kind == "message_start":
+                        message = item.get("message")
+                        if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+                            usage.update(message["usage"])
+                    if kind == "message_delta" and isinstance(item.get("usage"), dict):
+                        usage.update(item["usage"])
+                    if kind == "message_stop":
+                        completed = True
+                else:
+                    choices = item.get("choices")
+                    first = choices[0] if isinstance(choices, list) and choices else {}
+                    delta = first.get("delta") if isinstance(first, dict) else None
+                    text = delta.get("content") if isinstance(delta, dict) else None
+                    if isinstance(item.get("usage"), dict):
+                        usage.update(item["usage"])
+                if isinstance(text, str) and text:
+                    chunks.append(text)
+                    on_delta(text)
+
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line:
+                    consume()
+                    event_type = ""
+                    if completed:
+                        break
+                elif line.startswith("event:"):
+                    event_type = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if data_lines:
+                consume()
+        if not completed or not "".join(chunks).strip():
+            raise ProviderError("provider streaming reply ended without completion")
+        return "".join(chunks), usage
+
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
