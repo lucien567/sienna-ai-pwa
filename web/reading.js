@@ -6,7 +6,12 @@ async function request(url, options = {}) {
   const response = await fetch(url, { credentials: "same-origin", ...options });
   let result = null;
   try { result = await response.json(); } catch {}
-  if (!response.ok) throw new Error(result?.error || result?.detail || "HTTP " + response.status);
+  if (!response.ok) {
+    if (response.status === 405 && url.includes("/reading/")) {
+      throw new Error("阅读接口返回 405：可能仍在运行旧版 FastAPI。请重启 8787 服务后重试。");
+    }
+    throw new Error(result?.error || result?.detail || "HTTP " + response.status);
+  }
   return result || {};
 }
 
@@ -512,9 +517,11 @@ export function createReadingRoom({ api, getRoute }) {
       bubble.textContent = "Lucien 回复你：" + item.text.trim().slice(0, 58);
     }
     bubble.classList.remove("hidden");
+    el("readingFloatZone").classList.add("reading-has-preview");
     clearTimeout(previewTimer);
     previewTimer = setTimeout(() => {
       bubble.classList.add("hidden");
+      el("readingFloatZone").classList.remove("reading-has-preview");
       if (!panelOpen) dockFab(true);
     }, 8000);
   }
@@ -821,6 +828,9 @@ export function createReadingRoom({ api, getRoute }) {
         } else await createAnnotation(note);
         noteDialog.close();
       } catch (error) { say("批注保存失败：" + error.message, 6500); }
+    });
+    page.addEventListener("contextmenu", event => {
+      if (getSelectionOffsets()) { event.preventDefault(); showSelectionTools(); }
     });
     page.addEventListener("pointerup", () => setTimeout(showSelectionTools, 0));
     page.addEventListener("touchend", () => setTimeout(showSelectionTools, 110), {passive:true});
