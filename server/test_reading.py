@@ -1,5 +1,6 @@
 """Co-reading parser, local persistence, opt-in and context-boundary regression tests."""
 import io
+import sqlite3
 import tempfile
 import unittest
 import zipfile
@@ -34,6 +35,37 @@ class ReadingLibraryTest(unittest.TestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.library = ReadingLibrary(Path(self.directory.name) / "home.db")
+
+    def test_every_sqlite_connection_is_closed_before_temp_cleanup(self):
+        """Windows locks temporary database files until all handles are closed."""
+        library = ReadingLibrary(Path(self.directory.name) / "handles.db")
+        opened = []
+        original = library._connect
+
+        def track():
+            connection = original()
+            opened.append(connection)
+            return connection
+
+        with patch.object(library, "_connect", side_effect=track):
+            book = library.add("example.txt", b"x" * 900)
+            key = book["id"]
+            library.list_books()
+            library.get(key)
+            library.update_details(key, "Updated", "Author")
+            library.set_cover(key, b"\x89PNG\r\n\x1a\n" + b"\x00" * 20)
+            library.get_cover(key)
+            library.update_position(key, 500)
+            library.set_active(key, True)
+            library.reserve_auto(key, 500, now=200)
+            library.excerpt(key, 300)
+            library.delete(key)
+
+        self.assertGreaterEqual(len(opened), 11)
+        for connection in opened:
+            with self.assertRaises(sqlite3.ProgrammingError):
+                connection.execute("SELECT 1")
+
 
     def test_import_text_markdown_and_epub(self):
         book = self.library.add("demo.txt", "第一段\n\n第二段".encode())
