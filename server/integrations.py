@@ -1529,7 +1529,7 @@ class LocalExecutor:
         process = await asyncio.create_subprocess_exec(
             *args,
             stdin=subprocess.PIPE if input_data is not None else None,
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
         result: dict[str, object] | None = None
         async def consume() -> None:
