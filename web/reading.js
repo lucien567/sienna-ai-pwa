@@ -681,6 +681,11 @@ export function createReadingRoom({ api, getRoute }) {
         for (const [partIndex, part] of portions.entries()) {
           const segment = partIndex ? document.createElement("div") : card;
           if (partIndex) segment.className = card.className + " reading-followup";
+          // Only animate truly new model messages, never replay history on reopening.
+          if (item.from === "ai" && Number(item.id) > lastMessageId && discussionLoaded) {
+            segment.classList.add("reading-new-bubble");
+            segment.style.animationDelay = Math.min(partIndex, 2) * 320 + "ms";
+          }
           const text = document.createElement("p");
           text.textContent = part.trim();
           if (partIndex === 0) segment.append(label);
