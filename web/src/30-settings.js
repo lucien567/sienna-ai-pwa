@@ -484,6 +484,28 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+  const target = document.querySelector("#replyDiagnostics");
+  target.textContent = "正在读取…";
+  try {
+    const response = await fetch(`${API}/app/reply-diagnostics`);
+    if (!response.ok) throw new Error("诊断数据不可用");
+    const { items = [] } = await response.json();
+    target.replaceChildren();
+    if (!items.length) {
+      target.textContent = "还没有本次服务启动后的回复记录。";
+      return;
+    }
+    for (const item of items) {
+      const line = document.createElement("p");
+      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
+      line.textContent = `${item.provider} · ${item.status} · 总耗时 ${(item.total_ms / 1000).toFixed(1)} 秒 · 记忆 ${(item.memory_ms / 1000).toFixed(1)} 秒 · ${cache}`;
+      target.append(line);
+    }
+  } catch (error) {
+    target.textContent = error.message;
+  }
+});
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
