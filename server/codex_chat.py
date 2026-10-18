@@ -262,6 +262,8 @@ async def stream_chat_events(
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}
+            elif event.kind == "usage" and isinstance(event.usage, dict):
+                yield {"type": "usage", "usage": event.usage}
             elif event.kind == "completed":
                 yield {"type": "done", "ok": True}
     except CodexTurnTimeout:
