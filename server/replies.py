@@ -532,13 +532,28 @@ class ReplyCoordinator:
 
             provider_done = time.monotonic()
             submitted_at = phase_times.get("submission")
+            usage = result.get("usage") if isinstance(result, dict) else None
+            usage = usage if isinstance(usage, dict) else {}
+            input_tokens = usage.get("input_tokens")
+            cached_tokens = usage.get("cached_input_tokens")
+            cache_percent = (
+                round(100 * cached_tokens / input_tokens, 1)
+                if isinstance(input_tokens, int) and input_tokens > 0
+                and isinstance(cached_tokens, int) and 0 <= cached_tokens <= input_tokens
+                else None
+            )
             _LOG.info(
-                "reply_timing provider=%s prefetch_ms=%d context_ms=%d provider_ms=%d total_ms=%d",
-                provider_id,
+                "reply_timing provider=%s conversation=%s message_id=%s "
+                "prefetch_ms=%d context_ms=%d provider_ms=%d total_ms=%d "
+                "input_tokens=%s cached_input_tokens=%s cache_hit_percent=%s",
+                provider_id, conversation_id, message_id,
                 round((prefetch_done - reply_started) * 1000),
                 round((submitted_at - provider_started) * 1000) if submitted_at else -1,
                 round((provider_done - submitted_at) * 1000) if submitted_at else -1,
                 round((provider_done - reply_started) * 1000),
+                input_tokens if isinstance(input_tokens, int) else "unavailable",
+                cached_tokens if isinstance(cached_tokens, int) else "unavailable",
+                cache_percent if cache_percent is not None else "unavailable",
             )
 
             if self.memory_observability:
