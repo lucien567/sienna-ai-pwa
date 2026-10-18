@@ -79,6 +79,7 @@ function showProviderFields() {
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
   document.querySelector("#codexStreamRow").classList.toggle("hidden", provider !== "codex");
+  document.querySelector("#claudeStreamRow").classList.toggle("hidden", provider !== "claude_code_cli");
   document.querySelector("#apiFields").classList.toggle("hidden", !api);
   document.querySelector("#codexModelFields").classList.toggle("hidden", provider !== "codex");
   if (provider === "codex") showChatModelSettings();
@@ -399,6 +400,7 @@ async function loadSettings() {
     chatModelSettings = result.chat_model || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
+    document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
@@ -484,6 +486,29 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.querySelector("#claudeStreamEnabled").addEventListener("change", async event => {
+  const checkbox = event.target;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: chatModelSettings.model || "",
+        stream_enabled: chatModelSettings.stream_enabled === true,
+        claude_stream_enabled: checkbox.checked,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "保存失败");
+    chatModelSettings = result.chat_model;
+    settingsMessage.textContent = "Claude CLI 流式设置已保存。";
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    settingsMessage.textContent = `流式设置保存失败：${error.message}`;
+  } finally {
+    checkbox.disabled = false;
+  }
+});
 document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
   const target = document.querySelector("#replyDiagnostics");
   target.textContent = "正在读取…";
@@ -519,7 +544,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       const response = await fetch(`${API}/app/settings/chat-model`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true }),
+        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true, claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
