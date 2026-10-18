@@ -235,6 +235,11 @@ class ReadingLibrary:
             raise LookupError("这本书不存在")
         return self._public(row, include_content)
 
+    def delete(self, book_id: str) -> None:
+        self.get(book_id, include_content=False)
+        with self._connect() as db:
+            db.execute("DELETE FROM reading_books WHERE id=?", (book_id,))
+
     def update_position(self, book_id: str, position: int) -> dict[str, object]:
         book = self.get(book_id, include_content=False)
         if position < 0 or position > int(book["length"]):
