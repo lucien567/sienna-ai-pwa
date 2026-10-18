@@ -312,6 +312,7 @@ export function createReadingRoom({ api, getRoute }) {
     initialized = true;
     shelf.addEventListener("change", () => openBook(shelf.value).catch(error => say(error.message)));
     importInput.addEventListener("change", importBook);
+    importButton.addEventListener("click", () => importInput.click());
     toggle.addEventListener("click", toggleReading);
     previous.addEventListener("click", () => movePage(-1));
     next.addEventListener("click", () => movePage(1));
