@@ -13,6 +13,7 @@ import threading
 import time
 import uuid
 import zipfile
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from html.parser import HTMLParser
 from pathlib import Path
@@ -201,6 +202,16 @@ class ReadingLibrary:
         db.execute("PRAGMA busy_timeout=5000")
         return db
 
+    @contextmanager
+    def _database(self):
+        """Commit or roll back transactions and always release the SQLite file handle."""
+        db = self._connect()
+        try:
+            with db:
+                yield db
+        finally:
+            db.close()
+
     def initialize(self) -> None:
         if self._initialized:
             return
@@ -208,7 +219,7 @@ class ReadingLibrary:
             if self._initialized:
                 return
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            with self._connect() as db:
+            with self._database() as db:
                 db.execute("""
                     CREATE TABLE IF NOT EXISTS reading_books (
                         id TEXT PRIMARY KEY,
@@ -258,7 +269,7 @@ class ReadingLibrary:
         book_id = uuid.uuid4().hex
         now = _now()
         cover = _epub_cover(payload) if format_name == "epub" else None
-        with self._connect() as db:
+        with self._database() as db:
             db.execute(
                 "INSERT INTO reading_books (id,title,format,content,created_at,updated_at) VALUES (?,?,?,?,?,?)",
                 (book_id, title, format_name, content, now, now),
@@ -269,14 +280,14 @@ class ReadingLibrary:
 
     def list_books(self) -> list[dict[str, object]]:
         self.initialize()
-        with self._connect() as db:
+        with self._database() as db:
             rows = db.execute("SELECT * FROM reading_books ORDER BY updated_at DESC LIMIT 100").fetchall()
         return [self._public(row) for row in rows]
 
     def get(self, book_id: str, *, include_content: bool = True) -> dict[str, object]:
         self._valid_id(book_id)
         self.initialize()
-        with self._connect() as db:
+        with self._database() as db:
             row = db.execute("SELECT * FROM reading_books WHERE id=?", (book_id,)).fetchone()
         if row is None:
             raise LookupError("这本书不存在")
@@ -286,7 +297,7 @@ class ReadingLibrary:
         self.get(book_id, include_content=False)
         if not title.strip() or len(title) > 100 or len(author) > 100:
             raise ReadingError("书名或作者长度不正确")
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("UPDATE reading_books SET title=?,author=?,updated_at=? WHERE id=?",
                        (title.strip(), author.strip(), _now(), book_id))
         return self.get(book_id, include_content=False)
@@ -294,7 +305,7 @@ class ReadingLibrary:
     def set_cover(self, book_id: str, data: bytes) -> dict[str, object]:
         self.get(book_id, include_content=False)
         mime = _cover_type(data)
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("UPDATE reading_books SET cover=?,cover_mime=?,updated_at=? WHERE id=?",
                        (data, mime, _now(), book_id))
         return self.get(book_id, include_content=False)
@@ -302,7 +313,7 @@ class ReadingLibrary:
     def get_cover(self, book_id: str) -> tuple[bytes, str]:
         self._valid_id(book_id)
         self.initialize()
-        with self._connect() as db:
+        with self._database() as db:
             row = db.execute("SELECT cover,cover_mime FROM reading_books WHERE id=?", (book_id,)).fetchone()
         if row is None or row["cover"] is None:
             raise LookupError("封面不存在")
@@ -310,20 +321,20 @@ class ReadingLibrary:
 
     def delete(self, book_id: str) -> None:
         self.get(book_id, include_content=False)
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("DELETE FROM reading_books WHERE id=?", (book_id,))
 
     def update_position(self, book_id: str, position: int) -> dict[str, object]:
         book = self.get(book_id, include_content=False)
         if position < 0 or position > int(book["length"]):
             raise ReadingError("阅读位置无效")
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("UPDATE reading_books SET position=?, updated_at=? WHERE id=?", (position, _now(), book_id))
         return self.get(book_id, include_content=False)
 
     def set_active(self, book_id: str, active: bool) -> dict[str, object]:
         self.get(book_id, include_content=False)
-        with self._connect() as db:
+        with self._database() as db:
             db.execute("UPDATE reading_books SET active=?, updated_at=? WHERE id=?", (int(active), _now(), book_id))
         return self.get(book_id, include_content=False)
 
@@ -339,7 +350,7 @@ class ReadingLibrary:
         self.initialize()
         current = time.time() if now is None else now
         # Atomic compare-and-update: concurrent browser tabs cannot generate a flood.
-        with self._connect() as db:
+        with self._database() as db:
             cursor = db.execute(
                 """UPDATE reading_books
                    SET last_auto_at=?,last_auto_position=?
