@@ -108,6 +108,16 @@
           </form>
         </section>
         <section class="settings-section">
+          <h2>个性化指令</h2>
+          <p class="muted">只写你希望 Lucien 怎么聊天。所有会话共用；保存后下一轮生效。共同经历仍交给 OB。</p>
+          <form id="personalizationForm">
+            <label for="personalizationText">聊天偏好</label>
+            <textarea id="personalizationText" rows="5" maxlength="4000" placeholder="例如：少用 emoji；闲聊时自然一点，不要每次都总结。"></textarea>
+            <button id="savePersonalization" class="primary-button" type="submit">保存个性化指令</button>
+            <p id="personalizationMessage" class="muted" role="status"></p>
+          </form>
+        </section>
+        <section class="settings-section">
           <h2>记忆整理模型</h2>
           <p class="muted">聊天与记忆整理是两个独立任务，可以用同一个模型，也可以分开。</p>
           <form id="memoryWriterForm">
@@ -188,6 +198,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=39"></script>
+  <script type="module" src="app.js?v=40"></script>
 </body>
 </html>
