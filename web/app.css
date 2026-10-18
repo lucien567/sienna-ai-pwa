@@ -960,3 +960,138 @@ dialog::backdrop {
   .reading-toc-drawer[open] { animation: none; }
   .reading-float-zone { transition: none; }
 }
+
+/* Reader-only appearance: keep Home, shelf and Lucien conversation unchanged. */
+.reading-reader {
+  --reading-paper: #fffefaed;
+  --reading-ink: #40556a;
+  --reading-frame: #edf5fc;
+  --reading-hairline: #b5c9dd60;
+  --reading-muted: #71869a;
+  --reading-control-bg: #edf5fce8;
+  --reading-control-ink: #496a88;
+}
+.reading-reader.reading-theme-day {
+  --reading-paper: #f8f6ef;
+  --reading-ink: #45413b;
+  --reading-frame: #f1ede2;
+  --reading-hairline: #ccc6b6;
+  --reading-muted: #797165;
+  --reading-control-bg: #efe9dc;
+  --reading-control-ink: #63584b;
+}
+.reading-reader.reading-theme-warm {
+  --reading-paper: #ded0b5;
+  --reading-ink: #4a4035;
+  --reading-frame: #d7c9ad;
+  --reading-hairline: #b8a78a;
+  --reading-muted: #72644f;
+  --reading-control-bg: #e5d7bd;
+  --reading-control-ink: #564938;
+}
+.reading-reader .reading-book-panel {
+  background: var(--reading-paper);
+  color: var(--reading-ink);
+  transition: background-color .15s ease, color .15s ease;
+}
+.reading-reader .reading-paper-top,
+.reading-reader .reading-pager {
+  color: var(--reading-ink);
+  border-color: var(--reading-hairline);
+}
+.reading-reader .reading-paper-top span { color: var(--reading-muted); }
+.reading-reader .reading-page {
+  color: var(--reading-ink);
+  line-height: 1.87;
+  overflow-wrap: break-word;
+  white-space: pre-wrap;
+}
+.reading-reader .reading-pager button {
+  background: var(--reading-control-bg);
+  color: var(--reading-control-ink);
+  border-color: var(--reading-hairline);
+}
+.reading-reader .reading-highlight {
+  background: transparent;
+  border-bottom: 1px dashed #83b6d7;
+  border-radius: 0;
+}
+.reading-reader .reading-appearance-button {
+  flex: 0 0 auto;
+  min-height: 34px; min-width: 34px;
+  padding: 5px 6px;
+  border: 1px solid #c3d7e8;
+  border-radius: 9px;
+  background: #ecf5fc;
+  color: #4b7393;
+  font: 600 .85rem/1 Georgia, serif;
+  white-space: nowrap;
+}
+.reading-appearance-dialog {
+  border: 1px solid #ffffffed;
+  border-radius: 22px;
+  padding: 19px;
+  width: min(390px, calc(100vw - 24px));
+  max-height: 82dvh;
+  background: #f2f7fc;
+  color: #425e79;
+  box-shadow: 0 24px 70px #2e4f6a55;
+}
+.reading-appearance-dialog::backdrop { background: #1b35485c; }
+.reading-appearance-description {
+  font-size: .75rem; line-height: 1.6;
+  margin: 9px 0 15px; color: #6e879d;
+}
+.reading-palette-options {
+  display: grid; grid-template-columns: repeat(3,minmax(0,1fr));
+  gap: 9px;
+}
+.reading-palette-choice {
+  display: grid; gap: 9px; justify-items: center;
+  min-width: 0; padding: 8px 5px;
+  border-radius: 12px; border: 2px solid transparent;
+  background: #ffffff8c; color: #4b6178;
+  font-size: .72rem; white-space: nowrap;
+}
+.reading-palette-choice[aria-pressed="true"] {
+  border-color: #7badd1; box-shadow: 0 0 0 2px #ffffffba;
+  font-weight: 650;
+}
+.reading-palette-swatch {
+  display: grid; align-content: center; gap: 6px;
+  width: 100%; height: 69px; padding: 12px 10px;
+  border-radius: 8px; border: 1px solid #b4b5b324;
+}
+.reading-palette-swatch i {
+  display: block; width: 90%; height: 3px;
+  background: currentColor; opacity: .56; border-radius: 3px;
+}
+.reading-palette-swatch i:nth-child(2) { width: 72%; }
+.reading-palette-swatch i:nth-child(3) { width: 84%; }
+.reading-palette-blue .reading-palette-swatch { background: #e8f3fa; color: #405a70; }
+.reading-palette-day .reading-palette-swatch { background: #f8f6ef; color: #45413b; }
+.reading-palette-warm .reading-palette-swatch { background: #ded0b5; color: #4a4035; }
+.reading-font-controls {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; margin-top: 21px; padding-top: 15px;
+  border-top: 1px solid #c6d7e8; font-size: .87rem; font-weight: 600;
+}
+.reading-font-buttons { display: flex; align-items: center; gap: 13px; }
+.reading-font-buttons button {
+  min-width: 34px; min-height: 34px; padding: 3px;
+  border-radius: 10px; background: #e0edf8; color: #4c7293;
+  font-size: 1.25rem;
+}
+.reading-font-buttons button:disabled { opacity: .35; cursor: default; }
+.reading-font-buttons output { min-width: 39px; text-align: center; font-variant-numeric: tabular-nums; }
+@media (max-width: 760px) {
+  .reading-reader .reading-toolbar { gap: 3px; }
+  .reading-reader .reading-appearance-button {
+    min-height: 32px; min-width: 30px; padding: 5px 4px;
+    font-size: .76rem;
+  }
+  .reading-appearance-dialog { padding: 15px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reading-reader .reading-book-panel { transition: none; }
+}
