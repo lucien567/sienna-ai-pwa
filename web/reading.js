@@ -42,6 +42,7 @@ export function createReadingRoom({ api, getRoute }) {
   const notice = document.querySelector("#readingNotice");
   const importInput = document.querySelector("#readingImport");
   const importButton = document.querySelector("#readingImportButton");
+  const deleteButton = document.querySelector("#readingDeleteButton");
 
   let book = null;
   let pages = [];
@@ -68,6 +69,7 @@ export function createReadingRoom({ api, getRoute }) {
   function updateMode() {
     const active = Boolean(book?.active);
     toggle.disabled = !book;
+    deleteButton.disabled = !book;
     toggle.setAttribute("aria-pressed", String(active));
     toggle.textContent = active ? "共读中 · 关闭" : "开启与 Lucien 共读";
     form.classList.toggle("hidden", !active);
@@ -261,6 +263,24 @@ export function createReadingRoom({ api, getRoute }) {
     finally { busy = false; updateMode(); }
   }
 
+  async function removeBook() {
+    if (!book || busy) return;
+    if (!window.confirm("删除《" + book.title + "》及其共读讨论记录？删除后无法恢复。")) return;
+    busy = true;
+    deleteButton.disabled = true;
+    try {
+      await request(api + "/app/reading/books/" + book.id, { method: "DELETE" });
+      clearConnection();
+      book = null;
+      pages = [];
+      index = 0;
+      localStorage.removeItem("reading_book_id");
+      await loadShelf();
+      say("书籍及对应的共读记录已删除。");
+    } catch (error) { say("删除失败：" + error.message); }
+    finally { busy = false; updateMode(); }
+  }
+
   async function importBook() {
     const file = importInput.files?.[0];
     if (!file) return;
@@ -313,6 +333,7 @@ export function createReadingRoom({ api, getRoute }) {
     shelf.addEventListener("change", () => openBook(shelf.value).catch(error => say(error.message)));
     importInput.addEventListener("change", importBook);
     importButton.addEventListener("click", () => importInput.click());
+    deleteButton.addEventListener("click", removeBook);
     toggle.addEventListener("click", toggleReading);
     previous.addEventListener("click", () => movePage(-1));
     next.addEventListener("click", () => movePage(1));
