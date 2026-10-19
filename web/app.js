@@ -35,6 +35,7 @@ document.body.append(memoryToast);
 const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
+let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];

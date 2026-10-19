@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=48">
+  <link rel="stylesheet" href="app.css?v=49">
 </head>
 <body>
   <section id="login" class="login">
@@ -97,6 +97,14 @@
           <p class="muted">这里只决定 Lucien 通过哪条线路与你说话。</p>
           <form id="settingsForm" autocomplete="off">
             <label>模型通道<select id="settingsProvider"></select></label>
+            <fieldset id="codexModelFields" class="hidden">
+              <label id="chatModelSelectRow">Model<select id="chatModelSelect"></select></label>
+              <label id="chatModelManualRow" class="hidden">手动输入 Model ID<input id="chatModel" maxlength="200" autocomplete="off" spellcheck="false"></label>
+              <button id="refreshChatModels" class="secondary-button" type="button">刷新模型列表</button>
+              <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
+              <p id="chatModelMessage" class="muted" role="status"></p>
+              <button id="saveChatModel" class="secondary-button" type="submit">保存聊天模型</button>
+            </fieldset>
             <fieldset id="apiFields" class="hidden">
               <label>已保存配置<select id="settingsProfile"></select></label>
               <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
@@ -283,6 +291,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=48"></script>
+  <script type="module" src="app.js?v=49"></script>
 </body>
 </html>
