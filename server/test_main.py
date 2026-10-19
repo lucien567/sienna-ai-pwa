@@ -150,7 +150,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(marker, script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
-        self.assertIn('const CACHE = "sienna-ai-v40"', worker)
+        # The service-worker cache version changes with frontend releases.
+        # Check its presence without pinning an obsolete build number.
+        self.assertRegex(worker, r'const CACHE = "sienna-ai-v\\d+";')
+        self.assertRegex(worker, r'"/reading\\.js\\?v=\\d+"')
 
 
 class PublicMemory:
