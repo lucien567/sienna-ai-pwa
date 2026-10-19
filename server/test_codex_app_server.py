@@ -115,6 +115,13 @@ def _happy_messages(final_text="你好，宝宝。"):
             "params": {
                 "tokenUsage": {
                     "total": {
+                        "inputTokens": 120,
+                        "cachedInputTokens": 30,
+                        "outputTokens": 80,
+                        "reasoningOutputTokens": 40,
+                        "totalTokens": 200,
+                    },
+                    "last": {
                         "inputTokens": 12,
                         "cachedInputTokens": 3,
                         "outputTokens": 8,
@@ -181,7 +188,10 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             "先理解问题\n\n再组织回答",
         )
         usage = [event.usage for event in events if event.kind == "usage"][-1]
+        # Last-turn usage, not cumulative thread totals, drives per-reply diagnostics.
         self.assertEqual(usage["inputTokens"], 12)
+        self.assertEqual(usage["cachedInputTokens"], 3)
+        self.assertEqual(usage["totalTokens"], 20)
         self.assertTrue(any(event.kind == "activity" for event in events))
 
         sent = process.stdin.messages
