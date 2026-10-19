@@ -19,6 +19,8 @@ from server.main import collect_codex_reply
 
 
 class CodexChatConfigurationTest(unittest.TestCase):
+    # Isolate the PATH fallback from a real CODEX_BIN set by the host shell.
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
     def test_command_uses_existing_codex_and_disables_tools(self, _which):
         command = build_codex_command()
