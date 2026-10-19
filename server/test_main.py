@@ -129,6 +129,23 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_model_settings_initialize_and_ship_fresh_assets(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        source = (WEB_ROOT / "src" / "00-bootstrap.js").read_text(encoding="utf-8")
+        styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+        worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
+        for javascript in (source, script):
+            self.assertIn("let chatModelSettings = {};", javascript)
+        self.assertIn("chatModelSettings = result.chat_model || {};", script)
+        self.assertIn("showSettingsProviders();", script)
+        self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
+        self.assertIn('src="app.js?v=49"', html)
+        self.assertIn('href="app.css?v=49"', html)
+        self.assertIn('"sienna-ai-v49"', worker)
+        self.assertIn('"/app.js?v=49"', worker)
+        self.assertIn('"/app.css?v=49"', worker)
+
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
