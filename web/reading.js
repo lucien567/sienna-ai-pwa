@@ -37,14 +37,7 @@ function pagesFor(text, pageChars = PAGE_CHARS) {
 function splitReadingBubbles(value) {
   const text = String(value || "").trim();
   if (!text) return [""];
-  const explicit = text.split(/\n\s*【分条】\s*\n/).map(s => s.trim()).filter(Boolean);
-  if (explicit.length > 1) return explicit.slice(0, 2).concat(explicit.slice(2).join("\n\n")).filter(Boolean);
-  const paragraphs = text.split(/\n\s*\n+/).map(s => s.trim()).filter(Boolean);
-  if (paragraphs.length >= 2 && paragraphs.length <= 3 &&
-      text.length <= 420 && paragraphs.every(s => s.length <= 220)) {
-    return paragraphs;
-  }
-  return [text];
+  return text.split(/\r?\n[ \t]*\r?\n+/).map(s => s.trim()).filter(Boolean);
 }
 
 export function createReadingRoom({ api, getRoute }) {
