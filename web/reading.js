@@ -191,7 +191,7 @@ export function createReadingRoom({ api, getRoute }) {
       const target = pages.findIndex(item => anchor < item.end);
       index = target === -1 ? pages.length - 1 : target;
       page.scrollTop = 0;
-      showPage();
+      showPage({ allowAutoComment: false });
       // The content and its stored reading progress never change.
       // Only the visual pagination is recalculated.
     }
@@ -988,7 +988,7 @@ export function createReadingRoom({ api, getRoute }) {
       });
       book.active = result.book.active;
       updateMode();
-      if (book.active) { connect(); scheduleComment(); say("共读已开启。Lucien 会在合适的阅读节点参与。"); }
+      if (book.active) { connect(); say("共读已开启。Lucien 会在合适的阅读节点参与。"); }
       else { clearConnection(); setPanel(false); say("已关闭共读。"); }
     } catch (error) { say(error.message); }
     finally { busy = false; updateMode(); }

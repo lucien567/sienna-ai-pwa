@@ -1627,7 +1627,10 @@ if __name__ == "__main__":
 
 
 
-class CoReadingConcurrentTest(ReplyCoordinatorTest):
+class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
+    setUp = ReplyCoordinatorTest.setUp
+    tearDown = ReplyCoordinatorTest.tearDown
+
     async def test_codex_auto_draft_does_not_block_manual_and_reconciles_after_it(self):
         auto_started = asyncio.Event()
         manual_started = asyncio.Event()
