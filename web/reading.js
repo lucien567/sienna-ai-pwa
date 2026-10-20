@@ -134,7 +134,8 @@ export function createReadingRoom({ api, getRoute }) {
   let selectedRange = null;
   let editingNoteId = null;
   let currentPending = new Set();
-  let liveReplyState = null;
+  // Preserve one SSE sequence cursor for each concurrently generated reply.
+  const liveReplyStates = new Map();
   let discussionRequest = 0;
   let pendingPoll = null;
   let statusTimer = null;
@@ -626,7 +627,7 @@ export function createReadingRoom({ api, getRoute }) {
 
   function showShelf() {
     clearConnection();
-    liveReplyState = null;
+    liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
     reader.classList.add("hidden");
@@ -638,7 +639,7 @@ export function createReadingRoom({ api, getRoute }) {
     loadShelf(false).catch(error => say("书架无法读取：" + error.message));
   }
 
-  function showPage() {
+  function showPage({ allowAutoComment = true } = {}) {
     if (!book) return;
     const visible = pages[index];
     title.textContent = book.title;
@@ -648,7 +649,7 @@ export function createReadingRoom({ api, getRoute }) {
     previous.disabled = index === 0;
     next.disabled = index === pages.length - 1;
     updateMode();
-    scheduleComment();
+    if (allowAutoComment) scheduleComment();
   }
 
   function saveProgress(position) {
@@ -791,8 +792,14 @@ export function createReadingRoom({ api, getRoute }) {
       }
       const maxId = Math.max(0, ...result.messages.map(x => Number(x.id)));
       if (incoming.length) {
-        currentPending.clear();
-        fab.classList.remove("reading-thinking");
+        for (const item of incoming) {
+          const sourceId = Number(item.meta?.reply_to_message_id);
+          if (Number.isInteger(sourceId) && sourceId > 0) {
+            currentPending.delete(sourceId);
+            liveReplyStates.delete(sourceId);
+          }
+        }
+        fab.classList.toggle("reading-thinking", currentPending.size > 0);
         if (incoming.some(x => x.meta?.reply_status === "failed")) setConnection("failed");
       }
       if (announce && discussionLoaded) incoming.filter(x => x.text?.trim() !== "[SKIP]").forEach(previewReply);
@@ -864,11 +871,14 @@ export function createReadingRoom({ api, getRoute }) {
       let incoming = {};
       try { incoming = JSON.parse(event.data); } catch {}
       if (incoming.from === "ai") {
-        liveReplyState = completeReadingReply(liveReplyState, incoming);
+        const sourceId = Number(incoming.meta?.reply_to_message_id);
+        if (Number.isInteger(sourceId) && sourceId > 0) {
+          liveReplyStates.delete(sourceId);
+          currentPending.delete(sourceId);
+        }
         renderLiveReply();
+        renderReplyIndicator();
         if (incoming.meta?.reply_status === "failed") setConnection("failed");
-        currentPending.clear();
-        fab.classList.remove("reading-thinking");
       }
       refreshDiscussion(true);
     };
@@ -876,35 +886,37 @@ export function createReadingRoom({ api, getRoute }) {
       if (book?.id !== id || !entered) return;
       let delta;
       try { delta = JSON.parse(event.data); } catch { return; }
-      const applied = applyReadingReplyDelta(liveReplyState, delta);
+      const applied = applyReadingReplyDelta(liveReplyStates.get(delta.message_id) || null, delta);
       if (applied.status === "invalid") return;
-      liveReplyState = applied.state;
+      liveReplyStates.set(delta.message_id, applied.state);
       renderLiveReply();
     });
     stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
   }
 
   function renderLiveReply() {
-    thread.querySelector(".reading-live-preview")?.remove();
-    if (!liveReplyState?.text) return;
-    const preview = document.createElement("div");
-    preview.className = "reading-live-preview";
-    preview.dataset.messageId = String(liveReplyState.messageId);
-    const parts = splitReadingBubbles(liveReplyState.text);
-    preview.replaceChildren(...parts.map(part => {
-      const node = document.createElement("div");
-      node.className = "reading-comment reading-lucien";
-      node.textContent = part;
-      return node;
-    }));
-    thread.append(preview);
+    thread.querySelectorAll(".reading-live-preview").forEach(node => node.remove());
+    for (const state of liveReplyStates.values()) {
+      if (!state?.text) continue;
+      const preview = document.createElement("div");
+      preview.className = "reading-live-preview";
+      preview.dataset.messageId = String(state.messageId);
+      const parts = splitReadingBubbles(state.text);
+      preview.replaceChildren(...parts.map(part => {
+        const node = document.createElement("div");
+        node.className = "reading-comment reading-lucien";
+        node.textContent = part;
+        return node;
+      }));
+      thread.append(preview);
+    }
     if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
   }
 
   async function openBook(id) {
     const run = ++generation;
     clearConnection();
-    liveReplyState = null;
+    liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
     toolbarHidden = false;
@@ -935,7 +947,8 @@ export function createReadingRoom({ api, getRoute }) {
     shelfView.classList.add("hidden");
     reader.classList.remove("hidden");
     el("readingView").classList.add("reading-has-book");
-    showPage();
+    // Opening a saved book is not fresh reading progress.
+    showPage({ allowAutoComment: false });
     restoreFabPosition();
     loadAnnotations().catch(e => say("批注加载失败：" + e.message, 6000));
     refreshDiscussion(false).catch(() => {});
@@ -1237,7 +1250,7 @@ export function createReadingRoom({ api, getRoute }) {
       ++generation;
       setPanel(false);
       clearConnection();
-      liveReplyState = null;
+      liveReplyStates.clear();
       ++discussionRequest;
     }
   };

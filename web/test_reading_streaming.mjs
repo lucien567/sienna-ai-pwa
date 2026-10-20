@@ -46,3 +46,21 @@ test("the final assistant message clears partial streaming state", () => {
   }), state);
   assert.equal(completeReadingReply(state, { from: "human" }), state);
 });
+
+
+test("parallel reply streams remain isolated by source message ID", () => {
+  const streams = new Map();
+  for (const delta of [
+    { message_id: 41, sequence: 1, delta: "手动一" },
+    { message_id: 42, sequence: 1, delta: "自动一" },
+    { message_id: 41, sequence: 2, delta: "手动二" },
+    { message_id: 42, sequence: 2, delta: "自动二" },
+  ]) {
+    const applied = applyReadingReplyDelta(streams.get(delta.message_id) || null, delta);
+    streams.set(delta.message_id, applied.state);
+  }
+  assert.equal(streams.get(41).text, "手动一手动二");
+  assert.equal(streams.get(42).text, "自动一自动二");
+  streams.delete(41);
+  assert.equal(streams.get(42).text, "自动一自动二");
+});
