@@ -44,6 +44,8 @@ jobs:
           node --input-type=module --check < web/app.js
           node --input-type=module --check < web/reading.js
           node --input-type=module --check < web/memory-ui.js
+      - name: Run co-reading streaming event replay
+        run: node --test web/test_reading_streaming.mjs
       - name: Install server dependencies
         run: python -m pip install -r requirements.txt
       - name: Run co-reading tests

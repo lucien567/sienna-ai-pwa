@@ -40,6 +40,36 @@ function splitReadingBubbles(value) {
   return text.split(/\r?\n[ \t]*\r?\n+/).map(s => s.trim()).filter(Boolean);
 }
 
+export function applyReadingReplyDelta(state, update) {
+  if (!Number.isInteger(update?.message_id) || !Number.isInteger(update?.sequence) ||
+      typeof update?.delta !== "string" || update.sequence < 1) {
+    return { state, status: "invalid" };
+  }
+  if (!state || state.messageId !== update.message_id) {
+    if (update.sequence !== 1) {
+      return { state: { messageId: update.message_id, sequence: 0, text: "", gapped: true }, status: "gap" };
+    }
+    return {
+      state: { messageId: update.message_id, sequence: 1, text: update.delta, gapped: false },
+      status: "applied",
+    };
+  }
+  if (state.gapped) return { state, status: "gap" };
+  if (update.sequence !== state.sequence + 1) {
+    return { state: { ...state, gapped: true }, status: "gap" };
+  }
+  return {
+    state: { ...state, sequence: update.sequence, text: state.text + update.delta },
+    status: "applied",
+  };
+}
+
+export function completeReadingReply(state, message) {
+  if (message?.from !== "ai" || !state) return state;
+  const replyTo = Number(message?.meta?.reply_to_message_id);
+  return Number.isInteger(replyTo) && replyTo !== state.messageId ? state : null;
+}
+
 export function createReadingRoom({ api, getRoute }) {
   const el = id => document.getElementById(id);
   const shelfView = el("readingLibrary");
@@ -104,6 +134,8 @@ export function createReadingRoom({ api, getRoute }) {
   let selectedRange = null;
   let editingNoteId = null;
   let currentPending = new Set();
+  let liveReplyState = null;
+  let discussionRequest = 0;
   let pendingPoll = null;
   let statusTimer = null;
   let toolbarHidden = false;
@@ -594,6 +626,8 @@ export function createReadingRoom({ api, getRoute }) {
 
   function showShelf() {
     clearConnection();
+    liveReplyState = null;
+    ++discussionRequest;
     setPanel(false);
     reader.classList.add("hidden");
     el("readingView").classList.remove("reading-has-book");
@@ -705,9 +739,10 @@ export function createReadingRoom({ api, getRoute }) {
   async function refreshDiscussion(announce = false) {
     if (!book || !entered) return;
     const id = book.id;
+    const requestId = ++discussionRequest;
     try {
       const result = await request(endpoint(id) + "/discussion");
-      if (!entered || book?.id !== id) return;
+      if (!entered || book?.id !== id || requestId !== discussionRequest) return;
       const incoming = result.messages.filter(x => Number(x.id) > lastMessageId && x.from === "ai");
       const followBefore = readingScrollFollowing;
       const oldTop = thread.scrollTop;
@@ -764,6 +799,7 @@ export function createReadingRoom({ api, getRoute }) {
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
       renderReplyIndicator();
+      renderLiveReply();
       if (followBefore) thread.scrollTop = thread.scrollHeight;
       else thread.scrollTop = oldTop;
       updateLatestButton();
@@ -828,6 +864,8 @@ export function createReadingRoom({ api, getRoute }) {
       let incoming = {};
       try { incoming = JSON.parse(event.data); } catch {}
       if (incoming.from === "ai") {
+        liveReplyState = completeReadingReply(liveReplyState, incoming);
+        renderLiveReply();
         if (incoming.meta?.reply_status === "failed") setConnection("failed");
         currentPending.clear();
         fab.classList.remove("reading-thinking");
@@ -838,37 +876,36 @@ export function createReadingRoom({ api, getRoute }) {
       if (book?.id !== id || !entered) return;
       let delta;
       try { delta = JSON.parse(event.data); } catch { return; }
-      if (!Number.isInteger(delta.message_id) || typeof delta.delta !== "string") return;
-      let preview = thread.querySelector(".reading-live-preview");
-      if (!preview || preview.dataset.messageId !== String(delta.message_id)) {
-        preview?.remove();
-        preview = document.createElement("div");
-        preview.className = "reading-live-preview";
-        preview.dataset.messageId = String(delta.message_id);
-        thread.append(preview);
-      }
-      const expected = Number(preview.dataset.sequence || 0) + 1;
-      if (delta.sequence !== expected) {
-        preview.remove();
-        return;
-      }
-      preview.dataset.sequence = String(delta.sequence);
-      preview.dataset.text = (preview.dataset.text || "") + delta.delta;
-      const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
-      preview.replaceChildren(...parts.map(part => {
-        const node = document.createElement("div");
-        node.className = "reading-comment reading-lucien";
-        node.textContent = part;
-        return node;
-      }));
-      if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
+      const applied = applyReadingReplyDelta(liveReplyState, delta);
+      if (applied.status === "invalid") return;
+      liveReplyState = applied.state;
+      renderLiveReply();
     });
     stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
+  }
+
+  function renderLiveReply() {
+    thread.querySelector(".reading-live-preview")?.remove();
+    if (!liveReplyState?.text) return;
+    const preview = document.createElement("div");
+    preview.className = "reading-live-preview";
+    preview.dataset.messageId = String(liveReplyState.messageId);
+    const parts = splitReadingBubbles(liveReplyState.text);
+    preview.replaceChildren(...parts.map(part => {
+      const node = document.createElement("div");
+      node.className = "reading-comment reading-lucien";
+      node.textContent = part;
+      return node;
+    }));
+    thread.append(preview);
+    if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
   }
 
   async function openBook(id) {
     const run = ++generation;
     clearConnection();
+    liveReplyState = null;
+    ++discussionRequest;
     setPanel(false);
     toolbarHidden = false;
     updateToolbar();
@@ -1200,6 +1237,8 @@ export function createReadingRoom({ api, getRoute }) {
       ++generation;
       setPanel(false);
       clearConnection();
+      liveReplyState = null;
+      ++discussionRequest;
     }
   };
 }

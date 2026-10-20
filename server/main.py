@@ -3,8 +3,9 @@
 import os
 import gzip
 import json
+import re
 from pathlib import Path
-from typing import Literal
+from typing import Callable, Literal
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Query, Request, Response
@@ -27,7 +28,7 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import project_context
+from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
@@ -266,7 +267,41 @@ class PushUnsubscribe(BaseModel):
     endpoint: str = Field(min_length=1, max_length=2_048)
 
 
-async def prepare_chat_prompt(body: ChatRequest) -> str:
+_READING_SIENNA_MARKER = "\n【Sienna 的话】\n"
+_READING_EXCERPT = re.compile(r"【已读原文开始】.*?【已读原文结束】\n?", re.DOTALL)
+_READING_PROGRESS = re.compile(r"已读进度：\d+/\d+")
+
+
+def _reading_projection_messages(
+    conversation_id: str,
+    current_message_id: int,
+    messages: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    if not conversation_id.startswith("reading-"):
+        return messages
+    projected = []
+    for item in messages:
+        if item.get("role") != "user" or int(item["id"]) == current_message_id:
+            projected.append(item)
+            continue
+        text = str(item.get("text") or "")
+        if item.get("sender_id") == "sienna" and _READING_SIENNA_MARKER in text:
+            text = "【共读历史中的 Sienna 发言】\n" + text.split(_READING_SIENNA_MARKER, 1)[1]
+        elif item.get("sender_id") == "co-reading":
+            progress = _READING_PROGRESS.search(text)
+            text = "【共读室先前自动评论触发，不是 Sienna 发言】"
+            if progress:
+                text += "\n" + progress.group(0)
+        else:
+            text = _READING_EXCERPT.sub("", text).strip()
+        projected.append({**item, "text": text})
+    return projected
+
+
+async def prepare_chat_prompt(
+    body: ChatRequest,
+    diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
+) -> str:
     try:
         messages, context_state = storage.load_projection_inputs(
             body.conversation_id,
@@ -277,10 +312,13 @@ async def prepare_chat_prompt(body: ChatRequest) -> str:
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+    messages = _reading_projection_messages(
+        body.conversation_id, body.current_message_id, messages,
+    )
     projection = await project_context(messages, context_state, summarize_context)
     if projection.state_to_persist is not None:
         storage.save_context_state(body.conversation_id, projection.state_to_persist)
-    return build_model_input(
+    prompt = build_model_input(
         projection,
         {
             "home_memory": body.home_memory,
@@ -289,6 +327,13 @@ async def prepare_chat_prompt(body: ChatRequest) -> str:
             "request_context": body.request_context,
         },
     )
+    if diagnostics_observer:
+        diagnostics_observer({
+            "projection_mode": projection.mode,
+            "input_chars": len(prompt),
+            "estimated_input_tokens": estimate_text_tokens(prompt),
+        })
+    return prompt
 
 
 async def collect_codex_reply(
@@ -305,7 +350,8 @@ async def collect_codex_reply(
             ob_memory=str(external["ob_memory"]),
             shared_memory=str(external["shared_memory"]),
             request_context=str(external["request_context"]),
-        )
+        ),
+        external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
     )
     start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
     end_marker = "\n</context_capsule>"
@@ -347,6 +393,10 @@ async def collect_codex_reply(
             observer = external.get("_reply_delta_observer")
             if callable(observer):
                 observer(delta)
+        elif event.get("type") == "provider_diagnostic":
+            observer = external.get("_provider_diagnostic_observer")
+            if callable(observer):
+                observer(str(event.get("phase") or ""))
         elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
             usage = dict(event["usage"])
         elif event.get("type") == "done":

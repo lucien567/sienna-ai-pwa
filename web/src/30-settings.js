@@ -544,14 +544,14 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
       target.textContent = "还没有本次服务启动后的回复记录。";
       return;
     }
+    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
     for (const item of items) {
       const line = document.createElement("p");
       const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
-      const memory = item.memory_ms == null ? "未记录" : `${(item.memory_ms / 1000).toFixed(1)} 秒`;
-      const first = item.first_delta_ms == null ? "未提供" : `${(item.first_delta_ms / 1000).toFixed(1)} 秒`;
-      const context = item.context_ms == null ? "未记录" : `${(item.context_ms / 1000).toFixed(1)} 秒`;
-      const model = item.model_ms == null ? "未记录" : `${(item.model_ms / 1000).toFixed(1)} 秒`;
-      line.textContent = `${item.provider} · ${item.status} · 总 ${(item.total_ms / 1000).toFixed(1)} 秒 · 记忆 ${memory} · 上下文 ${context} · 模型 ${model} · 首字 ${first} · ${cache}`;
+      const providerTotal = item.provider_total_ms ?? item.model_ms;
+      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
+      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
+      line.textContent = `${item.provider} · ${item.status} · 总 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
       target.append(line);
     }
   } catch (error) {

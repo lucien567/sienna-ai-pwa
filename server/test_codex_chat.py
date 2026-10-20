@@ -125,6 +125,28 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(events[-1]["ok"])
         self.assertEqual(calls[0][1]["model"], "gpt-selected")
 
+    async def test_stream_forwards_provider_diagnostic_phases(self):
+        async def fake_events(*_args, **_kwargs):
+            for phase in (
+                "app_server_started", "request_submitted", "reconnect_started",
+                "reconnect_ended", "raw_first_text",
+            ):
+                yield CodexAppServerEvent(phase)
+            yield CodexAppServerEvent("text_delta", text="ok")
+            yield CodexAppServerEvent("completed")
+
+        with patch("server.codex_chat._codex_events", new=fake_events):
+            from server.codex_chat import stream_chat_events
+            events = [event async for event in stream_chat_events("prompt")]
+
+        self.assertEqual(
+            [event["phase"] for event in events if event["type"] == "provider_diagnostic"],
+            [
+                "app_server_started", "request_submitted", "reconnect_started",
+                "reconnect_ended", "raw_first_text",
+            ],
+        )
+
     async def test_timeout_reaches_reply_coordinator_instead_of_becoming_generic_stream_failure(self):
         async def fake_events(*_args, **_kwargs):
             raise CodexTurnTimeout("no_progress")

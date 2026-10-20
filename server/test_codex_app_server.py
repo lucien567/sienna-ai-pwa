@@ -187,6 +187,10 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             "".join(event.text for event in events if event.kind == "reasoning_delta"),
             "先理解问题\n\n再组织回答",
         )
+        phases = [event.kind for event in events]
+        self.assertLess(phases.index("app_server_started"), phases.index("request_submitted"))
+        self.assertLess(phases.index("request_submitted"), phases.index("raw_first_text"))
+        self.assertLess(phases.index("raw_first_text"), phases.index("completed"))
         usage = [event.usage for event in events if event.kind == "usage"][-1]
         # Last-turn usage, not cumulative thread totals, drives per-reply diagnostics.
         self.assertEqual(usage["inputTokens"], 12)
@@ -262,6 +266,10 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             "你好，宝宝。",
         )
         self.assertEqual(events[-1].kind, "completed")
+        phases = [event.kind for event in events]
+        self.assertEqual(phases.count("reconnect_started"), 1)
+        self.assertEqual(phases.count("reconnect_ended"), 1)
+        self.assertLess(phases.index("reconnect_started"), phases.index("reconnect_ended"))
 
     async def test_failed_turn_raises_protocol_error_and_closes_process(self):
         messages = _happy_messages()[:3] + [

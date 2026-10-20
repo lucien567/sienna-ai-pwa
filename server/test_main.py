@@ -12,6 +12,8 @@ from unittest.mock import patch
 from fastapi import HTTPException
 
 from server.attachments import AttachmentStore
+from server.codex_chat import build_model_input
+from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability
@@ -850,6 +852,55 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+
+    async def test_long_reading_history_keeps_raw_sqlite_but_projects_one_current_excerpt(self):
+        conversation_id = "reading-long-book"
+        self.storage.bind_conversation(conversation_id, "codex", "codex")
+        excerpt = "原" * 3_600
+        for index in range(12):
+            self.storage.save_message(
+                conversation_id, "sienna", "codex", "user",
+                f"书名：测试书\n已读进度：{index + 1}/99\n【已读原文开始】\n{excerpt}\n"
+                f"【已读原文结束】\n\n【Sienna 的话】\n真实发言-{index}", [],
+            )
+            self.storage.save_message(
+                conversation_id, "lucien", "codex", "assistant", f"历史回答-{index}", [],
+            )
+        current = self.storage.save_message(
+            conversation_id, "sienna", "codex", "user",
+            f"书名：测试书\n已读进度：13/99\n【已读原文开始】\n{excerpt}\n"
+            "【已读原文结束】\n\n【Sienna 的话】\n当前问题", [],
+        )
+
+        async def fake_summary(request):
+            source_id = next(item["id"] for item in request.messages if item["role"] == "user")
+            return json.dumps({
+                "items": [{"kind": "active", "text": "继续共读", "source_message_ids": [source_id]}],
+                "bridge": "",
+            })
+
+        raw_messages, _ = self.storage.load_projection_inputs(conversation_id, current["id"])
+        raw_projection = await project_context(raw_messages, None, fake_summary)
+        raw_prompt = build_model_input(raw_projection, {})
+        diagnostics = []
+        with patch("server.main.summarize_context", new=fake_summary):
+            prompt = await prepare_chat_prompt(
+                ChatRequest(conversation_id=conversation_id, current_message_id=current["id"]),
+                diagnostics.append,
+            )
+
+        stored = self.storage.history(conversation_id, 0, 100)
+        self.assertEqual(sum("【已读原文开始】" in row["text"] for row in stored), 13)
+        self.assertEqual(prompt.count("【已读原文开始】"), 1)
+        self.assertIn("真实发言-0", prompt)
+        self.assertIn("真实发言-11", prompt)
+        self.assertIn("历史回答-0", prompt)
+        self.assertIn("历史回答-11", prompt)
+        self.assertIn("当前问题", prompt)
+        self.assertLess(estimate_text_tokens(prompt), estimate_text_tokens(raw_prompt) * 0.5)
+        self.assertEqual(diagnostics[0]["projection_mode"], "plain")
+        self.assertEqual(diagnostics[0]["input_chars"], len(prompt))
+        self.assertEqual(diagnostics[0]["estimated_input_tokens"], estimate_text_tokens(prompt))
 
     async def test_invalid_current_message_is_rejected_before_projection(self):
         self.storage.bind_conversation("main", "codex", "codex")

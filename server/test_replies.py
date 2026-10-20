@@ -15,7 +15,7 @@ from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
-from server.replies import ReplyCoordinator, ReplyError
+from server.replies import ReplyCoordinator, ReplyError, recent_reply_diagnostics
 from server.storage import ChatStorage
 
 
@@ -59,6 +59,7 @@ class FakeExecutor:
         self.notifications = []
         self.available = {"claude_code_cli", "anthropic_compatible", "openai_compatible", "codex"}
         self.vision_error = ""
+        self.stream_enabled = False
 
     async def available_providers(self):
         return self.available
@@ -66,6 +67,9 @@ class FakeExecutor:
     def ensure_vision(self, _provider, _profile_id=""):
         if self.vision_error:
             raise ProviderError(self.vision_error)
+
+    def chat_settings(self, _default_codex_model):
+        return {"stream_enabled": self.stream_enabled, "claude_stream_enabled": False}
 
     async def execute(self, job):
         self.jobs.append(job)
@@ -457,6 +461,61 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         releases["other"].set()
         await self.coordinator.wait_idle("main")
         await self.coordinator.wait_idle("elsewhere")
+
+    async def test_reply_diagnostics_split_queue_provider_phases_and_reconnects(self):
+        release = asyncio.Event()
+        self.executor.stream_enabled = True
+
+        async def diagnostic_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            if row["text"] == "one":
+                await release.wait()
+            external["_projection_observer"]({
+                "projection_mode": "plain-test",
+                "input_chars": 321,
+                "estimated_input_tokens": 123,
+            })
+            external["_submission_observer"]()
+            for phase in ("app_server_started", "request_submitted", "reconnect_started"):
+                external["_provider_diagnostic_observer"](phase)
+                await asyncio.sleep(0.002)
+            external["_provider_diagnostic_observer"]("reconnect_ended")
+            external["_provider_diagnostic_observer"]("raw_first_text")
+            external["_reply_delta_observer"]("ok")
+            return {
+                "text": "ok",
+                "route": {"provider_id": "codex", "model": "test"},
+                "usage": {"input_tokens": 100, "cached_input_tokens": 25},
+            }
+
+        self.coordinator.codex_reply = diagnostic_reply
+        await self.coordinator.submit("timed", "sienna", "codex", "codex", "one", [])
+        await self.coordinator.submit("timed", "sienna", "codex", "codex", "two", [])
+        await asyncio.sleep(0.02)
+        release.set()
+        await self.coordinator.wait_idle("timed")
+
+        items = [
+            item for item in recent_reply_diagnostics()
+            if item.get("projection_mode") == "plain-test"
+        ][:2]
+        self.assertEqual(len(items), 2)
+        queued = next(item for item in items if item["queue_ms"] >= 10)
+        self.assertGreaterEqual(queued["queue_ms"], 10)
+        for item in items:
+            self.assertNotIn("model_ms", item)
+            self.assertIsNotNone(item["provider_total_ms"])
+            self.assertIsNotNone(item["app_server_start_ms"])
+            self.assertIsNotNone(item["request_submit_ms"])
+            self.assertIsNotNone(item["first_raw_text_ms"])
+            self.assertIsNotNone(item["first_published_delta_ms"])
+            self.assertIsNotNone(item["reply_complete_ms"])
+            self.assertGreaterEqual(item["reply_complete_ms"], item["first_published_delta_ms"])
+            self.assertEqual(item["reconnect_count"], 1)
+            self.assertGreaterEqual(item["reconnect_ms"], 1)
+            self.assertEqual(item["input_chars"], 321)
+            self.assertEqual(item["estimated_input_tokens"], 123)
+            self.assertEqual(item["cache_hit_percent"], 25.0)
 
     async def test_non_native_provider_gets_only_the_explicit_fastapi_job(self):
         await self.coordinator.submit(
