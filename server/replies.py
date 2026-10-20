@@ -102,6 +102,7 @@ class ReplyCoordinator:
         reliable_recall_enabled: bool = False,
         reliable_trial_conversation_id: str | None = None,
         reliable_trial_message_sha256: str | None = None,
+        auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -125,16 +126,20 @@ class ReplyCoordinator:
             self._trial_hashes = frozenset(hashes) if valid and len(set(hashes)) == len(hashes) else frozenset()
         self._trial_gateway_requests = 0
         self._pending: dict[str, asyncio.Task[None]] = {}
+        # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
+        self._auto_pending: dict[str, asyncio.Task[None]] = {}
+        self._latest_manual: dict[str, int] = {}
+        self.auto_reconcile = auto_reconcile
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
         self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
 
     @property
     def any_busy(self) -> bool:
-        return bool(self._pending)
+        return bool(self._pending or self._auto_pending)
 
     def is_busy(self, conversation_id: str) -> bool:
-        return conversation_id in self._pending
+        return conversation_id in self._pending or conversation_id in self._auto_pending
 
     def reliable_trial_status(self) -> dict[str, bool | int]:
         return {
@@ -241,7 +246,12 @@ class ReplyCoordinator:
                 self.memory_writer.suppress(conversation_id, int(row["id"]))
         message = public_message(row)
         self.events.publish_message(conversation_id, message)
-        self._enqueue(conversation_id, agent_id, provider_id, text, int(row["id"]), resolved)
+        if reading_turn and sender_id == "sienna":
+            self._latest_manual[conversation_id] = int(row["id"])
+        self._enqueue(
+            conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
+            independent_auto=(reading_turn and sender_id == "co-reading" and provider_id == "codex"),
+        )
         return message
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
@@ -300,9 +310,11 @@ class ReplyCoordinator:
         return message
 
     async def wait_idle(self, conversation_id: str) -> None:
-        task = self._pending.get(conversation_id)
-        if task is not None:
-            await task
+        tasks = [task for task in (
+            self._pending.get(conversation_id), self._auto_pending.get(conversation_id)
+        ) if task is not None]
+        if tasks:
+            await asyncio.gather(*tasks)
 
     async def wait_memory_idle(self) -> None:
         while self._memory_tasks:
@@ -355,8 +367,11 @@ class ReplyCoordinator:
         message_id: int,
         attachments: list[dict[str, object]],
         reply_message_id: int | None = None,
+        *,
+        independent_auto: bool = False,
     ) -> None:
-        previous = self._pending.get(conversation_id)
+        queue = self._auto_pending if independent_auto else self._pending
+        previous = queue.get(conversation_id)
         queued_at = time.monotonic()
 
         async def run() -> None:
@@ -374,14 +389,15 @@ class ReplyCoordinator:
                 attachments,
                 queued_at,
                 reply_message_id,
+                independent_auto=independent_auto,
             )
 
         task = asyncio.create_task(run())
-        self._pending[conversation_id] = task
+        queue[conversation_id] = task
 
         def finished(completed: asyncio.Task[None]) -> None:
-            if self._pending.get(conversation_id) is completed:
-                self._pending.pop(conversation_id, None)
+            if queue.get(conversation_id) is completed:
+                queue.pop(conversation_id, None)
 
         task.add_done_callback(finished)
 
@@ -395,6 +411,8 @@ class ReplyCoordinator:
         attachments: list[dict[str, object]],
         queued_at: float,
         reply_message_id: int | None = None,
+        *,
+        independent_auto: bool = False,
     ) -> None:
         reply_started = time.monotonic()
         phase_times: dict[str, float] = {}
@@ -448,6 +466,7 @@ class ReplyCoordinator:
                     if "submission" in phase_times else None
                 ),
                 "total_ms": round((finished_at - reply_started) * 1000),
+                "elapsed_ms": round((finished_at - queued_at) * 1000),
                 # Legacy clients used this reply-start-relative field.
                 "first_delta_ms": duration("reply_started", "first_published_delta"),
                 "reconnect_count": reconnect_count,
@@ -576,7 +595,7 @@ class ReplyCoordinator:
 
             def reply_delta(delta: str) -> None:
                 nonlocal delta_sequence
-                if not stream_enabled or not delta:
+                if not stream_enabled or independent_auto or not delta:
                     return
                 partial_chunks.append(delta)
                 delta_sequence += 1
@@ -596,6 +615,7 @@ class ReplyCoordinator:
                 "_projection_observer": projection_prepared,
                 "_provider_diagnostic_observer": provider_diagnostic,
                 "_reply_delta_observer": reply_delta,
+                "_auto_draft": independent_auto,
             }
 
             prior, vision_attachments = self._history_with_vision(
@@ -646,18 +666,25 @@ class ReplyCoordinator:
             phase_times["provider_finished"] = provider_done
             usage = result.get("usage") if isinstance(result, dict) else None
             usage = usage if isinstance(usage, dict) else {}
+            if independent_auto:
+                # The draft was not streamed or published. Only publish after
+                # newer manual turns have finished and the draft was reconciled.
+                reply_text = await self._settle_auto_comment(
+                    conversation_id, message_id, reply_text,
+                )
 
             if self.memory_observability:
                 self.memory_observability.finish(
                     injection_event_id, "succeeded", route=route,
                 )
 
-            self.storage.save_conversation_state(
-                conversation_id,
-                next_thread_id,
-                agent_id,
-                provider_id,
-            )
+            if not independent_auto:
+                self.storage.save_conversation_state(
+                    conversation_id,
+                    next_thread_id,
+                    agent_id,
+                    provider_id,
+                )
             if reply_message_id is None:
                 assistant_row = self.storage.save_message(
                     conversation_id,
@@ -853,6 +880,62 @@ class ReplyCoordinator:
             vision.extend(resolved)
             remaining -= len(resolved)
         return prior, vision
+
+    async def _settle_auto_comment(
+        self, conversation_id: str, source_message_id: int, draft: str,
+    ) -> str:
+        """Keep co-reading draft private while a newer real conversation completes.
+
+        A missing/failed semantic check never publishes stale text. The judge
+        cannot delay a manual turn because this is a separate auto task.
+        """
+        draft = draft.strip()
+        if not draft or draft == "[SKIP]":
+            return "[SKIP]"
+        for _attempt in range(2):
+            latest = self._latest_manual.get(conversation_id, 0)
+            if latest <= source_message_id:
+                return draft
+            manual = self._pending.get(conversation_id)
+            if manual is not None and not manual.done():
+                try:
+                    await asyncio.shield(manual)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:
+                    pass
+            # If another message arrived while waiting, take the new snapshot.
+            if self._latest_manual.get(conversation_id, 0) != latest:
+                continue
+            dialogue: list[dict[str, str]] = []
+            rows, _ = self.storage.history_page(conversation_id, None, 80)
+            real_ids = {
+                int(row["id"]) for row in rows
+                if int(row["id"]) > source_message_id
+                and row["role"] == "user" and row["sender_id"] == "sienna"
+            }
+            for row in rows:
+                if int(row["id"]) <= source_message_id:
+                    continue
+                if int(row["id"]) in real_ids:
+                    value = str(row.get("text") or "").split("\n【Sienna 的话】\n", 1)[-1]
+                    dialogue.append({"role": "sienna", "text": value[-1000:]})
+                elif row["role"] == "assistant" and row.get("reply_to_message_id") in real_ids:
+                    dialogue.append({"role": "lucien", "text": str(row.get("text") or "")[-1000:]})
+            if not dialogue or self.auto_reconcile is None:
+                return "[SKIP]"
+            try:
+                revised = await asyncio.wait_for(
+                    self.auto_reconcile(draft, dialogue[-10:]), timeout=35,
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                _LOG.warning("Co-reading draft reconciliation unavailable", exc_info=True)
+                return "[SKIP]"
+            if self._latest_manual.get(conversation_id, 0) == latest:
+                return str(revised).strip()[:3000] if revised and str(revised).strip() != "[SKIP]" else "[SKIP]"
+        return "[SKIP]"
 
     def _start_memory_write(
         self,
