@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=49">
+  <link rel="stylesheet" href="app.css?v=50">
 </head>
 <body>
   <section id="login" class="login">
@@ -97,13 +97,15 @@
           <p class="muted">这里只决定 Lucien 通过哪条线路与你说话。</p>
           <form id="settingsForm" autocomplete="off">
             <label>模型通道<select id="settingsProvider"></select></label>
+            <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>Codex 流式显示回复（默认关闭）</span></label>
+            <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>Claude CLI 流式显示回复（默认关闭）</span></label>
             <fieldset id="codexModelFields" class="hidden">
-              <label id="chatModelSelectRow">Model<select id="chatModelSelect"></select></label>
-              <label id="chatModelManualRow" class="hidden">手动输入 Model ID<input id="chatModel" maxlength="200" autocomplete="off" spellcheck="false"></label>
-              <button id="refreshChatModels" class="secondary-button" type="button">刷新模型列表</button>
+              <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
+              <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
+              <button id="refreshChatModels" class="secondary-button" type="button">刷新 Codex 模型</button>
               <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
               <p id="chatModelMessage" class="muted" role="status"></p>
-              <button id="saveChatModel" class="secondary-button" type="submit">保存聊天模型</button>
+              <button id="saveChatModel" class="secondary-button" type="submit">保存 Codex 模型设置</button>
             </fieldset>
             <fieldset id="apiFields" class="hidden">
               <label>已保存配置<select id="settingsProfile"></select></label>
@@ -111,12 +113,19 @@
               <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
               <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
               <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>当前模型支持图片输入</span></label>
+              <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复（默认关闭）</span></label>
               <button id="loadModels" class="secondary-button" type="button">获取模型</button>
               <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
             </fieldset>
             <p id="settingsMessage" class="muted" role="status"></p>
             <button id="useProvider" class="primary-button" type="button">使用此接入方式</button>
           </form>
+        </section>
+        <section class="settings-section">
+          <h2>回复诊断</h2>
+          <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
+          <button id="refreshReplyDiagnostics" class="secondary-button" type="button">查看最近回复</button>
+          <div id="replyDiagnostics" class="muted" role="status"></div>
         </section>
         <section class="settings-section">
           <h2>记忆整理模型</h2>
@@ -291,6 +300,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=49"></script>
+  <script type="module" src="app.js?v=50"></script>
 </body>
 </html>

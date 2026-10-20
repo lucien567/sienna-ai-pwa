@@ -943,6 +943,8 @@ class LocalExecutor:
             "default_model": default_codex_model,
             "resolved_model": model or default_codex_model,
             "legacy_default": not bool(model),
+            "stream_enabled": self.chat.get("stream_enabled") is True,
+            "claude_stream_enabled": self.chat.get("claude_stream_enabled") is True,
         }
 
     def update_chat_settings(
@@ -953,7 +955,13 @@ class LocalExecutor:
         model = str(settings.get("model") or "").strip()
         if len(model) > 200 or "\r" in model or "\n" in model:
             raise ProviderError("invalid model")
-        self.chat = {"model": model} if model else {}
+        stream_enabled = settings.get("stream_enabled", self.chat.get("stream_enabled", False))
+        if not isinstance(stream_enabled, bool):
+            raise ProviderError("stream_enabled must be true or false")
+        claude_stream_enabled = settings.get("claude_stream_enabled", self.chat.get("claude_stream_enabled", False))
+        if not isinstance(claude_stream_enabled, bool):
+            raise ProviderError("claude_stream_enabled must be true or false")
+        self.chat = {"model": model, "stream_enabled": stream_enabled, "claude_stream_enabled": claude_stream_enabled}
         self._save_settings()
         return self.chat_settings(default_codex_model)
 
@@ -1053,7 +1061,7 @@ class LocalExecutor:
             self.ensure_vision(provider, profile_id)
         try:
             if provider == "claude_code_cli":
-                result = await self._execute_cli(job, config)
+                result = await self._execute_cli(job, {**config, "stream_enabled": self.chat.get("claude_stream_enabled") is True})
             else:
                 result = await self._execute_api(job, config, provider)
             resolved_model = str(result.pop("resolved_model", "") or model)
@@ -1119,6 +1127,7 @@ class LocalExecutor:
                 "api_key_configured": bool(config.get("api_key")),
                 "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
+                "stream_enabled": self.chat.get("claude_stream_enabled") is True if provider == "claude_code_cli" else config.get("stream_enabled") is True,
                 "memory_configured": False,
                 "active_profile_id": str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else "",
                 "profiles": [
@@ -1128,6 +1137,7 @@ class LocalExecutor:
                         "model": str(item.get("model") or ""),
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
+                        "stream_enabled": item.get("stream_enabled") is True,
                     }
                     for item in profiles if isinstance(item, dict)
                 ],
@@ -1141,7 +1151,7 @@ class LocalExecutor:
     ) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled"}
+        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled", "stream_enabled"}
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -1161,6 +1171,10 @@ class LocalExecutor:
         if not isinstance(vision_enabled, bool):
             raise ProviderError("vision_enabled must be true or false")
         updated["vision_enabled"] = vision_enabled
+        stream_enabled = settings.get("stream_enabled", previous.get("stream_enabled", False))
+        if not isinstance(stream_enabled, bool):
+            raise ProviderError("stream_enabled must be true or false")
+        updated["stream_enabled"] = stream_enabled
         parsed = urlsplit(updated["base_url"])
         local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
         if (
@@ -1259,6 +1273,83 @@ class LocalExecutor:
             "title": "Lucien", "body": "Lucien 发来一条新消息", "url": "/", "id": message_id,
         })
 
+    @staticmethod
+    def _stream_api_response(
+        endpoint: str, headers: dict[str, str], body: dict[str, object],
+        anthropic: bool, on_delta,
+    ) -> tuple[str, dict[str, object]]:
+        """Consume provider SSE and reject truncated responses."""
+        request = Request(
+            endpoint, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={**headers, "Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        chunks: list[str] = []
+        usage: dict[str, object] = {}
+        completed = False
+        with urlopen(request, timeout=120) as response:
+            event_type = ""
+            data_lines: list[str] = []
+
+            def consume() -> None:
+                nonlocal completed, event_type
+                if not data_lines:
+                    return
+                raw = "\n".join(data_lines)
+                data_lines.clear()
+                if raw == "[DONE]":
+                    completed = True
+                    return
+                try:
+                    item = json.loads(raw)
+                except json.JSONDecodeError as error:
+                    raise ProviderError("invalid streaming response") from error
+                if not isinstance(item, dict):
+                    return
+                if item.get("error"):
+                    raise ProviderError("provider streaming error")
+                text = None
+                if anthropic:
+                    kind = str(item.get("type") or event_type)
+                    if kind == "content_block_delta":
+                        delta = item.get("delta")
+                        text = delta.get("text") if isinstance(delta, dict) else None
+                    if kind == "message_start":
+                        message = item.get("message")
+                        if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+                            usage.update(message["usage"])
+                    if kind == "message_delta" and isinstance(item.get("usage"), dict):
+                        usage.update(item["usage"])
+                    if kind == "message_stop":
+                        completed = True
+                else:
+                    choices = item.get("choices")
+                    first = choices[0] if isinstance(choices, list) and choices else {}
+                    delta = first.get("delta") if isinstance(first, dict) else None
+                    text = delta.get("content") if isinstance(delta, dict) else None
+                    if isinstance(item.get("usage"), dict):
+                        usage.update(item["usage"])
+                if isinstance(text, str) and text:
+                    chunks.append(text)
+                    on_delta(text)
+
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line:
+                    consume()
+                    event_type = ""
+                    if completed:
+                        break
+                elif line.startswith("event:"):
+                    event_type = line[6:].strip()
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if data_lines:
+                consume()
+        if not completed or not "".join(chunks).strip():
+            raise ProviderError("provider streaming reply ended without completion")
+        return "".join(chunks), usage
+
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
@@ -1289,6 +1380,37 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
+        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+            loop = asyncio.get_running_loop()
+            callback = job["_reply_delta_observer"]
+            def emit(delta: str) -> None:
+                loop.call_soon_threadsafe(callback, delta)
+            try:
+                stream_body = {**body, "stream": True}
+                reply, raw_usage = await asyncio.to_thread(
+                    self._stream_api_response, endpoint, headers, stream_body, anthropic, emit,
+                )
+            except HTTPError as error:
+                raise _http_error(error, provider) from error
+            thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
+            if anthropic:
+                uncached = raw_usage.get("input_tokens")
+                cache_read = raw_usage.get("cache_read_input_tokens")
+                cache_create = raw_usage.get("cache_creation_input_tokens")
+                input_tokens = sum(
+                    value for value in (uncached, cache_read, cache_create)
+                    if isinstance(value, int) and value >= 0
+                ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
+                cached_tokens = cache_read if isinstance(cache_read, int) and cache_read >= 0 else None
+            else:
+                input_tokens = raw_usage.get("prompt_tokens")
+                details = raw_usage.get("prompt_tokens_details")
+                details = details if isinstance(details, dict) else {}
+                cached_tokens = details.get("cached_tokens")
+            return {
+                "text": reply, "thread_id": thread_id,
+                "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
+            }
         try:
             result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
         except HTTPError as error:
@@ -1307,7 +1429,29 @@ class LocalExecutor:
         if not reply.strip():
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
-        return {"text": reply.strip(), "thread_id": thread_id}
+        raw_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        if anthropic:
+            uncached = raw_usage.get("input_tokens")
+            cache_read = raw_usage.get("cache_read_input_tokens")
+            cache_create = raw_usage.get("cache_creation_input_tokens")
+            input_tokens = sum(
+                value for value in (uncached, cache_read, cache_create)
+                if isinstance(value, int) and value >= 0
+            ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
+            cached_tokens = cache_read if isinstance(cache_read, int) and cache_read >= 0 else None
+        else:
+            input_tokens = raw_usage.get("prompt_tokens")
+            details = raw_usage.get("prompt_tokens_details")
+            details = details if isinstance(details, dict) else {}
+            cached_tokens = details.get("cached_tokens")
+        return {
+            "text": reply.strip(),
+            "thread_id": thread_id,
+            "usage": {
+                "input_tokens": input_tokens,
+                "cached_input_tokens": cached_tokens,
+            },
+        }
 
     async def _execute_cli(self, job: dict[str, object], config: dict[str, str]) -> dict[str, object]:
         thread_id = str(job.get("thread_id") or "")
@@ -1347,7 +1491,12 @@ class LocalExecutor:
             args.append(prompt)
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
+        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+            args[args.index("json")] = "stream-json"
+            args.extend(("--verbose", "--include-partial-messages"))
+            result = await self._run_process_stream(args, input_data, job["_reply_delta_observer"])
+        else:
+            result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
         reply = str(result.get("result") or "").strip()
         next_thread = str(result.get("session_id") or thread_id)
         if not reply or not next_thread:
@@ -1355,11 +1504,70 @@ class LocalExecutor:
         usage = result.get("modelUsage") or result.get("model_usage")
         reported_models = list(usage) if isinstance(usage, dict) else []
         resolved_model = reported_models[0] if len(reported_models) == 1 else config.get("model", "")
+        reported_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}
+        uncached = reported_usage.get("input_tokens")
+        cache_read = reported_usage.get("cache_read_input_tokens")
+        cache_create = reported_usage.get("cache_creation_input_tokens")
+        input_tokens = sum(
+            value for value in (uncached, cache_read, cache_create)
+            if isinstance(value, int) and value >= 0
+        ) if any(isinstance(value, int) for value in (uncached, cache_read, cache_create)) else None
         return {
             "text": reply,
             "thread_id": next_thread,
             "resolved_model": resolved_model,
+            "usage": {
+                "input_tokens": input_tokens,
+                "cached_input_tokens": cache_read if isinstance(cache_read, int) and cache_read >= 0 else None,
+            },
         }
+
+    @staticmethod
+    async def _run_process_stream(
+        args: list[str], input_data: bytes | None, on_delta,
+    ) -> dict[str, object]:
+        process = await asyncio.create_subprocess_exec(
+            *args,
+            stdin=subprocess.PIPE if input_data is not None else None,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        )
+        result: dict[str, object] | None = None
+        async def consume() -> None:
+            nonlocal result
+            if input_data is not None and process.stdin:
+                process.stdin.write(input_data)
+                await process.stdin.drain()
+                process.stdin.close()
+            assert process.stdout is not None
+            async for line in process.stdout:
+                try:
+                    item = json.loads(line)
+                except (ValueError, UnicodeDecodeError):
+                    continue
+                if not isinstance(item, dict):
+                    continue
+                if item.get("type") == "stream_event":
+                    event = item.get("event")
+                    if isinstance(event, dict) and event.get("type") == "content_block_delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            text = delta.get("text")
+                            if isinstance(text, str) and text:
+                                on_delta(text)
+                if item.get("type") == "result":
+                    result = item
+            await process.wait()
+        try:
+            await asyncio.wait_for(consume(), timeout=120)
+        except (TimeoutError, asyncio.CancelledError):
+            process.kill()
+            await process.wait()
+            raise
+        if process.returncode:
+            raise ProviderError(f"Claude CLI streaming exited with {process.returncode}")
+        if not isinstance(result, dict) or result.get("is_error"):
+            raise ProviderError("Claude CLI stream returned no successful result")
+        return result
 
     @staticmethod
     async def _run_process(args: list[str], input_data: bytes | None = None) -> dict[str, object]:

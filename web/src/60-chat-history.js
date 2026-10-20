@@ -56,8 +56,46 @@ function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
-  stream.onopen = () => status.textContent = "在家";
-  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onopen = () => {
+    status.textContent = "在家";
+    history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
+  };
+  stream.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.from === "ai") {
+      document.querySelector("#liveReplyPreview")?.remove();
+    }
+    render(message);
+  };
+  stream.addEventListener("reply_delta", event => {
+    const update = JSON.parse(event.data);
+    if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
+    let preview = document.querySelector("#liveReplyPreview");
+    if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      preview?.remove();
+      preview = document.createElement("div");
+      preview.id = "liveReplyPreview";
+      preview.dataset.messageId = String(update.message_id);
+      preview.className = "message-group ai-reply";
+      messages.append(preview);
+    }
+    const expected = Number(preview.dataset.sequence || 0) + 1;
+    if (update.sequence !== expected) {
+      preview.remove();
+      status.textContent = "流式连接已重建，等待完整回复…";
+      return;
+    }
+    preview.dataset.sequence = String(update.sequence);
+    preview.dataset.text = (preview.dataset.text || "") + update.delta;
+    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+    preview.replaceChildren(...parts.map(part => {
+      const bubble = document.createElement("div");
+      bubble.className = "message ai";
+      bubble.textContent = part;
+      return bubble;
+    }));
+    if (followLatest) scrollToLatest(false);
+  });
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
