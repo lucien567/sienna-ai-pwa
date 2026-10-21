@@ -329,6 +329,42 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         cookie = response.headers["set-cookie"].split(";", 1)[0]
         return {"Cookie": cookie}
 
+    async def test_personalization_settings_authenticated_round_trip_and_clear(self):
+        self.assertEqual(
+            (await self.request("GET", "/relay/app/settings")).status_code, 401
+        )
+        headers = await self.login_headers()
+        with patch("server.main.list_codex_models", return_value=[]):
+            initial = await self.request("GET", "/relay/app/settings", headers=headers)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["personalization"]["instructions"], "")
+
+        preference = "说话自然一点，不要机械总结。"
+        saved = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": preference}, headers,
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["personalization"]["instructions"], preference)
+        with patch("server.main.list_codex_models", return_value=[]):
+            refreshed = await self.request("GET", "/relay/app/settings", headers=headers)
+        self.assertEqual(refreshed.json()["personalization"]["instructions"], preference)
+
+        rejected = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": "字" * 4001}, headers,
+        )
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(self.storage.get_custom_instructions(), preference)
+
+        cleared = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": ""}, headers,
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(self.storage.get_custom_instructions(), "")
+        self.assertEqual(self.storage.history("main", 0, 10), [])
+
     async def test_conversation_history_send_and_mutations_use_fastapi_directly(self):
         headers = await self.login_headers()
         sent = await self.request("POST", "/relay/app/send", {

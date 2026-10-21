@@ -1,7 +1,7 @@
 # 小家个性化指令 · 开发分支试用说明
 
 分支：feat/editable-personalization-no-core-injection
-状态：已基于当前 main 重新适配，功能分支待 CI 与本地验收；未合并 main。
+状态：已基于当前 main 重新适配，功能分支 GitHub Windows/Linux CI 已通过，仍待本地隔离环境验收；未合并 main。
 
 ## 变更范围
 
@@ -22,9 +22,9 @@
 4. python scripts/build_web_app.py --check
 5. python -m unittest server.test_personalization server.test_replies server.test_main
 6. 可选：python -m unittest discover -s server -p "test_*.py"
-7. 按小家原有的启动方式重启 Windows FastAPI 8787。只切换分支不会令已经运行的服务自动加载新代码。
+7. 只在隔离测试环境启动该分支，使用独立测试数据库、上传目录和登录密钥，避免使用正式记忆服务配置。先确认正式 8787 不被占用或误停，测试不要求启动第二个正式小家。
 
-切换前请先保存未提交的本地修改；不要强制覆盖。测试时建议先备份现有 SQLite 数据库。
+切换前请先保存未提交的本地修改；不要强制覆盖。隔离测试时不要打开正式 SQLite 数据库，不要复制真实 Token 或密钥；只读核验正式数据无需修改它。
 
 ## 手工验收
 

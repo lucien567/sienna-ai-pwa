@@ -131,6 +131,22 @@ class PersonalizationStaticTest(unittest.TestCase):
         from server.main import memory_service
         self.assertEqual(memory_service.home_files, [])
 
+    def test_settings_controls_match_html_so_login_script_can_initialize(self):
+        # A removed settings control once crashed JS before the login listener bound.
+        import re
+        root = Path(__file__).resolve().parents[1]
+        html = (root / "web/index.html").read_text(encoding="utf-8")
+        source = (root / "web/src/30-settings.js").read_text(encoding="utf-8")
+        ids = set(re.findall(r'id="([^"]+)"', html))
+        selectors = set(re.findall(
+            r'document\\.querySelector\\(["\\\']#([A-Za-z][A-Za-z0-9_-]*)["\\\']\\)',
+            source,
+        ))
+        self.assertGreater(len(selectors), 40)
+        self.assertEqual(sorted(selectors - ids), [])
+        bundle = (root / "web/app.js").read_text(encoding="utf-8")
+        self.assertIn('document.querySelector("#loginForm").addEventListener("submit"', bundle)
+
     def test_settings_ui_and_generated_bundle_are_consistent(self):
         root = Path(__file__).resolve().parents[1]
         html = (root / "web/index.html").read_text(encoding="utf-8")
