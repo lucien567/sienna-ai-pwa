@@ -1,0 +1,63 @@
+[
+  {
+    "Id": "fixture-container-id",
+    "Image": "sha256:fe4c35c4f42ceceaadff802a375d9824d120efe81b4b80b157459c097ec7c434",
+    "State": {
+      "Health": {
+        "Status": "starting"
+      }
+    },
+    "Config": {
+      "Labels": {
+        "com.docker.compose.project": "xinchao-nian-lab",
+        "com.docker.compose.service": "dynamic-mind",
+        "com.docker.compose.project.working_dir": "D:\\Codex\\xinchao-nian-lab",
+        "com.docker.compose.project.config_files": "D:\\Codex\\xinchao-nian-lab\\compose.yaml",
+        "com.docker.compose.version": "5.5.1"
+      }
+    },
+    "HostConfig": {
+      "ReadonlyRootfs": true,
+      "CapDrop": [
+        "ALL"
+      ],
+      "SecurityOpt": [
+        "no-new-privileges:true"
+      ],
+      "Binds": [
+        "xinchao-nian-lab_xinchao-state:/app/state:rw",
+        "xinchao-nian-lab_ombre-buckets:/ombre-buckets:ro",
+        "/run/desktop/mnt/host/d/Codex/xinchao-nian-lab/xinchao/src/mcp-protocol.js:/app/src/mcp-protocol.js:ro"
+      ],
+      "Mounts": []
+    },
+    "Mounts": [
+      {
+        "Type": "volume",
+        "Source": "/var/lib/docker/volumes/xinchao-nian-lab_ombre-buckets/_data",
+        "Destination": "/ombre-buckets",
+        "RW": false,
+        "Propagation": ""
+      },
+      {
+        "Type": "volume",
+        "Source": "/var/lib/docker/volumes/xinchao-nian-lab_xinchao-state/_data",
+        "Destination": "/app/state",
+        "RW": true,
+        "Propagation": ""
+      },
+      {
+        "Type": "bind",
+        "Source": "/run/desktop/mnt/host/d/Codex/xinchao-nian-lab/xinchao/src/mcp-protocol.js",
+        "Destination": "/app/src/mcp-protocol.js",
+        "RW": false,
+        "Propagation": "rprivate"
+      }
+    ],
+    "NetworkSettings": {
+      "Networks": {
+        "xinchao-nian-lab_xinchao-nian": {}
+      }
+    }
+  }
+]

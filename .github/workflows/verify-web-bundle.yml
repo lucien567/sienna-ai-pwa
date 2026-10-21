@@ -1,0 +1,24 @@
+name: Verify frontend bundle
+
+on:
+  pull_request:
+    paths:
+      - "web/**"
+      - "scripts/build_web_app.py"
+      - ".github/workflows/verify-web-bundle.yml"
+  push:
+    branches: [main]
+    paths:
+      - "web/**"
+      - "scripts/build_web_app.py"
+
+jobs:
+  bundle-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Generated browser script matches source sections
+        run: python scripts/build_web_app.py --check
