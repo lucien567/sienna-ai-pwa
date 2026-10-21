@@ -606,6 +606,7 @@ class ReplyCoordinator:
                 phase_times.setdefault("first_published_delta", time.monotonic())
 
             external = {
+                "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
                 "shared_memory": shared,
@@ -643,6 +644,7 @@ class ReplyCoordinator:
                         "text": text,
                         "thread_id": thread_id,
                         "include_memory": include_memory,
+                        "personalization": external["personalization"],
                         "home_memory": home,
                         "ob_memory": ob,
                         "shared_memory": shared,

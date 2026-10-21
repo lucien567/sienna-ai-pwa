@@ -76,6 +76,10 @@ class ChatStorage:
                       title TEXT,
                       context_state TEXT
                     );
+                    CREATE TABLE IF NOT EXISTS app_preferences (
+                      key TEXT PRIMARY KEY,
+                      value TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS push_subscriptions (
                       endpoint TEXT PRIMARY KEY,
                       p256dh TEXT NOT NULL,
@@ -995,6 +999,29 @@ class ChatStorage:
         }.items():
             if name not in conversation_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
+
+    def get_custom_instructions(self) -> str:
+        """Read editable global chat preferences, separate from conversation history."""
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT value FROM app_preferences WHERE key = ?",
+                ("custom_instructions",),
+            ).fetchone()
+        return str(row["value"]) if row else ""
+
+    def set_custom_instructions(self, text: str) -> str:
+        """Replace the global preference; an empty string clears it."""
+        if not isinstance(text, str) or len(text) > 4_000:
+            raise ValueError("custom instructions must be text of at most 4000 characters")
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO app_preferences (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("custom_instructions", text),
+            )
+        return text
 
     def list_conversations(self) -> list[dict[str, object]]:
         self.initialize()

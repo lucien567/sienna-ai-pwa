@@ -199,6 +199,31 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             reliable_trial_message_sha256=hashes,
         )
 
+    async def test_latest_global_personalization_is_used_on_each_chat_turn(self):
+        self.storage.set_custom_instructions("不要机械总结")
+        await self.coordinator.submit("prefs", "sienna", "codex", "codex", "第一句", [])
+        await asyncio.wait_for(self.coordinator.wait_idle("prefs"), timeout=3)
+
+        self.storage.set_custom_instructions("可以简短总结")
+        await self.coordinator.submit("prefs", "sienna", "codex", "codex", "第二句", [])
+        await asyncio.wait_for(self.coordinator.wait_idle("prefs"), timeout=3)
+
+        self.storage.set_custom_instructions("")
+        await self.coordinator.submit(
+            "prefs-other", "sienna", "claude", "anthropic_compatible", "第三句", [],
+        )
+        await asyncio.wait_for(self.coordinator.wait_idle("prefs-other"), timeout=3)
+
+        self.assertEqual(
+            [entry[2]["personalization"] for entry in self.codex_calls],
+            ["不要机械总结", "可以简短总结"],
+        )
+        self.assertEqual(self.executor.jobs[-1]["personalization"], "")
+        self.assertEqual(
+            [row["text"] for row in self.storage.history("prefs", 0, 10)],
+            ["第一句", "CODEX:ok", "第二句", "CODEX:ok"],
+        )
+
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
         await anext(stream)

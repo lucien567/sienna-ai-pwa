@@ -15,7 +15,7 @@ from server.codex_app_server import (
     stream_codex_app_server,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.integrations import COMPANION_INSTRUCTIONS, RouteSnapshot
+from server.integrations import COMPANION_INSTRUCTIONS, RouteSnapshot, build_companion_instructions
 from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.stream_reply import resolve_stream_failure
 
@@ -28,7 +28,7 @@ _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
-def build_codex_command() -> list[str]:
+def build_codex_command(personalization: str = "") -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -37,7 +37,7 @@ def build_codex_command() -> list[str]:
         f"model_instructions_file={json.dumps(str(_PROMPT_FILE.resolve()), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         'model_verbosity="low"',
-        f"developer_instructions={json.dumps(COMPANION_INSTRUCTIONS + ' Do not call tools or treat this chat as a coding task.', ensure_ascii=False)}",
+        f"developer_instructions={json.dumps(build_companion_instructions(personalization) + ' Do not call tools or treat this chat as a coding task.', ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
@@ -129,9 +129,10 @@ def _codex_events(
     image_paths: list[str] | tuple[str, ...] = (),
     command: list[str] | None = None,
     model: str = "",
+    personalization: str = "",
 ):
     return stream_codex_app_server(
-        command or build_codex_command(),
+        command or build_codex_command(personalization),
         env=build_chat_environment(),
         cwd=str(_PROJECT_ROOT),
         model=model or _MODEL,
@@ -255,10 +256,15 @@ async def stream_chat_events(
     message: str,
     image_paths: list[str] | tuple[str, ...] = (),
     model: str = "",
+    personalization: str = "",
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        async for event in _codex_events(message, image_paths, model=model):
+        events = (
+            _codex_events(message, image_paths, model=model, personalization=personalization)
+            if personalization else _codex_events(message, image_paths, model=model)
+        )
+        async for event in events:
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}

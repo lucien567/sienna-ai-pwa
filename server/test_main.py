@@ -83,6 +83,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="memoryWriterModelSelect"', html)
         self.assertIn('id="memoryWriterModel"', html)
         self.assertIn('id="chatModelSelect"', html)
+        for control in ("personalizationForm", "personalizationText", "savePersonalization"):
+            self.assertIn('id="' + control + '"', html)
+        self.assertIn("/app/settings/personalization", script)
         self.assertIn('id="chatModel"', html)
         self.assertIn('<select id="apiModel">', html)
         self.assertIn('id="visionEnabled"', html)
@@ -142,11 +145,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=50"', html)
-        self.assertIn('href="app.css?v=50"', html)
-        self.assertIn('"sienna-ai-v50"', worker)
-        self.assertIn('"/app.js?v=50"', worker)
-        self.assertIn('"/app.css?v=50"', worker)
+        self.assertIn('src="app.js?v=51"', html)
+        self.assertIn('href="app.css?v=51"', html)
+        self.assertIn('"sienna-ai-v51"', worker)
+        self.assertIn('"/app.js?v=51"', worker)
+        self.assertIn('"/app.css?v=51"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -325,6 +328,42 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200)
         cookie = response.headers["set-cookie"].split(";", 1)[0]
         return {"Cookie": cookie}
+
+    async def test_personalization_settings_authenticated_round_trip_and_clear(self):
+        self.assertEqual(
+            (await self.request("GET", "/relay/app/settings")).status_code, 401
+        )
+        headers = await self.login_headers()
+        with patch("server.main.list_codex_models", return_value=[]):
+            initial = await self.request("GET", "/relay/app/settings", headers=headers)
+        self.assertEqual(initial.status_code, 200)
+        self.assertEqual(initial.json()["personalization"]["instructions"], "")
+
+        preference = "说话自然一点，不要机械总结。"
+        saved = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": preference}, headers,
+        )
+        self.assertEqual(saved.status_code, 200)
+        self.assertEqual(saved.json()["personalization"]["instructions"], preference)
+        with patch("server.main.list_codex_models", return_value=[]):
+            refreshed = await self.request("GET", "/relay/app/settings", headers=headers)
+        self.assertEqual(refreshed.json()["personalization"]["instructions"], preference)
+
+        rejected = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": "字" * 4001}, headers,
+        )
+        self.assertEqual(rejected.status_code, 422)
+        self.assertEqual(self.storage.get_custom_instructions(), preference)
+
+        cleared = await self.request(
+            "PUT", "/relay/app/settings/personalization",
+            {"instructions": ""}, headers,
+        )
+        self.assertEqual(cleared.status_code, 200)
+        self.assertEqual(self.storage.get_custom_instructions(), "")
+        self.assertEqual(self.storage.history("main", 0, 10), [])
 
     async def test_conversation_history_send_and_mutations_use_fastapi_directly(self):
         headers = await self.login_headers()
@@ -630,6 +669,21 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                  "reliable_recall": {"enabled": True, "mode": "trial"},
                  "native_memory": {"enabled": False, "backend": "diary_write"}},
             )
+
+    def test_start_script_ignores_inherited_xinchao_url(self):
+        script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
+        self.assertIn("if ($name -eq 'XINCHAO_URL')", script)
+        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'User')", script)
+        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'Machine')", script)
+        self.assertIn("$env:XINCHAO_URL = $mindUrl", script)
+        self.assertIn("$mindUrl = 'http://127.0.0.1:18110'", script)
+        self.assertNotIn("GetEnvironmentVariable('XINCHAO_URL', 'Process')", script)
+
+    def test_start_script_pins_relay_secret_to_env_file(self):
+        script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
+        self.assertIn("if ($name -eq 'RELAY_SECRET')", script)
+        self.assertIn("$relaySecretFromFile = $value", script)
+        self.assertIn("$env:RELAY_SECRET = $relaySecretFromFile", script)
 
     def test_recall_configuration_on_fresh_process_start(self):
         prefix = "SIENNA_RELIABLE_RECALL_"

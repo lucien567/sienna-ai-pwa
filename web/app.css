@@ -40,8 +40,8 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 @media (max-width: 350px) { .header-actions { grid-column: 1 / -1; } }
 .dialog-body { padding: 16px; }
 .dialog-footer { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px 16px; border-top: 1px solid #768a9a2b; }
-#settingsForm, #memoryWriterForm { display: grid; gap: 12px; }
-#settingsForm label, #memoryWriterForm label { display: grid; gap: 6px; }
+#settingsForm, #memoryWriterForm, #personalizationForm { display: grid; gap: 12px; }
+#settingsForm label, #memoryWriterForm label, #personalizationForm label { display: grid; gap: 6px; }
 #settingsForm label.privacy-confirm { display: flex; align-items: center; gap: 10px; }
 #settingsForm label.privacy-confirm input[type="checkbox"] { flex: none; width: 18px; height: 18px; margin: 0; }
 #settingsForm label.privacy-confirm span { min-width: 0; flex: 1; }
@@ -141,7 +141,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .personality-growth-card p { margin: 8px 0 12px; line-height: 1.55; }
 .personality-growth-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .growth-notice { width: 100%; margin-bottom: 8px; border: 1px solid #8c796542; background: #fff8ed; color: #583a2a; }
-#settingsForm, #memoryWriterForm { margin-top: 14px; }
+#settingsForm, #memoryWriterForm, #personalizationForm { margin-top: 14px; }
 #messages { padding: 20px 14px; }
 .message { max-width: 84%; font-size: 16px; box-shadow: 0 7px 22px #53677910; }
 .human { background: #dce3d8; }

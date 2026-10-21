@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=50">
+  <link rel="stylesheet" href="app.css?v=51">
 </head>
 <body>
   <section id="login" class="login">
@@ -126,6 +126,16 @@
           <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
           <button id="refreshReplyDiagnostics" class="secondary-button" type="button">查看最近回复</button>
           <div id="replyDiagnostics" class="muted" role="status"></div>
+        </section>
+        <section class="settings-section">
+          <h2>个性化指令</h2>
+          <p class="muted">只填写希望 Lucien 怎样聊天。所有对话共用；保存后下一轮回复生效。共同经历仍交给记忆系统。</p>
+          <form id="personalizationForm">
+            <label for="personalizationText">聊天偏好</label>
+            <textarea id="personalizationText" rows="5" maxlength="4000" placeholder="例如：少用 emoji；闲聊时自然一点，不要每次都总结。"></textarea>
+            <button id="savePersonalization" class="primary-button" type="submit">保存个性化指令</button>
+            <p id="personalizationMessage" class="muted" role="status"></p>
+          </form>
         </section>
         <section class="settings-section">
           <h2>记忆整理模型</h2>
@@ -300,6 +310,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=50"></script>
+  <script type="module" src="app.js?v=51"></script>
 </body>
 </html>
