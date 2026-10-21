@@ -1001,7 +1001,7 @@ class ChatStorage:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
 
     def get_custom_instructions(self) -> str:
-        """Read the editable global style preference without mixing it into chat history."""
+        """Read editable global chat preferences, separate from conversation history."""
         self.initialize()
         with self._database() as db:
             row = db.execute(
@@ -1011,7 +1011,7 @@ class ChatStorage:
         return str(row["value"]) if row else ""
 
     def set_custom_instructions(self, text: str) -> str:
-        """Atomically replace the global preference. Empty input clears it."""
+        """Replace the global preference; an empty string clears it."""
         if not isinstance(text, str) or len(text) > 4_000:
             raise ValueError("custom instructions must be text of at most 4000 characters")
         self.initialize()

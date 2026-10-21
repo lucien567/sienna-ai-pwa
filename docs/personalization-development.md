@@ -1,7 +1,7 @@
 # 小家个性化指令 · 开发分支试用说明
 
 分支：feat/editable-personalization-no-core-injection
-状态：代码提交开发分支；未合并 main；未部署 Windows 小家。
+状态：已基于当前 main 重新适配，功能分支待 CI 与本地验收；未合并 main。
 
 ## 变更范围
 
@@ -17,7 +17,7 @@
 
 1. git status --short
 2. git fetch origin
-3. git switch --track origin/feat/editable-personalization-no-core-injection
+3. 在隔离 worktree 中签出 origin/feat/editable-personalization-no-core-injection；不要切换正在服务 8787 的正式目录
    如果分支此前已建在本地，改用 git switch feat/editable-personalization-no-core-injection。
 4. python scripts/build_web_app.py --check
 5. python -m unittest server.test_personalization server.test_replies server.test_main
@@ -33,7 +33,7 @@
 3. 各 Provider 可正常回复，Claude CLI 续聊依然接收到新偏好。
 4. OB 相关话题仍可召回；四份核心文档不再以 home_file 全文注入。
 5. 清空后聊天正常，指令不会变成用户聊天记录或 OB 长期记忆。
-6. PWA 缓存版本已更新为 sienna-ai-v40；如果仍是旧界面，先刷新并检查 Service Worker，不要删除数据库。
+6. PWA 缓存版本已更新为 sienna-ai-v51；如果仍是旧界面，先刷新并检查 Service Worker，不要删除数据库。
 
 ## 回退与合并
 

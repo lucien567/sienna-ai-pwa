@@ -315,7 +315,11 @@ def build_item(candidate: Candidate, rows: dict[int, dict[str, Any]]) -> tuple[d
     return item, evidence
 
 
-def build_manifest(existing_inventory: Path | None = None) -> dict[str, Any]:
+def build_manifest(
+    existing_inventory: Path | None = None,
+    *,
+    approve_deferred: bool = False,
+) -> dict[str, Any]:
     candidates, conversations = load_candidates()
     if len(candidates) != 160 or len(conversations) != 69:
         raise ValueError(f"expected 69 conversations / 160 candidates, got {len(conversations)} / {len(candidates)}")
@@ -341,7 +345,7 @@ def build_manifest(existing_inventory: Path | None = None) -> dict[str, Any]:
             stable_ids[number] = source_id
         if errors:
             status, reason = "anomaly", ",".join(sorted(set(errors)))
-        elif candidate.candidate_id in MANUAL_DEFER:
+        elif candidate.candidate_id in MANUAL_DEFER and not approve_deferred:
             status, reason = "deferred", MANUAL_DEFER[candidate.candidate_id]
         else:
             status, reason = _existing_match(candidate, inventory)
@@ -354,6 +358,10 @@ def build_manifest(existing_inventory: Path | None = None) -> dict[str, Any]:
             "time": candidate.time,
             "source_group": candidate.source_group,
             "human_accepted": candidate.human_accepted,
+            "manual_review_reason": MANUAL_DEFER.get(candidate.candidate_id, ""),
+            "manual_review_approved": (
+                approve_deferred and candidate.candidate_id in MANUAL_DEFER
+            ),
             "status": status,
             "reason": reason,
             "story_sha256": sha256_text(candidate.body.strip()),
@@ -373,6 +381,9 @@ def build_manifest(existing_inventory: Path | None = None) -> dict[str, Any]:
         "generated_at": datetime.now().astimezone().isoformat(timespec="seconds"),
         "source_sha256": SOURCE_SHA256,
         "policy_version": POLICY_VERSION,
+        "deferred_approval": (
+            "sienna_final_closure_2026-10-18" if approve_deferred else None
+        ),
         "counts": {"conversations": 69, "candidates": 160, **counts},
         "items": rows,
     }
@@ -504,6 +515,7 @@ def _args() -> argparse.Namespace:
     build = sub.add_parser("build-manifest")
     build.add_argument("--output", type=Path, required=True)
     build.add_argument("--existing-inventory", type=Path)
+    build.add_argument("--approve-deferred", action="store_true")
     check = sub.add_parser("check")
     check.add_argument("--manifest", type=Path, required=True)
     inventory = sub.add_parser("inventory")
@@ -515,7 +527,10 @@ def _args() -> argparse.Namespace:
 def main() -> None:
     args = _args()
     if args.command == "build-manifest":
-        manifest = build_manifest(args.existing_inventory)
+        manifest = build_manifest(
+            args.existing_inventory,
+            approve_deferred=args.approve_deferred,
+        )
         save_manifest(args.output, manifest)
         print(json.dumps(manifest["counts"], ensure_ascii=False, sort_keys=True))
     elif args.command == "check":

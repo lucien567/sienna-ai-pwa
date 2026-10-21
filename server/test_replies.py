@@ -15,7 +15,7 @@ from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
-from server.replies import ReplyCoordinator, ReplyError
+from server.replies import ReplyCoordinator, ReplyError, recent_reply_diagnostics
 from server.storage import ChatStorage
 
 
@@ -59,6 +59,7 @@ class FakeExecutor:
         self.notifications = []
         self.available = {"claude_code_cli", "anthropic_compatible", "openai_compatible", "codex"}
         self.vision_error = ""
+        self.stream_enabled = False
 
     async def available_providers(self):
         return self.available
@@ -66,6 +67,9 @@ class FakeExecutor:
     def ensure_vision(self, _provider, _profile_id=""):
         if self.vision_error:
             raise ProviderError(self.vision_error)
+
+    def chat_settings(self, _default_codex_model):
+        return {"stream_enabled": self.stream_enabled, "claude_stream_enabled": False}
 
     async def execute(self, job):
         self.jobs.append(job)
@@ -232,21 +236,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             ["记住这个：只由 FastAPI 决策", "CODEX:ok"],
         )
         await stream.aclose()
-
-    async def test_personalization_changes_on_next_turn_and_is_global_across_providers(self):
-        self.storage.set_custom_instructions("少用 emoji")
-        await self.coordinator.submit("daily", "sienna", "codex", "codex", "你好", [])
-        await self.coordinator.wait_idle("daily")
-        self.assertEqual(self.codex_calls[-1][2]["personalization"], "少用 emoji")
-
-        self.storage.set_custom_instructions("自然聊天")
-        await self.coordinator.submit("other", "sienna", "claude", "openai_compatible", "你好", [])
-        await self.coordinator.wait_idle("other")
-        self.assertEqual(self.executor.jobs[-1]["personalization"], "自然聊天")
-
-        await self.coordinator.submit("daily", "sienna", "codex", "codex", "继续", [])
-        await self.coordinator.wait_idle("daily")
-        self.assertEqual(self.codex_calls[-1][2]["personalization"], "自然聊天")
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
@@ -472,6 +461,61 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         releases["other"].set()
         await self.coordinator.wait_idle("main")
         await self.coordinator.wait_idle("elsewhere")
+
+    async def test_reply_diagnostics_split_queue_provider_phases_and_reconnects(self):
+        release = asyncio.Event()
+        self.executor.stream_enabled = True
+
+        async def diagnostic_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            if row["text"] == "one":
+                await release.wait()
+            external["_projection_observer"]({
+                "projection_mode": "plain-test",
+                "input_chars": 321,
+                "estimated_input_tokens": 123,
+            })
+            external["_submission_observer"]()
+            for phase in ("app_server_started", "request_submitted", "reconnect_started"):
+                external["_provider_diagnostic_observer"](phase)
+                await asyncio.sleep(0.002)
+            external["_provider_diagnostic_observer"]("reconnect_ended")
+            external["_provider_diagnostic_observer"]("raw_first_text")
+            external["_reply_delta_observer"]("ok")
+            return {
+                "text": "ok",
+                "route": {"provider_id": "codex", "model": "test"},
+                "usage": {"input_tokens": 100, "cached_input_tokens": 25},
+            }
+
+        self.coordinator.codex_reply = diagnostic_reply
+        await self.coordinator.submit("timed", "sienna", "codex", "codex", "one", [])
+        await self.coordinator.submit("timed", "sienna", "codex", "codex", "two", [])
+        await asyncio.sleep(0.02)
+        release.set()
+        await self.coordinator.wait_idle("timed")
+
+        items = [
+            item for item in recent_reply_diagnostics()
+            if item.get("projection_mode") == "plain-test"
+        ][:2]
+        self.assertEqual(len(items), 2)
+        queued = next(item for item in items if item["queue_ms"] >= 10)
+        self.assertGreaterEqual(queued["queue_ms"], 10)
+        for item in items:
+            self.assertNotIn("model_ms", item)
+            self.assertIsNotNone(item["provider_total_ms"])
+            self.assertIsNotNone(item["app_server_start_ms"])
+            self.assertIsNotNone(item["request_submit_ms"])
+            self.assertIsNotNone(item["first_raw_text_ms"])
+            self.assertIsNotNone(item["first_published_delta_ms"])
+            self.assertIsNotNone(item["reply_complete_ms"])
+            self.assertGreaterEqual(item["reply_complete_ms"], item["first_published_delta_ms"])
+            self.assertEqual(item["reconnect_count"], 1)
+            self.assertGreaterEqual(item["reconnect_ms"], 1)
+            self.assertEqual(item["input_chars"], 321)
+            self.assertEqual(item["estimated_input_tokens"], 123)
+            self.assertEqual(item["cache_hit_percent"], 25.0)
 
     async def test_non_native_provider_gets_only_the_explicit_fastapi_job(self):
         await self.coordinator.submit(
@@ -1580,3 +1624,140 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+
+class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
+    setUp = ReplyCoordinatorTest.setUp
+    tearDown = ReplyCoordinatorTest.tearDown
+
+    async def test_codex_auto_draft_does_not_block_manual_and_reconciles_after_it(self):
+        auto_started = asyncio.Event()
+        manual_started = asyncio.Event()
+        auto_release = asyncio.Event()
+        manual_release = asyncio.Event()
+        reconciled = []
+
+        async def fake_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            if row["sender_id"] == "co-reading":
+                self.assertTrue(external["_auto_draft"])
+                auto_started.set()
+                await auto_release.wait()
+                external["_reply_delta_observer"]("unpublished draft")
+                return "原来的自动评论"
+            self.assertFalse(external["_auto_draft"])
+            manual_started.set()
+            await manual_release.wait()
+            return "我先回答你"
+
+        async def reconcile(draft, dialogue):
+            reconciled.append((draft, dialogue))
+            return "顺着刚才的话，我还想补充一点"
+
+        self.coordinator.codex_reply = fake_reply
+        self.coordinator.auto_reconcile = reconcile
+        conv = "reading-interleave"
+        auto = await self.coordinator.submit(conv, "co-reading", "codex", "codex", "自动点评", [])
+        await asyncio.wait_for(auto_started.wait(), 1)
+        user = await self.coordinator.submit(conv, "sienna", "codex", "codex", "你怎么看？", [])
+        await asyncio.wait_for(manual_started.wait(), 1)
+        auto_release.set()
+        await asyncio.sleep(0.03)
+        self.assertFalse(any(
+            row["role"] == "assistant" for row in self.storage.history(conv, 0, 20)
+        ))
+        manual_release.set()
+        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+
+        rows = self.storage.history(conv, 0, 20)
+        replies = [row for row in rows if row["role"] == "assistant"]
+        self.assertEqual([row["text"] for row in replies],
+                         ["我先回答你", "顺着刚才的话，我还想补充一点"])
+        self.assertEqual([row["reply_to_message_id"] for row in replies],
+                         [user["id"], auto["id"]])
+        self.assertEqual(reconciled[0][0], "原来的自动评论")
+        self.assertTrue(any(
+            item["role"] == "sienna" and "你怎么看" in item["text"]
+            for item in reconciled[0][1]
+        ))
+
+    async def test_stale_auto_draft_is_silent_if_reconciliation_skips(self):
+        auto_gate = asyncio.Event()
+        async def fake_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            if row["sender_id"] == "co-reading":
+                await auto_gate.wait()
+                return "不合时宜的旧评论"
+            return "新的对话"
+
+        async def reconcile(_draft, _dialogue):
+            return None
+
+        self.coordinator.codex_reply = fake_reply
+        self.coordinator.auto_reconcile = reconcile
+        conv = "reading-skip"
+        await self.coordinator.submit(conv, "co-reading", "codex", "codex", "自动点评", [])
+        await self.coordinator.submit(conv, "sienna", "codex", "codex", "换个话题", [])
+        auto_gate.set()
+        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+        rows = self.storage.history(conv, 0, 20)
+        auto_responses = [
+            row for row in rows if row["role"] == "assistant" and row["text"] == "[SKIP]"
+        ]
+        self.assertEqual(len(auto_responses), 1)
+        self.assertEqual(len([row for row in rows if row["role"] == "assistant"]), 2)
+
+    async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
+        started = []
+        gates = {word: asyncio.Event() for word in ("auto", "one", "two")}
+        async def fake_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            word = row["text"]
+            started.append(word)
+            await gates[word].wait()
+            return word
+
+        self.coordinator.codex_reply = fake_reply
+        async def skip(_draft, _dialogue):
+            return None
+        self.coordinator.auto_reconcile = skip
+        conv = "reading-fifo"
+        await self.coordinator.submit(conv, "co-reading", "codex", "codex", "auto", [])
+        await self.coordinator.submit(conv, "sienna", "codex", "codex", "one", [])
+        await self.coordinator.submit(conv, "sienna", "codex", "codex", "two", [])
+        for _ in range(30):
+            if "one" in started and "auto" in started:
+                break
+            await asyncio.sleep(0.01)
+        self.assertIn("one", started)
+        self.assertNotIn("two", started)
+        gates["one"].set()
+        for _ in range(30):
+            if "two" in started:
+                break
+            await asyncio.sleep(0.01)
+        self.assertIn("two", started)
+        gates["two"].set()
+        gates["auto"].set()
+        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+
+    async def test_elapsed_diagnostic_includes_queue(self):
+        gate = asyncio.Event()
+        async def fake_reply(conversation_id, message_id, external, _attachments):
+            row = self.storage.message_by_id(message_id)
+            if row["text"] == "one":
+                await gate.wait()
+            external["_submission_observer"]()
+            return "ok"
+        self.coordinator.codex_reply = fake_reply
+        conv = "queued-elapsed"
+        await self.coordinator.submit(conv, "sienna", "codex", "codex", "one", [])
+        await self.coordinator.submit(conv, "sienna", "codex", "codex", "two", [])
+        await asyncio.sleep(0.035)
+        gate.set()
+        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+        records = [item for item in recent_reply_diagnostics()
+                   if item.get("status") == "succeeded" and item.get("elapsed_ms", 0) >= 30]
+        self.assertTrue(records)
+        self.assertTrue(any(item["elapsed_ms"] > item["total_ms"] for item in records))

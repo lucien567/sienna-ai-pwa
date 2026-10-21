@@ -21,7 +21,7 @@ function scrollToLatest(smooth = false) {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
 }
 
 function showView() {
@@ -35,6 +35,8 @@ function showView() {
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
+  if (active === "reading") readingRoom.enter();
+  else readingRoom.leave();
 }
 
 function go(view) {

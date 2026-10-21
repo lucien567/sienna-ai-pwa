@@ -29,6 +29,14 @@ Sienna 与 Lucien 的私人 AI 小家。手机优先、本地保存、保持同�
 - **当前停点**：心潮网关尚未转发 OB 的 `breath_search(with_ids=True)`，因此写前语义搜索去重仍待接通；不要把直连 OB 服务令牌塞进小家后端绕过边界。
 - **运维警告**：心潮当前运行 3.3.9、远端为 4.0.0；OB 实际运行 3.6.14，而本地基础源码/镜像仍为 2.6.5。版本对齐前不要重建 `ombre-brain`。
 
+### 2026-10-20 家门按钮无响应回归
+
+- **现象**：登录页能显示、密码框能输入，但点击“回家”后既不进入小家，也不显示密码错误。
+- **原因**：共读 V4 合并时，`web/index.html` 中原有的 Codex 模型设置 DOM 与 `chatModelSettings` 状态被误删，但 `web/app.js` 仍会无条件绑定这些控件。模块在绑定 `#refreshChatModels` 时对 `null` 调用 `addEventListener`，因此在更靠后的登录提交监听器注册前就停止执行。Service Worker 的 v48 缓存继续提供了这份损坏脚本。
+- **解决**：恢复被误删的模型设置 DOM 和状态，从 `web/src/` 重新生成 `web/app.js`，并把 PWA 缓存与资源 URL 推进到 v49。修复提交为 `4a82d92`。
+- **验证**：原有静态 PWA 测试先稳定复现缺失 DOM；修复后 JavaScript 语法检查、224 项全量测试、真实 Funnel 浏览器按钮反馈均通过。使用本机真实门锁值且不打印密码完成端到端检查：登录返回 200、签发 Session Cookie、带 Cookie 的历史请求返回 200。
+- **恢复提示**：已打开旧页面的浏览器先执行一次强制刷新（Windows Chrome/Edge：`Ctrl+Shift+R`）。这个症状属于前端启动失败，不要因此轮换家门密码、重登 Codex 或删除数据库。
+
 已经实现：
 
 - Home / Chat / Settings 三个页面与手机 PWA。

@@ -15,7 +15,7 @@ from server.codex_app_server import (
     stream_codex_app_server,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.integrations import build_companion_instructions, RouteSnapshot
+from server.integrations import COMPANION_INSTRUCTIONS, RouteSnapshot, build_companion_instructions
 from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.stream_reply import resolve_stream_failure
 
@@ -255,14 +255,26 @@ def build_model_input(
 async def stream_chat_events(
     message: str,
     image_paths: list[str] | tuple[str, ...] = (),
+    model: str = "",
     personalization: str = "",
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        async for event in _codex_events(message, image_paths, personalization=personalization):
+        events = (
+            _codex_events(message, image_paths, model=model, personalization=personalization)
+            if personalization else _codex_events(message, image_paths, model=model)
+        )
+        async for event in events:
             if event.kind == "text_delta" and event.text:
                 collected += event.text
                 yield {"type": "chunk", "content": event.text}
+            elif event.kind in {
+                "app_server_started", "request_submitted", "raw_first_text",
+                "reconnect_started", "reconnect_ended",
+            }:
+                yield {"type": "provider_diagnostic", "phase": event.kind}
+            elif event.kind == "usage" and isinstance(event.usage, dict):
+                yield {"type": "usage", "usage": event.usage}
             elif event.kind == "completed":
                 yield {"type": "done", "ok": True}
     except CodexTurnTimeout:

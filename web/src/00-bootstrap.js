@@ -1,4 +1,5 @@
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=40";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
+import { createReadingRoom } from "./reading.js?v=50";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
@@ -34,6 +35,7 @@ document.body.append(memoryToast);
 const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
+let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];
@@ -56,6 +58,7 @@ const views = {
   chat: document.querySelector("#chatView"),
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
+  reading: document.querySelector("#readingView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();
@@ -82,4 +85,5 @@ let historyLoading = false;
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
+const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
 

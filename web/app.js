@@ -1,4 +1,5 @@
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=40";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
+import { createReadingRoom } from "./reading.js?v=50";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
@@ -34,6 +35,7 @@ document.body.append(memoryToast);
 const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
+let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];
@@ -56,6 +58,7 @@ const views = {
   chat: document.querySelector("#chatView"),
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
+  reading: document.querySelector("#readingView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();
@@ -82,6 +85,7 @@ let historyLoading = false;
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
+const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
 
 function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
@@ -106,7 +110,7 @@ function scrollToLatest(smooth = false) {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
 }
 
 function showView() {
@@ -120,6 +124,8 @@ function showView() {
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
+  if (active === "reading") readingRoom.enter();
+  else readingRoom.leave();
 }
 
 function go(view) {
@@ -512,11 +518,60 @@ function showSettingsProviders() {
   showProviderFields();
 }
 
+function currentChatModel() {
+  return document.querySelector("#chatModelManualRow").classList.contains("hidden")
+    ? document.querySelector("#chatModelSelect").value
+    : document.querySelector("#chatModel").value.trim();
+}
+
+function showChatModelInput(manual, value = "") {
+  document.querySelector("#chatModelSelectRow").classList.toggle("hidden", manual);
+  document.querySelector("#chatModelManualRow").classList.toggle("hidden", !manual);
+  const toggle = document.querySelector("#toggleChatModelInput");
+  toggle.classList.toggle("hidden", codexModels.length === 0);
+  toggle.textContent = manual ? "使用模型列表" : "手动输入模型 ID";
+  if (manual) {
+    document.querySelector("#chatModel").value = value;
+  } else {
+    document.querySelector("#chatModelSelect").value = value;
+  }
+}
+
+function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
+  const defaultModel = chatModelSettings.default_model || "当前 Codex 默认模型";
+  const models = [...new Set(codexModels.filter(Boolean))];
+  const preferredMissing = preferredModel && !models.includes(preferredModel);
+  if (preferredMissing) models.unshift(preferredModel);
+  const defaultOption = document.createElement("option");
+  defaultOption.value = "";
+  defaultOption.textContent = `默认（${defaultModel}）`;
+  const options = models.map(model => {
+    const option = document.createElement("option");
+    option.value = model;
+    option.textContent = preferredMissing && model === preferredModel
+      ? `${model}（当前模型）`
+      : model;
+    return option;
+  });
+  document.querySelector("#chatModelSelect").replaceChildren(defaultOption, ...options);
+  if (models.length) {
+    showChatModelInput(false, preferredModel);
+    document.querySelector("#chatModelMessage").textContent = "模型列表来自本机 Codex 目录；选择默认可继续沿用原有行为。";
+  } else {
+    showChatModelInput(true, preferredModel);
+    document.querySelector("#chatModelMessage").textContent = "本机模型列表暂不可用，可手动输入模型 ID，留空则沿用默认模型。";
+  }
+}
+
 function showProviderFields() {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
+  document.querySelector("#codexStreamRow").classList.toggle("hidden", provider !== "codex");
+  document.querySelector("#claudeStreamRow").classList.toggle("hidden", provider !== "claude_code_cli");
   document.querySelector("#apiFields").classList.toggle("hidden", !api);
+  document.querySelector("#codexModelFields").classList.toggle("hidden", provider !== "codex");
+  if (provider === "codex") showChatModelSettings();
   const config = settingsData.find(item => item.provider_id === provider);
   const profiles = config?.profiles || [];
   const profileOptions = profiles.map(profile => {
@@ -552,6 +607,7 @@ function showProfileFields() {
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
+  document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -712,14 +768,18 @@ function showMemoryWriterSettings() {
   providerSelect.value = memoryWriterSettings.provider_id || "codex";
   document.querySelector("#memoryWriterDedicated").classList.toggle("hidden", mode !== "dedicated");
   showMemoryWriterProviderFields(true);
+  showMemoryWriterRetryCount();
+  document.querySelector("#memoryWriterMessage").textContent = memoryWriterSettings.legacy_default
+    ? "当前沿用原有 Codex Writer；保存后才会切换。"
+    : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
+}
+
+function showMemoryWriterRetryCount() {
   const retry = document.querySelector("#retryMemoryWriter");
   retry.disabled = memoryWriterRetryableCount === 0;
   retry.textContent = memoryWriterRetryableCount
     ? `重试待处理任务（${memoryWriterRetryableCount}）`
     : "没有待重试任务";
-  document.querySelector("#memoryWriterMessage").textContent = memoryWriterSettings.legacy_default
-    ? "当前沿用原有 Codex Writer；保存后才会切换。"
-    : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
 }
 
 function renderPersonalityGrowth(items) {
@@ -818,6 +878,7 @@ personalityGrowthNotice.addEventListener("click", () => openSettings("chat"));
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
+  document.querySelector("#saveChatModel").disabled = true;
   settingsProvider.disabled = true;
   settingsMessage.textContent = "加载中…";
   try {
@@ -825,41 +886,22 @@ async function loadSettings() {
     if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
     const result = await response.json();
     settingsData = result.claude;
+    chatModelSettings = result.chat_model || {};
+    const codexStreamToggle = document.querySelector("#codexStreamEnabled");
+    if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
+    document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
-    document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
-    document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
     showMemoryWriterSettings();
     loadPersonalityGrowth();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
+    document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
   } catch (error) { settingsMessage.textContent = error.message; }
 }
-document.querySelector("#personalizationForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = document.querySelector("#savePersonalization");
-  const message = document.querySelector("#personalizationMessage");
-  const instructions = document.querySelector("#personalizationText").value;
-  button.disabled = true;
-  message.textContent = "正在保存…";
-  try {
-    const response = await fetch(`${API}/app/settings/personalization`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ instructions }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || result.detail || "保存失败");
-    message.textContent = "已保存，下一轮回复生效。";
-  } catch (error) {
-    message.textContent = `保存失败：${error.message}`;
-  } finally {
-    button.disabled = false;
-  }
-});
 document.querySelector("#agentButton").addEventListener("click", () => {
   if (chatMenuDialog.open) chatMenuDialog.close();
   openSettings("chat");
@@ -875,6 +917,28 @@ document.querySelector("#memoryWriterProfile").addEventListener("change", event 
   const config = settingsData.find(item => item.provider_id === document.querySelector("#memoryWriterProvider").value);
   const profile = config?.profiles?.find(item => item.id === event.target.value);
   loadMemoryWriterModels(profile?.model || config?.model || "");
+});
+document.querySelector("#refreshChatModels").addEventListener("click", async () => {
+  const button = document.querySelector("#refreshChatModels");
+  const preferred = currentChatModel();
+  button.disabled = true;
+  document.querySelector("#chatModelMessage").textContent = "正在读取本机 Codex 模型目录…";
+  try {
+    const response = await fetch(`${API}/app/settings`);
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "模型列表不可用");
+    codexModels = result.codex_models || [];
+    showChatModelSettings(preferred);
+  } catch (error) {
+    showChatModelInput(true, preferred);
+    document.querySelector("#chatModelMessage").textContent = `刷新失败：${error.message}。仍可手动输入模型 ID。`;
+  } finally {
+    button.disabled = false;
+  }
+});
+document.querySelector("#toggleChatModelInput").addEventListener("click", () => {
+  const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
+  showChatModelInput(manual, currentChatModel());
 });
 document.querySelector("#refreshMemoryWriterModels").addEventListener("click", () => {
   loadMemoryWriterModels(currentMemoryWriterModel());
@@ -911,16 +975,104 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
     button.disabled = false;
   }
 });
+document.querySelector("#codexStreamEnabled").addEventListener("change", async event => {
+  const checkbox = event.target;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: chatModelSettings.model || "",
+        stream_enabled: checkbox.checked,
+        claude_stream_enabled: chatModelSettings.claude_stream_enabled === true,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "保存失败");
+    chatModelSettings = result.chat_model;
+    settingsMessage.textContent = "Codex 流式设置已保存。";
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    settingsMessage.textContent = `流式设置保存失败：${error.message}`;
+  } finally {
+    checkbox.disabled = false;
+  }
+});
+document.querySelector("#claudeStreamEnabled").addEventListener("change", async event => {
+  const checkbox = event.target;
+  checkbox.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: chatModelSettings.model || "",
+        stream_enabled: chatModelSettings.stream_enabled === true,
+        claude_stream_enabled: checkbox.checked,
+      }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "保存失败");
+    chatModelSettings = result.chat_model;
+    settingsMessage.textContent = "Claude CLI 流式设置已保存。";
+  } catch (error) {
+    checkbox.checked = !checkbox.checked;
+    settingsMessage.textContent = `流式设置保存失败：${error.message}`;
+  } finally {
+    checkbox.disabled = false;
+  }
+});
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+  const target = document.querySelector("#replyDiagnostics");
+  target.textContent = "正在读取…";
+  try {
+    const response = await fetch(`${API}/app/reply-diagnostics`);
+    if (!response.ok) throw new Error("诊断数据不可用");
+    const { items = [] } = await response.json();
+    target.replaceChildren();
+    if (!items.length) {
+      target.textContent = "还没有本次服务启动后的回复记录。";
+      return;
+    }
+    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
+    for (const item of items) {
+      const line = document.createElement("p");
+      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
+      const providerTotal = item.provider_total_ms ?? item.model_ms;
+      const elapsed = item.elapsed_ms ?? ((item.queue_ms ?? 0) + (item.total_ms ?? 0));
+      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
+      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
+      line.textContent = `${item.provider} · ${item.status} · 完整等待 ${seconds(elapsed)} · 执行 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
+      target.append(line);
+    }
+  } catch (error) {
+    target.textContent = error.message;
+  }
+});
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
+  const saveChatModel = document.querySelector("#saveChatModel");
   save.disabled = true;
+  saveChatModel.disabled = true;
   settingsProvider.disabled = true;
   document.querySelector("#useProvider").disabled = true;
   try {
+    if (settingsProvider.value === "codex") {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true, claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
+      chatModelSettings = result.chat_model;
+      showChatModelSettings();
+      settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
+      return;
+    }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;
@@ -933,6 +1085,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
   finally {
     apiKey.value = "";
     save.disabled = false;
+    saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
   }
@@ -1019,8 +1172,13 @@ document.querySelector("#retryMemoryWriter").addEventListener("click", async () 
     message.textContent = result.accepted
       ? `已开始重试 ${result.accepted} 个任务；原聊天内容不会扩展到任务边界之后。`
       : "目前没有可重试任务。";
-    memoryWriterRetryableCount = 0;
-    button.textContent = "没有待重试任务";
+    const settingsResponse = await fetch(`${API}/app/settings`);
+    if (settingsResponse.ok) {
+      memoryWriterRetryableCount = (await settingsResponse.json()).memory_writer_retryable_count || 0;
+    } else {
+      memoryWriterRetryableCount = Math.max(0, memoryWriterRetryableCount - result.accepted);
+    }
+    showMemoryWriterRetryCount();
   } catch (error) {
     message.textContent = `重试启动失败：${error.message}`;
     button.disabled = false;
@@ -1368,8 +1526,46 @@ function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
-  stream.onopen = () => status.textContent = "在家";
-  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onopen = () => {
+    status.textContent = "在家";
+    history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
+  };
+  stream.onmessage = event => {
+    const message = JSON.parse(event.data);
+    if (message.from === "ai") {
+      document.querySelector("#liveReplyPreview")?.remove();
+    }
+    render(message);
+  };
+  stream.addEventListener("reply_delta", event => {
+    const update = JSON.parse(event.data);
+    if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
+    let preview = document.querySelector("#liveReplyPreview");
+    if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      preview?.remove();
+      preview = document.createElement("div");
+      preview.id = "liveReplyPreview";
+      preview.dataset.messageId = String(update.message_id);
+      preview.className = "message-group ai-reply";
+      messages.append(preview);
+    }
+    const expected = Number(preview.dataset.sequence || 0) + 1;
+    if (update.sequence !== expected) {
+      preview.remove();
+      status.textContent = "流式连接已重建，等待完整回复…";
+      return;
+    }
+    preview.dataset.sequence = String(update.sequence);
+    preview.dataset.text = (preview.dataset.text || "") + update.delta;
+    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+    preview.replaceChildren(...parts.map(part => {
+      const bubble = document.createElement("div");
+      bubble.className = "message ai";
+      bubble.textContent = part;
+      return bubble;
+    }));
+    if (followLatest) scrollToLatest(false);
+  });
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
@@ -1389,7 +1585,7 @@ async function enter(forceHome = false) {
   await loadConversation();
   login.classList.add("hidden");
   app.classList.remove("hidden");
-  if (forceHome || !/^#\/(home|chat|settings|memory)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
+  if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
   updateHomeTime();
   showView();
   refreshPushButton().catch(() => {
@@ -1671,6 +1867,7 @@ document.querySelector("#enterChat").addEventListener("click", () => go("chat"))
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
+document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
 document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter("writes"));
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));

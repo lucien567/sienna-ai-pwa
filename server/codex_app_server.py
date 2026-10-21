@@ -245,9 +245,12 @@ async def stream_codex_app_server(
     last_text_flush = time.monotonic()
     final_text = ""
     reasoning_started = False
+    raw_text_started = False
+    reconnecting = False
     deadline = _TurnDeadline(total_timeout_seconds, no_progress_timeout_seconds)
 
     try:
+        yield CodexAppServerEvent("app_server_started")
         await _request(
             process,
             1,
@@ -302,6 +305,7 @@ async def stream_codex_app_server(
         turn_id = str((turn_result.get("turn") or {}).get("id") or "")
         if not turn_id:
             raise CodexAppServerError("turn/start returned no turn id")
+        yield CodexAppServerEvent("request_submitted")
 
         while True:
             if pending:
@@ -312,9 +316,24 @@ async def stream_codex_app_server(
             method = str(message.get("method") or "")
             params = message.get("params") or {}
 
+            if method == "error":
+                error = params.get("error") or params
+                detail = error.get("message") if isinstance(error, dict) else str(error)
+                if str(detail or "").startswith("Reconnecting..."):
+                    reconnecting = True
+                    yield CodexAppServerEvent("reconnect_started")
+                    yield CodexAppServerEvent("activity")
+                    continue
+            if reconnecting:
+                reconnecting = False
+                yield CodexAppServerEvent("reconnect_ended")
+
             if method == "item/agentMessage/delta":
                 delta = str(params.get("delta") or "")
                 if delta:
+                    if not raw_text_started:
+                        raw_text_started = True
+                        yield CodexAppServerEvent("raw_first_text")
                     assembled_text += delta
                     text_buffer += delta
                     now = time.monotonic()
@@ -344,7 +363,8 @@ async def stream_codex_app_server(
 
             if method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage") or {}
-                usage = token_usage.get("total") or token_usage
+                # Per-turn diagnostics must not treat cumulative thread usage as this reply.
+                usage = token_usage.get("last") or {}
                 if isinstance(usage, dict):
                     yield CodexAppServerEvent("usage", usage=usage)
                 yield CodexAppServerEvent("activity")
@@ -357,9 +377,6 @@ async def stream_codex_app_server(
             if method == "error":
                 error = params.get("error") or params
                 detail = error.get("message") if isinstance(error, dict) else str(error)
-                if str(detail or "").startswith("Reconnecting..."):
-                    yield CodexAppServerEvent("activity")
-                    continue
                 raise CodexAppServerError(detail or "Codex App Server error")
 
             if method == "turn/completed":

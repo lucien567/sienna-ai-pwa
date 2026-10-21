@@ -108,20 +108,22 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
     async def test_codex_collection_forwards_latest_preferences(self):
         from server.main import collect_codex_reply
         calls = []
-        async def fake_stream(message, image_paths, personalization=""):
-            calls.append((message, personalization))
+        async def fake_stream(message, image_paths, model="", personalization=""):
+            calls.append((message, model, personalization))
             yield {"type": "chunk", "content": "好的"}
             yield {"type": "done", "ok": True}
         with (
             patch("server.main.prepare_chat_prompt", return_value="context"),
             patch("server.main.stream_chat_events", new=fake_stream),
+            patch("server.main.local_executor.chat_settings",
+                  return_value={"resolved_model": "gpt-5.6-sol"}),
         ):
             result = await collect_codex_reply("main", 7, {
                 "home_memory": "", "ob_memory": "", "shared_memory": "",
                 "request_context": "", "personalization": "少用 emoji",
             }, [])
         self.assertEqual(result["text"], "好的")
-        self.assertEqual(calls, [("context", "少用 emoji")])
+        self.assertEqual(calls, [("context", "gpt-5.6-sol", "少用 emoji")])
 
 
 class PersonalizationStaticTest(unittest.TestCase):

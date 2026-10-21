@@ -765,19 +765,10 @@ class MemoryWriteCoordinator:
         saved = self.storage.get_memory_write_task(task_key)
         if saved is None:
             raise MemoryPlanError("memory write task not found")
-        try:
-            route = json.loads(str(saved["writer_route"]))
-        except (TypeError, json.JSONDecodeError) as error:
-            raise MemoryPlanError("memory write task route is invalid") from error
-        if not isinstance(route, dict):
-            raise MemoryPlanError("memory write task route is invalid")
-        expected_version = (
-            self.native_policy_version
-            if saved["mode"] == "autonomous" and self.native_grow_enabled
-            else self.policy_version
-        )
-        if str(saved["policy_version"]) != expected_version:
-            raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
+        route = self._retry_route(saved)
+        if not self.route_approved(route):
+            raise MemoryPlanError("memory write task route is not approved")
+
         intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
         return await self.observe_turn(
             str(saved["conversation_id"]),
@@ -789,8 +780,32 @@ class MemoryWriteCoordinator:
             _task_key=task_key,
         )
 
+    def _retry_route(self, saved: dict[str, object]) -> dict[str, object]:
+        expected_version = (
+            self.native_policy_version
+            if saved["mode"] == "autonomous" and self.native_grow_enabled
+            else self.policy_version
+        )
+        if str(saved["policy_version"]) != expected_version:
+            raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
+        try:
+            route = json.loads(str(saved["writer_route"]))
+        except (TypeError, json.JSONDecodeError) as error:
+            raise MemoryPlanError("memory write task route is invalid") from error
+        if not isinstance(route, dict):
+            raise MemoryPlanError("memory write task route is invalid")
+        return route
+
     def retryable_tasks(self) -> list[dict[str, object]]:
-        return self.storage.retryable_memory_write_tasks()
+        retryable = []
+        for saved in self.storage.retryable_memory_write_tasks():
+            try:
+                route = self._retry_route(saved)
+            except MemoryPlanError:
+                continue
+            if self.route_approved(route):
+                retryable.append(saved)
+        return retryable
 
     def _day_messages(
         self,

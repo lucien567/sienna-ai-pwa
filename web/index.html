@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=40">
+  <link rel="stylesheet" href="app.css?v=50">
 </head>
 <body>
   <section id="login" class="login">
@@ -44,6 +44,9 @@
           </button>
           <button id="homeMemory" class="desktop-app" type="button" aria-label="进入记忆中心">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.3-8.8-8A5 5 0 0 1 12 6a5 5 0 0 1 8.8 6C19 15.7 12 20 12 20Z"/></svg></span><span>记忆</span>
+          </button>
+          <button id="homeReading" class="desktop-app" type="button" aria-label="进入共读室">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/><path d="M12 6v14"/></svg></span><span>共读</span>
           </button>
           <button id="homeSettings" class="desktop-app" type="button" aria-label="进入设置">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
@@ -94,12 +97,23 @@
           <p class="muted">这里只决定 Lucien 通过哪条线路与你说话。</p>
           <form id="settingsForm" autocomplete="off">
             <label>模型通道<select id="settingsProvider"></select></label>
+            <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>Codex 流式显示回复（默认关闭）</span></label>
+            <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>Claude CLI 流式显示回复（默认关闭）</span></label>
+            <fieldset id="codexModelFields" class="hidden">
+              <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
+              <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
+              <button id="refreshChatModels" class="secondary-button" type="button">刷新 Codex 模型</button>
+              <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
+              <p id="chatModelMessage" class="muted" role="status"></p>
+              <button id="saveChatModel" class="secondary-button" type="submit">保存 Codex 模型设置</button>
+            </fieldset>
             <fieldset id="apiFields" class="hidden">
               <label>已保存配置<select id="settingsProfile"></select></label>
               <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
               <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
               <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
               <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>当前模型支持图片输入</span></label>
+              <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复（默认关闭）</span></label>
               <button id="loadModels" class="secondary-button" type="button">获取模型</button>
               <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
             </fieldset>
@@ -108,14 +122,10 @@
           </form>
         </section>
         <section class="settings-section">
-          <h2>个性化指令</h2>
-          <p class="muted">只写你希望 Lucien 怎么聊天。所有会话共用；保存后下一轮生效。共同经历仍交给 OB。</p>
-          <form id="personalizationForm">
-            <label for="personalizationText">聊天偏好</label>
-            <textarea id="personalizationText" rows="5" maxlength="4000" placeholder="例如：少用 emoji；闲聊时自然一点，不要每次都总结。"></textarea>
-            <button id="savePersonalization" class="primary-button" type="submit">保存个性化指令</button>
-            <p id="personalizationMessage" class="muted" role="status"></p>
-          </form>
+          <h2>回复诊断</h2>
+          <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
+          <button id="refreshReplyDiagnostics" class="secondary-button" type="button">查看最近回复</button>
+          <div id="replyDiagnostics" class="muted" role="status"></div>
         </section>
         <section class="settings-section">
           <h2>记忆整理模型</h2>
@@ -176,6 +186,98 @@
         <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
       </div>
     </section>
+
+    <section id="readingView" class="view reading-view hidden" aria-label="与 Lucien 共读">
+      <header class="reading-header">
+        <button id="readingReturn" type="button" class="plain-button" aria-label="返回小家">‹</button>
+        <div class="reading-identity"><strong>我们的共读室</strong><span>ONE BOOK · TWO MINDS</span></div>
+        <span aria-hidden="true" class="reading-header-mark">S × L</span>
+      </header>
+      <div id="readingLibrary" class="reading-library">
+        <div class="reading-library-heading">
+          <div><h2>我们的书架</h2><p>每一本书，都可以接着上次的地方读。</p></div>
+          <button id="readingImportButton" class="secondary-button" type="button">＋ 添加书籍</button>
+        </div>
+        <input id="readingImport" type="file" accept=".epub,.txt,.md,text/plain,text/markdown,application/epub+zip" hidden>
+        <div id="readingShelfGrid" class="reading-shelf-grid" aria-label="私人书架"></div>
+      </div>
+      <div id="readingReader" class="reading-reader hidden">
+        <div id="readingToolbar" class="reading-toolbar">
+          <button id="readingBackShelf" type="button" class="reading-back-shelf">‹ 返回书架</button>
+          <button id="readingEditBook" type="button" class="reading-book-edit">编辑书籍</button>
+          <button id="readingTocButton" type="button" class="reading-book-edit">目录</button>
+          <button id="readingNotesButton" type="button" class="reading-book-edit">笔记</button>
+          <button id="readingToggle" type="button" class="reading-toggle" role="switch" aria-checked="false" aria-label="开启与 Lucien 共读" disabled><span class="reading-toggle-track"><span class="reading-toggle-knob"></span></span><span class="reading-toggle-label">共读</span></button>
+          <button id="readingAppearanceButton" type="button" class="reading-appearance-button" aria-label="阅读设置：纸张颜色和字号" title="阅读设置">Aa</button>
+        </div>
+        <div class="reading-layout">
+          <section class="reading-book-panel" aria-label="书籍正文">
+            <div class="reading-paper-top">
+              <h2 id="readingBookTitle">书籍</h2><span id="readingProgress"></span>
+            </div>
+            <div id="readingPage" class="reading-page" tabindex="0"></div>
+            <div id="readingSelectionTools" class="reading-selection-tools hidden" role="toolbar" aria-label="选中文字操作">
+              <button id="readingHighlight" type="button">划线</button>
+              <button id="readingAnnotate" type="button">批注</button>
+              <button id="readingQuoteChat" type="button">和 Lucien 聊</button>
+            </div>
+            <nav class="reading-pager" aria-label="翻页">
+              <button id="readingPrevious" class="secondary-button" type="button">‹ 上一页</button>
+              <button id="readingNext" class="secondary-button" type="button">下一页 ›</button>
+            </nav>
+          </section>
+          <aside id="readingCompanion" class="reading-companion" aria-label="Lucien 的共读讨论">
+            <div class="reading-companion-top">
+              <strong>Lucien</strong><span id="readingConnection" class="reading-connection" data-state="idle" role="img" aria-label="未连接" title="未连接">●</span>
+              <button id="readingCloseChat" class="reading-close-chat" type="button" aria-label="收起对话">×</button>
+            </div>
+            <div id="readingThread" class="reading-thread" aria-live="polite">
+              <p class="reading-thread-empty">从这一页开始，我们慢慢聊。</p>
+            </div>
+            <button id="readingToLatest" class="reading-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
+            <form id="readingForm" class="reading-form hidden">
+              <textarea id="readingMessage" rows="2" maxlength="3000" aria-label="和 Lucien 讨论"></textarea>
+              <button id="readingSend" type="submit">发送</button>
+            </form>
+          </aside>
+        </div>
+        <div id="readingBackdrop" class="reading-chat-backdrop hidden"></div>
+        <div id="readingFloatZone" class="reading-float-zone">
+          <button id="readingBubble" class="reading-bubble hidden" type="button" aria-label="查看 Lucien 新消息"></button>
+          <button id="readingFab" class="reading-fab" type="button" aria-label="打开共读对话" aria-expanded="false">L<span id="readingUnread" class="reading-unread hidden"></span></button>
+        </div>
+      </div>
+      <div id="readingNotice" class="reading-notice" role="status"></div>
+      <dialog id="readingAppearanceDialog" class="reading-appearance-dialog" aria-labelledby="readingAppearanceTitle">
+        <div class="reading-dialog-head"><strong id="readingAppearanceTitle">阅读设置</strong><button id="readingAppearanceClose" type="button" aria-label="关闭阅读设置">关闭</button></div>
+        <p class="reading-appearance-description">选择喜欢的纸张颜色，调到舒服的字号。</p>
+        <div class="reading-palette-options" role="group" aria-label="纸张配色">
+          <button type="button" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>原版冰蓝</span></button>
+          <button type="button" class="reading-palette-choice reading-palette-day" data-reading-theme="day" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>日间暖白</span></button>
+          <button type="button" class="reading-palette-choice reading-palette-warm" data-reading-theme="warm" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>夜间暖纸</span></button>
+        </div>
+        <div class="reading-font-controls"><span>正文大小</span><div class="reading-font-buttons"><button id="readingFontDecrease" type="button" aria-label="缩小字号">−</button><output id="readingFontValue" aria-live="polite">17px</output><button id="readingFontIncrease" type="button" aria-label="放大字号">＋</button></div></div>
+        <p class="reading-appearance-description">仅调整书页；共读对话与小家的外观保持不变。选择会自动保存。</p>
+      </dialog>
+      <dialog id="readingTocDialog" class="reading-side-dialog reading-toc-drawer"><div class="reading-dialog-head"><strong>本书目录</strong><button id="readingTocClose" type="button">关闭</button></div><div id="readingTocList" class="reading-dialog-body"></div><form id="readingTocForm" class="reading-add-chapter"><input id="readingTocTitle" maxlength="100" placeholder="手动添加当前章节标题" aria-label="章节标题"><button type="submit">添加</button></form></dialog>
+      <dialog id="readingNotesDialog" class="reading-side-dialog"><div class="reading-dialog-head"><strong>划线与笔记</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
+      <dialog id="readingNoteDialog" class="reading-note-dialog"><form id="readingNoteForm" method="dialog"><strong id="readingNoteTitle">写批注</strong><blockquote id="readingNoteQuote"></blockquote><textarea id="readingNoteText" rows="5" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteCancel" type="button">取消</button><button type="submit">保存</button></div></form></dialog>
+      <dialog id="readingEditDialog" class="reading-edit-dialog">
+        <form id="readingEditForm" method="dialog" class="reading-edit-form">
+          <h2>编辑书籍</h2>
+          <label>书名<input id="readingEditTitle" maxlength="100" required></label>
+          <label>作者<input id="readingEditAuthor" maxlength="100"></label>
+          <label>更换封面<input id="readingEditCover" type="file" accept="image/png,image/jpeg,image/webp"></label>
+          <p class="muted">封面图片限 1MB；EPUB 若自带封面会自动使用。</p>
+          <div class="reading-edit-actions">
+            <button id="readingDeleteButton" type="button" class="secondary-button">删除这本书</button>
+            <button id="readingEditCancel" type="button" class="secondary-button">取消</button>
+            <button id="readingEditSave" type="submit">保存</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
+
   </main>
 
   <dialog id="chatMenuDialog" aria-label="聊天菜单">
@@ -198,6 +300,6 @@
     <div id="memoryDetailBody" class="memory-detail-body"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=40"></script>
+  <script type="module" src="app.js?v=50"></script>
 </body>
 </html>
