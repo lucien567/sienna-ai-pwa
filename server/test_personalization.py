@@ -139,7 +139,7 @@ class PersonalizationStaticTest(unittest.TestCase):
         source = (root / "web/src/30-settings.js").read_text(encoding="utf-8")
         ids = set(re.findall(r'id="([^"]+)"', html))
         selectors = set(re.findall(
-            r'document\\.querySelector\\(["\\\']#([A-Za-z][A-Za-z0-9_-]*)["\\\']\\)',
+            r'document\.querySelector\("#([A-Za-z][A-Za-z0-9_-]*)"\)',
             source,
         ))
         self.assertGreater(len(selectors), 40)
