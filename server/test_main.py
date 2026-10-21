@@ -679,6 +679,12 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("$mindUrl = 'http://127.0.0.1:18110'", script)
         self.assertNotIn("GetEnvironmentVariable('XINCHAO_URL', 'Process')", script)
 
+    def test_start_script_pins_relay_secret_to_env_file(self):
+        script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
+        self.assertIn("if ($name -eq 'RELAY_SECRET')", script)
+        self.assertIn("$relaySecretFromFile = $value", script)
+        self.assertIn("$env:RELAY_SECRET = $relaySecretFromFile", script)
+
     def test_recall_configuration_on_fresh_process_start(self):
         prefix = "SIENNA_RELIABLE_RECALL_"
         cases = [

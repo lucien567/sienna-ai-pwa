@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 $envFile = Join-Path $PSScriptRoot '.env'
 $xinchaoUrlFromFile = $null
+$relaySecretFromFile = $null
 if (Test-Path -LiteralPath $envFile) {
   foreach ($line in Get-Content -LiteralPath $envFile -Encoding UTF8) {
     if ($line -notmatch '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') { continue }
@@ -14,11 +15,16 @@ if (Test-Path -LiteralPath $envFile) {
       $xinchaoUrlFromFile = $value
       continue
     }
+    if ($name -eq 'RELAY_SECRET') {
+      $relaySecretFromFile = $value
+      continue
+    }
     if (-not [Environment]::GetEnvironmentVariable($name, 'Process')) {
       [Environment]::SetEnvironmentVariable($name, $value, 'Process')
     }
   }
 }
+if ($null -ne $relaySecretFromFile) { $env:RELAY_SECRET = $relaySecretFromFile }
 $mindUrl = [Environment]::GetEnvironmentVariable('XINCHAO_URL', 'User')
 if (-not $mindUrl) { $mindUrl = [Environment]::GetEnvironmentVariable('XINCHAO_URL', 'Machine') }
 if (-not $mindUrl) { $mindUrl = $xinchaoUrlFromFile }
