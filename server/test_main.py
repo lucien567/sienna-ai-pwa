@@ -670,6 +670,15 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                  "native_memory": {"enabled": False, "backend": "diary_write"}},
             )
 
+    def test_start_script_ignores_inherited_xinchao_url(self):
+        script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
+        self.assertIn("if ($name -eq 'XINCHAO_URL')", script)
+        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'User')", script)
+        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'Machine')", script)
+        self.assertIn("$env:XINCHAO_URL = $mindUrl", script)
+        self.assertIn("$mindUrl = 'http://127.0.0.1:18110'", script)
+        self.assertNotIn("GetEnvironmentVariable('XINCHAO_URL', 'Process')", script)
+
     def test_recall_configuration_on_fresh_process_start(self):
         prefix = "SIENNA_RELIABLE_RECALL_"
         cases = [
