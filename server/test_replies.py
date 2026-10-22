@@ -43,9 +43,6 @@ class FakeMemory:
     async def read_ob(self):
         return "OB"
 
-    async def read_shared(self):
-        return "SHARED"
-
     async def hold(self, content):
         self.held.append(content)
 
@@ -96,9 +93,6 @@ class FailingMemory:
         raise RuntimeError("offline")
 
     async def read_ob(self):
-        raise RuntimeError("offline")
-
-    async def read_shared(self):
         raise RuntimeError("offline")
 
     async def hold(self, _content):
@@ -253,7 +247,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         external = self.codex_calls[0][2]
         self.assertEqual(external["home_memory"], "HOME")
         self.assertEqual(external["ob_memory"], "OB")
-        self.assertEqual(external["shared_memory"], "SHARED")
+        self.assertNotIn("shared_memory", external)
         self.assertEqual(external["request_context"], "NOW")
         self.assertEqual(self.executor.jobs, [])
         self.assertEqual(
@@ -560,7 +554,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["include_memory"], True)
         self.assertEqual(job["home_memory"], "HOME")
         self.assertEqual(job["ob_memory"], "OB")
-        self.assertEqual(job["shared_memory"], "SHARED")
+        self.assertNotIn("shared_memory", job)
         self.assertEqual(job["text"], "你好")
         self.assertEqual(job["xinchao_state"], "NOW")
         self.assertNotIn("request_context", job)
@@ -727,7 +721,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         external = self.codex_calls[0][2]
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
-        self.assertEqual(external["shared_memory"], "")
+        self.assertNotIn("shared_memory", external)
         self.assertEqual(external["request_context"], "")
 
     async def test_later_do_not_remember_cancels_queued_memory(self):
@@ -993,7 +987,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         async def wait_for_peers(name, value):
             started.add(name)
-            if len(started) == 4:
+            if len(started) == 3:
                 release.set()
             await asyncio.wait_for(release.wait(), timeout=1)
             return value
@@ -1001,13 +995,12 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.memory.retrieve_reliable_memories = lambda *_args, **_kwargs: wait_for_peers("recall", self.memory.reliable_result)
         self.memory.read_now = lambda: wait_for_peers("now", "NOW")
         self.memory.read_home = lambda: wait_for_peers("home", "HOME")
-        self.memory.read_shared = lambda: wait_for_peers("shared", "SHARED")
         with self.assertLogs("server.replies", level="INFO") as captured:
             await self.coordinator.submit(
                 "overlap", "sienna", "codex", "codex", "我以前读过的东西又忘了。", [],
             )
             await asyncio.wait_for(self.coordinator.wait_idle("overlap"), timeout=2)
-        self.assertEqual(started, {"recall", "now", "home", "shared"})
+        self.assertEqual(started, {"recall", "now", "home"})
         self.assertIn("reply_timing provider=codex", "\n".join(captured.output))
         self.assertNotIn("我以前读过", "\n".join(captured.output))
 

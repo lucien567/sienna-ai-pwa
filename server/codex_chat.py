@@ -15,7 +15,7 @@ from server.codex_app_server import (
     stream_codex_app_server,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.integrations import COMPANION_INSTRUCTIONS, RouteSnapshot, build_companion_instructions
+from server.integrations import RouteSnapshot, build_companion_instructions
 from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.stream_reply import resolve_stream_failure
 
@@ -226,7 +226,7 @@ def build_model_input(
         else "(none)"
     )
     memories = []
-    for name in ("home_memory", "ob_memory", "shared_memory"):
+    for name in ("home_memory", "ob_memory"):
         value = str(external_inputs.get(name) or "").strip()
         if value:
             memories.append(f"<{name}>\n{value}\n</{name}>")

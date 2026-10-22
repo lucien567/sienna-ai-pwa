@@ -119,7 +119,7 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
                   return_value={"resolved_model": "gpt-5.6-sol"}),
         ):
             result = await collect_codex_reply("main", 7, {
-                "home_memory": "", "ob_memory": "", "shared_memory": "",
+                "home_memory": "", "ob_memory": "",
                 "request_context": "", "personalization": "少用 emoji",
             }, [])
         self.assertEqual(result["text"], "好的")
@@ -130,6 +130,7 @@ class PersonalizationStaticTest(unittest.TestCase):
     def test_four_documents_are_not_registered_for_automatic_injection(self):
         from server.main import memory_service
         self.assertEqual(memory_service.home_files, [])
+        self.assertFalse(hasattr(memory_service, "shared_file"))
 
     def test_settings_controls_match_html_so_login_script_can_initialize(self):
         # A removed settings control once crashed JS before the login listener bound.
