@@ -73,8 +73,9 @@ let uploadFeedback;
 let stream;
 let leavingDeleted = false;
 let settingsReturnView = "home";
-let memoryTab = "writes";
-let memoryCursor = null;
+let memoryTab = "all";
+let memoryFeed = null;
+let memoryLoadToken = 0;
 let memoryLoading = false;
 let lastHumanMessage;
 let followLatest = true;
@@ -138,7 +139,7 @@ function openSettings(returnView) {
   go("settings");
 }
 
-function openMemoryCenter(tab = "writes") {
+function openMemoryCenter(tab = "all") {
   setMemoryTab(tab, false);
   go("memory");
 }
@@ -198,8 +199,10 @@ function memoryLabel(value) {
 }
 
 function setMemoryTab(tab, load = true) {
-  memoryTab = tab === "injections" ? "injections" : "writes";
-  for (const [name, id] of [["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"]]) {
+  memoryTab = ["all", "writes", "injections"].includes(tab) ? tab : "all";
+  for (const [name, id] of [
+    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"],
+  ]) {
     const button = document.getElementById(id);
     button.setAttribute("aria-selected", String(name === memoryTab));
   }
@@ -211,7 +214,9 @@ function renderMemoryWriteCard(item) {
   card.type = "button";
   const head = memoryElement("span", "memory-record-head");
   const title = item.title || (item.memory_count ? `${item.memory_count} 条长期记忆` : "记忆写入事件");
-  head.append(memoryElement("strong", "", title), memoryPill(memoryLabel(item.outcome || item.status)));
+  const heading = memoryElement("span", "memory-record-title");
+  heading.append(memoryElement("span", "memory-record-kind", "记忆写入"), memoryElement("strong", "", title));
+  head.append(heading, memoryPill(memoryLabel(item.outcome || item.status)));
   const types = item.memory_types?.length ? item.memory_types.join(" · ") : "类型未记录";
   card.append(
     head,
@@ -227,10 +232,12 @@ function renderMemoryInjectionCard(item) {
   const card = memoryElement("button", "memory-record");
   card.type = "button";
   const head = memoryElement("span", "memory-record-head");
-  head.append(
+  const heading = memoryElement("span", "memory-record-title");
+  heading.append(
+    memoryElement("span", "memory-record-kind", "检索与注入"),
     memoryElement("strong", "", item.assistant_message_id ? `回复 #${item.assistant_message_id}` : "尚未关联回复"),
-    memoryPill(memoryLabel(item.provider_status), item.provider_status === "failed" ? "danger" : ""),
   );
+  head.append(heading, memoryPill(memoryLabel(item.provider_status), item.provider_status === "failed" ? "danger" : ""));
   const injected = item.actual_injected_count === null
     ? "实际注入条数不可确认"
     : `实际注入 ${item.actual_injected_count} 条`;
@@ -246,46 +253,99 @@ function renderMemoryInjectionCard(item) {
   return card;
 }
 
-async function loadMemoryList(reset = false) {
-  if (memoryLoading) return;
-  if (reset) {
-    memoryCursor = null;
-    memoryList.replaceChildren();
+const MEMORY_PAGE_SIZE = 30;
+
+function emptyMemoryFeed() {
+  return {
+    writes: { buffer: [], cursor: null, hasMore: true },
+    injections: { buffer: [], cursor: null, hasMore: true },
+  };
+}
+
+async function fetchMemoryPage(source, feed) {
+  const state = feed[source];
+  const params = new URLSearchParams({ limit: String(MEMORY_PAGE_SIZE) });
+  if (source === "injections" && state.cursor) params.set("before_id", state.cursor);
+  if (source === "writes" && state.cursor) {
+    params.set("before_at", state.cursor.created_at);
+    params.set("before_key", state.cursor.record_id);
   }
+  const response = await fetch(`${API}/app/memory-center/${source}?${params}`, { headers: auth() });
+  if (!response.ok) throw new Error("记忆中心暂时无法访问");
+  const result = await response.json();
+  if (!Array.isArray(result.items)) throw new Error("记忆记录格式无效");
+  state.buffer.push(...result.items);
+  state.cursor = result.next_cursor || null;
+  state.hasMore = Boolean(state.cursor) && result.items.length > 0;
+}
+
+function memoryRecordTime(item) {
+  const timestamp = Date.parse(String(item.created_at || ""));
+  return Number.isFinite(timestamp) ? timestamp : 0;
+}
+
+async function loadMemoryList(reset = false) {
+  if (reset) {
+    memoryLoadToken += 1;
+    memoryFeed = emptyMemoryFeed();
+    memoryList.replaceChildren();
+  } else if (memoryLoading) {
+    return;
+  }
+  if (!memoryFeed) memoryFeed = emptyMemoryFeed();
+  const token = memoryLoadToken;
+  const feed = memoryFeed;
+  const sources = memoryTab === "all" ? ["writes", "injections"] : [memoryTab];
   memoryLoading = true;
   memoryLoadMore.disabled = true;
   memoryListStatus.textContent = reset ? "正在读取真实记录…" : "正在继续加载…";
   try {
-    const params = new URLSearchParams({ limit: "30" });
-    if (memoryTab === "injections" && memoryCursor) params.set("before_id", memoryCursor);
-    if (memoryTab === "writes" && memoryCursor) {
-      params.set("before_at", memoryCursor.created_at);
-      params.set("before_key", memoryCursor.record_id);
+    const cards = [];
+    // Keep the next item from each available source buffered before selecting
+    // the newest item. This avoids time-order gaps when either API is paginated.
+    while (cards.length < MEMORY_PAGE_SIZE) {
+      const missing = sources.filter(source => !feed[source].buffer.length && feed[source].hasMore);
+      if (missing.length) await Promise.all(missing.map(source => fetchMemoryPage(source, feed)));
+      if (token !== memoryLoadToken) return;
+      const available = sources.filter(source => feed[source].buffer.length);
+      if (!available.length) break;
+      const source = available.reduce((newest, candidate) =>
+        memoryRecordTime(feed[candidate].buffer[0]) > memoryRecordTime(feed[newest].buffer[0])
+          ? candidate : newest,
+      );
+      const item = feed[source].buffer.shift();
+      cards.push(source === "writes" ? renderMemoryWriteCard(item) : renderMemoryInjectionCard(item));
     }
-    const response = await fetch(`${API}/app/memory-center/${memoryTab}?${params}`, { headers: auth() });
-    if (!response.ok) throw new Error("记忆中心暂时无法访问");
-    const result = await response.json();
-    const cards = result.items.map(item => memoryTab === "writes"
-      ? renderMemoryWriteCard(item)
-      : renderMemoryInjectionCard(item));
+    if (token !== memoryLoadToken) return;
     memoryList.append(...cards);
-    memoryCursor = result.next_cursor;
-    memoryLoadMore.classList.toggle("hidden", !memoryCursor);
+    const hasMore = sources.some(source => feed[source].buffer.length || feed[source].hasMore);
+    memoryLoadMore.classList.toggle("hidden", !hasMore);
     memoryListStatus.textContent = memoryList.children.length
       ? `已显示 ${memoryList.children.length} 条真实记录`
       : "还没有可展示的记录。";
   } catch (error) {
-    memoryListStatus.textContent = error.message;
-    memoryLoadMore.classList.add("hidden");
+    if (token === memoryLoadToken) {
+      memoryListStatus.textContent = error.message;
+      memoryLoadMore.classList.add("hidden");
+    }
   } finally {
-    memoryLoading = false;
-    memoryLoadMore.disabled = false;
+    if (token === memoryLoadToken) {
+      memoryLoading = false;
+      memoryLoadMore.disabled = false;
+    }
   }
+}
+
+function memoryTechnicalSection(facts) {
+  const details = memoryElement("details", "memory-technical");
+  details.append(memoryElement("summary", "", "查看技术详情"), memoryFacts(facts));
+  return details;
 }
 
 function beginMemoryDetail(title) {
   document.querySelector("#memoryDetailTitle").textContent = title;
   memoryDetailBody.replaceChildren(memoryElement("p", "muted", "正在读取真实记录…"));
+  memoryDetailBody.scrollTop = 0;
   if (!memoryDetailDialog.open) memoryDetailDialog.showModal();
 }
 
@@ -296,24 +356,26 @@ function renderMemoryInjectionDetail(record) {
     memoryElement("h3", "", record.assistant_message_id ? `回复 #${record.assistant_message_id}` : "尚未关联回复"),
     memoryFacts([
       ["回复时间", formatMemoryTime(record.created_at)],
-      ["会话 ID", record.conversation_id],
-      ["请求 ID", record.request_id],
-      ["Provider", record.provider_id],
-      ["Profile", record.profile_id],
-      ["模型", record.model],
-      ["记忆交付方式", memoryLabel(record.memory_delivery_mode)],
       ["检索状态", memoryLabel(record.retrieval_status)],
-      ["上下文状态", memoryLabel(record.context_status)],
-      ["请求状态", memoryLabel(record.request_status)],
-      ["Provider 状态", memoryLabel(record.provider_status)],
       ["选入长期记忆", record.prepared_memory_count],
       ["实际注入条数", record.actual_injected_count === null ? "无法确认" : record.actual_injected_count],
-      ["排除条数", record.excluded_count],
-      ["提交尝试时间", formatMemoryTime(record.submission_attempted_at)],
+      ["Provider 状态", memoryLabel(record.provider_status)],
     ]),
   );
   if (record.delivery_note) summary.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) summary.append(memoryElement("p", "memory-error", record.error));
+  summary.append(memoryTechnicalSection([
+    ["会话 ID", record.conversation_id],
+    ["请求 ID", record.request_id],
+    ["Provider", record.provider_id],
+    ["Profile", record.profile_id],
+    ["模型", record.model],
+    ["记忆交付方式", memoryLabel(record.memory_delivery_mode)],
+    ["上下文状态", memoryLabel(record.context_status)],
+    ["请求状态", memoryLabel(record.request_status)],
+    ["排除条数", record.excluded_count],
+    ["提交尝试时间", formatMemoryTime(record.submission_attempted_at)],
+  ]));
   memoryDetailBody.append(summary);
   const list = memoryElement("section", "memory-detail-section");
   list.append(memoryElement("h3", "", "上下文记录"));
@@ -346,6 +408,7 @@ function renderMemoryInjectionDetail(record) {
     list.append(details);
   }
   memoryDetailBody.append(list);
+  memoryDetailBody.scrollTop = 0;
 }
 
 function renderMemoryWriteDetail(record) {
@@ -355,22 +418,24 @@ function renderMemoryWriteDetail(record) {
     memoryElement("h3", "", record.title || "记忆写入事件"),
     memoryFacts([
       ["写入时间", formatMemoryTime(record.created_at)],
-      ["最后更新", formatMemoryTime(record.updated_at)],
-      ["会话 ID", record.conversation_id],
-      ["用户消息 ID", record.user_message_id],
-      ["回复消息 ID", record.assistant_message_id],
       ["模式", record.mode === "autonomous" ? "自主判断" : "显式请求"],
       ["状态", memoryLabel(record.status)],
       ["结果", memoryLabel(record.outcome)],
       ["Writer 决策", record.decision ? memoryLabel(record.decision) : "未形成 Writer 决策"],
       ["目标存储", record.target_storage === "ombre_brain" ? "Ombre Brain" : record.target_storage],
-      ["记忆类型", record.memory_types?.join(" · ") || "未记录"],
-      ["尝试次数", record.attempt_count],
-      ["Writer Provider", record.writer_route?.provider_id],
-      ["Writer 模型", record.writer_route?.model],
     ]),
   );
   if (record.reason) summary.append(memoryElement("p", "memory-note", `真实原因：${record.reason}`));
+  summary.append(memoryTechnicalSection([
+    ["最后更新", formatMemoryTime(record.updated_at)],
+    ["会话 ID", record.conversation_id],
+    ["用户消息 ID", record.user_message_id],
+    ["回复消息 ID", record.assistant_message_id],
+    ["记忆类型", record.memory_types?.join(" · ") || "未记录"],
+    ["尝试次数", record.attempt_count],
+    ["Writer Provider", record.writer_route?.provider_id],
+    ["Writer 模型", record.writer_route?.model],
+  ]));
   memoryDetailBody.append(summary);
 
   const memoriesSection = memoryElement("section", "memory-detail-section");
@@ -447,6 +512,7 @@ function renderMemoryWriteDetail(record) {
     execution.append(details);
   }
   memoryDetailBody.append(execution);
+  memoryDetailBody.scrollTop = 0;
 }
 
 async function openMemoryInjectionDetail(eventId) {
@@ -1896,8 +1962,9 @@ document.querySelector("#homeSettings").addEventListener("click", () => openSett
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
 document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
-document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter("writes"));
+document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
+document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));

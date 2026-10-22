@@ -49,7 +49,7 @@ function openSettings(returnView) {
   go("settings");
 }
 
-function openMemoryCenter(tab = "writes") {
+function openMemoryCenter(tab = "all") {
   setMemoryTab(tab, false);
   go("memory");
 }

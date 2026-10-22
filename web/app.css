@@ -151,21 +151,29 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .composer #send { min-width: 48px; width: 48px; border-radius: 50%; padding: 0; background: #778c78; font-size: 1.35rem; }
 
 .memory-content { display: grid; gap: 14px; padding: 18px 16px calc(30px + env(safe-area-inset-bottom)); }
-.memory-tabs { display: grid; grid-template-columns: 1fr 1fr; padding: 4px; border: 1px solid #a28b7038; border-radius: 16px; background: #eee4d8a8; }
-.memory-tabs button { min-height: 44px; padding: 8px 12px; background: transparent; color: #765f50; }
+.memory-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px; border: 1px solid #a28b7038; border-radius: 16px; background: #eee4d8a8; }
+.memory-tabs button { min-height: 44px; padding: 8px 9px; background: transparent; color: #765f50; font-size: .86rem; }
+.memory-intro { margin: -3px 1px 0; font-size: .8rem; color: #71808b; line-height: 1.6; }
 .memory-tabs button[aria-selected="true"] { background: #fffdf9; color: #4e392d; box-shadow: 0 5px 14px #655b4d16; }
 #memoryListStatus { min-height: 1.4em; margin: 0; font-size: .86rem; }
 .memory-list { display: grid; gap: 11px; }
 .memory-record { min-height: 44px; display: grid; gap: 6px; padding: 15px 16px; border: 1px solid #a28b7038; border-radius: 18px; background: #fffdf9dd; color: inherit; text-align: left; box-shadow: 0 9px 24px #655b4d0d; }
 .memory-record:hover, .memory-record:focus-visible { border-color: #778c7888; background: #fff; }
 .memory-record-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.memory-record-title { min-width: 0; display: grid; gap: 3px; }
+.memory-record-kind { color: #7691a9; font-size: .72rem; font-weight: 500; }
 .memory-record-head strong { min-width: 0; font-family: "Songti SC", "STSong", serif; font-size: 1rem; font-weight: 600; overflow-wrap: anywhere; }
 .memory-record-time, .memory-record-meta { display: block; color: #71808b; font-size: .8rem; line-height: 1.5; overflow-wrap: anywhere; }
 .memory-pill { flex-shrink: 0; display: inline-flex; align-items: center; min-height: 25px; padding: 3px 8px; border-radius: 999px; background: #e2eadf; color: #526c58; font-size: .72rem; font-weight: 500; }
 .memory-pill.danger { background: #f4dfdc; color: #994f48; }
 #memoryLoadMore { justify-self: center; }
 .memory-detail-dialog { width: min(680px, calc(100% - 24px)); max-height: min(88dvh, 820px); }
-.memory-detail-body { display: grid; gap: 14px; padding: 14px; overflow-y: auto; overscroll-behavior: contain; }
+.memory-detail-dialog[open] { display: flex; flex-direction: column; height: min(88dvh, 820px); overflow: hidden; }
+.memory-detail-dialog > .dialog-head { position: relative; top: auto; z-index: 1; flex: 0 0 auto; }
+.memory-detail-body { flex: 1 1 auto; height: 0; min-height: 0; display: grid; align-content: start; gap: 14px; padding: 14px; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain; scrollbar-gutter: stable; touch-action: pan-y; }
+.memory-technical { margin-top: 12px; border-top: 1px solid rgba(145,190,229,.36); }
+.memory-technical > summary { padding: 11px 0 7px; color: #597fa0; font-size: .83rem; cursor: pointer; }
+.memory-technical > .memory-facts { padding: 6px 0 10px; }
 .memory-detail-section { padding: 15px; border: 1px solid #a28b7038; border-radius: 16px; background: #fffdf9; }
 .memory-detail-section > h3 { margin: 0 0 12px; font-family: "Songti SC", "STSong", serif; font-size: 1.05rem; font-weight: 600; }
 .memory-facts { display: grid; grid-template-columns: minmax(96px, auto) 1fr; gap: 7px 12px; margin: 0; font-size: .82rem; line-height: 1.5; }
@@ -187,6 +195,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 @media (max-width: 480px) {
   .settings-row { align-items: flex-start; }
   .memory-detail-dialog { width: calc(100% - 16px); max-height: 92dvh; border-radius: 18px; }
+  .memory-detail-dialog[open] { height: 92dvh; }
   .memory-detail-body { padding: 10px; }
   .memory-detail-section { padding: 12px; }
   .memory-facts { grid-template-columns: 1fr; gap: 2px; }

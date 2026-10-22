@@ -1,5 +1,5 @@
-const CACHE = "sienna-ai-v52";
-const SHELL = ["/", "/index.html", "/app.css?v=52", "/app.js?v=52", "/memory-ui.js?v=48", "/reading.js?v=50", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
+const CACHE = "sienna-ai-v53";
+const SHELL = ["/", "/index.html", "/app.css?v=53", "/app.js?v=53", "/memory-ui.js?v=48", "/reading.js?v=50", "/manifest.webmanifest", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
