@@ -35,7 +35,28 @@ _MEMORY_EVERY_REPLY = {"codex", "anthropic_compatible", "openai_compatible"}
 _RECALL_GREETING = re.compile(r"^(?:你好|嗨|早安|早上好|晚安|在吗|老公|哈哈|嗯|好呀|谢谢)[！!。~～ ]*$")
 # shortcut: local cues can miss implicit topics; calibrate against labeled chats before production enablement.
 _RECALL_PERSONAL = re.compile(r"我|我们|咱们|以前|过去|上次|还记得|记不记得|忘|想起|想念|发现|感觉|觉得|曾经|经常|总是|习惯|担心|难过|开心")
+_RECALL_EXPERIENCE = re.compile(
+    r"以前|过去|上次|曾经|昨天|昨晚|当时|后来|之前|那次|小时候|"
+    r"又|一直|经常|总是|习惯|忘|想起|想不起来|记不起来|记不清|想念|"
+    r"发现|感觉|觉得|担心|难过|开心"
+)
 _RECALL_CONTEXT = re.compile(r"^(?:这件事|那件事|这个|那个|这些|那些|这事|那事)")
+_RECALL_FILLER = re.compile(r"^(?:(?:嘿+|哈+|嗯+|唔+|诶+|欸+|哎+|哦+|噢+)[，,。！？!?、~～ ]*)+")
+_RECALL_CONTEXT_ONLY = re.compile(
+    r"^(?:(?:那|这)?(?:后来|之后|然后|结果|结局)|为啥|为什么|怎么回事|怎么了|还有呢|接着呢)"
+    r"(?:呢|呀|啊|吗)?[？?。！!~～ ]*$"
+)
+_RECALL_TOPIC_FOLLOWUP = re.compile(
+    r"^(?:那|那么|至于)(?P<topic>.+?)(?:呢|怎么样)[？?。！!~～ ]*$"
+)
+_RECALL_GENERIC_TOPIC = re.compile(r"^(?:你|我|我们|咱们|他|她|它|这个|那个|这件事|那件事)$")
+_RECALL_MEMORY_SOURCE = re.compile(
+    r"(?:(?<![a-z0-9_])ob(?![a-z0-9_])|ombre\s*brain|(?:长期)?记忆(?:里|中|库|系统)?)"
+    r".{0,8}(?:写|存|记|查|找|有|放|留|读|看到)"
+    r"|(?:写|存|记|查|找|有|放|留|读|看到).{0,8}"
+    r"(?:(?<![a-z0-9_])ob(?![a-z0-9_])|ombre\s*brain|(?:长期)?记忆(?:里|中|库|系统)?)",
+    re.IGNORECASE,
+)
 _RECALL_CORRECTION = re.compile(r"^(?:不对|不是|你记错了|我刚才说错了)")
 _RECALL_AVOID = re.compile(r"(?:别|不要|不想|不用).{0,3}(?:提|聊|谈|回忆|翻).{0,4}(?:以前|过去|旧事)")
 _RECALL_SENSITIVE = re.compile(r"(?i)api[_ -]?key|token|password|bearer\s+\S+|sk-[a-z0-9]+|https?://|www\.|```|身份证|手机号")
@@ -515,6 +536,8 @@ class ReplyCoordinator:
             reliable_ob = reliable_task.result()
             now_result = now_task.result()
             phase_times["prefetch_done"] = time.monotonic()
+            if reliable_ob is None and self._reliable_enabled_for(conversation_id, text):
+                reliable_ob = {"text": "", "items": [self._reliable_item("not_requested")]}
             if reliable_ob and reliable_ob["text"]:
                 include_memory = True
             delivery_mode = (
@@ -1058,28 +1081,47 @@ class ReplyCoordinator:
         if reply_message_id is not None or attachments:
             return ""
         current = text.strip()
+        normalized = _RECALL_FILLER.sub("", current).strip()
         if _RECALL_AVOID.search(current):
             _LOG.info("reliable_recall status=skipped_user_refusal gateway_request=0 embedding_outbound=0 injected=0")
             return ""
         if _RECALL_CORRECTION.match(current):
             _LOG.info("reliable_recall status=skipped_correction gateway_request=0 embedding_outbound=0 injected=0")
             return ""
-        deictic = bool(_RECALL_CONTEXT.match(current))
+        deictic = bool(_RECALL_CONTEXT.match(normalized))
+        context_only = bool(_RECALL_CONTEXT_ONLY.fullmatch(normalized))
+        topic_match = _RECALL_TOPIC_FOLLOWUP.fullmatch(normalized)
+        topic_followup = bool(
+            topic_match
+            and not _RECALL_GENERIC_TOPIC.fullmatch(topic_match.group("topic").strip())
+        )
+        memory_source = bool(_RECALL_MEMORY_SOURCE.search(normalized))
+        recall_signal = bool(
+            memory_source
+            or _RECALL_TOPIC.search(normalized)
+            or _RECALL_EXPERIENCE.search(normalized)
+        )
+        contextual = deictic or context_only
         if (
-            (len(current) < 8 and not deictic)
+            (len(current) < 8 and not contextual and not topic_followup and not memory_source)
             or _RECALL_GREETING.fullmatch(current)
             or _RECALL_SENSITIVE.search(current)
             or (_RECALL_TASK.match(current) and not re.search(r"还记得|回忆|以前|过去", current))
-            or (not _RECALL_PERSONAL.search(current) and len(current) < 28 and not deictic)
+            or (
+                not recall_signal
+                and not contextual
+                and not topic_followup
+            )
             or (self.memory_writer and self.memory_writer.intent(current) == "remember")
         ):
             _LOG.info("reliable_recall status=skipped_local gateway_request=0 embedding_outbound=0 injected=0")
             return ""
         query = self._focused_recall_sentence(current, 240)
-        if len(query) < 8 and not deictic:
+        if len(query) < 8 and not contextual and not topic_followup and not memory_source:
             return ""
-        # Only a short deictic sentence needs the immediately preceding user turn.
-        if len(query) < 45 and deictic:
+        # Short references use only the immediately preceding safe user turn.
+        # A named/current subject stands alone; context-only wording keeps that prior turn.
+        if len(query) < 45 and (contextual or topic_followup):
             if self._trial_hashes is not None:
                 return ""  # Trial queries never include an unapproved earlier message.
             prior = self.storage.history_before(conversation_id, message_id, 4)
@@ -1097,10 +1139,24 @@ class ReplyCoordinator:
             ):
                 return ""
             previous_query = self._focused_recall_sentence(previous_text, 120)
-            if len(previous_query) < 8 or not _RECALL_PERSONAL.search(previous_query):
+            recent = self._recent_reliable_queries.get(conversation_id)
+            previous_was_queried = bool(
+                recent
+                and (
+                    recent[0] == previous_query
+                    or recent[0].endswith(f" {previous_query}")
+                )
+            )
+            previous_has_recall_signal = bool(
+                _RECALL_TOPIC.search(previous_query)
+                or _RECALL_EXPERIENCE.search(previous_query)
+                or _RECALL_MEMORY_SOURCE.search(previous_query)
+            )
+            if len(previous_query) < 2 or not (previous_was_queried or previous_has_recall_signal):
                 return ""
-            query = f"{previous_query} {query}"
-        return query if len(query) >= 8 else ""
+            if contextual:
+                query = f"{previous_query} {query}"
+        return query if len(query) >= 8 or topic_followup or memory_source else ""
 
     @staticmethod
     def _focused_recall_sentence(text: str, limit: int) -> str:
@@ -1205,17 +1261,26 @@ class ReplyCoordinator:
                 "Use only if natural here; do not merge separate events or invent missing details.\n"
                 + "\n".join(json.dumps({"bucket_id": item["bucket_id"], "content": item["content"]}, ensure_ascii=False) for item in selected)
             )
+        counts = result.get("counts") if isinstance(result, dict) else None
+        recalled = counts.get("recalled") if isinstance(counts, dict) else None
+        candidate_count = max(recalled, len(items)) if isinstance(recalled, int) else len(items)
+        diagnostic_status = (
+            "succeeded" if selected
+            else "filtered" if status == "ok" and candidate_count
+            else "empty" if status == "ok"
+            else status
+        )
         _LOG.info(
             "reliable_recall status=%s gateway_request=1 embedding_outbound=unknown candidates=%s admitted=%s injected=%s semantic=%s elapsed_ms=%d",
-            status, (result.get("counts") or {}).get("recalled", 0),
+            diagnostic_status, candidate_count,
             (result.get("counts") or {}).get("admitted", 0), len(selected),
             (result.get("semantic_capability") or {}).get("status", "unknown"),
             round((time.monotonic() - started) * 1000),
         )
         return {
             "text": text,
-            "items": [self._reliable_item("succeeded" if selected else status, item) for item in selected]
-            or [self._reliable_item(status)],
+            "items": [self._reliable_item("succeeded", item) for item in selected]
+            or [self._reliable_item(diagnostic_status)],
         }
 
     @staticmethod

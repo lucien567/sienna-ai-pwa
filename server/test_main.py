@@ -145,11 +145,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=51"', html)
-        self.assertIn('href="app.css?v=51"', html)
-        self.assertIn('"sienna-ai-v51"', worker)
-        self.assertIn('"/app.js?v=51"', worker)
-        self.assertIn('"/app.css?v=51"', worker)
+        self.assertIn('src="app.js?v=52"', html)
+        self.assertIn('href="app.css?v=52"', html)
+        self.assertIn('"sienna-ai-v52"', worker)
+        self.assertIn('"/app.js?v=52"', worker)
+        self.assertIn('"/app.css?v=52"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
