@@ -145,11 +145,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=52"', html)
-        self.assertIn('href="app.css?v=52"', html)
-        self.assertIn('"sienna-ai-v52"', worker)
-        self.assertIn('"/app.js?v=52"', worker)
-        self.assertIn('"/app.css?v=52"', worker)
+        self.assertIn('src="app.js?v=53"', html)
+        self.assertIn('href="app.css?v=53"', html)
+        self.assertIn('"sienna-ai-v53"', worker)
+        self.assertIn('"/app.js?v=53"', worker)
+        self.assertIn('"/app.css?v=53"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -157,7 +157,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
         worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
         for marker in (
-            'id="openMemoryCenter"', 'id="memoryView"', 'id="memoryWritesTab"',
+            'id="openMemoryCenter"', 'id="memoryView"', 'id="memoryAllTab"', 'id="memoryWritesTab"',
             'id="memoryInjectionsTab"', 'id="memoryDetailDialog"',
         ):
             self.assertIn(marker, html)
@@ -170,6 +170,13 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             'item.actual_injected_count === null',
         ):
             self.assertIn(marker, script)
+        self.assertIn('id="memoryDetailBody" class="memory-detail-body" tabindex="0"', html)
+        self.assertIn('memory-detail-dialog[open] { display: flex; flex-direction: column;', styles)
+        self.assertIn('height: 0; min-height: 0; display: grid;', styles)
+        self.assertIn('memory-detail-dialog > .dialog-head { position: relative;', styles)
+        self.assertIn('let memoryTab = "all"', script)
+        self.assertIn('const sources = memoryTab === "all" ? ["writes", "injections"]', script)
+        self.assertIn('memoryTechnicalSection(facts)', script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
         # The service-worker cache version changes with frontend releases.
