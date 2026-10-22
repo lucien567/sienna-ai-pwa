@@ -342,21 +342,41 @@ class ChatStorage:
             )
         return bool(cursor.rowcount)
 
-    def claim_memory_write_task(self, task_key: str, retry: bool = False) -> bool:
+    def claim_memory_write_task(
+        self,
+        task_key: str,
+        retry: bool = False,
+        confirmation: bool = False,
+        policy_version: str = "",
+    ) -> bool:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        allowed = ("failed", "awaiting_consent") if retry else ("staged",)
-        placeholders = ",".join("?" for _ in allowed)
         with self._database() as db:
-            cursor = db.execute(
-                f"""
-                UPDATE memory_write_tasks
-                SET status = 'running', attempt_count = attempt_count + 1,
-                    last_error = NULL, updated_at = ?
-                WHERE task_key = ? AND status IN ({placeholders})
-                """,
-                (now, task_key, *allowed),
-            )
+            if confirmation:
+                cursor = db.execute(
+                    """
+                    UPDATE memory_write_tasks
+                    SET status = 'running', outcome = NULL, mode = 'explicit',
+                        attempt_count = attempt_count + 1,
+                        policy_version = CASE WHEN ? <> '' THEN ? ELSE policy_version END,
+                        last_error = NULL, updated_at = ?
+                    WHERE task_key = ? AND status = 'completed'
+                      AND outcome = 'needs_confirmation'
+                    """,
+                    (policy_version, policy_version, now, task_key),
+                )
+            else:
+                allowed = ("failed", "awaiting_consent") if retry else ("staged",)
+                placeholders = ",".join("?" for _ in allowed)
+                cursor = db.execute(
+                    f"""
+                    UPDATE memory_write_tasks
+                    SET status = 'running', attempt_count = attempt_count + 1,
+                        last_error = NULL, updated_at = ?
+                    WHERE task_key = ? AND status IN ({placeholders})
+                    """,
+                    (now, task_key, *allowed),
+                )
         return bool(cursor.rowcount)
 
     def finish_memory_write_task(
@@ -901,6 +921,65 @@ class ChatStorage:
                 (conversation_id, *message_ids),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def messages_in_id_range(
+        self,
+        conversation_id: str,
+        start_message_id: int,
+        end_message_id: int,
+    ) -> list[dict[str, object]]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT * FROM messages
+                WHERE conversation_id = ? AND id BETWEEN ? AND ?
+                ORDER BY id
+                """,
+                (conversation_id, start_message_id, end_message_id),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def search_messages_through(
+        self,
+        conversation_id: str,
+        through_message_id: int,
+        query: str,
+        limit: int = 20,
+    ) -> list[dict[str, object]]:
+        self.initialize()
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT * FROM messages
+                WHERE conversation_id = ? AND id <= ?
+                  AND text LIKE ? ESCAPE '\\'
+                ORDER BY id DESC LIMIT ?
+                """,
+                (conversation_id, through_message_id, f"%{escaped}%", limit),
+            ).fetchall()
+        return [dict(row) for row in reversed(rows)]
+
+    def message_bounds_through(
+        self,
+        conversation_id: str,
+        through_message_id: int,
+    ) -> dict[str, int | None]:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                """
+                SELECT MIN(id) AS first_id, MAX(id) AS last_id, COUNT(*) AS count
+                FROM messages WHERE conversation_id = ? AND id <= ?
+                """,
+                (conversation_id, through_message_id),
+            ).fetchone()
+        return {
+            "first_id": int(row["first_id"]) if row["first_id"] is not None else None,
+            "last_id": int(row["last_id"]) if row["last_id"] is not None else None,
+            "count": int(row["count"]),
+        }
 
     def memory_write_attempts(self, task_key: str) -> list[dict[str, object]]:
         self.initialize()

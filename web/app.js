@@ -172,7 +172,11 @@ const MEMORY_LABELS = {
   written: "写入成功",
   skipped: "跳过",
   ob_failed: "OB 写入失败",
-  needs_confirmation: "需要确认",
+  write_failed: "写入失败",
+  result_uncertain: "结果不确定",
+  uncertain: "结果不确定",
+  abandoned: "已放弃",
+  needs_confirmation: "需要补充证据",
   awaiting_consent: "等待授权",
   completed: "已完成",
   planned: "已规划",
@@ -182,6 +186,10 @@ const MEMORY_LABELS = {
   suppressed: "已抑制",
   remember: "决定写入",
   need_more_history: "需要更多历史",
+  write_timeout: "写入超时",
+  mcp_error: "MCP 工具失败",
+  invalid_receipt: "回执无效",
+  partial_write: "可能部分写入",
 };
 
 const SOURCE_LABELS = {
@@ -438,6 +446,9 @@ function renderMemoryWriteDetail(record) {
   ]));
   memoryDetailBody.append(summary);
 
+  const confirmation = renderMemoryWriteAction(record);
+  if (confirmation) memoryDetailBody.append(confirmation);
+
   const memoriesSection = memoryElement("section", "memory-detail-section");
   memoriesSection.append(memoryElement("h3", "", "Writer 记录的记忆正文"));
   if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", "这条记录没有可展示的记忆正文。"));
@@ -513,6 +524,178 @@ function renderMemoryWriteDetail(record) {
   }
   memoryDetailBody.append(execution);
   memoryDetailBody.scrollTop = 0;
+}
+
+async function submitMemoryWriteResolution(record, body, statusNode) {
+  statusNode.textContent = body.action === "abandon" ? "正在放弃这次写入…" : "正在重新校验证据…";
+  const response = await fetch(
+    `${API}/app/memory-center/writes/${encodeURIComponent(record.id)}/resolution`,
+    {
+      method: "POST",
+      headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    },
+  );
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || "这次处理没有完成");
+  renderMemoryWriteDetail(result.record);
+  loadMemoryList(true).catch(() => {});
+}
+
+function memoryActionButton(label, className, handler) {
+  const button = memoryElement("button", className, label);
+  button.type = "button";
+  button.addEventListener("click", handler);
+  return button;
+}
+
+function renderMemoryWriteAction(record) {
+  const confirmation = record.confirmation;
+  if (!confirmation) return null;
+  const section = memoryElement("section", "memory-detail-section memory-resolution");
+  const statusNode = memoryElement("p", "muted", "");
+  if (confirmation.kind === "external_authorization") {
+    section.append(
+      memoryElement("h3", "", "等待外部发送授权"),
+      memoryElement("p", "memory-note", "这不是语义范围确认。当前 Writer 会把完整 evidence 发给第三方服务；请先到设置页确认发送范围，或放弃这次写入。"),
+    );
+    const actions = memoryElement("div", "memory-resolution-actions");
+    actions.append(
+      memoryActionButton("去设置授权", "primary-button", () => {
+        memoryDetailDialog.close();
+        openSettings("memory");
+      }),
+      memoryActionButton("放弃这次写入", "secondary-button", async () => {
+        if (!window.confirm("确认放弃这次记忆写入？原聊天不会被删除。")) return;
+        try {
+          await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
+        } catch (error) {
+          statusNode.textContent = error.message;
+        }
+      }),
+    );
+    section.append(actions, statusNode);
+    return section;
+  }
+  if (confirmation.kind !== "needs_evidence") return null;
+  section.append(
+    memoryElement("h3", "", "补充原始证据范围"),
+    memoryElement("p", "memory-note", confirmation.raw_messages_available
+      ? "请选择真实聊天中的起点和终点。系统会重新读取 SQLite 原消息并再次交给 Writer 校验；点击提交不等于已经证明或写入。"
+      : "原始边界消息已经不可用，无法核实，也不会写入。请回到聊天重新提供原始来源后，再发起新的记忆写入。"),
+  );
+  if (!confirmation.raw_messages_available) {
+    if (confirmation.can_cancel) section.append(memoryActionButton(
+      "放弃这次写入",
+      "secondary-button",
+      async () => {
+        try {
+          await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
+        } catch (error) {
+          statusNode.textContent = error.message;
+        }
+      },
+    ));
+    section.append(statusNode);
+    return section;
+  }
+
+  const bounds = confirmation.available_range || {};
+  section.append(memoryElement(
+    "p", "memory-evidence-note",
+    `可核实的原始历史：#${bounds.first_id ?? "?"} 到 #${bounds.last_id ?? "?"}，共 ${bounds.count ?? 0} 条。当前 Writer 看到了 ${confirmation.current_evidence_message_ids?.length || 0} 条。`,
+  ));
+  const form = memoryElement("form", "memory-resolution-form");
+  const start = memoryElement("input", "");
+  start.type = "number";
+  start.min = String(bounds.first_id || 1);
+  start.max = String(bounds.last_id || record.assistant_message_id);
+  start.value = String(confirmation.suggested_start_message_id || "");
+  const end = memoryElement("input", "");
+  end.type = "number";
+  end.min = start.min;
+  end.max = start.max;
+  end.value = String(confirmation.suggested_end_message_id || record.assistant_message_id || "");
+  const startLabel = memoryElement("label", "", "起点消息编号");
+  startLabel.append(start);
+  const endLabel = memoryElement("label", "", "终点消息编号");
+  endLabel.append(end);
+  const search = memoryElement("input", "");
+  search.type = "search";
+  search.maxLength = 100;
+  search.placeholder = "搜索原对话里的词句";
+  const searchResults = memoryElement("div", "memory-search-results");
+  const searchButton = memoryActionButton("搜索原消息", "secondary-button", async () => {
+    const query = search.value.trim();
+    if (query.length < 2) {
+      statusNode.textContent = "请至少输入两个字。";
+      return;
+    }
+    searchButton.disabled = true;
+    try {
+      const response = await fetch(
+        `${API}/app/memory-center/writes/${encodeURIComponent(record.id)}/evidence-search?q=${encodeURIComponent(query)}`,
+        { headers: auth() },
+      );
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "搜索失败");
+      searchResults.replaceChildren();
+      if (!result.items?.length) {
+        searchResults.append(memoryElement("p", "muted", "没有找到原始消息。不能用回忆补造证据；请换一个原句搜索，或回到聊天重新提供来源。"));
+      }
+      for (const item of result.items || []) {
+        const row = memoryElement("div", "memory-search-result");
+        row.append(
+          memoryElement("span", "", `#${item.id} · ${item.role === "user" ? "Sienna" : "Lucien"} · ${item.text}`),
+          memoryActionButton("从这里开始", "secondary-button", () => {
+            start.value = String(item.id);
+            statusNode.textContent = `已选择 #${item.id} 为起点；提交后仍会重新校验证据。`;
+          }),
+        );
+        searchResults.append(row);
+      }
+    } catch (error) {
+      statusNode.textContent = error.message;
+    } finally {
+      searchButton.disabled = false;
+    }
+  });
+  const searchRow = memoryElement("div", "memory-resolution-search");
+  searchRow.append(search, searchButton);
+  const actions = memoryElement("div", "memory-resolution-actions");
+  const submit = memoryActionButton("重新校验并提交", "primary-button", () => form.requestSubmit());
+  const abandon = memoryActionButton("放弃这次写入", "secondary-button", async () => {
+    if (!window.confirm("确认放弃这次记忆写入？原聊天不会被删除。")) return;
+    submit.disabled = true;
+    abandon.disabled = true;
+    try {
+      await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
+    } catch (error) {
+      statusNode.textContent = error.message;
+      submit.disabled = false;
+      abandon.disabled = false;
+    }
+  });
+  actions.append(submit, abandon);
+  form.append(startLabel, endLabel, searchRow, searchResults, actions, statusNode);
+  form.addEventListener("submit", async event => {
+    event.preventDefault();
+    submit.disabled = true;
+    abandon.disabled = true;
+    try {
+      await submitMemoryWriteResolution(record, {
+        action: "select_range",
+        start_message_id: Number(start.value),
+        end_message_id: Number(end.value),
+      }, statusNode);
+    } catch (error) {
+      statusNode.textContent = error.message;
+      submit.disabled = false;
+      abandon.disabled = false;
+    }
+  });
+  section.append(form);
+  return section;
 }
 
 async function openMemoryInjectionDetail(eventId) {
@@ -1662,14 +1845,18 @@ function connectStream() {
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
-    if (!["written", "failed"].includes(memory.status)) return;
+    if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
     const key = `${memory.message_id}:${memory.status}`;
     if (shownMemoryStatuses.has(key)) return;
     shownMemoryStatuses.add(key);
-    showMemoryToast(
-      memory.status === "written" ? "记忆保存成功" : "记忆保存失败",
-      memory.status === "failed",
-    );
+    const labels = {
+      written: "记忆保存成功",
+      failed: "记忆整理失败，可在设置里安全重试",
+      write_failed: "记忆写入失败",
+      result_uncertain: "写入结果暂时无法确认；已阻止自动重试",
+      needs_confirmation: "需要补充证据，请到记忆中心处理",
+    };
+    showMemoryToast(labels[memory.status], ["failed", "write_failed"].includes(memory.status));
   });
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }

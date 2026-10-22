@@ -16,13 +16,33 @@ _SECRETS = (
     re.compile(r"(?i)(bearer\s+)[^\s,;]+"),
     re.compile(r"(?i)((?:api[_ -]?key|cookie|token)\s*[:=]\s*)[^\s,;]+"),
 )
+_SAFE_CLASSIFIED_ERROR = re.compile(
+    r"^OB write ([a-z_]+) \(stage=([a-z_]+), diagnostic_id=([a-f0-9]{12})\)$"
+)
+_SAFE_ERROR_PREFIXES = (
+    "memory writer ", "memory policy ", "memory write task ",
+    "trigger user message ", "assistant reply ", "selected evidence ",
+    "original messages ", "matching memory write ", "native grow ",
+    "external memory evidence ", "i_candidate ", "quote ",
+    "invalid ", "cancelled ", "Codex App Server closed its output stream",
+    "Ombre Brain tool failed",
+)
 
 
 def safe_error(error: object) -> str:
-    text = str(error)
+    text = str(error).strip()
+    match = _SAFE_CLASSIFIED_ERROR.fullmatch(text)
+    if match:
+        return text
     for pattern in _SECRETS:
         text = pattern.sub(r"\1[redacted]", text)
-    return text[:2_000]
+    text = re.sub(r"(?i)https?://\S+", "[external endpoint redacted]", text)
+    text = re.sub(r"(?i)\bsk-[a-z0-9_-]+", "[redacted]", text)
+    if not text:
+        return ""
+    if text.startswith(_SAFE_ERROR_PREFIXES):
+        return text[:500]
+    return "Internal service error details hidden"
 
 
 def retrieval_status(items: list[dict[str, object]]) -> str:
@@ -271,6 +291,7 @@ class MemoryObservability:
             job_keys = self._json(task.get("job_keys"), [])
             attempts = self.storage.memory_write_attempts(task_key)
             source_ids = self._source_ids(plan, attempts)
+            evidence = self._evidence(str(task["conversation_id"]), source_ids)
             return {
                 **self._write_summary(row),
                 "writer_route": self._public_route(self._json(task.get("writer_route"), {})),
@@ -282,8 +303,9 @@ class MemoryObservability:
                 "memories": plan.get("memories", []) if isinstance(plan, dict) else [],
                 "jobs": [self._public_job(job) for job in self.storage.memory_write_jobs_by_keys(job_keys)],
                 "attempts": [self._public_attempt(attempt) for attempt in attempts],
-                "evidence": self._evidence(str(task["conversation_id"]), source_ids),
+                "evidence": evidence,
                 "evidence_status": "source_messages" if source_ids else "boundary_only",
+                "confirmation": self._confirmation(task, source_ids),
             }
         if record_id.startswith("legacy-job:"):
             job = self.storage.get_memory_write_job(record_id.removeprefix("legacy-job:"))
@@ -323,7 +345,7 @@ class MemoryObservability:
             "mode": row["mode"],
             "target_storage": "ombre_brain",
             "status": row["status"],
-            "outcome": row.get("outcome"),
+            "outcome": MemoryObservability._public_outcome(row),
             "title": first.get("title") if isinstance(first, dict) else None,
             "memory_count": len(memories),
             "memory_types": memory_types,
@@ -331,6 +353,80 @@ class MemoryObservability:
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
         }
+
+    def search_write_evidence(
+        self,
+        record_id: str,
+        query: str,
+    ) -> dict[str, object] | None:
+        if not record_id.startswith("task:"):
+            return None
+        task = self.storage.get_memory_write_task(record_id.removeprefix("task:"))
+        if task is None:
+            return None
+        actionable = (
+            task.get("status") == "completed"
+            and task.get("outcome") == "needs_confirmation"
+        )
+        if not actionable:
+            return {"items": [], "available": False}
+        rows = self.storage.search_messages_through(
+            str(task["conversation_id"]),
+            int(task["assistant_message_id"]),
+            query,
+        )
+        return {
+            "available": True,
+            "items": [
+                {
+                    "id": row["id"], "role": row["role"], "text": row["text"],
+                    "created_at": row["created_at"],
+                }
+                for row in rows
+            ],
+        }
+
+    def _confirmation(
+        self,
+        task: dict[str, object],
+        source_ids: list[int],
+    ) -> dict[str, object] | None:
+        status = str(task.get("status") or "")
+        outcome = str(task.get("outcome") or "")
+        if status == "awaiting_consent":
+            return {
+                "kind": "external_authorization",
+                "actionable": True,
+                "can_cancel": True,
+            }
+        if status != "completed" or outcome != "needs_confirmation":
+            return None
+        bounds = self.storage.message_bounds_through(
+            str(task["conversation_id"]),
+            int(task["assistant_message_id"]),
+        )
+        boundary = self.storage.messages_by_ids(
+            str(task["conversation_id"]),
+            [int(task["user_message_id"]), int(task["assistant_message_id"])],
+        )
+        raw_available = len(boundary) == 2
+        return {
+            "kind": "needs_evidence",
+            "actionable": raw_available,
+            "can_cancel": True,
+            "raw_messages_available": raw_available,
+            "available_range": bounds,
+            "current_evidence_message_ids": source_ids,
+            "suggested_start_message_id": min(source_ids) if source_ids else bounds["first_id"],
+            "suggested_end_message_id": int(task["assistant_message_id"]),
+        }
+
+    @staticmethod
+    def _public_outcome(row: dict[str, object]) -> object:
+        outcome = row.get("outcome")
+        if row.get("record_kind") == "task" and outcome == "ob_failed":
+            return "result_uncertain"
+        return outcome
 
     @staticmethod
     def _source_ids(plan: object, attempts: list[dict[str, object]]) -> list[int]:

@@ -4,8 +4,10 @@ import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 
 from server.integrations import LocalExecutor, MemoryService, ProviderError, request_json
+from server.memory_write import MemoryDeliveryError
 from server.storage import ChatStorage
 
 
@@ -294,6 +296,66 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                      "conversation_id": "main", "policy_version": "p"},
                 )
             self.assertEqual(calls, ["diary_write"])
+
+    async def test_write_tool_is_error_keeps_safe_stage_and_hides_provider_text(self):
+        async def request(_url, **_kwargs):
+            return {"result": {
+                "isError": True,
+                "content": [{"text": "upstream timeout token=super-secret private diary text"}],
+            }}
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        with self.assertRaises(MemoryDeliveryError) as raised:
+            await service.grow_raw_source("canonical evidence")
+
+        error = raised.exception
+        self.assertEqual(error.error_type, "timeout")
+        self.assertEqual(error.stage, "gateway_tool_result")
+        self.assertTrue(error.outcome_uncertain)
+        self.assertRegex(error.diagnostic_id, r"^[a-f0-9]{12}$")
+        self.assertNotIn("super-secret", str(error))
+        self.assertNotIn("private diary", str(error))
+
+    async def test_connection_refused_is_a_known_pre_invocation_failure(self):
+        async def request(_url, **_kwargs):
+            raise URLError(ConnectionRefusedError(10061, "refused token=secret"))
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        with self.assertRaises(MemoryDeliveryError) as raised:
+            await service.grow_raw_source("canonical evidence")
+
+        self.assertEqual(raised.exception.error_type, "gateway_unreachable")
+        self.assertEqual(raised.exception.stage, "gateway_connect")
+        self.assertFalse(raised.exception.outcome_uncertain)
+        self.assertNotIn("secret", str(raised.exception))
+
+    async def test_partial_diary_receipt_is_uncertain_and_not_accepted(self):
+        partial = {
+            "schema": 1,
+            "tool": "diary_write",
+            "success": True,
+            "items": [{
+                "bucket_id": "a" * 32,
+                "fingerprint": "a" * 64,
+                "action": "created",
+            }],
+        }
+
+        async def request(_url, **_kwargs):
+            return {"result": {"content": [{"text": json.dumps(partial)}]}}
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        with self.assertRaises(MemoryDeliveryError) as raised:
+            await service.grow_memories(
+                [
+                    {"content": "one", "source_message_ids": [1], "source_ranges": [[1, 1]]},
+                    {"content": "two", "source_message_ids": [2], "source_ranges": [[2, 2]]},
+                ],
+                {"source_content": "evidence", "conversation_id": "main", "policy_version": "p"},
+            )
+
+        self.assertEqual(raised.exception.error_type, "partial_receipt")
+        self.assertTrue(raised.exception.outcome_uncertain)
 
     async def test_local_executor_runs_api_and_cli_providers(self):
         calls = []

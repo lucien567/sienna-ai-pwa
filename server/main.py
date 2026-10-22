@@ -33,7 +33,7 @@ from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
-from server.memory_write import MemoryWriteCoordinator
+from server.memory_write import MemoryPlanError, MemoryWriteCoordinator
 from server.personality_review import (
     list_personality_reviews,
     promote_i_candidate,
@@ -236,6 +236,12 @@ class MemoryWriterSettingsUpdate(BaseModel):
     profile_id: str = Field(default="", max_length=64)
     model: str = Field(default="", max_length=200)
     confirm_external_evidence: bool = False
+
+
+class MemoryWriteResolution(BaseModel):
+    action: Literal["select_range", "abandon"]
+    start_message_id: int | None = Field(default=None, ge=1)
+    end_message_id: int | None = Field(default=None, ge=1)
 
 
 class PersonalityPromotionDecision(BaseModel):
@@ -616,6 +622,52 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
     if record is None:
         raise HTTPException(status_code=404, detail="memory write record not found")
     return record
+
+
+@app.get("/relay/app/memory-center/writes/{record_id}/evidence-search")
+async def search_memory_write_evidence(
+    record_id: str,
+    q: str = Query(min_length=2, max_length=100),
+) -> dict[str, object]:
+    query = q.strip()
+    if len(query) < 2:
+        raise HTTPException(status_code=422, detail="search query is too short")
+    result = memory_observability.search_write_evidence(record_id, query)
+    if result is None:
+        raise HTTPException(status_code=404, detail="memory write record not found")
+    return result
+
+
+@app.post("/relay/app/memory-center/writes/{record_id}/resolution")
+async def resolve_memory_write(
+    record_id: str,
+    body: MemoryWriteResolution,
+) -> dict[str, object]:
+    if not record_id.startswith("task:"):
+        raise HTTPException(status_code=409, detail="historical record is read-only")
+    task_key = record_id.removeprefix("task:")
+    try:
+        if body.action == "abandon":
+            memory_write_coordinator.abandon_task(task_key)
+            result = {"status": "abandoned"}
+        else:
+            if body.start_message_id is None or body.end_message_id is None:
+                raise MemoryPlanError("start and end message IDs are required")
+            resolved = await memory_write_coordinator.resolve_confirmation(
+                task_key,
+                body.start_message_id,
+                body.end_message_id,
+            )
+            result = {
+                "status": resolved.status,
+                "reason": resolved.reason,
+            }
+    except MemoryPlanError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    record = memory_observability.write_detail(record_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="memory write record not found")
+    return {"result": result, "record": record}
 
 
 @app.post("/relay/app/upload", status_code=201)
