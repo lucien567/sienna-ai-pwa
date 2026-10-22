@@ -93,7 +93,6 @@ memory_service = MemoryService(
     os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
     os.environ.get("DYNAMIC_MIND_TOKEN", ""),
     [],  # Keep the four original Markdown files on disk; no routine full-text injection.
-    Path(os.environ["SHARED_MEMORY_FILE"]) if os.environ.get("SHARED_MEMORY_FILE") else None,
 )
 local_executor = LocalExecutor(
     storage,
@@ -189,7 +188,6 @@ class ChatRequest(BaseModel):
     current_message_id: int = Field(ge=1)
     home_memory: str = Field(default="", max_length=200_000)
     ob_memory: str = Field(default="", max_length=200_000)
-    shared_memory: str = Field(default="", max_length=200_000)
     request_context: str = Field(default="", max_length=200_000)
 
 
@@ -322,7 +320,6 @@ async def prepare_chat_prompt(
         {
             "home_memory": body.home_memory,
             "ob_memory": body.ob_memory,
-            "shared_memory": body.shared_memory,
             "request_context": body.request_context,
         },
     )
@@ -347,7 +344,6 @@ async def collect_codex_reply(
             current_message_id=message_id,
             home_memory=str(external["home_memory"]),
             ob_memory=str(external["ob_memory"]),
-            shared_memory=str(external["shared_memory"]),
             request_context=str(external["request_context"]),
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,

@@ -289,9 +289,6 @@ class ObservedMemory:
     async def read_ob_observed(self):
         return {"text": self.ob[:6_000], "items": [long_term_item(self.ob)]}
 
-    async def read_shared_observed(self):
-        return {"text": "SHARED", "items": [long_term_item("SHARED", source_type="shared_file")]}
-
     async def record(self, _event):
         return None
 
@@ -371,11 +368,12 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         detail = self.observability.injection_detail(event["id"])
         self.assertEqual(detail["provider_status"], "succeeded")
         self.assertEqual(detail["request_status"], "attempted")
-        self.assertEqual(detail["actual_injected_count"], 3)
+        self.assertEqual(detail["actual_injected_count"], 2)
         self.assertEqual(detail["model"], "gpt")
         self.assertIsNotNone(detail["assistant_message_id"])
-        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 3)
+        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 2)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_now"]), 1)
+        self.assertNotIn("shared_file", {i["source_type"] for i in detail["items"]})
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "context_capsule"]), 1)
 
     async def test_failed_provider_keeps_submission_attempt_and_unknown_delivery(self):
@@ -396,7 +394,7 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         latest = self.observability.injection_detail(events[0]["id"])
         first = self.observability.injection_detail(events[1]["id"])
         self.assertEqual(first["memory_delivery_mode"], "explicit_blocks")
-        self.assertEqual(first["actual_injected_count"], 3)
+        self.assertEqual(first["actual_injected_count"], 2)
         self.assertEqual(latest["memory_delivery_mode"], "provider_resume_opaque")
         self.assertIn("Provider 内部上下文不可追溯", latest["delivery_note"])
         self.assertEqual(latest["retrieval_status"], "not_requested")
@@ -477,7 +475,7 @@ class MemoryServiceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         async def request(*_args, **_kwargs):
             return {"result": {"content": [{"type": "text", "text": original}]}}
 
-        service = MemoryService("http://test", "token", [], None, request=request)
+        service = MemoryService("http://test", "token", [], request=request)
         observed = await service.read_ob_observed()
 
         self.assertEqual(observed["text"], original[:6_000])

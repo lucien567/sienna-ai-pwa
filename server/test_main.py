@@ -880,7 +880,6 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             current_message_id=messages[-1]["id"],
             home_memory="home secret",
             ob_memory="OB secret",
-            shared_memory="shared secret",
             request_context="weather secret",
         )
         with patch("server.main.summarize_context", new=fake_summary):
@@ -896,11 +895,10 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertNotIn("home secret", summary_input)
         self.assertNotIn("OB secret", summary_input)
-        self.assertNotIn("shared secret", summary_input)
         self.assertNotIn("weather secret", summary_input)
         self.assertIn("home secret", prompt)
         self.assertIn("OB secret", prompt)
-        self.assertIn("shared secret", prompt)
+        self.assertNotIn("<shared_memory>", prompt)
         self.assertIn("weather secret", prompt)
         self.assertEqual(prompt.count(str(messages[-1]["text"])), 1)
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])

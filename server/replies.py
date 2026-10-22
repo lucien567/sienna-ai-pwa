@@ -532,7 +532,6 @@ class ReplyCoordinator:
                 reliable_task = tasks.create_task(safe_reliable_input())
                 now_task = tasks.create_task(self._xinchao_input())
                 home_task = tasks.create_task(self._memory_input("home")) if include_memory else None
-                shared_task = tasks.create_task(self._memory_input("shared")) if include_memory else None
             reliable_ob = reliable_task.result()
             now_result = now_task.result()
             phase_times["prefetch_done"] = time.monotonic()
@@ -556,14 +555,11 @@ class ReplyCoordinator:
                     self._not_requested_memory("ob") if self._reliable_enabled_for(conversation_id, text)
                     else await self._memory_input("ob")
                 )
-                shared_result = shared_task.result() if shared_task else await self._memory_input("shared")
             else:
                 home_result = self._not_requested_memory("home")
                 ob_result = reliable_ob or self._not_requested_memory("ob")
-                shared_result = self._not_requested_memory("shared")
             home = str(home_result["text"])
             ob = str(ob_result["text"])
-            shared = str(shared_result["text"])
             if self.memory_observability:
                 self.memory_observability.save_retrieval(
                     injection_event_id,
@@ -571,7 +567,6 @@ class ReplyCoordinator:
                     [
                         *home_result["items"],
                         *ob_result["items"],
-                        *shared_result["items"],
                         now_result["item"],
                     ],
                 )
@@ -632,7 +627,6 @@ class ReplyCoordinator:
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
-                "shared_memory": shared,
                 "request_context": now,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
@@ -670,7 +664,6 @@ class ReplyCoordinator:
                         "personalization": external["personalization"],
                         "home_memory": home,
                         "ob_memory": ob,
-                        "shared_memory": shared,
                         "xinchao_state": now,
                         "history": prior,
                         "attachments": attachments,
@@ -1341,12 +1334,10 @@ class ReplyCoordinator:
             "source_type": {
                 "home": "home_combined",
                 "ob": "ob_breath",
-                "shared": "shared_file",
             }[source],
             "source_id": None,
             "title": {
                 "home": "Obsidian 小家核心记忆",
                 "ob": "Ombre Brain breath 组合记忆块",
-                "shared": "共享长期记忆",
             }[source],
         }
