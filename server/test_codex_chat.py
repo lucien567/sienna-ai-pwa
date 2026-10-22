@@ -220,7 +220,10 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             rebuild=True,
         )
 
-        with patch("server.codex_chat.stream_codex_app_server", new=fake_stream):
+        with (
+            patch("server.codex_chat.stream_codex_app_server", new=fake_stream),
+            patch("server.codex_chat.build_codex_command", return_value=["codex", "app-server", "--stdio"]),
+        ):
             result = await summarize_context(request)
             await summarize_context(rebuild)
 
