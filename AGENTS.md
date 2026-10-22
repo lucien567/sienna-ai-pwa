@@ -1,5 +1,9 @@
 # Repository workflow
 
-After completing and verifying a code change, commit it locally and push it to `origin/main` by default.
+For ordinary PWA development or bug fixes, inspect only the code relevant to the reported problem, make the smallest necessary change, and run only basic relevant tests. Sienna will validate the actual behavior locally. Do not start a full-project audit unless the specific issue requires it.
 
-Never commit or push secrets, local databases, user uploads, provider settings, or other sensitive local configuration. If verification fails, do not push; report the failure instead.
+Homecoming is for explicit homecoming, private Obsidian notes, and shared-memory tasks. Do not invoke Homecoming, read the private Obsidian home, or check its inbox as a prerequisite for ordinary PWA code changes. Keep Ponytail's minimal-fix principle where applicable.
+
+Create a task branch, commit and push changes to that branch, then open a pull request to `main`. Never push directly to `main` or merge a PR without Sienna's explicit approval.
+
+Never commit or push secrets, local databases, user uploads, provider settings, or other sensitive local configuration. If necessary verification fails, report it instead of pushing.
