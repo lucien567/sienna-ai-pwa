@@ -22,3 +22,5 @@ jobs:
           python-version: "3.11"
       - name: Generated browser script matches source sections
         run: python scripts/build_web_app.py --check
+      - name: Memory center unified list and detail interactions
+        run: node --test web/test_memory_center.mjs
