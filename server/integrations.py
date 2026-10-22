@@ -16,10 +16,10 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlsplit
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from server.memory_write import memory_plan_prompt, parse_memory_plan
+from server.memory_write import MemoryDeliveryError, memory_plan_prompt, parse_memory_plan
 
 
 RequestJson = Callable[..., Awaitable[dict[str, object]]]
@@ -485,11 +485,16 @@ class MemoryService:
                     for memory in memories
                 ],
             },
+            timeout=90,
         )
         try:
             receipt = json.loads(raw_response)
         except (TypeError, json.JSONDecodeError) as error:
-            raise RuntimeError("OB diary receipt is invalid; write result is uncertain") from error
+            raise MemoryDeliveryError(
+                "receipt_parse_error",
+                "receipt_parse",
+                outcome_uncertain=True,
+            ) from error
         results = receipt.get("items") if isinstance(receipt, dict) else None
         if (
             not isinstance(receipt, dict) or receipt.get("schema") != 1
@@ -500,7 +505,16 @@ class MemoryService:
                    or not re.fullmatch(r"[a-f0-9]{64}", str(item.get("fingerprint") or ""))
                    or item["fingerprint"][:32] != item["bucket_id"] for item in results)
         ):
-            raise RuntimeError("OB diary receipt is incomplete; write result is uncertain")
+            valid_results = (
+                [item for item in results if isinstance(item, dict)]
+                if isinstance(results, list)
+                else []
+            )
+            raise MemoryDeliveryError(
+                "partial_receipt" if valid_results else "invalid_receipt",
+                "receipt_validation",
+                outcome_uncertain=True,
+            )
         return {
             "tool": "diary_write",
             "success": True,
@@ -519,7 +533,11 @@ class MemoryService:
         try:
             receipt = json.loads(raw)
         except (TypeError, json.JSONDecodeError) as error:
-            raise RuntimeError("OB native grow result is uncertain") from error
+            raise MemoryDeliveryError(
+                "receipt_parse_error",
+                "receipt_parse",
+                outcome_uncertain=True,
+            ) from error
         source_ref = "src_" + hashlib.sha256(source_content.encode("utf-8")).hexdigest()
         items = receipt.get("items") if isinstance(receipt, dict) else None
         if (
@@ -535,7 +553,16 @@ class MemoryService:
                    or not re.fullmatch(r"[a-f0-9]{12}", str(item.get("bucket_id") or ""))
                    for item in items)
         ):
-            raise RuntimeError("OB native grow receipt is incomplete; write result is uncertain")
+            valid_items = (
+                [item for item in items if isinstance(item, dict)]
+                if isinstance(items, list)
+                else []
+            )
+            raise MemoryDeliveryError(
+                "partial_receipt" if valid_items else "invalid_receipt",
+                "receipt_validation",
+                outcome_uncertain=True,
+            )
         return {"tool": "grow", "success": True, "batch_id": receipt["batch_id"],
                 "source_ref": source_ref, "items": items,
                 "duplicate_request": receipt.get("duplicate_request") is True}
@@ -589,31 +616,92 @@ class MemoryService:
         )
 
     async def _tool(self, name: str, arguments: dict[str, object], *, timeout: float = 30) -> str:
-        result = await self.request(
-            f"{self.base_url}/mcp",
-            method="POST",
-            timeout=timeout,
-            headers={
-                **self.headers,
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": "2025-06-18",
-            },
-            body={
-                "jsonrpc": "2.0",
-                "id": time.time_ns(),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
-        )
+        write_tool = name in {"diary_write", "grow", "hold", "sienna_i_candidate", "sienna_i_promote"}
+        try:
+            result = await self.request(
+                f"{self.base_url}/mcp",
+                method="POST",
+                timeout=timeout,
+                headers={
+                    **self.headers,
+                    "Accept": "application/json, text/event-stream",
+                    "MCP-Protocol-Version": "2025-06-18",
+                },
+                body={
+                    "jsonrpc": "2.0",
+                    "id": time.time_ns(),
+                    "method": "tools/call",
+                    "params": {"name": name, "arguments": arguments},
+                },
+            )
+        except (TimeoutError, URLError, OSError) as error:
+            if not write_tool:
+                raise
+            reason = error.reason if isinstance(error, URLError) else error
+            if isinstance(reason, TimeoutError):
+                error_type = "timeout"
+                stage = "gateway_response"
+                uncertain = True
+            elif isinstance(reason, ConnectionRefusedError):
+                error_type = "gateway_unreachable"
+                stage = "gateway_connect"
+                uncertain = False
+            else:
+                error_type = "transport_error"
+                stage = "gateway_request"
+                uncertain = True
+            delivery_error = MemoryDeliveryError(
+                error_type,
+                stage,
+                outcome_uncertain=uncertain,
+            )
+            _LOG.warning(
+                "OB tool transport failure tool=%s type=%s stage=%s diagnostic_id=%s",
+                name, error_type, stage, delivery_error.diagnostic_id,
+            )
+            raise delivery_error from error
         if result.get("error"):
-            raise RuntimeError(str(result["error"]))
+            if write_tool:
+                raise MemoryDeliveryError(
+                    "mcp_protocol_error",
+                    "gateway_protocol",
+                    outcome_uncertain=False,
+                )
+            raise RuntimeError("Ombre Brain MCP protocol error")
         response = result.get("result")
         if not isinstance(response, dict):
+            if write_tool:
+                raise MemoryDeliveryError(
+                    "invalid_gateway_response",
+                    "gateway_response",
+                    outcome_uncertain=True,
+                )
             return ""
         content = response.get("content")
         if response.get("isError"):
+            if write_tool:
+                texts = " ".join(
+                    str(item.get("text") or "")
+                    for item in content if isinstance(item, dict)
+                ) if isinstance(content, list) else ""
+                error_type = (
+                    "timeout"
+                    if re.search(r"(?i)timeout|timed out|abort", texts)
+                    else "mcp_tool_error"
+                )
+                raise MemoryDeliveryError(
+                    error_type,
+                    "gateway_tool_result",
+                    outcome_uncertain=True,
+                )
             raise RuntimeError("Ombre Brain tool failed")
         if not isinstance(content, list):
+            if write_tool:
+                raise MemoryDeliveryError(
+                    "invalid_gateway_response",
+                    "gateway_content",
+                    outcome_uncertain=True,
+                )
             return ""
         return "\n".join(
             str(item.get("text"))

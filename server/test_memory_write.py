@@ -57,11 +57,12 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         for text in (
             "这个记住", "这段记一下", "刚才那些记下来", "把今天的记一下",
             "把昨天的记一下", "前面聊的那个记下来", "这段别忘",
+            "把我们这段对话写进去吧", "写到 OB 里", "存进长期记忆",
         ):
             self.assertEqual(memory_intent(text), "remember", text)
         for text in (
             "这个别记", "这段不要记", "刚才那个别放进长期记忆",
-            "你还记得吗", "我们聊聊记忆",
+            "你还记得吗", "我们聊聊记忆", "帮我写代码", "把报告写进去",
         ):
             expected = "suppress" if "别记" in text or "不要记" in text or "别放进" in text else ""
             self.assertEqual(memory_intent(text), expected, text)
@@ -394,24 +395,144 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         coordinator = MemoryWriteCoordinator(
             self.storage, FailingWriteMemory(), writer, debounce_seconds=0,
         )
-        with self.assertRaises(TimeoutError):
-            await coordinator.observe_turn(
-                "main", self.trigger["id"], self.reply["id"], "remember",
-            )
+        first = await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
         result = await coordinator.observe_turn(
             "main", self.trigger["id"], self.reply["id"], "remember",
         )
 
-        self.assertEqual(result.status, "failed")
-        self.assertIn("automatic retry was blocked", result.reason)
+        self.assertEqual(first.status, "result_uncertain")
+        self.assertEqual(result.status, "result_uncertain")
+        self.assertIn("diagnostic_id=", result.reason)
         self.assertEqual(calls, 1)
         with self.storage._database() as db:
             attempt = db.execute(
                 "SELECT status, last_error, completed_at FROM memory_write_attempts"
             ).fetchone()
-        self.assertEqual(attempt["status"], "ob_failed")
-        self.assertIn("OB timed out", attempt["last_error"])
+            job = db.execute("SELECT status FROM memory_write_jobs").fetchone()
+        self.assertEqual(attempt["status"], "write_timeout")
+        self.assertNotIn("OB timed out", attempt["last_error"])
+        self.assertEqual(job["status"], "uncertain")
         self.assertIsNotNone(attempt["completed_at"])
+
+    async def test_user_selected_range_can_recover_evidence_older_than_400_messages(self):
+        older = []
+        for index in range(410):
+            role = "user" if index % 2 == 0 else "assistant"
+            older.append(self.storage.save_message(
+                "main",
+                "sienna" if role == "user" else "lucien",
+                "codex",
+                role,
+                f"旧证据 {index}",
+                [],
+            ))
+        trigger = self.storage.save_message(
+            "main", "sienna", "codex", "user", "把这段对话写进 OB", [],
+        )
+        reply = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "请补充准确范围。", [],
+        )
+        calls = []
+
+        async def writer(_policy, evidence, _route):
+            calls.append(evidence)
+            if "user_selected_range" not in evidence:
+                return {"decision": "need_more_history", "reason": "start missing", "memories": []}
+            return {
+                "decision": "remember", "reason": "verified range",
+                "memories": [{
+                    "content": "我记得我们保留了这段较早的真实对话。",
+                    "source_message_ids": [self.first["id"], self.second["id"]],
+                    "quotes": [], "tags": [], "domain": ["共同经历"], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        first = await coordinator.observe_turn(
+            "main", trigger["id"], reply["id"], "remember",
+        )
+        with self.storage._database() as db:
+            task_key = db.execute(
+                "SELECT task_key FROM memory_write_tasks WHERE user_message_id = ?",
+                (trigger["id"],),
+            ).fetchone()[0]
+            db.execute(
+                "UPDATE memory_write_tasks SET policy_version = 'older-policy' WHERE task_key = ?",
+                (task_key,),
+            )
+        resolved = await coordinator.resolve_confirmation(
+            task_key, self.first["id"], reply["id"],
+        )
+
+        self.assertEqual(first.status, "needs_confirmation")
+        self.assertEqual(resolved.status, "written")
+        self.assertNotIn(self.first["id"], [item["id"] for item in calls[1]["messages"]])
+        self.assertIn(self.first["id"], [item["id"] for item in calls[2]["messages"]])
+        self.assertEqual(calls[2]["user_selected_range"], {
+            "start_message_id": self.first["id"],
+            "end_message_id": reply["id"],
+        })
+
+    async def test_selected_range_is_revalidated_and_missing_messages_never_write(self):
+        async def writer(_policy, _evidence, _route):
+            return {"decision": "needs_confirmation", "reason": "ambiguous", "memories": []}
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+        with self.storage._database() as db:
+            task_key = db.execute("SELECT task_key FROM memory_write_tasks").fetchone()[0]
+            db.execute("DELETE FROM messages WHERE id = ?", (self.first["id"],))
+
+        with self.assertRaisesRegex(MemoryPlanError, "original messages are unavailable"):
+            await coordinator.resolve_confirmation(
+                task_key, self.first["id"], self.reply["id"],
+            )
+        self.assertEqual(self.memory.calls, [])
+
+        coordinator.abandon_task(task_key)
+        saved = self.storage.get_memory_write_task(task_key)
+        self.assertEqual((saved["status"], saved["outcome"]), ("cancelled", "abandoned"))
+
+    async def test_safe_retry_preserves_user_selected_range(self):
+        selected_attempts = 0
+
+        async def writer(_policy, evidence, _route):
+            nonlocal selected_attempts
+            if "user_selected_range" not in evidence:
+                return {"decision": "needs_confirmation", "reason": "choose range", "memories": []}
+            selected_attempts += 1
+            if selected_attempts == 1:
+                raise RuntimeError("writer unavailable")
+            return {
+                "decision": "skip", "reason": "verified but not durable", "memories": [],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, self.memory, writer, debounce_seconds=0,
+        )
+        await coordinator.observe_turn(
+            "main", self.trigger["id"], self.reply["id"], "remember",
+        )
+        with self.storage._database() as db:
+            task_key = db.execute("SELECT task_key FROM memory_write_tasks").fetchone()[0]
+        with self.assertRaisesRegex(RuntimeError, "writer unavailable"):
+            await coordinator.resolve_confirmation(
+                task_key, self.first["id"], self.reply["id"],
+            )
+
+        self.assertEqual(len(coordinator.retryable_tasks()), 1)
+        retried = await coordinator.retry_task(task_key)
+        self.assertEqual(retried.status, "skipped")
+        self.assertEqual(selected_attempts, 2)
+        self.assertEqual(coordinator.retryable_tasks(), [])
 
     async def test_independent_events_use_one_grow_with_per_item_ranges(self):
         third = self.storage.save_message(
@@ -886,7 +1007,7 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         )
         task = self.storage.retryable_memory_write_tasks()
 
-        self.assertEqual(result.status, "failed")
+        self.assertEqual(result.status, "skipped")
         self.assertEqual(captured, [chat_route])
         self.assertEqual(task, [])
 

@@ -186,6 +186,14 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .memory-item summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px; cursor: pointer; }
 .memory-item > :not(summary) { margin-inline: 12px; }
 .memory-item > :last-child { margin-bottom: 12px; }
+.memory-resolution-form { display: grid; gap: 10px; margin-top: 12px; }
+.memory-resolution-form label { display: grid; gap: 5px; color: #3f6888; font-size: .82rem; }
+.memory-resolution-form input { width: 100%; min-width: 0; }
+.memory-resolution-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+.memory-resolution-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.memory-search-results { display: grid; gap: 8px; }
+.memory-search-result { display: grid; gap: 8px; padding: 10px; border-radius: 12px; background: rgba(235,245,252,.72); font-size: .82rem; line-height: 1.55; overflow-wrap: anywhere; }
+.memory-search-result button { justify-self: start; }
 .memory-text-block { margin-top: 12px; }
 .memory-text-block h4, .memory-quotes h4 { margin: 0 0 6px; color: #765f50; font-size: .82rem; font-weight: 600; }
 .memory-text { margin: 0; padding: 11px; border-radius: 11px; background: #f3eee6; color: #4e392d; font: inherit; font-size: .84rem; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -200,6 +208,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
   .memory-detail-section { padding: 12px; }
   .memory-facts { grid-template-columns: 1fr; gap: 2px; }
   .memory-facts dd { margin-bottom: 7px; }
+  .memory-resolution-search { grid-template-columns: 1fr; }
 }
 
 @media (min-width: 761px) {

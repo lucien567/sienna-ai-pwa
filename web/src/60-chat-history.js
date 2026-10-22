@@ -99,14 +99,18 @@ function connectStream() {
   stream.onerror = () => status.textContent = "正在重新连接…";
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
-    if (!["written", "failed"].includes(memory.status)) return;
+    if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
     const key = `${memory.message_id}:${memory.status}`;
     if (shownMemoryStatuses.has(key)) return;
     shownMemoryStatuses.add(key);
-    showMemoryToast(
-      memory.status === "written" ? "记忆保存成功" : "记忆保存失败",
-      memory.status === "failed",
-    );
+    const labels = {
+      written: "记忆保存成功",
+      failed: "记忆整理失败，可在设置里安全重试",
+      write_failed: "记忆写入失败",
+      result_uncertain: "写入结果暂时无法确认；已阻止自动重试",
+      needs_confirmation: "需要补充证据，请到记忆中心处理",
+    };
+    showMemoryToast(labels[memory.status], ["failed", "write_failed"].includes(memory.status));
   });
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }

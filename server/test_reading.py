@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from server.reading import ReadingError, ReadingLibrary, parse_book
+from server.storage import ChatStorage
 
 
 def small_epub() -> bytes:
@@ -189,6 +190,10 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.library = ReadingLibrary(Path(self.directory.name) / "room.db")
+        self.storage = ChatStorage(Path(self.directory.name) / "relay.db")
+        storage_patch = patch("server.main.storage", self.storage)
+        storage_patch.start()
+        self.addCleanup(storage_patch.stop)
         self.book = self.library.add("chapters.txt", b"x" * 650 + b"UNREAD_SECRET")
         self.library.update_position(self.book["id"], 550)
         self.library.set_active(self.book["id"], True)

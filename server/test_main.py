@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi import HTTPException
@@ -17,6 +18,7 @@ from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability
+from server.memory_write import MemoryWriteCoordinator
 from server.main import (
     ChatRequest,
     app,
@@ -145,11 +147,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=53"', html)
-        self.assertIn('href="app.css?v=53"', html)
-        self.assertIn('"sienna-ai-v53"', worker)
-        self.assertIn('"/app.js?v=53"', worker)
-        self.assertIn('"/app.css?v=53"', worker)
+        self.assertIn('src="app.js?v=54"', html)
+        self.assertIn('href="app.css?v=54"', html)
+        self.assertIn('"sienna-ai-v54"', worker)
+        self.assertIn('"/app.js?v=54"', worker)
+        self.assertIn('"/app.css?v=54"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -162,8 +164,12 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertIn(marker, html)
         for marker in (
-            "/app/memory-center/${memoryTab}",
+            "/app/memory-center/${source}?${params}",
             "/app/memory-center/injections/${eventId}",
+            "/evidence-search?q=${encodeURIComponent(query)}",
+            "/resolution",
+            "重新校验并提交",
+            "结果不确定",
             "/app/messages/${messageId}/memory",
             "historical_untraceable",
             'messageTool("记忆详情"',
@@ -281,6 +287,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.events = EventHub(heartbeat_seconds=60)
         self.memory_observability = MemoryObservability(self.storage)
         self.services = PublicServices()
+        self.memory_writer = SimpleNamespace(retryable_tasks=lambda: [])
         self.codex_calls = []
 
         async def codex_reply(conversation_id, message_id, _external, _attachments):
@@ -302,6 +309,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.local_executor", self.services),
             patch("server.main.reply_coordinator", self.coordinator),
             patch("server.main.memory_observability", self.memory_observability),
+            patch("server.main.memory_write_coordinator", self.memory_writer),
         ]
         for item in self.patches:
             item.start()
@@ -529,6 +537,75 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "GET", "/relay/app/memory-center/injections/999999", headers=headers,
         )
         self.assertEqual(missing.status_code, 404)
+
+    async def test_memory_confirmation_search_and_resolution_are_actionable(self):
+        headers = await self.login_headers()
+        self.storage.bind_conversation("confirmation", "codex", "codex")
+        origin = self.storage.save_message(
+            "confirmation", "sienna", "codex", "user", "origin phrase", [],
+        )
+        answer = self.storage.save_message(
+            "confirmation", "lucien", "codex", "assistant", "original answer", [],
+        )
+        trigger = self.storage.save_message(
+            "confirmation", "sienna", "codex", "user", "把这段写进 OB", [],
+        )
+        reply = self.storage.save_message(
+            "confirmation", "lucien", "codex", "assistant", "请指定范围", [],
+        )
+        writes = []
+
+        class Memory:
+            async def search_memories(self, _memory):
+                return {"text": "", "bucket_ids": []}
+
+            async def hold_memory(inner_self, memory, evidence):
+                writes.append((memory, evidence))
+                return {"tool": "diary_write", "success": True, "bucket_id": "b" * 32}
+
+        async def writer(_policy, evidence, _route):
+            if "user_selected_range" not in evidence:
+                return {"decision": "needs_confirmation", "reason": "start missing", "memories": []}
+            return {
+                "decision": "remember", "reason": "verified",
+                "memories": [{
+                    "content": "我记得这段原始对话。",
+                    "source_message_ids": [origin["id"], answer["id"]],
+                    "quotes": [], "tags": [], "domain": [], "importance": 5,
+                }],
+            }
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage, Memory(), writer, debounce_seconds=0,
+        )
+        await coordinator.observe_turn(
+            "confirmation", trigger["id"], reply["id"], "remember",
+        )
+        record_id = self.memory_observability.list_writes("", "", 10)["items"][0]["id"]
+
+        with patch("server.main.memory_write_coordinator", coordinator):
+            search = await self.request(
+                "GET",
+                f"/relay/app/memory-center/writes/{record_id}/evidence-search?q=origin",
+                headers=headers,
+            )
+            resolved = await self.request(
+                "POST",
+                f"/relay/app/memory-center/writes/{record_id}/resolution",
+                {
+                    "action": "select_range",
+                    "start_message_id": origin["id"],
+                    "end_message_id": reply["id"],
+                },
+                headers,
+            )
+
+        self.assertEqual(search.status_code, 200)
+        self.assertEqual(search.json()["items"][0]["id"], origin["id"])
+        self.assertEqual(resolved.status_code, 200)
+        self.assertEqual(resolved.json()["result"]["status"], "written")
+        self.assertEqual(resolved.json()["record"]["outcome"], "written")
+        self.assertEqual(len(writes), 1)
 
     async def test_default_upload_limit_accepts_common_image_sizes_through_ten_megabytes(self):
         headers = await self.login_headers()

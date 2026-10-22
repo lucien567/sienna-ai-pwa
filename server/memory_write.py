@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta, timezone
 from pathlib import Path
@@ -26,6 +27,8 @@ _REMEMBER = re.compile(
     r"(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?).{0,12}(?:记住|记一下|记下来|别忘)"
     r"|(?:记住|记一下|记下来|别忘).{0,12}(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?|[：:])"
     r"|(?:请|帮我)?记住这个(?:[：:,，]|\s)"
+    r"|(?:把|将)?(?:这段|这些|刚才|前面|我们(?:这段)?对话).{0,12}(?:写|存|放)(?:进|到|入)(?:去|来|里面)?"
+    r"|(?:写|存|放)(?:进|到|入)?\s*(?:OB|[Oo]mbre\s*Brain|长期记忆|记忆里|我们家)"
     r")"
 )
 _POLICY_DISCUSSION = re.compile(
@@ -51,6 +54,53 @@ class MemoryWriteResult:
 
 class MemoryPlanError(ValueError):
     pass
+
+
+class MemoryDeliveryError(RuntimeError):
+    """A safe, classified OB delivery failure without provider payloads."""
+
+    def __init__(
+        self,
+        error_type: str,
+        stage: str,
+        *,
+        outcome_uncertain: bool,
+        diagnostic_id: str = "",
+    ) -> None:
+        self.error_type = error_type
+        self.stage = stage
+        self.outcome_uncertain = outcome_uncertain
+        self.diagnostic_id = diagnostic_id or uuid.uuid4().hex[:12]
+        super().__init__(
+            f"OB write {error_type} "
+            f"(stage={stage}, diagnostic_id={self.diagnostic_id})"
+        )
+
+    @property
+    def attempt_status(self) -> str:
+        return {
+            "timeout": "write_timeout",
+            "mcp_tool_error": "mcp_error",
+            "receipt_parse_error": "invalid_receipt",
+            "invalid_receipt": "invalid_receipt",
+            "partial_receipt": "partial_write",
+        }.get(self.error_type, "write_failed")
+
+
+def _classified_delivery_error(error: Exception) -> MemoryDeliveryError:
+    if isinstance(error, MemoryDeliveryError):
+        return error
+    if isinstance(error, TimeoutError):
+        return MemoryDeliveryError(
+            "timeout",
+            "write_call",
+            outcome_uncertain=True,
+        )
+    return MemoryDeliveryError(
+        "tool_invocation_failed",
+        "write_call",
+        outcome_uncertain=True,
+    )
 
 
 def memory_plan_prompt(evidence: dict[str, object]) -> str:
@@ -228,6 +278,8 @@ class MemoryWriteCoordinator:
         *,
         _retry: bool = False,
         _task_key: str = "",
+        _evidence_range: tuple[int, int] | None = None,
+        _confirmation: bool = False,
     ) -> MemoryWriteResult:
         mode = "autonomous" if intent == "autonomous" else "explicit"
         if intent == "suppress":
@@ -250,6 +302,11 @@ class MemoryWriteCoordinator:
             assistant_message_id,
             mode,
             task_policy_version,
+        )
+        native_gate = (
+            mode == "autonomous"
+            and self.native_grow_enabled
+            and _evidence_range is None
         )
         created = self.storage.create_memory_write_task(
             task_key,
@@ -297,19 +354,32 @@ class MemoryWriteCoordinator:
                     "needs_confirmation",
                     "external memory evidence confirmation is required",
                 )
-            if not self.storage.claim_memory_write_task(task_key, retry=_retry):
+            if not self.storage.claim_memory_write_task(
+                task_key,
+                retry=_retry,
+                confirmation=_confirmation,
+                policy_version=self.policy_version if _confirmation else "",
+            ):
                 return _saved_task_result(
                     self.storage.get_memory_write_task(task_key), mode,
                 )
             attempt_number = self._begin_observation_attempt(task_key)
 
-            messages = self.storage.messages_through(
-                conversation_id,
-                assistant_message_id,
-                limit=80,
-            )
+            if _evidence_range is None:
+                messages = self.storage.messages_through(
+                    conversation_id,
+                    assistant_message_id,
+                    limit=80,
+                )
+            else:
+                messages = self._selected_evidence_messages(
+                    conversation_id,
+                    user_message_id,
+                    assistant_message_id,
+                    *_evidence_range,
+                )
             review_floor = 0
-            if mode == "autonomous":
+            if mode == "autonomous" and _evidence_range is None:
                 review_floor = self.storage.autonomous_review_floor(conversation_id, user_message_id)
                 messages = _autonomous_window(messages, review_floor)
             by_id = {int(item["id"]): item for item in messages}
@@ -324,7 +394,7 @@ class MemoryWriteCoordinator:
                 if mode == "autonomous"
                 else _range_hint(str(trigger.get("text") or ""))
             )
-            if range_hint in {"today", "yesterday"}:
+            if _evidence_range is None and range_hint in {"today", "yesterday"}:
                 messages = self._day_messages(
                     conversation_id,
                     assistant_message_id,
@@ -341,7 +411,17 @@ class MemoryWriteCoordinator:
                 False,
                 mode,
             )
-            if mode == "autonomous" and self.native_grow_enabled:
+            if _evidence_range is not None:
+                evidence["user_selected_range"] = {
+                    "start_message_id": _evidence_range[0],
+                    "end_message_id": _evidence_range[1],
+                }
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "running",
+                    plan={"user_selected_range": evidence["user_selected_range"]},
+                )
+            if native_gate:
                 evidence["native_gate_only"] = True
             self._observe_attempt(
                 task_key,
@@ -351,7 +431,11 @@ class MemoryWriteCoordinator:
             )
             try:
                 plan = await self.writer(self.policy, evidence, route)
-                if str(plan.get("decision") or "") == "need_more_history" and range_hint not in {"today", "yesterday"}:
+                if (
+                    str(plan.get("decision") or "") == "need_more_history"
+                    and range_hint not in {"today", "yesterday"}
+                    and _evidence_range is None
+                ):
                     messages = self.storage.messages_through(
                         conversation_id,
                         assistant_message_id,
@@ -369,7 +453,7 @@ class MemoryWriteCoordinator:
                         True,
                         mode,
                     )
-                    if mode == "autonomous" and self.native_grow_enabled:
+                    if native_gate:
                         evidence["native_gate_only"] = True
                     self._observe_attempt(
                         task_key,
@@ -381,7 +465,7 @@ class MemoryWriteCoordinator:
                     )
                     plan = await self.writer(self.policy, evidence, route)
 
-                if mode == "autonomous" and self.native_grow_enabled:
+                if native_gate:
                     decision = str(plan.get("decision") or "")
                     if decision not in {"remember", "skip", "need_more_history", "needs_confirmation"}:
                         raise MemoryPlanError("native gate returned an invalid decision")
@@ -390,6 +474,8 @@ class MemoryWriteCoordinator:
                 else:
                     decision, memories = _validate_plan(plan, evidence, self.policy)
                     candidate_request = None
+                if _evidence_range is not None:
+                    plan["user_selected_range"] = evidence["user_selected_range"]
             except Exception as error:
                 self._observe_attempt(
                     task_key, attempt_number, "writer_failed",
@@ -438,7 +524,7 @@ class MemoryWriteCoordinator:
                 )
                 return MemoryWriteResult("needs_confirmation", str(plan.get("reason") or ""))
             if decision == "skip":
-                outcome = "skipped" if mode == "autonomous" else "failed"
+                outcome = "skipped"
                 self._observe_attempt(
                     task_key, attempt_number, "skipped",
                     decision=decision, reason=str(plan.get("reason") or ""),
@@ -449,7 +535,7 @@ class MemoryWriteCoordinator:
                     task_key, "completed", outcome, plan,
                 )
                 return MemoryWriteResult(outcome, str(plan.get("reason") or "writer skipped"))
-            if mode == "autonomous" and self.native_grow_enabled:
+            if native_gate:
                 result = await self._deliver_native_source(
                     task_key, attempt_number, plan, evidence,
                     conversation_id, user_message_id,
@@ -640,27 +726,38 @@ class MemoryWriteCoordinator:
                         evidence_for_ob,
                     )
                 if not receipt.get("success"):
-                    raise RuntimeError("Ombre Brain write was not successful")
+                    raise MemoryDeliveryError(
+                        "invalid_receipt",
+                        "receipt_validation",
+                        outcome_uncertain=True,
+                    )
                 receipt["search_candidate_ids"] = sorted(search_candidate_ids)
             except Exception as error:
+                delivery_error = _classified_delivery_error(error)
+                outcome = (
+                    "result_uncertain"
+                    if delivery_error.outcome_uncertain
+                    else "write_failed"
+                )
                 self._observe_attempt(
-                    task_key, attempt_number, "ob_failed", decision=decision,
-                    plan=plan, error=str(error), completed=True,
+                    task_key, attempt_number, delivery_error.attempt_status,
+                    decision=decision, plan=plan,
+                    error=str(delivery_error), completed=True,
                 )
                 attempt_finished = True
                 self.storage.finish_memory_write_jobs(
                     keys,
-                    "failed",
-                    error=str(error),
+                    "uncertain" if delivery_error.outcome_uncertain else "failed",
+                    error=str(delivery_error),
                 )
                 self.storage.finish_memory_write_task(
                     task_key,
                     "completed",
-                    "ob_failed",
+                    outcome,
                     job_keys=keys,
-                    error=str(error),
+                    error=str(delivery_error),
                 )
-                raise
+                return MemoryWriteResult(outcome, str(delivery_error))
             self.storage.finish_memory_write_jobs(
                 keys,
                 "written",
@@ -749,12 +846,26 @@ class MemoryWriteCoordinator:
         try:
             receipt = await self.memory.grow_raw_source(source_content)
         except Exception as error:
-            self.storage.finish_memory_write_jobs([key], "failed", error=str(error))
-            self.storage.finish_memory_write_task(task_key, "completed", "ob_failed",
-                                                  job_keys=[key], error=str(error))
-            self._observe_attempt(task_key, attempt_number, "ob_failed",
-                                  error=str(error), completed=True)
-            return MemoryWriteResult("ob_failed", "native grow outcome uncertain; manual review required")
+            delivery_error = _classified_delivery_error(error)
+            outcome = (
+                "result_uncertain"
+                if delivery_error.outcome_uncertain
+                else "write_failed"
+            )
+            self.storage.finish_memory_write_jobs(
+                [key],
+                "uncertain" if delivery_error.outcome_uncertain else "failed",
+                error=str(delivery_error),
+            )
+            self.storage.finish_memory_write_task(
+                task_key, "completed", outcome,
+                job_keys=[key], error=str(delivery_error),
+            )
+            self._observe_attempt(
+                task_key, attempt_number, delivery_error.attempt_status,
+                error=str(delivery_error), completed=True,
+            )
+            return MemoryWriteResult(outcome, str(delivery_error))
         self.storage.finish_memory_write_jobs([key], "written", "grow", receipt)
         self.storage.finish_memory_write_task(task_key, "completed", "written", job_keys=[key])
         self._observe_attempt(task_key, attempt_number, "written", decision="remember",
@@ -770,6 +881,7 @@ class MemoryWriteCoordinator:
             raise MemoryPlanError("memory write task route is not approved")
 
         intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
+        evidence_range = _saved_evidence_range(saved)
         return await self.observe_turn(
             str(saved["conversation_id"]),
             int(saved["user_message_id"]),
@@ -778,15 +890,106 @@ class MemoryWriteCoordinator:
             route,
             _retry=True,
             _task_key=task_key,
+            _evidence_range=evidence_range,
         )
 
-    def _retry_route(self, saved: dict[str, object]) -> dict[str, object]:
+    async def resolve_confirmation(
+        self,
+        task_key: str,
+        start_message_id: int,
+        end_message_id: int,
+    ) -> MemoryWriteResult:
+        saved = self.storage.get_memory_write_task(task_key)
+        if saved is None:
+            raise MemoryPlanError("memory write task not found")
+        if saved.get("status") != "completed" or saved.get("outcome") != "needs_confirmation":
+            raise MemoryPlanError("memory write task does not need evidence clarification")
+        route = self._retry_route(saved, allow_policy_change=True)
+        self._selected_evidence_messages(
+            str(saved["conversation_id"]),
+            int(saved["user_message_id"]),
+            int(saved["assistant_message_id"]),
+            start_message_id,
+            end_message_id,
+        )
+        intent = "remember"
+        return await self.observe_turn(
+            str(saved["conversation_id"]),
+            int(saved["user_message_id"]),
+            int(saved["assistant_message_id"]),
+            intent,
+            route,
+            _retry=True,
+            _task_key=task_key,
+            _evidence_range=(start_message_id, end_message_id),
+            _confirmation=True,
+        )
+
+    def abandon_task(self, task_key: str) -> None:
+        saved = self.storage.get_memory_write_task(task_key)
+        if saved is None:
+            raise MemoryPlanError("memory write task not found")
+        actionable = (
+            (saved.get("status") == "completed" and saved.get("outcome") == "needs_confirmation")
+            or saved.get("status") == "awaiting_consent"
+        )
+        if not actionable:
+            raise MemoryPlanError("memory write task cannot be abandoned")
+        self.storage.finish_memory_write_task(task_key, "cancelled", "abandoned")
+
+    def _selected_evidence_messages(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        start_message_id: int,
+        end_message_id: int,
+    ) -> list[dict[str, object]]:
+        if (
+            isinstance(start_message_id, bool)
+            or isinstance(end_message_id, bool)
+            or start_message_id < 1
+            or end_message_id < start_message_id
+            or end_message_id > assistant_message_id
+        ):
+            raise MemoryPlanError("selected evidence range is invalid")
+        selected = self.storage.messages_in_id_range(
+            conversation_id,
+            start_message_id,
+            end_message_id,
+        )
+        selected_ids = {int(item["id"]) for item in selected}
+        if start_message_id not in selected_ids or end_message_id not in selected_ids:
+            raise MemoryPlanError(
+                "original messages are unavailable; the selected range cannot be verified"
+            )
+        if sum(len(str(item.get("text") or "")) for item in selected) > 200_000:
+            raise MemoryPlanError("selected evidence range is too large; choose a narrower range")
+        boundary = self.storage.messages_by_ids(
+            conversation_id,
+            [user_message_id, assistant_message_id],
+        )
+        boundary_by_id = {int(item["id"]): item for item in boundary}
+        if boundary_by_id.get(user_message_id, {}).get("role") != "user":
+            raise MemoryPlanError("trigger user message is missing")
+        if boundary_by_id.get(assistant_message_id, {}).get("role") != "assistant":
+            raise MemoryPlanError("assistant reply is missing")
+        combined = {int(item["id"]): item for item in selected}
+        combined.update(boundary_by_id)
+        return [combined[item_id] for item_id in sorted(combined)]
+
+    def _retry_route(
+        self,
+        saved: dict[str, object],
+        *,
+        allow_policy_change: bool = False,
+    ) -> dict[str, object]:
         expected_version = (
             self.native_policy_version
             if saved["mode"] == "autonomous" and self.native_grow_enabled
             else self.policy_version
         )
-        if str(saved["policy_version"]) != expected_version:
+        if not allow_policy_change and str(saved["policy_version"]) != expected_version:
             raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
         try:
             route = json.loads(str(saved["writer_route"]))
@@ -864,11 +1067,13 @@ def _saved_task_result(
             return MemoryWriteResult("needs_confirmation")
         if outcome == "skipped":
             return MemoryWriteResult("skipped")
-        if outcome == "ob_failed":
+        if outcome in {"ob_failed", "result_uncertain"}:
             return MemoryWriteResult(
-                "failed",
-                f"{reason}; automatic retry was blocked" if reason else "automatic retry was blocked",
+                "result_uncertain",
+                reason or "OB write result is uncertain; automatic retry was blocked",
             )
+        if outcome == "write_failed":
+            return MemoryWriteResult("write_failed", reason)
         return MemoryWriteResult("failed", reason or outcome or "memory write failed")
     if status == "cancelled":
         return MemoryWriteResult(outcome or ("skipped" if mode == "autonomous" else "suppressed"))
@@ -877,6 +1082,24 @@ def _saved_task_result(
     if status == "failed":
         return MemoryWriteResult("failed", reason or "memory writer failed; retry is available")
     return MemoryWriteResult("pending")
+
+
+def _saved_evidence_range(saved: dict[str, object]) -> tuple[int, int] | None:
+    try:
+        plan = json.loads(str(saved.get("plan_json") or "{}"))
+    except (TypeError, json.JSONDecodeError):
+        return None
+    selected = plan.get("user_selected_range") if isinstance(plan, dict) else None
+    if not isinstance(selected, dict):
+        return None
+    start = selected.get("start_message_id")
+    end = selected.get("end_message_id")
+    if (
+        isinstance(start, int) and not isinstance(start, bool)
+        and isinstance(end, int) and not isinstance(end, bool)
+    ):
+        return start, end
+    return None
 
 
 def _range_hint(text: str) -> str:
@@ -1015,6 +1238,22 @@ def _validate_plan(
         _validate_memory(item, by_id, policy)
         for item in memories
     ]
+    selected_range = evidence.get("user_selected_range")
+    if isinstance(selected_range, dict):
+        start = selected_range.get("start_message_id")
+        end = selected_range.get("end_message_id")
+        if (
+            not isinstance(start, int)
+            or isinstance(start, bool)
+            or not isinstance(end, int)
+            or isinstance(end, bool)
+            or any(
+                message_id < start or message_id > end
+                for memory in validated
+                for message_id in memory["source_message_ids"]
+            )
+        ):
+            raise MemoryPlanError("memory source ids exceed the user-selected evidence range")
     fingerprints = {
         (tuple(memory["source_message_ids"]), " ".join(str(memory["content"]).split()).casefold())
         for memory in validated

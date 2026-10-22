@@ -261,6 +261,71 @@ class MemoryObservationStorageTest(unittest.TestCase):
         for secret in ("auth-secret", "cookie-secret", "api-secret", "token-secret"):
             self.assertNotIn(secret, redacted)
 
+        hidden = safe_error(
+            "vendor said private conversation text at https://vendor.invalid/path?token=secret"
+        )
+        self.assertEqual(hidden, "Internal service error details hidden")
+        self.assertNotIn("private conversation", hidden)
+
+    def test_confirmation_detail_exposes_real_range_search_and_distinct_actions(self):
+        self.storage.bind_conversation("confirm", "codex", "codex")
+        origin = self.storage.save_message(
+            "confirm", "sienna", "codex", "user", "那件小熊的由来", [],
+        )
+        middle = self.storage.save_message(
+            "confirm", "lucien", "codex", "assistant", "这是原始回答", [],
+        )
+        trigger = self.storage.save_message(
+            "confirm", "sienna", "codex", "user", "把这段写进 OB", [],
+        )
+        assistant = self.storage.save_message(
+            "confirm", "lucien", "codex", "assistant", "请补充起点", [],
+        )
+        self.storage.create_memory_write_task(
+            "confirm-task", "confirm", trigger["id"], assistant["id"],
+            "explicit", "policy", {"provider_id": "codex"},
+        )
+        self.storage.claim_memory_write_task("confirm-task")
+        attempt = self.storage.begin_memory_write_attempt("confirm-task")
+        plan = {"decision": "needs_confirmation", "reason": "start missing", "memories": []}
+        self.storage.update_memory_write_attempt(
+            "confirm-task", attempt, "needs_confirmation",
+            decision="needs_confirmation", reason="start missing",
+            evidence_message_ids=[trigger["id"], assistant["id"]],
+            plan=plan, completed=True,
+        )
+        self.storage.finish_memory_write_task(
+            "confirm-task", "completed", "needs_confirmation", plan,
+        )
+
+        detail = self.observability.write_detail("task:confirm-task")
+        confirmation = detail["confirmation"]
+        self.assertEqual(confirmation["kind"], "needs_evidence")
+        self.assertTrue(confirmation["actionable"])
+        self.assertEqual(confirmation["available_range"], {
+            "first_id": origin["id"], "last_id": assistant["id"], "count": 4,
+        })
+        self.assertEqual(
+            [item["id"] for item in self.observability.search_write_evidence(
+                "task:confirm-task", "小熊",
+            )["items"]],
+            [origin["id"]],
+        )
+        self.assertNotIn(middle["id"], confirmation["current_evidence_message_ids"])
+
+    def test_historical_ob_failure_is_displayed_as_uncertain_not_failed(self):
+        user, assistant = self.conversation("uncertain")
+        self.storage.create_memory_write_task(
+            "uncertain-task", "uncertain", user["id"], assistant["id"],
+            "explicit", "policy", {"provider_id": "codex"},
+        )
+        self.storage.finish_memory_write_task(
+            "uncertain-task", "completed", "ob_failed", error="Ombre Brain tool failed",
+        )
+        detail = self.observability.write_detail("task:uncertain-task")
+        self.assertEqual(detail["outcome"], "result_uncertain")
+        self.assertIsNone(detail["confirmation"])
+
     def test_injection_list_uses_stable_id_cursor_pagination(self):
         user, _ = self.conversation("paging")
         created = [

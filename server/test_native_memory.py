@@ -84,8 +84,8 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         second = await coordinator.observe_turn(
             "main", self.user["id"], self.reply["id"], "autonomous",
         )
-        self.assertEqual(first.status, "ob_failed")
-        self.assertEqual(second.status, "failed")
+        self.assertEqual(first.status, "result_uncertain")
+        self.assertEqual(second.status, "result_uncertain")
         self.assertEqual(memory.calls, 1)
 
     async def test_autonomous_i_candidate_does_not_need_sienna_approval_or_grow(self):
@@ -208,8 +208,9 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
         async def wrong_ref(*_args, **_kwargs):
             return (await fake_tool(*_args, **_kwargs)).replace(result["source_ref"], "src_" + "0" * 64)
         service._tool = wrong_ref
-        with self.assertRaisesRegex(RuntimeError, "incomplete"):
+        with self.assertRaisesRegex(RuntimeError, "partial_receipt") as caught:
             await service.grow_raw_source(source)
+        self.assertTrue(caught.exception.outcome_uncertain)
 
     async def test_i_candidate_inspection_contract_fails_closed(self):
         service = MemoryService("http://local.invalid", "x", [])

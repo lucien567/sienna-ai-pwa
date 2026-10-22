@@ -60,6 +60,13 @@ smallest complete semantic event rather than a fixed number of messages. If
 `history_expanded` is true and the intended event is still unavailable or
 ambiguous, return `needs_confirmation` instead of requesting more history again.
 
+When `user_selected_range` is present, Sienna has identified candidate start and
+end message IDs after a prior ambiguity. Re-evaluate that canonical range; the
+selection is not proof that every claim is supported. Use source message IDs only
+inside the selected range, keep applying every evidence rule above, and return
+`needs_confirmation` or `skip` when the selected messages still do not establish
+a complete, verifiable event.
+
 Return one memory for one continuous semantic event, regardless of its length.
 Return multiple memories only when the supplied range contains genuinely independent
 events that would make sense to recall separately; never split a continuous event
