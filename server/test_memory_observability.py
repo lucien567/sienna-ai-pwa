@@ -475,7 +475,7 @@ class MemoryServiceSnapshotTest(unittest.IsolatedAsyncioTestCase):
         async def request(*_args, **_kwargs):
             return {"result": {"content": [{"type": "text", "text": original}]}}
 
-        service = MemoryService("http://test", "token", [], None, request=request)
+        service = MemoryService("http://test", "token", [], request=request)
         observed = await service.read_ob_observed()
 
         self.assertEqual(observed["text"], original[:6_000])

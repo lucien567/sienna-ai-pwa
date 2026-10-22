@@ -196,7 +196,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             calls.append(kwargs["body"])
             return {"result": {"content": [{"text": json.dumps(contract)}]}}
 
-        service = MemoryService("http://test", "secret", [], None, request=request)
+        service = MemoryService("http://test", "secret", [], request=request)
         with self.assertLogs("server.integrations", level="INFO") as logs:
             result = await service.retrieve_reliable_memories(query, max_results=3)
 
@@ -262,7 +262,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             async def request(_url, **_kwargs):
                 return {"result": {"content": [{"text": json.dumps(payload)}]}}
 
-            service = MemoryService("http://test", "secret", [], None, request=request)
+            service = MemoryService("http://test", "secret", [], request=request)
             result = await service.retrieve_reliable_memories(query)
             self.assertEqual(result["status"], "invalid_response")
             self.assertEqual(result["items"], [])
@@ -271,7 +271,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         async def request(_url, **_kwargs):
             return {"result": {"isError": True, "content": [{"text": "failed"}]}}
 
-        service = MemoryService("http://test", "secret", [], None, request=request)
+        service = MemoryService("http://test", "secret", [], request=request)
         result = await service.retrieve_reliable_memories("海洋馆")
 
         self.assertEqual(result["status"], "unavailable")
@@ -286,7 +286,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 calls.append(kwargs["body"]["params"]["name"])
                 return {"result": {"content": [{"text": raw}]}}
 
-            service = MemoryService("http://test", "secret", [], None, request=request)
+            service = MemoryService("http://test", "secret", [], request=request)
             with self.assertRaises(RuntimeError):
                 await service.hold_memory(
                     {"content": "diary", "source_message_ids": [1]},

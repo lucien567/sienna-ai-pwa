@@ -1106,7 +1106,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 }],
             }
 
-        service = MemoryService("http://isolated.invalid", "test", [], None, request=request)
+        service = MemoryService("http://isolated.invalid", "test", [], request=request)
         self.coordinator.memory_writer = MemoryWriteCoordinator(
             self.storage, service, writer, debounce_seconds=0, autonomous_delay_seconds=0,
         )
@@ -1411,7 +1411,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         thread.start()
         try:
             self.coordinator.memory = MemoryService(
-                f"http://127.0.0.1:{gateway.server_port}", "local-test", [], None,
+                f"http://127.0.0.1:{gateway.server_port}", "local-test", [],
             )
             self.coordinator.reliable_recall_enabled = True
             started = time.monotonic()

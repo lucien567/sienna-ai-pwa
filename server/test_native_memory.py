@@ -186,7 +186,7 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
             await native.retry_task(old_key)
 
     async def test_gateway_receipt_is_checked_against_original_source(self):
-        service = MemoryService("http://local.invalid", "x", [], None)
+        service = MemoryService("http://local.invalid", "x", [])
         source = "[conversation_id=main message_id=1 role=user]\n合成原话"
         calls = []
         async def fake_tool(name, arguments, *, timeout=30):
@@ -212,7 +212,7 @@ class NativeMemoryTest(unittest.IsolatedAsyncioTestCase):
             await service.grow_raw_source(source)
 
     async def test_i_candidate_inspection_contract_fails_closed(self):
-        service = MemoryService("http://local.invalid", "x", [], None)
+        service = MemoryService("http://local.invalid", "x", [])
         bucket_id = "abcdef123456"
 
         async def valid(name, arguments, *, timeout=30):
