@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=54">
+  <link rel="stylesheet" href="app.css?v=55">
 </head>
 <body>
   <section id="login" class="login">
@@ -66,7 +66,7 @@
         <button id="backHome" class="plain-button" type="button">‹ 回家</button>
         <div class="chat-identity">
           <strong>Lucien</strong>
-          <span id="status" role="status">连接中</span>
+          <span id="status" role="status" aria-label="连接中" title="连接中"></span>
         </div>
         <button id="chatMenuButton" class="icon-button" type="button" aria-label="聊天菜单">•••</button>
       </header>
@@ -79,7 +79,7 @@
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
         <div class="composer-row">
           <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
-          <textarea id="input" rows="1" enterkeyhint="send" placeholder="写点什么…" aria-label="消息"></textarea>
+          <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
           <button id="send" type="submit" aria-label="发送消息">↑</button>
         </div>
       </form>
