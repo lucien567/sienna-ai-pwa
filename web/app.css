@@ -1166,3 +1166,14 @@ dialog::backdrop {
 .composer #send { border-radius: 50%; transition: transform .16s ease,box-shadow .16s ease; }
 .composer #send:not(:disabled):active { transform:scale(.92); box-shadow:0 2px 8px rgba(74,144,226,.2); }
 @media (prefers-reduced-motion:reduce) { .chat-identity #status { animation:none; } .composer #send { transition:none; } }
+
+/* Chat message metadata and compact consecutive bubbles. */
+.message-time { display:block; font-size:.67rem; color:#8297a9; margin-top:3px; text-align:right; }
+.ai-reply .message-time { text-align:left; }
+.message-group { display:flex; flex-direction:column; gap:4px; }
+.message-group .message { margin:0; }
+.composer textarea { overflow-y:auto; }
+@media (hover:none) and (pointer:coarse) {
+  .message-tools { opacity:0; visibility:hidden; height:0; min-height:0; overflow:hidden; }
+  .message-group:focus-within .message-tools { opacity:1; visibility:visible; height:auto; min-height:40px; }
+}
