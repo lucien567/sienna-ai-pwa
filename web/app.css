@@ -1142,13 +1142,9 @@ dialog::backdrop {
 /* Chat polish: soft glass and compact mobile status indicator. */
 .chat-view { background: radial-gradient(ellipse at 90% 80%,rgba(185,207,232,.22),transparent 52%),linear-gradient(155deg,#f7faff,#edf4fb 65%,#e7eff8); }
 .chat-header { position: relative; z-index: 2; }
-.chat-identity #status { display: block; width: 11px; height: 11px; border-radius: 50%; font-size: 0; color: transparent; background: #5dbd90; box-shadow: 0 0 0 4px rgba(93,189,144,.12),0 0 12px rgba(93,189,144,.34); animation: home-status-breathe 3s ease-in-out infinite; }
-.chat-identity #status[data-state="connecting"] { background: #e6b456; box-shadow: 0 0 0 4px rgba(230,180,86,.14); }
-.chat-identity #status[data-state="error"] { background: #e17b7b; box-shadow: 0 0 0 4px rgba(225,123,123,.14); animation: none; }
-@keyframes home-status-breathe { 0%,100% { opacity:.72; transform:scale(.93); } 50% { opacity:1; transform:scale(1.09); } }
 .composer #send { border-radius: 50%; transition: transform .16s ease,box-shadow .16s ease; }
 .composer #send:not(:disabled):active { transform:scale(.92); box-shadow:0 2px 8px rgba(74,144,226,.2); }
-@media (prefers-reduced-motion:reduce) { .chat-identity #status { animation:none; } .composer #send { transition:none; } }
+@media (prefers-reduced-motion:reduce) { .composer #send { transition:none; } }
 
 /* Chat message rhythm and time landmarks. */
 .message-group { position:relative; display:flex; flex-direction:column; gap:4px; }
@@ -1180,9 +1176,9 @@ dialog::backdrop {
 
 /* Mobile visual viewport: composer stays within the visible area when keyboard opens. */
 @media (max-width: 760px) {
-  .shell { height:var(--visual-viewport-height,100dvh); transform:translateY(var(--visual-viewport-offset,0px)); }
+  .shell { position:fixed; top:var(--visual-viewport-offset,0px); right:0; left:0; height:var(--visual-viewport-height,100dvh); transform:none; }
   .chat-view { min-height:0; overflow:hidden; }
-  #messages { min-height:0; overscroll-behavior:contain; }
+  #messages { min-height:0; overscroll-behavior-y:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
   .memory-detail-dialog { position:fixed; inset:auto 0 0; width:100%; max-width:none; max-height:86dvh; margin:0; border-radius:24px 24px 0 0; }
   .memory-detail-dialog[open] { height:min(86dvh,760px); }
   .memory-detail-dialog::backdrop { background:rgba(47,69,88,.38); }
@@ -1214,7 +1210,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   border-color:rgba(255,255,255,.78);
   box-shadow:0 8px 24px rgba(59,88,113,.07),inset 0 1px 0 rgba(255,255,255,.9);
 }
-.conversation-trigger,.chat-header .icon-button {
+.conversation-trigger,.drawer-trigger,.chat-header .icon-button {
   width:44px;
   height:44px;
   min-width:44px;
@@ -1229,25 +1225,20 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   backdrop-filter:blur(15px) saturate(125%);
   -webkit-backdrop-filter:blur(15px) saturate(125%);
 }
-.conversation-trigger { position:relative; }
-.conversation-trigger svg { width:25px; height:25px; fill:rgba(132,163,188,.26); stroke:currentColor; stroke-width:1.9; stroke-linejoin:round; }
-.conversation-trigger #status {
-  position:absolute;
-  right:4px;
-  bottom:4px;
-  display:block;
+.conversation-entry { display:flex; align-items:center; gap:7px; min-width:0; }
+.conversation-trigger svg,.drawer-trigger svg { width:25px; height:25px; fill:rgba(132,163,188,.26); stroke:currentColor; stroke-width:1.9; stroke-linejoin:round; }
+#status.conversation-status {
+  display:none;
   width:6px;
   height:6px;
-  border:1px solid rgba(247,251,253,.95);
+  flex:0 0 6px;
   border-radius:50%;
-  background:#68ad83;
   color:transparent;
   font-size:0;
-  box-shadow:0 0 0 2px rgba(104,173,131,.12);
-  animation:none;
+  overflow:hidden;
 }
-.conversation-trigger #status[data-state="connecting"] { background:#d3a94f; box-shadow:0 0 0 2px rgba(211,169,79,.13); animation:status-soft-pulse 1.8s ease-in-out infinite; }
-.conversation-trigger #status[data-state="error"] { background:#cf6d72; box-shadow:0 0 0 2px rgba(207,109,114,.14); animation:status-soft-pulse 1.5s ease-in-out 2; }
+#status.conversation-status[data-state="connecting"] { display:block; background:#d3a94f; box-shadow:0 0 0 3px rgba(211,169,79,.11); animation:status-soft-pulse 1.8s ease-in-out infinite; }
+#status.conversation-status[data-state="error"] { display:block; background:#cf6d72; box-shadow:0 0 0 3px rgba(207,109,114,.12); animation:status-soft-pulse 1.5s ease-in-out 2; }
 @keyframes status-soft-pulse { 50% { opacity:.55; transform:scale(.84); } }
 .chat-header-actions { justify-self:end; display:flex; gap:6px; }
 .chat-header .icon-button svg { width:23px; height:23px; fill:rgba(132,163,188,.12); stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
@@ -1267,9 +1258,15 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   -webkit-backdrop-filter:blur(28px) saturate(125%);
 }
 #conversationDialog[open] { display:flex; flex-direction:column; animation:drawer-in .22s ease-out both; }
-#conversationDialog::backdrop { background:rgba(35,54,70,.24); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px); }
+#conversationDialog.drawer-ready { animation:none; }
+#conversationDialog.drawer-dragging,#conversationDialog.drawer-settling { animation:none; transform:translateX(var(--drawer-x,0)); will-change:transform; }
+#conversationDialog.drawer-dragging { transition:none; }
+#conversationDialog.drawer-settling { transition:transform .2s ease-out; }
+#conversationDialog.drawer-settling::backdrop { transition:background .2s ease-out; }
+#conversationDialog::backdrop { background:rgb(35 54 70 / var(--drawer-backdrop,.24)); backdrop-filter:blur(2px); -webkit-backdrop-filter:blur(2px); }
 @keyframes drawer-in { from { transform:translateX(-100%); } to { transform:translateX(0); } }
-#conversationDialog .dialog-head { padding:calc(14px + env(safe-area-inset-top)) 14px 12px; background:rgba(238,246,251,.62); }
+#conversationDialog .dialog-head { display:grid; grid-template-columns:44px 1fr 44px; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; background:rgba(238,246,251,.62); }
+#conversationDialog .dialog-head strong { text-align:center; }
 #conversationDialog .conversation-list { flex:1; min-height:0; overscroll-behavior:contain; }
 #conversationDialog .conversation-item { min-height:54px; border-radius:16px; }
 #conversationDialog .conversation-actions summary { min-width:44px; min-height:44px; display:grid; place-items:center; padding:0; border-radius:14px; color:#577791; }
@@ -1285,8 +1282,10 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   -webkit-backdrop-filter:none;
 }
 .composer-row {
-  gap:5px;
-  align-items:flex-end;
+  display:grid;
+  grid-template-rows:auto auto;
+  gap:3px;
+  align-items:stretch;
   padding:5px;
   border:1px solid rgba(255,255,255,.82);
   border-radius:25px;
@@ -1295,26 +1294,28 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   backdrop-filter:blur(24px) saturate(130%);
   -webkit-backdrop-filter:blur(24px) saturate(130%);
 }
-.composer-input { position:relative; flex:1 1 auto; min-width:0; }
-.composer-input textarea {
+.composer-row > textarea {
   display:block;
-  min-height:66px;
+  width:100%;
+  min-height:44px;
   max-height:132px;
-  padding:10px 10px 34px;
+  padding:10px 11px;
   border-color:transparent !important;
   border-radius:19px;
   background:transparent;
   box-shadow:none;
   outline:none;
+  line-height:1.5;
+  text-align:left;
 }
-.composer-input textarea:focus-visible { border-color:transparent !important; outline:0; box-shadow:none; }
+.composer-row > textarea:focus-visible { border-color:transparent !important; outline:0; box-shadow:none; }
+.composer-toolbar { min-width:0; min-height:44px; display:flex; align-items:flex-end; gap:5px; }
 .model-pill {
-  position:absolute;
-  left:7px;
-  bottom:4px;
-  max-width:min(72%,230px);
+  position:static;
+  max-width:min(calc(100% - 98px),230px);
   min-width:0 !important;
   min-height:29px;
+  margin:auto auto 7px 0;
   display:flex;
   align-items:center;
   gap:5px;
@@ -1342,6 +1343,12 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .composer #send { display:grid; place-items:center; padding:0; background:linear-gradient(145deg,#7898b0,#587b96); box-shadow:0 7px 17px rgba(63,91,113,.25),inset 0 1px 0 rgba(255,255,255,.35); }
 .composer #send svg { width:23px; height:23px; fill:none; stroke:currentColor; stroke-width:2.1; stroke-linecap:round; stroke-linejoin:round; }
 .composer #send:not(:disabled):hover { background:linear-gradient(145deg,#83a2b9,#52758f); }
+
+#messages { scroll-behavior:auto; }
+.message-enter { animation:message-enter-ai .18s ease-out both; }
+.human-group.message-enter { animation-name:message-enter-human; }
+@keyframes message-enter-ai { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
+@keyframes message-enter-human { from { opacity:0; transform:translate(8px,8px); } to { opacity:1; transform:translate(0,0); } }
 
 .model-sheet {
   --sheet-drag:0px;
@@ -1433,7 +1440,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .settings-section { border-color:rgba(255,255,255,.8); background:rgba(245,249,251,.72); box-shadow:0 13px 34px rgba(56,83,105,.1),inset 0 1px 0 rgba(255,255,255,.92); }
 
 @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-  .chat-header,.conversation-trigger,.chat-header .icon-button { background:#eef4f8; }
+  .chat-header,.conversation-trigger,.drawer-trigger,.chat-header .icon-button { background:#eef4f8; }
   #conversationDialog { background:#e4edf3; }
   .model-sheet { background:#e7f0f6; }
   .composer-row { background:#edf4f8; }
@@ -1442,5 +1449,6 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 }
 
 @media (prefers-reduced-motion:reduce) {
-  #conversationDialog[open],.model-sheet[open],.conversation-trigger #status { animation:none; }
+  #conversationDialog[open],.model-sheet[open],#status.conversation-status,.message-enter { animation:none; }
+  #conversationDialog.drawer-settling { transition:none; }
 }

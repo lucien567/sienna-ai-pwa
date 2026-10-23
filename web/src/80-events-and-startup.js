@@ -108,21 +108,123 @@ document.querySelector("#composer").addEventListener("submit", async event => {
 
 function startConversation() {
   setRoute(agentId, providerId, false);
-  conversationDialog.close();
+  closeConversationDrawer(false);
   go("chat");
   return switchConversation(`chat-${crypto.randomUUID()}`);
 }
 document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
 conversationsButton.addEventListener("click", () => {
-  openConversations();
+  if (conversationDialog.open) closeConversationDrawer();
+  else openConversations();
 });
-document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
+document.querySelector("#closeConversations").addEventListener("click", () => closeConversationDrawer());
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
-for (const dialog of [conversationDialog, modelSheet]) {
-  dialog.addEventListener("click", event => {
-    if (event.target === dialog) dialog.close();
-  });
+modelSheet.addEventListener("click", event => {
+  if (event.target === modelSheet) modelSheet.close();
+});
+
+let drawerGesture = null;
+let suppressDrawerClick = false;
+
+function startDrawerGesture(event, opening) {
+  if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+  if (event.target.closest("textarea,input,[contenteditable='true']")) return;
+  if (opening && event.target.closest("button,a,label,summary")) return;
+  drawerGesture = {
+    opening,
+    active: false,
+    captureTarget: event.currentTarget,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastTime: event.timeStamp,
+    velocity: 0,
+    progress: opening ? 0 : 1,
+  };
 }
+
+function moveDrawerGesture(event) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  const dx = event.clientX - gesture.startX;
+  const dy = event.clientY - gesture.startY;
+  if (!gesture.active) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
+    if (Math.abs(dy) >= Math.abs(dx) || (gesture.opening ? dx <= 0 : dx >= 0)) {
+      finishDrawerGesture(event, true);
+      return;
+    }
+    gesture.active = true;
+    clearTimeout(drawerSettleTimer);
+    gesture.captureTarget.setPointerCapture(event.pointerId);
+    if (gesture.opening) {
+      showConversationDrawer();
+      openConversations();
+    }
+    conversationDialog.classList.remove("drawer-settling");
+    conversationDialog.classList.add("drawer-dragging");
+    conversationDialog.style.setProperty("--drawer-x", gesture.opening ? `${-conversationDialog.offsetWidth}px` : "0px");
+    conversationDialog.style.setProperty("--drawer-backdrop", gesture.opening ? "0" : ".24");
+  }
+  event.preventDefault();
+  const width = Math.max(1, conversationDialog.offsetWidth);
+  gesture.progress = gesture.opening
+    ? Math.max(0, Math.min(1, dx / width))
+    : Math.max(0, Math.min(1, 1 + dx / width));
+  conversationDialog.style.setProperty("--drawer-x", `${(gesture.progress - 1) * width}px`);
+  conversationDialog.style.setProperty("--drawer-backdrop", String(gesture.progress * .24));
+  const elapsed = event.timeStamp - gesture.lastTime;
+  if (elapsed > 0) gesture.velocity = (event.clientX - gesture.lastX) / elapsed;
+  gesture.lastX = event.clientX;
+  gesture.lastTime = event.timeStamp;
+}
+
+function finishDrawerGesture(event, cancelled = false) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  if (gesture.captureTarget.hasPointerCapture(event.pointerId)) gesture.captureTarget.releasePointerCapture(event.pointerId);
+  drawerGesture = null;
+  if (!gesture.active) return;
+  suppressDrawerClick = true;
+  const keepOpen = cancelled
+    ? !gesture.opening
+    : gesture.velocity > .45 || (gesture.velocity >= -.45 && gesture.progress >= (gesture.opening ? .35 : .65));
+  settleConversationDrawer(keepOpen);
+  setTimeout(() => { suppressDrawerClick = false; }, 0);
+}
+
+// Start slightly inside Android's reserved system-back edge, then wait for
+// clear horizontal intent before taking control from the chat's vertical pan.
+views.chat.addEventListener("pointerdown", event => {
+  if (conversationDialog.open || currentView() !== "chat") return;
+  if (event.clientX < 10 || event.clientX > 38) return;
+  startDrawerGesture(event, true);
+});
+views.chat.addEventListener("pointermove", moveDrawerGesture);
+views.chat.addEventListener("pointerup", event => finishDrawerGesture(event));
+views.chat.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+
+conversationDialog.addEventListener("pointerdown", event => {
+  if (event.clientX <= conversationDialog.getBoundingClientRect().right) startDrawerGesture(event, false);
+});
+conversationDialog.addEventListener("pointermove", moveDrawerGesture);
+conversationDialog.addEventListener("pointerup", event => finishDrawerGesture(event));
+conversationDialog.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+conversationDialog.addEventListener("click", event => {
+  if (suppressDrawerClick) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    suppressDrawerClick = false;
+  } else if (event.target === conversationDialog) {
+    closeConversationDrawer();
+  }
+}, true);
+conversationDialog.addEventListener("close", () => {
+  conversationsButton.setAttribute("aria-expanded", "false");
+  conversationsButton.setAttribute("aria-label", "打开会话列表");
+  resetConversationDrawerPosition();
+});
 pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
@@ -193,7 +295,7 @@ if (window.visualViewport) {
     document.documentElement.style.setProperty("--visual-viewport-offset", `${viewport.offsetTop}px`);
     const resized = Math.abs(lastViewportHeight - viewport.height) > 8;
     lastViewportHeight = viewport.height;
-    if (resized && followLatest && currentView() === "chat") requestAnimationFrame(() => scrollToLatest(false));
+    if (resized && followLatest && currentView() === "chat") schedulePinToLatest();
   };
   window.visualViewport.addEventListener("resize", syncKeyboardViewport);
   window.visualViewport.addEventListener("scroll", syncKeyboardViewport);
@@ -210,7 +312,10 @@ clearFiles.addEventListener("click", () => {
   showSelectedFiles();
 });
 
-input.addEventListener("input", resizeComposer);
+input.addEventListener("input", () => {
+  resizeComposer();
+  schedulePinToLatest();
+});
 
 input.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {

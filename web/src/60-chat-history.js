@@ -64,10 +64,13 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
+    let hadStreamingPreview = false;
     if (message.from === "ai") {
-      document.querySelector("#liveReplyPreview")?.remove();
+      const preview = document.querySelector("#liveReplyPreview");
+      hadStreamingPreview = Boolean(preview);
+      preview?.remove();
     }
-    render(message);
+    render(message, { animate: !hadStreamingPreview });
   };
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
@@ -78,7 +81,7 @@ function connectStream() {
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply";
+      preview.className = "message-group ai-reply message-enter";
       messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
@@ -91,13 +94,17 @@ function connectStream() {
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
-    preview.replaceChildren(...parts.map(part => {
+    if (!parts.length) parts.push("");
+    while (preview.children.length < parts.length) {
       const bubble = document.createElement("div");
       bubble.className = "message ai";
-      bubble.textContent = part;
-      return bubble;
-    }));
-    if (followLatest) scrollToLatest(false);
+      preview.append(bubble);
+    }
+    while (preview.children.length > parts.length) preview.lastElementChild.remove();
+    parts.forEach((part, index) => {
+      if (preview.children[index].textContent !== part) preview.children[index].textContent = part;
+    });
+    schedulePinToLatest();
   });
   stream.onerror = () => {
     hideTypingIndicator();

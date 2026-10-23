@@ -20,7 +20,7 @@ function showUploadFeedback(text, filesToSend) {
   state.textContent = "正在上传…";
   bubble.append(state);
   messages.append(bubble);
-  if (followLatest) scrollToLatest(false);
+  schedulePinToLatest();
   return {
     fail(message = "上传失败，请重试") {
       state.classList.add("upload-failed");

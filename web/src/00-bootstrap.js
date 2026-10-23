@@ -100,7 +100,7 @@ function updateStatusDot() {
   const text = status.textContent || "连接中";
   status.dataset.state = /失败|错误|超时|未配置|断开|离线/.test(text)
     ? "error"
-    : /连接中|重连|发送|上传|处理|等待/.test(text) ? "connecting" : "connected";
+    : /连接中|重新连接|重连/.test(text) ? "connecting" : "connected";
   status.setAttribute("aria-label", text);
   status.title = text;
 }

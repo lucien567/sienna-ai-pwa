@@ -1,6 +1,51 @@
+let drawerSettleTimer;
+
+function resetConversationDrawerPosition(preserveReady = false) {
+  clearTimeout(drawerSettleTimer);
+  conversationDialog.classList.remove("drawer-dragging", "drawer-settling");
+  if (!preserveReady) conversationDialog.classList.remove("drawer-ready");
+  conversationDialog.style.removeProperty("--drawer-x");
+  conversationDialog.style.removeProperty("--drawer-backdrop");
+}
+
+function showConversationDrawer() {
+  if (conversationDialog.open) return;
+  resetConversationDrawerPosition();
+  conversationDialog.showModal();
+  conversationsButton.setAttribute("aria-expanded", "true");
+  conversationsButton.setAttribute("aria-label", "关闭会话列表");
+}
+
+function settleConversationDrawer(keepOpen) {
+  if (!conversationDialog.open) return;
+  clearTimeout(drawerSettleTimer);
+  conversationDialog.classList.remove("drawer-dragging");
+  conversationDialog.classList.add("drawer-settling");
+  if (!conversationDialog.style.getPropertyValue("--drawer-x")) {
+    conversationDialog.style.setProperty("--drawer-x", "0px");
+    conversationDialog.style.setProperty("--drawer-backdrop", ".24");
+    void conversationDialog.offsetWidth;
+  }
+  conversationDialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${-conversationDialog.offsetWidth}px`);
+  conversationDialog.style.setProperty("--drawer-backdrop", keepOpen ? ".24" : "0");
+  drawerSettleTimer = setTimeout(() => {
+    if (!keepOpen && conversationDialog.open) conversationDialog.close();
+    else {
+      conversationDialog.classList.add("drawer-ready");
+      resetConversationDrawerPosition(true);
+    }
+  }, 210);
+}
+
+function closeConversationDrawer(animate = true) {
+  if (!conversationDialog.open) return;
+  if (animate) settleConversationDrawer(false);
+  else conversationDialog.close();
+}
+
 async function openConversations() {
   conversationList.textContent = "加载中…";
-  if (!conversationDialog.open) conversationDialog.showModal();
+  showConversationDrawer();
   try {
     const response = await fetch(`${API}/app/conversations`, { headers: auth() });
     if (!response.ok) throw new Error(String(response.status));
@@ -22,7 +67,7 @@ async function openConversations() {
       button.append(title, meta);
       button.addEventListener("click", () => {
         setRoute(item.agent_id, item.provider_id, true);
-        conversationDialog.close();
+        closeConversationDrawer(false);
         switchConversation(item.id);
       });
       const actions = document.createElement("details");

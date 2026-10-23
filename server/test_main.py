@@ -153,6 +153,33 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_mobile_chat_uses_stacked_composer_stable_streaming_and_drag_drawer(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+
+        self.assertIn('<div class="composer-toolbar">', html)
+        self.assertNotIn('class="composer-input"', html)
+        self.assertIn("grid-template-rows:auto auto", styles)
+        self.assertIn(".composer-row > textarea", styles)
+        self.assertIn("max-height:132px", styles)
+        self.assertNotIn("padding:10px 10px 34px", styles)
+        self.assertIn("Math.max(44, Math.min(input.scrollHeight, 132))", script)
+        self.assertIn("function schedulePinToLatest()", script)
+        self.assertIn("if (!followLatest || latestScrollFrame) return", script)
+        self.assertIn('preview.className = "message-group ai-reply message-enter"', script)
+        self.assertIn("preview.children[index].textContent", script)
+        self.assertNotIn("preview.replaceChildren", script)
+        self.assertIn('group.classList.add("message-enter")', script)
+        self.assertIn("function moveDrawerGesture(event)", script)
+        self.assertIn('opening && event.target.closest("button,a,label,summary")', script)
+        self.assertIn('conversationDialog.style.setProperty("--drawer-x"', script)
+        self.assertIn("gesture.velocity > .45", script)
+        self.assertIn('event.clientX < 10 || event.clientX > 38', script)
+        self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
+        self.assertIn('#status.conversation-status[data-state="error"]', styles)
+        self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
+
     async def test_model_settings_initialize_and_ship_fresh_assets(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
@@ -164,11 +191,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=59"', html)
-        self.assertIn('href="app.css?v=59"', html)
-        self.assertIn('"sienna-ai-v59"', worker)
-        self.assertIn('"/app.js?v=59"', worker)
-        self.assertIn('"/app.css?v=59"', worker)
+        self.assertIn('src="app.js?v=60"', html)
+        self.assertIn('href="app.css?v=60"', html)
+        self.assertIn('"sienna-ai-v60"', worker)
+        self.assertIn('"/app.js?v=60"', worker)
+        self.assertIn('"/app.css?v=60"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")

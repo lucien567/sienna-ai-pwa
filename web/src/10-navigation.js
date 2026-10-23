@@ -14,6 +14,22 @@ function updateScrollButton() {
   scrollToLatestButton.classList.toggle("hidden", distanceFromBottom() <= SCROLL_THRESHOLD);
 }
 
+let latestScrollFrame = 0;
+
+function pinToLatest() {
+  if (!followLatest) return;
+  messages.scrollTop = messages.scrollHeight;
+  scrollToLatestButton.classList.add("hidden");
+}
+
+function schedulePinToLatest() {
+  if (!followLatest || latestScrollFrame) return;
+  latestScrollFrame = requestAnimationFrame(() => {
+    latestScrollFrame = 0;
+    pinToLatest();
+  });
+}
+
 function scrollToLatest(smooth = false) {
   followLatest = true;
   messages.scrollTo({ top: messages.scrollHeight, behavior: smooth ? "smooth" : "auto" });
@@ -27,7 +43,7 @@ function showTypingIndicator() {
   typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
   typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
   messages.append(typingIndicator);
-  if (followLatest) scrollToLatest(false);
+  schedulePinToLatest();
 }
 
 function hideTypingIndicator() {
@@ -44,7 +60,7 @@ function showView() {
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
-    if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
+    if (!messageNodes.size || followLatest) schedulePinToLatest();
     loadPersonalityGrowthNotice();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }

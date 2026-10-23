@@ -41,7 +41,7 @@ function appendAttachment(bubble, attachment, url) {
     image.alt = attachment.name;
     image.loading = "lazy";
     image.addEventListener("load", () => {
-      if (followLatest) scrollToLatest(false);
+      if (followLatest) schedulePinToLatest();
       else updateScrollButton();
     });
     link.append(image);
@@ -67,10 +67,14 @@ function clearEditMode() {
 }
 
 function resizeComposer() {
+  const caretAtEnd = input.selectionEnd === input.value.length;
   input.style.height = "auto";
-  const height = Math.min(input.scrollHeight, 132);
+  const height = Math.max(44, Math.min(input.scrollHeight, 132));
   input.style.height = `${height}px`;
-  input.style.overflowY = input.scrollHeight > 132 ? "auto" : "hidden";
+  const overflowing = input.scrollHeight > 132;
+  input.style.overflowY = overflowing ? "auto" : "hidden";
+  if (!overflowing) input.scrollTop = 0;
+  else if (caretAtEnd) input.scrollTop = input.scrollHeight;
 }
 
 function messageTool(label, icon, action) {
@@ -215,7 +219,7 @@ function rebuildMessageTimeline() {
   }
 }
 
-function render(message, { autoScroll = true, beforeNode = null } = {}) {
+function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
   const wasFollowing = followLatest;
@@ -307,13 +311,14 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   group.append(...bubbles, tools);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
+  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
   else messages.append(group);
   messageNodes.set(message.id, group);
-  if (!historyRendering) rebuildMessageTimeline();
+  if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
-    requestAnimationFrame(() => scrollToLatest(false));
+    schedulePinToLatest();
   } else {
     requestAnimationFrame(updateScrollButton);
   }
