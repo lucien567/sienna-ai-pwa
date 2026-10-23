@@ -1726,7 +1726,6 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   if (message.from === "human") {
     tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
-    tools.append(messageTool("重发", RETRY_ICON, () => putMessageInComposer(message, true)));
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
