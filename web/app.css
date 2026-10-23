@@ -1173,3 +1173,12 @@ dialog::backdrop {
 .message-group { display:flex; flex-direction:column; gap:4px; }
 .message-group .message { margin:0; }
 .composer textarea { overflow-y:auto; }
+
+/* Typing indicator, shown only until streamed text arrives. */
+.typing-indicator { padding:10px 15px; background:rgba(255,255,255,.84); border:1px solid rgba(255,255,255,.9); border-radius:19px; border-bottom-left-radius:6px; box-shadow:0 8px 24px rgba(77,134,183,.08); width:max-content; }
+.typing-dots { display:flex; align-items:center; gap:5px; height:18px; }
+.typing-dots i { display:block; width:6px; height:6px; border-radius:50%; background:#8baac5; animation:typing-bob 1.2s infinite ease-in-out; }
+.typing-dots i:nth-child(2) { animation-delay:.16s; }
+.typing-dots i:nth-child(3) { animation-delay:.32s; }
+@keyframes typing-bob { 0%,65%,100% { opacity:.45; transform:translateY(0); } 30% { opacity:1; transform:translateY(-4px); } }
+@media(prefers-reduced-motion:reduce) { .typing-dots i { animation:none; opacity:.8; } }
