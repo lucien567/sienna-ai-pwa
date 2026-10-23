@@ -20,6 +20,21 @@ function scrollToLatest(smooth = false) {
   scrollToLatestButton.classList.add("hidden");
 }
 
+function showTypingIndicator() {
+  if (typingIndicator?.isConnected) return;
+  typingIndicator = document.createElement("div");
+  typingIndicator.className = "message-group ai-reply typing-indicator";
+  typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
+  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  messages.append(typingIndicator);
+  if (followLatest) scrollToLatest(false);
+}
+
+function hideTypingIndicator() {
+  typingIndicator?.remove();
+  typingIndicator = null;
+}
+
 function currentView() {
   return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
 }
@@ -29,8 +44,7 @@ function showView() {
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
-    requestAnimationFrame(() => scrollToLatest(false));
-    if (!document.hidden) input.focus();
+    if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
     loadPersonalityGrowthNotice();
   }
   if (active === "settings") loadSettings();
@@ -49,7 +63,7 @@ function openSettings(returnView) {
   go("settings");
 }
 
-function openMemoryCenter(tab = "all") {
+function openMemoryCenter(tab = "important") {
   setMemoryTab(tab, false);
   go("memory");
 }

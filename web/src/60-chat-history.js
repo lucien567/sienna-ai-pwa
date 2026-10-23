@@ -15,6 +15,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   historyRendering = true;
   for (const message of result.messages) render(message, { autoScroll: false });
   historyRendering = false;
+  rebuildMessageTimeline();
   if (scrollAfterLoad) scrollToLatest(false);
   else updateScrollButton();
   return result.conversation;
@@ -40,6 +41,7 @@ async function loadOlderHistory() {
       render(message, { autoScroll: false, beforeNode: anchor });
     }
     historyRendering = false;
+    rebuildMessageTimeline();
     historyHasMore = Boolean(result.pagination?.has_more);
     historyBefore = result.pagination?.before || null;
     requestAnimationFrame(() => {
@@ -57,7 +59,7 @@ function connectStream() {
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
   stream.onopen = () => {
-    status.textContent = "在家";
+    status.textContent = "连接正常";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {
@@ -85,6 +87,7 @@ function connectStream() {
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
     }
+    hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
@@ -96,7 +99,10 @@ function connectStream() {
     }));
     if (followLatest) scrollToLatest(false);
   });
-  stream.onerror = () => status.textContent = "正在重新连接…";
+  stream.onerror = () => {
+    hideTypingIndicator();
+    status.textContent = "正在重新连接…";
+  };
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
     if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
@@ -135,6 +141,7 @@ async function loadConversation() {
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   messageNodes.clear();
   messageCache.clear();
+  hideTypingIndicator();
   lastHumanMessage = undefined;
   followLatest = true;
   historyBefore = null;
@@ -160,6 +167,7 @@ async function switchConversation(id) {
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
+  clearEditMode();
   conversationId = id;
   localStorage.setItem(CONVERSATION_KEY, conversationId);
   await loadConversation();

@@ -51,11 +51,26 @@ function appendAttachment(bubble, attachment, url) {
 
 function putMessageInComposer(message, sendNow) {
   input.value = message?.text || "";
+  editingMessage = message || null;
+  editNotice.classList.toggle("hidden", !editingMessage);
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
+  resizeComposer();
   input.focus();
   if (sendNow) document.querySelector("#composer").requestSubmit();
+}
+
+function clearEditMode() {
+  editingMessage = null;
+  editNotice.classList.add("hidden");
+}
+
+function resizeComposer() {
+  input.style.height = "auto";
+  const height = Math.min(input.scrollHeight, 132);
+  input.style.height = `${height}px`;
+  input.style.overflowY = input.scrollHeight > 132 ? "auto" : "hidden";
 }
 
 function messageTool(label, icon, action) {
@@ -76,6 +91,7 @@ const COPY_ICON = '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16
 const MEMORY_ICON = '<path d="M7 6.5A3.5 3.5 0 0 1 10.5 3c.9 0 1.8.4 2.5 1a3.7 3.7 0 0 1 6 3c0 .5-.1 1-.3 1.4A3.5 3.5 0 0 1 18 15h-1v1.5A3.5 3.5 0 0 1 13.5 20c-1 0-1.8-.4-2.5-1a3.7 3.7 0 0 1-6-3c0-.5.1-1 .3-1.4A3.5 3.5 0 0 1 6 8h1V6.5Z"/><path d="M9 8.5c1.5.2 2.5 1.1 3 2.5m3-4c-1.5.2-2.5 1.1-3 2.5m0 1.5v5"/>';
 
 async function copyReply(text, button) {
+  const originalLabel = button.title || "复制";
   try {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -97,8 +113,8 @@ async function copyReply(text, button) {
     button.title = "已复制";
     showMemoryToast("已复制", false, 1600);
     setTimeout(() => {
-      button.setAttribute("aria-label", "复制回复");
-      button.title = "复制回复";
+      button.setAttribute("aria-label", originalLabel);
+      button.title = originalLabel;
     }, 1600);
   } catch {
     showMemoryToast("复制失败，请长按正文复制", true, 2200);
@@ -107,7 +123,8 @@ async function copyReply(text, button) {
 
 async function retryReply(messageId, mode, button) {
   button.disabled = true;
-  status.textContent = "Lucien 正在重新尝试…";
+  status.textContent = "正在处理";
+  showTypingIndicator();
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/retry`, {
       method: "POST",
@@ -118,9 +135,83 @@ async function retryReply(messageId, mode, button) {
     if (!response.ok) throw new Error(result?.error || String(response.status));
     render(result);
   } catch (error) {
+    hideTypingIndicator();
     button.disabled = false;
-    status.textContent = error.message === "conversation is busy" ? "Lucien 还在写…" : "重试未开始";
+    status.textContent = error.message === "conversation is busy" ? "正在处理" : "重试未开始";
     showMemoryToast("重试未开始，请稍后再试", true, 2200);
+  }
+}
+
+async function resendHistoricalMessage(message, text = message?.text || "") {
+  const previewResponse = await fetch(
+    `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
+    { headers: auth() },
+  );
+  const preview = await previewResponse.json().catch(() => null);
+  if (!previewResponse.ok) throw new Error(preview?.error || "无法确认历史消息范围");
+  const count = Number(preview.later_message_count || 0);
+  const confirmed = window.confirm(
+    `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
+    "只截断当前会话；Ombre Brain、心潮等长期记忆不会自动删除。是否继续？",
+  );
+  if (!confirmed) return false;
+
+  status.textContent = "正在处理";
+  showTypingIndicator();
+  const response = await fetch(`${API}/app/messages/${message.id}/resend`, {
+    method: "POST",
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation_id: conversationId,
+      text,
+      expected_later_count: count,
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    hideTypingIndicator();
+    throw new Error(result?.error || "历史消息重发失败");
+  }
+  clearEditMode();
+  input.value = "";
+  resizeComposer();
+  await loadConversation();
+  const hasReply = [...messageCache.values()].some(({ message: item }) =>
+    item.from === "ai" && item.meta?.reply_to_message_id === result.id,
+  );
+  if (!hasReply) showTypingIndicator();
+  return true;
+}
+
+function rebuildMessageTimeline() {
+  messages.querySelectorAll(".time-separator").forEach(node => node.remove());
+  const groups = [...messages.querySelectorAll(".message-group[data-message-id]")];
+  let previous = null;
+  for (const group of groups) {
+    group.classList.remove("same-speaker");
+    const timestamp = Date.parse(group.dataset.timestamp || "");
+    if (previous?.speaker === group.dataset.speaker) group.classList.add("same-speaker");
+    if (Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= TIME_GAP_MS)) {
+      const date = new Date(timestamp);
+      const divider = document.createElement("time");
+      divider.className = "time-separator";
+      divider.dateTime = date.toISOString();
+      divider.dataset.short = date.toLocaleString("zh-CN", {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      divider.dataset.full = date.toLocaleString("zh-CN", {
+        year: "numeric", month: "2-digit", day: "2-digit", weekday: "short",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+      });
+      divider.textContent = divider.dataset.short;
+      divider.title = divider.dataset.full;
+      divider.tabIndex = 0;
+      divider.addEventListener("click", () => {
+        divider.textContent = divider.textContent === divider.dataset.short ? divider.dataset.full : divider.dataset.short;
+      });
+      messages.insertBefore(divider, group);
+    }
+    previous = { speaker: group.dataset.speaker, timestamp };
   }
 }
 
@@ -158,10 +249,24 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   }
   const group = document.createElement("div");
   group.className = `message-group ${message.from === "human" ? "human-group" : "ai-reply"}`;
+  group.dataset.messageId = String(message.id);
+  group.dataset.speaker = message.from;
+  group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
   const tools = document.createElement("div");
   tools.className = "message-tools";
   if (message.from === "human") {
+    tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
+    tools.append(messageTool("重发", RETRY_ICON, button => {
+      button.disabled = true;
+      resendHistoricalMessage(message).then(started => {
+        if (!started) button.disabled = false;
+      }).catch(error => {
+        button.disabled = false;
+        status.textContent = "重发未开始";
+        showMemoryToast(error.message, true, 2600);
+      });
+    }));
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
@@ -177,19 +282,43 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
   }
+  let pressTimer = null;
+  let touchStart = null;
+  const clearPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  for (const bubble of bubbles) {
+    bubble.addEventListener("touchstart", event => {
+      if (event.touches.length !== 1) return;
+      touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      clearPress();
+      pressTimer = setTimeout(() => {
+        messages.querySelectorAll(".actions-open").forEach(node => node.classList.remove("actions-open"));
+        group.classList.add("actions-open");
+        group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 480);
+    }, { passive: true });
+    bubble.addEventListener("touchmove", event => {
+      if (!touchStart || !event.touches.length) return;
+      if (Math.hypot(event.touches[0].clientX - touchStart.x, event.touches[0].clientY - touchStart.y) > 12) clearPress();
+    }, { passive: true });
+    bubble.addEventListener("touchend", clearPress);
+    bubble.addEventListener("touchcancel", clearPress);
+  }
+  tools.addEventListener("click", () => group.classList.remove("actions-open"));
   group.append(...bubbles, tools);
+  if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
   else messages.append(group);
   messageNodes.set(message.id, group);
-  if (autoScroll && (wasFollowing || message.from === "human")) {
+  if (!historyRendering) rebuildMessageTimeline();
+  if (autoScroll && wasFollowing) {
     requestAnimationFrame(() => scrollToLatest(false));
   } else {
     requestAnimationFrame(updateScrollButton);
   }
   if (message.from !== "human") {
-    status.textContent = message.meta?.reply_status === "retrying" ? "Lucien 正在重新尝试…" : "在家";
+    status.textContent = message.meta?.reply_status === "retrying" ? "正在处理" : "连接正常";
   }
 }
 

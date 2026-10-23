@@ -1139,7 +1139,7 @@ class ChatStorage:
         with self._database() as db:
             row = db.execute(
                 """
-                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title
+                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title, context_state
                 FROM conversations WHERE id = ?
                 """,
                 (conversation_id,),
@@ -1324,6 +1324,57 @@ class ChatStorage:
     ) -> list[dict[str, object]]:
         rows, _ = self.history_page(conversation_id, before_id, limit)
         return rows
+
+    def later_message_count(self, conversation_id: str, message_id: int) -> int:
+        self.initialize()
+        with self._database() as db:
+            source = db.execute(
+                "SELECT 1 FROM messages WHERE conversation_id = ? AND id = ?",
+                (conversation_id, message_id),
+            ).fetchone()
+            if source is None:
+                raise LookupError("message not found in conversation")
+            row = db.execute(
+                "SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ? AND id > ?",
+                (conversation_id, message_id),
+            ).fetchone()
+        return int(row["count"])
+
+    def truncate_conversation_from(
+        self,
+        conversation_id: str,
+        message_id: int,
+        expected_later_count: int,
+    ) -> int:
+        """Replace one user turn by removing it and its tail from this conversation only."""
+        self.initialize()
+        with self._database() as db:
+            source = db.execute(
+                "SELECT 1 FROM messages WHERE conversation_id = ? AND id = ?",
+                (conversation_id, message_id),
+            ).fetchone()
+            if source is None:
+                raise LookupError("message not found in conversation")
+            row = db.execute(
+                "SELECT COUNT(*) AS count FROM messages WHERE conversation_id = ? AND id > ?",
+                (conversation_id, message_id),
+            ).fetchone()
+            later_count = int(row["count"])
+            if later_count != expected_later_count:
+                raise ValueError("history changed after confirmation")
+            db.execute(
+                "DELETE FROM messages WHERE conversation_id = ? AND id >= ?",
+                (conversation_id, message_id),
+            )
+            db.execute(
+                """
+                UPDATE conversations
+                SET codex_thread_id = '', memory_loaded = 0, context_state = NULL
+                WHERE id = ?
+                """,
+                (conversation_id,),
+            )
+        return later_count
 
     def messages_through(
         self,

@@ -204,6 +204,12 @@ class ReplyRetry(BaseModel):
     mode: Literal["failure_retry", "regenerate"]
 
 
+class HistoryResend(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
+    text: str = Field(min_length=1, max_length=100_000)
+    expected_later_count: int = Field(ge=0)
+
+
 class ConversationMutation(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     provider_id: str | None = Field(default=None, min_length=1, max_length=50)
@@ -513,6 +519,31 @@ async def retry_reply(message_id: int, body: ReplyRetry):
         return await reply_coordinator.retry(message_id, body.mode)
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
+
+
+@app.get("/relay/app/messages/{message_id}/resend-preview")
+async def preview_history_resend(
+    message_id: int,
+    conversation_id: str = Query(min_length=1, max_length=100),
+):
+    try:
+        return reply_coordinator.history_resend_preview(conversation_id, message_id)
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
+
+
+@app.post("/relay/app/messages/{message_id}/resend", status_code=202)
+async def resend_history_message(message_id: int, body: HistoryResend):
+    try:
+        message = await reply_coordinator.resend_history_message(
+            body.conversation_id,
+            message_id,
+            body.text,
+            body.expected_later_count,
+        )
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
+    return {"id": message["id"]}
 
 
 @app.patch("/relay/app/conversations/{conversation_id}")

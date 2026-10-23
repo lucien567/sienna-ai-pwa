@@ -53,7 +53,7 @@ const SOURCE_LABELS = {
   ob_breath_reliable: "Ombre Brain 上下文检索",
   shared_file: "共享长期记忆",
   xinchao_v1_now: "心潮 /v1/now",
-  sqlite_context_capsule: "Context Projector capsule",
+  sqlite_context_capsule: "SQLite · Context capsule",
 };
 
 function memoryLabel(value) {
@@ -61,9 +61,9 @@ function memoryLabel(value) {
 }
 
 function setMemoryTab(tab, load = true) {
-  memoryTab = ["all", "writes", "injections"].includes(tab) ? tab : "all";
+  memoryTab = ["all", "writes", "important"].includes(tab) ? tab : "important";
   for (const [name, id] of [
-    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"],
+    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["important", "memoryInjectionsTab"],
   ]) {
     const button = document.getElementById(id);
     button.setAttribute("aria-selected", String(name === memoryTab));
@@ -80,11 +80,12 @@ function renderMemoryWriteCard(item) {
   heading.append(memoryElement("span", "memory-record-kind", "记忆写入"), memoryElement("strong", "", title));
   head.append(heading, memoryPill(memoryLabel(item.outcome || item.status)));
   const types = item.memory_types?.length ? item.memory_types.join(" · ") : "类型未记录";
+  const result = item.memory_count ? `${item.memory_count} 条有效正文` : memoryLabel(item.outcome || item.status);
   card.append(
     head,
     memoryElement("span", "memory-record-time", formatMemoryTime(item.created_at)),
-    memoryElement("span", "memory-record-meta", `${types} · ${item.target_storage === "ombre_brain" ? "Ombre Brain" : item.target_storage}`),
-    memoryElement("span", "memory-record-meta", `会话 ${item.conversation_id}${item.assistant_message_id ? ` · 回复 #${item.assistant_message_id}` : ""}`),
+    memoryElement("span", "memory-record-meta", `${result} · ${types}`),
+    memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
   card.addEventListener("click", () => openMemoryWriteDetail(item.id));
   return card;
@@ -97,19 +98,18 @@ function renderMemoryInjectionCard(item) {
   const heading = memoryElement("span", "memory-record-title");
   heading.append(
     memoryElement("span", "memory-record-kind", "检索与注入"),
-    memoryElement("strong", "", item.assistant_message_id ? `回复 #${item.assistant_message_id}` : "尚未关联回复"),
+    memoryElement("strong", "", item.assistant_message_id ? "回复记忆记录" : "尚未关联回复"),
   );
   head.append(heading, memoryPill(memoryLabel(item.provider_status), item.provider_status === "failed" ? "danger" : ""));
   const injected = item.actual_injected_count === null
-    ? "实际注入条数不可确认"
-    : `实际注入 ${item.actual_injected_count} 条`;
+    ? "加入请求上下文的条数无法确认"
+    : `加入请求上下文 ${item.actual_injected_count} 条`;
   const excluded = item.excluded_count === null ? "" : ` · 排除 ${item.excluded_count} 条`;
   card.append(
     head,
     memoryElement("span", "memory-record-time", formatMemoryTime(item.created_at)),
-    memoryElement("span", "memory-record-meta", `${item.provider_id || "Provider 未记录"}${item.model ? ` · ${item.model}` : ""}`),
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
-    memoryElement("span", "memory-record-meta", `会话 ${item.conversation_id}`),
+    memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
   card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
   return card;
@@ -146,6 +146,12 @@ function memoryRecordTime(item) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
+function routineInjection(item) {
+  return !item.error
+    && item.provider_status !== "failed"
+    && (item.retrieval_status === "not_requested" || item.actual_injected_count === 0);
+}
+
 async function loadMemoryList(reset = false) {
   if (reset) {
     memoryLoadToken += 1;
@@ -157,7 +163,7 @@ async function loadMemoryList(reset = false) {
   if (!memoryFeed) memoryFeed = emptyMemoryFeed();
   const token = memoryLoadToken;
   const feed = memoryFeed;
-  const sources = memoryTab === "all" ? ["writes", "injections"] : [memoryTab];
+  const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"];
   memoryLoading = true;
   memoryLoadMore.disabled = true;
   memoryListStatus.textContent = reset ? "正在读取真实记录…" : "正在继续加载…";
@@ -176,6 +182,7 @@ async function loadMemoryList(reset = false) {
           ? candidate : newest,
       );
       const item = feed[source].buffer.shift();
+      if (memoryTab === "important" && source === "injections" && routineInjection(item)) continue;
       cards.push(source === "writes" ? renderMemoryWriteCard(item) : renderMemoryInjectionCard(item));
     }
     if (token !== memoryLoadToken) return;
@@ -213,45 +220,68 @@ function beginMemoryDetail(title) {
 
 function renderMemoryInjectionDetail(record) {
   memoryDetailBody.replaceChildren();
-  const summary = memoryElement("section", "memory-detail-section");
-  summary.append(
-    memoryElement("h3", "", record.assistant_message_id ? `回复 #${record.assistant_message_id}` : "尚未关联回复"),
+  const items = Array.isArray(record.items) ? record.items : [];
+  const conclusion = memoryElement("section", "memory-detail-section memory-conclusion");
+  const count = record.actual_injected_count;
+  const conclusionText = record.retrieval_status === "not_requested"
+    ? "本轮没有请求长期记忆检索。"
+    : count === null
+      ? "本轮是否把记忆加入发送上下文，现有记录无法确认。"
+      : count === 0
+        ? "本轮有检索或筛选记录，但没有记忆加入发送上下文。"
+        : `本轮记录到 ${count} 条记忆被加入发送上下文。`;
+  conclusion.append(
+    memoryElement("h3", "", "结论"),
+    memoryElement("p", "memory-conclusion-text", conclusionText),
     memoryFacts([
-      ["回复时间", formatMemoryTime(record.created_at)],
-      ["检索状态", memoryLabel(record.retrieval_status)],
-      ["选入长期记忆", record.prepared_memory_count],
-      ["实际注入条数", record.actual_injected_count === null ? "无法确认" : record.actual_injected_count],
-      ["Provider 状态", memoryLabel(record.provider_status)],
+      ["检索", memoryLabel(record.retrieval_status)],
+      ["请求", memoryLabel(record.request_status)],
+      ["Provider 返回", memoryLabel(record.provider_status)],
     ]),
+    memoryElement("p", "memory-evidence-note", "这些记录只能说明应用的检索、筛选与请求提交过程，不能证明模型实际采用了某条记忆。"),
   );
-  if (record.delivery_note) summary.append(memoryElement("p", "memory-note", record.delivery_note));
-  if (record.error) summary.append(memoryElement("p", "memory-error", record.error));
-  summary.append(memoryTechnicalSection([
+  if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
+  if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
+  memoryDetailBody.append(conclusion);
+
+  const sources = memoryElement("section", "memory-detail-section");
+  sources.append(memoryElement("h3", "", "来源摘要"));
+  if (!items.length) sources.append(memoryElement("p", "muted", "无内容"));
+  for (const item of items) {
+    const row = memoryElement("div", "memory-source-summary");
+    row.append(
+      memoryElement("strong", "", item.title || "未命名记录"),
+      memoryElement("span", "", `${SOURCE_LABELS[item.source_type] || item.source_type || "来源未记录"} · ${memoryLabel(item.injection_status)}`),
+    );
+    sources.append(row);
+  }
+  memoryDetailBody.append(sources);
+
+  const technical = memoryTechnicalSection([
+    ["回复时间", formatMemoryTime(record.created_at)],
     ["会话 ID", record.conversation_id],
+    ["回复消息 ID", record.assistant_message_id],
     ["请求 ID", record.request_id],
     ["Provider", record.provider_id],
     ["Profile", record.profile_id],
     ["模型", record.model],
+    ["已准备长期记忆", record.prepared_memory_count],
+    ["加入请求上下文", count === null ? "无法确认" : count],
+    ["排除条数", record.excluded_count],
     ["记忆交付方式", memoryLabel(record.memory_delivery_mode)],
     ["上下文状态", memoryLabel(record.context_status)],
-    ["请求状态", memoryLabel(record.request_status)],
-    ["排除条数", record.excluded_count],
     ["提交尝试时间", formatMemoryTime(record.submission_attempted_at)],
-  ]));
-  memoryDetailBody.append(summary);
-  const list = memoryElement("section", "memory-detail-section");
-  list.append(memoryElement("h3", "", "上下文记录"));
-  if (!record.items.length) list.append(memoryElement("p", "muted", "无可用记录"));
-  for (const item of record.items) {
+  ]);
+  for (const item of items) {
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(
       memoryElement("span", "", item.title),
       memoryPill(memoryLabel(item.injection_status)),
     );
-    details.append(
-      summaryRow,
-      memoryFacts([
+    const original = item.original_text || "";
+    const injected = item.injected_text || "";
+    details.append(summaryRow, memoryFacts([
         ["分类", item.classification === "long_term_memory" ? "长期记忆" : item.classification === "xinchao_now" ? "心潮状态" : "上下文 capsule"],
         ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
         ["来源 ID", item.source_id || "来源未提供唯一 ID"],
@@ -261,15 +291,20 @@ function renderMemoryInjectionDetail(record) {
         ["注入状态", memoryLabel(item.injection_status)],
         ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
         ["是否截断", item.was_truncated ? "是" : "否"],
-      ]),
-      memoryTextBlock("原始内容", item.original_text),
-      memoryTextBlock("实际发送给模型的文本", item.injected_text),
-      memoryElement("p", "memory-evidence-note", "原始对话证据：当前来源未提供可可靠关联的消息证据，不作反向推断。"),
-    );
+      ]));
+    if (original === injected) {
+      details.append(memoryTextBlock("内容", original, "无内容"));
+    } else {
+      details.append(
+        memoryTextBlock("原始内容", original, "无内容"),
+        memoryTextBlock("实际加入请求上下文的内容", injected, "无内容"),
+      );
+    }
+    details.append(memoryElement("p", "memory-evidence-note", "当前来源没有可可靠关联的逐条原始对话证据，不作反向推断。"));
     if (item.error) details.append(memoryElement("p", "memory-error", item.error));
-    list.append(details);
+    technical.append(details);
   }
-  memoryDetailBody.append(list);
+  memoryDetailBody.append(technical);
   memoryDetailBody.scrollTop = 0;
 }
 

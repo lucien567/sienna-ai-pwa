@@ -21,6 +21,8 @@ const send = document.querySelector("#send");
 const files = document.querySelector("#files");
 const pendingFiles = document.querySelector("#pending");
 const clearFiles = document.querySelector("#clearFiles");
+const editNotice = document.querySelector("#editNotice");
+const cancelEdit = document.querySelector("#cancelEdit");
 const scrollToLatestButton = document.querySelector("#scrollToLatest");
 const pushButton = document.querySelector("#pushButton");
 const newChat = document.querySelector("#newChat");
@@ -63,6 +65,7 @@ const views = {
 const messageNodes = new Map();
 const messageCache = new Map();
 const SCROLL_THRESHOLD = 160;
+const TIME_GAP_MS = 15 * 60 * 1000;
 let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
 let agentId = "codex";
 let providerId = "codex";
@@ -73,7 +76,7 @@ let uploadFeedback;
 let stream;
 let leavingDeleted = false;
 let settingsReturnView = "home";
-let memoryTab = "all";
+let memoryTab = "important";
 let memoryFeed = null;
 let memoryLoadToken = 0;
 let memoryLoading = false;
@@ -83,8 +86,22 @@ let historyRendering = false;
 let historyBefore = null;
 let historyHasMore = false;
 let historyLoading = false;
+let editingMessage = null;
+let typingIndicator = null;
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+
+function updateStatusDot() {
+  const text = status.textContent || "连接中";
+  status.dataset.state = /失败|错误|超时|未配置|断开|离线/.test(text)
+    ? "error"
+    : /连接中|重连|发送|上传|处理/.test(text) ? "connecting" : "connected";
+  status.setAttribute("aria-label", text);
+  status.title = text;
+}
+
+new MutationObserver(updateStatusDot).observe(status, { childList: true, characterData: true, subtree: true });
+updateStatusDot();
 

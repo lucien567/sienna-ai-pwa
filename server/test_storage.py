@@ -144,6 +144,43 @@ class ChatStorageTest(unittest.TestCase):
 
         self.assertEqual([row["text"] for row in result], [str(index) for index in range(99, 299)])
 
+    def test_truncate_conversation_history_is_scoped_and_resets_provider_context(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        first = self.storage.save_message("main", "sienna", "codex", "user", "第一问", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "第一答", [], first["id"])
+        target = self.storage.save_message("main", "sienna", "codex", "user", "要改的消息", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "旧回答", [], target["id"])
+        self.storage.save_conversation_state("main", "thread-before-truncate", "codex", "codex")
+        self.storage.save_context_state("main", {
+            "version": 1, "capsule": {"items": [], "bridge": "旧摘要"},
+            "covered_through_message_id": target["id"],
+        })
+
+        self.storage.bind_conversation("other", "codex", "codex")
+        other = self.storage.save_message("other", "sienna", "codex", "user", "别的会话", [])
+
+        later_count = self.storage.truncate_conversation_from(
+            "main", target["id"], expected_later_count=1,
+        )
+
+        self.assertEqual(later_count, 1)
+        self.assertEqual([row["text"] for row in self.storage.history("main", 0, 20)], ["第一问", "第一答"])
+        self.assertEqual(self.storage.message_by_id(other["id"])["text"], "别的会话")
+        conversation = self.storage.get_conversation("main")
+        self.assertEqual(conversation["codex_thread_id"], "")
+        self.assertEqual(conversation["memory_loaded"], 0)
+        self.assertIsNone(conversation["context_state"])
+
+    def test_truncate_conversation_history_rejects_stale_confirmation(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        target = self.storage.save_message("main", "sienna", "codex", "user", "保留到确认", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "后来新增", [], target["id"])
+
+        with self.assertRaisesRegex(ValueError, "history changed"):
+            self.storage.truncate_conversation_from("main", target["id"], expected_later_count=0)
+
+        self.assertEqual(len(self.storage.history("main", 0, 20)), 2)
+
     def test_messages_between_uses_time_and_message_boundaries(self):
         self.storage.bind_conversation("main", "codex", "codex")
         rows = [

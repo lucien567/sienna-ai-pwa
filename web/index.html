@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=55">
+  <link rel="stylesheet" href="app.css?v=56">
 </head>
 <body>
   <section id="login" class="login">
@@ -76,6 +76,7 @@
       <form id="composer" class="composer">
         <button id="personalityGrowthNotice" class="growth-notice hidden" type="button"></button>
         <button id="scrollToLatest" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
+        <div id="editNotice" class="edit-notice hidden"><span>正在编辑历史消息</span><button id="cancelEdit" type="button">取消</button></div>
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
         <div class="composer-row">
           <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
@@ -188,9 +189,9 @@
       </div>
       <div class="memory-content">
         <div class="memory-tabs" role="tablist" aria-label="记忆记录类型">
-          <button id="memoryAllTab" type="button" role="tab" aria-selected="true">全部记录</button>
+          <button id="memoryAllTab" type="button" role="tab" aria-selected="false">全部记录</button>
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
-          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="false">检索与注入</button>
+          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="true">重点记录</button>
         </div>
         <p class="memory-intro">按时间查看记忆的写入与检索过程。注入记录不等于模型一定引用了这段记忆。</p>
         <p id="memoryListStatus" class="muted" role="status"></p>
@@ -312,6 +313,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=54"></script>
+  <script type="module" src="app.js?v=56"></script>
 </body>
 </html>
