@@ -1182,3 +1182,10 @@ dialog::backdrop {
 .typing-dots i:nth-child(3) { animation-delay:.32s; }
 @keyframes typing-bob { 0%,65%,100% { opacity:.45; transform:translateY(0); } 30% { opacity:1; transform:translateY(-4px); } }
 @media(prefers-reduced-motion:reduce) { .typing-dots i { animation:none; opacity:.8; } }
+
+/* Touch-only action reveal; desktop toolbar remains unchanged. */
+@media (hover:none) and (pointer:coarse) {
+  .message-tools { display:none; opacity:1; visibility:visible; min-height:0; }
+  .message-group.actions-open .message-tools { display:flex; min-height:40px; padding:3px 5px; border:1px solid rgba(178,201,222,.55); border-radius:16px; background:rgba(247,251,255,.91); box-shadow:0 8px 22px rgba(71,115,152,.12); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
+  .message-group .message { -webkit-touch-callout:none; }
+}
