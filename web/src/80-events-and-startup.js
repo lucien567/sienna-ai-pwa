@@ -17,6 +17,25 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   if (send.disabled) return;
   const text = input.value.trim();
   if (!text && !selectedFiles.length) return;
+  if (editingMessage) {
+    if (selectedFiles.length) {
+      showMemoryToast("编辑历史消息时不能新增附件", true, 2200);
+      return;
+    }
+    send.disabled = true;
+    input.readOnly = true;
+    try {
+      await resendHistoricalMessage(editingMessage, text);
+    } catch (error) {
+      status.textContent = "编辑重发未开始";
+      showMemoryToast(error.message, true, 2600);
+    } finally {
+      send.disabled = false;
+      input.readOnly = false;
+      input.focus();
+    }
+    return;
+  }
   const filesToSend = [...selectedFiles];
   send.disabled = true;
   input.readOnly = true;
@@ -31,6 +50,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = await Promise.all(filesToSend.map(upload));
     phase = "send";
+    showTypingIndicator();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
@@ -57,12 +77,14 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       meta: { conversation_id: conversationId, attachments },
     });
     input.value = "";
+    resizeComposer();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    status.textContent = "Lucien 正在写…";
+    status.textContent = "连接正常";
   } catch (error) {
+    hideTypingIndicator();
     if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
@@ -111,7 +133,7 @@ document.querySelector("#openMemoryCenter").addEventListener("click", () => open
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
-document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
+document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 document.querySelector("#chatMenuButton").addEventListener("click", () => chatMenuDialog.showModal());
 window.addEventListener("hashchange", showView);
@@ -124,6 +146,33 @@ messages.addEventListener("scroll", () => {
   }
 }, { passive: true });
 scrollToLatestButton.addEventListener("click", () => scrollToLatest(true));
+cancelEdit.addEventListener("click", () => {
+  clearEditMode();
+  input.value = "";
+  resizeComposer();
+  input.focus();
+});
+
+document.addEventListener("pointerdown", event => {
+  if (event.target.closest(".message-group")) return;
+  messages.querySelectorAll(".actions-open").forEach(node => node.classList.remove("actions-open"));
+});
+
+if (window.visualViewport) {
+  let lastViewportHeight = window.visualViewport.height;
+  const syncKeyboardViewport = () => {
+    const viewport = window.visualViewport;
+    document.documentElement.style.setProperty("--visual-viewport-height", `${viewport.height}px`);
+    document.documentElement.style.setProperty("--visual-viewport-offset", `${viewport.offsetTop}px`);
+    const resized = Math.abs(lastViewportHeight - viewport.height) > 8;
+    lastViewportHeight = viewport.height;
+    if (resized && followLatest && currentView() === "chat") requestAnimationFrame(() => scrollToLatest(false));
+  };
+  window.visualViewport.addEventListener("resize", syncKeyboardViewport);
+  window.visualViewport.addEventListener("scroll", syncKeyboardViewport);
+  syncKeyboardViewport();
+}
+
 files.addEventListener("change", () => {
   selectedFiles = Array.from(files.files).slice(0, 4);
   showSelectedFiles();
@@ -133,6 +182,8 @@ clearFiles.addEventListener("click", () => {
   files.value = "";
   showSelectedFiles();
 });
+
+input.addEventListener("input", resizeComposer);
 
 input.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey) {

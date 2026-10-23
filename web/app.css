@@ -1155,3 +1155,59 @@ dialog::backdrop {
   backdrop-filter: blur(8px); cursor: pointer; font-size: 1.25rem; transition: opacity .18s; }
 .reading-to-latest.hidden { display: none; }
 @media (max-width:760px) { .reading-to-latest { bottom: 70px; } }
+
+/* Chat polish: soft glass and compact mobile status indicator. */
+.chat-view { background: radial-gradient(ellipse at 90% 80%,rgba(185,207,232,.22),transparent 52%),linear-gradient(155deg,#f7faff,#edf4fb 65%,#e7eff8); }
+.chat-header { position: relative; z-index: 2; }
+.chat-identity #status { display: block; width: 11px; height: 11px; border-radius: 50%; font-size: 0; color: transparent; background: #5dbd90; box-shadow: 0 0 0 4px rgba(93,189,144,.12),0 0 12px rgba(93,189,144,.34); animation: home-status-breathe 3s ease-in-out infinite; }
+.chat-identity #status[data-state="connecting"] { background: #e6b456; box-shadow: 0 0 0 4px rgba(230,180,86,.14); }
+.chat-identity #status[data-state="error"] { background: #e17b7b; box-shadow: 0 0 0 4px rgba(225,123,123,.14); animation: none; }
+@keyframes home-status-breathe { 0%,100% { opacity:.72; transform:scale(.93); } 50% { opacity:1; transform:scale(1.09); } }
+.composer #send { border-radius: 50%; transition: transform .16s ease,box-shadow .16s ease; }
+.composer #send:not(:disabled):active { transform:scale(.92); box-shadow:0 2px 8px rgba(74,144,226,.2); }
+@media (prefers-reduced-motion:reduce) { .chat-identity #status { animation:none; } .composer #send { transition:none; } }
+
+/* Chat message rhythm and time landmarks. */
+.message-group { position:relative; display:flex; flex-direction:column; gap:4px; }
+.message-group .message { margin:0; }
+.message-group.same-speaker { margin-top:-8px; }
+.time-separator { align-self:center; margin:8px 0 4px; padding:4px 10px; border-radius:999px; color:#7891a6; background:rgba(255,255,255,.5); font-size:.7rem; line-height:1.4; cursor:pointer; user-select:none; -webkit-user-select:none; }
+.composer textarea { overflow-y:hidden; }
+.edit-notice { display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:8px; padding:7px 10px 7px 13px; border:1px solid rgba(139,185,226,.42); border-radius:13px; background:rgba(229,242,253,.88); color:#4f7899; font-size:.82rem; }
+.edit-notice button { min-width:auto; padding:4px 9px; background:transparent; color:#477aa7; }
+
+/* Typing indicator, shown only until streamed text arrives. */
+.typing-indicator { padding:10px 15px; background:rgba(255,255,255,.84); border:1px solid rgba(255,255,255,.9); border-radius:19px; border-bottom-left-radius:6px; box-shadow:0 8px 24px rgba(77,134,183,.08); width:max-content; }
+.typing-dots { display:flex; align-items:center; gap:5px; height:18px; }
+.typing-dots i { display:block; width:6px; height:6px; border-radius:50%; background:#8baac5; animation:typing-bob 1.2s infinite ease-in-out; }
+.typing-dots i:nth-child(2) { animation-delay:.16s; }
+.typing-dots i:nth-child(3) { animation-delay:.32s; }
+@keyframes typing-bob { 0%,65%,100% { opacity:.45; transform:translateY(0); } 30% { opacity:1; transform:translateY(-4px); } }
+@media(prefers-reduced-motion:reduce) { .typing-dots i { animation:none; opacity:.8; } }
+
+/* Touch-only action reveal; desktop toolbar remains unchanged. */
+@media (hover:none) and (pointer:coarse) {
+  .message-tools { display:none; opacity:1; visibility:visible; min-height:0; }
+  .message-group.actions-open .message-tools { display:flex; flex-wrap:wrap; min-height:40px; padding:5px; border:1px solid rgba(178,201,222,.55); border-radius:16px; background:rgba(247,251,255,.92); box-shadow:0 10px 26px rgba(71,115,152,.16); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); }
+  .message-tools .message-tool { width:auto; min-width:0; height:38px; padding:0 10px; gap:5px; display:flex; border-radius:11px; font-size:.76rem; }
+  .message-tools .message-tool::after { content:attr(aria-label); white-space:nowrap; }
+  .message-tools .message-tool svg { width:17px; height:17px; }
+  .message-group .message { -webkit-touch-callout:none; }
+}
+
+/* Mobile visual viewport: composer stays within the visible area when keyboard opens. */
+@media (max-width: 760px) {
+  .shell { height:var(--visual-viewport-height,100dvh); transform:translateY(var(--visual-viewport-offset,0px)); }
+  .chat-view { min-height:0; overflow:hidden; }
+  #messages { min-height:0; overscroll-behavior:contain; }
+  .memory-detail-dialog { position:fixed; inset:auto 0 0; width:100%; max-width:none; max-height:86dvh; margin:0; border-radius:24px 24px 0 0; }
+  .memory-detail-dialog[open] { height:min(86dvh,760px); }
+  .memory-detail-dialog::backdrop { background:rgba(47,69,88,.38); }
+}
+
+.memory-conclusion { background:linear-gradient(145deg,rgba(241,249,255,.96),rgba(255,255,255,.9)); }
+.memory-conclusion-text { margin:0 0 12px; color:#315f83; font-size:.96rem; line-height:1.65; }
+.memory-source-summary { display:grid; gap:3px; padding:10px 0; border-top:1px solid rgba(145,190,229,.25); }
+.memory-source-summary:first-of-type { border-top:0; padding-top:0; }
+.memory-source-summary strong { font-size:.88rem; font-weight:600; }
+.memory-source-summary span { color:#71889d; font-size:.78rem; }

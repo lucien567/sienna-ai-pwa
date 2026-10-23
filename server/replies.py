@@ -275,6 +275,82 @@ class ReplyCoordinator:
         )
         return message
 
+    def history_resend_preview(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+    ) -> dict[str, object]:
+        source = self.storage.message_by_id(user_message_id)
+        if (
+            source is None
+            or source["role"] != "user"
+            or source["conversation_id"] != conversation_id
+        ):
+            raise ReplyError(404, "source user message not found")
+        return {
+            "later_message_count": self.storage.later_message_count(conversation_id, user_message_id),
+            "text": str(source["text"]),
+        }
+
+    async def resend_history_message(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        text: str,
+        expected_later_count: int,
+    ) -> dict[str, object]:
+        if self.is_busy(conversation_id):
+            raise ReplyError(409, "conversation is busy")
+        source = self.storage.message_by_id(user_message_id)
+        if (
+            source is None
+            or source["role"] != "user"
+            or source["conversation_id"] != conversation_id
+        ):
+            raise ReplyError(404, "source user message not found")
+        conversation = self.storage.get_conversation(conversation_id)
+        if conversation is None:
+            raise ReplyError(404, "conversation not found")
+        provider_id = str(conversation["provider_id"])
+        agent_id = _PROVIDER_AGENTS.get(provider_id)
+        if agent_id is None:
+            raise ReplyError(400, "invalid provider_id")
+        if provider_id != "codex" and provider_id not in await self.executor.available_providers():
+            raise ReplyError(400, "provider_id is not configured")
+        try:
+            attachment_refs = json.loads(str(source.get("attachments") or "[]"))
+        except json.JSONDecodeError:
+            attachment_refs = []
+        attachments = attachment_refs if isinstance(attachment_refs, list) else []
+        # Validate local attachment references before applying the confirmed truncation.
+        resolved = self.attachments.resolve(attachments)
+        if any(item.get("kind") == "image" for item in resolved):
+            try:
+                self.executor.ensure_vision(provider_id)
+            except ProviderError as error:
+                raise ReplyError(400, str(error)) from error
+        text = text.strip() or ("请查看我发送的附件。" if resolved else "")
+        if not text:
+            raise ReplyError(400, "text is required")
+        try:
+            self.storage.truncate_conversation_from(
+                conversation_id,
+                user_message_id,
+                expected_later_count,
+            )
+        except ValueError as error:
+            raise ReplyError(409, str(error)) from error
+        except LookupError as error:
+            raise ReplyError(404, str(error)) from error
+        return await self.submit(
+            conversation_id,
+            str(source["sender_id"]),
+            agent_id,
+            provider_id,
+            text,
+            attachments,
+        )
+
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
         if mode not in {"failure_retry", "regenerate"}:
             raise ReplyError(400, "invalid retry mode")

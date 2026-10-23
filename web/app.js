@@ -21,6 +21,8 @@ const send = document.querySelector("#send");
 const files = document.querySelector("#files");
 const pendingFiles = document.querySelector("#pending");
 const clearFiles = document.querySelector("#clearFiles");
+const editNotice = document.querySelector("#editNotice");
+const cancelEdit = document.querySelector("#cancelEdit");
 const scrollToLatestButton = document.querySelector("#scrollToLatest");
 const pushButton = document.querySelector("#pushButton");
 const newChat = document.querySelector("#newChat");
@@ -63,6 +65,7 @@ const views = {
 const messageNodes = new Map();
 const messageCache = new Map();
 const SCROLL_THRESHOLD = 160;
+const TIME_GAP_MS = 15 * 60 * 1000;
 let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
 let agentId = "codex";
 let providerId = "codex";
@@ -73,7 +76,7 @@ let uploadFeedback;
 let stream;
 let leavingDeleted = false;
 let settingsReturnView = "home";
-let memoryTab = "all";
+let memoryTab = "important";
 let memoryFeed = null;
 let memoryLoadToken = 0;
 let memoryLoading = false;
@@ -83,10 +86,24 @@ let historyRendering = false;
 let historyBefore = null;
 let historyHasMore = false;
 let historyLoading = false;
+let editingMessage = null;
+let typingIndicator = null;
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+
+function updateStatusDot() {
+  const text = status.textContent || "连接中";
+  status.dataset.state = /失败|错误|超时|未配置|断开|离线/.test(text)
+    ? "error"
+    : /连接中|重连|发送|上传|处理/.test(text) ? "connecting" : "connected";
+  status.setAttribute("aria-label", text);
+  status.title = text;
+}
+
+new MutationObserver(updateStatusDot).observe(status, { childList: true, characterData: true, subtree: true });
+updateStatusDot();
 
 function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
@@ -110,6 +127,21 @@ function scrollToLatest(smooth = false) {
   scrollToLatestButton.classList.add("hidden");
 }
 
+function showTypingIndicator() {
+  if (typingIndicator?.isConnected) return;
+  typingIndicator = document.createElement("div");
+  typingIndicator.className = "message-group ai-reply typing-indicator";
+  typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
+  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  messages.append(typingIndicator);
+  if (followLatest) scrollToLatest(false);
+}
+
+function hideTypingIndicator() {
+  typingIndicator?.remove();
+  typingIndicator = null;
+}
+
 function currentView() {
   return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
 }
@@ -119,8 +151,7 @@ function showView() {
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
-    requestAnimationFrame(() => scrollToLatest(false));
-    if (!document.hidden) input.focus();
+    if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
     loadPersonalityGrowthNotice();
   }
   if (active === "settings") loadSettings();
@@ -139,7 +170,7 @@ function openSettings(returnView) {
   go("settings");
 }
 
-function openMemoryCenter(tab = "all") {
+function openMemoryCenter(tab = "important") {
   setMemoryTab(tab, false);
   go("memory");
 }
@@ -199,7 +230,7 @@ const SOURCE_LABELS = {
   ob_breath_reliable: "Ombre Brain 上下文检索",
   shared_file: "共享长期记忆",
   xinchao_v1_now: "心潮 /v1/now",
-  sqlite_context_capsule: "Context Projector capsule",
+  sqlite_context_capsule: "SQLite · Context capsule",
 };
 
 function memoryLabel(value) {
@@ -207,9 +238,9 @@ function memoryLabel(value) {
 }
 
 function setMemoryTab(tab, load = true) {
-  memoryTab = ["all", "writes", "injections"].includes(tab) ? tab : "all";
+  memoryTab = ["all", "writes", "important"].includes(tab) ? tab : "important";
   for (const [name, id] of [
-    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"],
+    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["important", "memoryInjectionsTab"],
   ]) {
     const button = document.getElementById(id);
     button.setAttribute("aria-selected", String(name === memoryTab));
@@ -226,11 +257,12 @@ function renderMemoryWriteCard(item) {
   heading.append(memoryElement("span", "memory-record-kind", "记忆写入"), memoryElement("strong", "", title));
   head.append(heading, memoryPill(memoryLabel(item.outcome || item.status)));
   const types = item.memory_types?.length ? item.memory_types.join(" · ") : "类型未记录";
+  const result = item.memory_count ? `${item.memory_count} 条有效正文` : memoryLabel(item.outcome || item.status);
   card.append(
     head,
     memoryElement("span", "memory-record-time", formatMemoryTime(item.created_at)),
-    memoryElement("span", "memory-record-meta", `${types} · ${item.target_storage === "ombre_brain" ? "Ombre Brain" : item.target_storage}`),
-    memoryElement("span", "memory-record-meta", `会话 ${item.conversation_id}${item.assistant_message_id ? ` · 回复 #${item.assistant_message_id}` : ""}`),
+    memoryElement("span", "memory-record-meta", `${result} · ${types}`),
+    memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
   card.addEventListener("click", () => openMemoryWriteDetail(item.id));
   return card;
@@ -243,19 +275,18 @@ function renderMemoryInjectionCard(item) {
   const heading = memoryElement("span", "memory-record-title");
   heading.append(
     memoryElement("span", "memory-record-kind", "检索与注入"),
-    memoryElement("strong", "", item.assistant_message_id ? `回复 #${item.assistant_message_id}` : "尚未关联回复"),
+    memoryElement("strong", "", item.assistant_message_id ? "回复记忆记录" : "尚未关联回复"),
   );
   head.append(heading, memoryPill(memoryLabel(item.provider_status), item.provider_status === "failed" ? "danger" : ""));
   const injected = item.actual_injected_count === null
-    ? "实际注入条数不可确认"
-    : `实际注入 ${item.actual_injected_count} 条`;
+    ? "加入请求上下文的条数无法确认"
+    : `加入请求上下文 ${item.actual_injected_count} 条`;
   const excluded = item.excluded_count === null ? "" : ` · 排除 ${item.excluded_count} 条`;
   card.append(
     head,
     memoryElement("span", "memory-record-time", formatMemoryTime(item.created_at)),
-    memoryElement("span", "memory-record-meta", `${item.provider_id || "Provider 未记录"}${item.model ? ` · ${item.model}` : ""}`),
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
-    memoryElement("span", "memory-record-meta", `会话 ${item.conversation_id}`),
+    memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
   card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
   return card;
@@ -292,6 +323,12 @@ function memoryRecordTime(item) {
   return Number.isFinite(timestamp) ? timestamp : 0;
 }
 
+function routineInjection(item) {
+  return !item.error
+    && item.provider_status !== "failed"
+    && (item.retrieval_status === "not_requested" || item.actual_injected_count === 0);
+}
+
 async function loadMemoryList(reset = false) {
   if (reset) {
     memoryLoadToken += 1;
@@ -303,7 +340,7 @@ async function loadMemoryList(reset = false) {
   if (!memoryFeed) memoryFeed = emptyMemoryFeed();
   const token = memoryLoadToken;
   const feed = memoryFeed;
-  const sources = memoryTab === "all" ? ["writes", "injections"] : [memoryTab];
+  const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"];
   memoryLoading = true;
   memoryLoadMore.disabled = true;
   memoryListStatus.textContent = reset ? "正在读取真实记录…" : "正在继续加载…";
@@ -322,6 +359,7 @@ async function loadMemoryList(reset = false) {
           ? candidate : newest,
       );
       const item = feed[source].buffer.shift();
+      if (memoryTab === "important" && source === "injections" && routineInjection(item)) continue;
       cards.push(source === "writes" ? renderMemoryWriteCard(item) : renderMemoryInjectionCard(item));
     }
     if (token !== memoryLoadToken) return;
@@ -359,45 +397,68 @@ function beginMemoryDetail(title) {
 
 function renderMemoryInjectionDetail(record) {
   memoryDetailBody.replaceChildren();
-  const summary = memoryElement("section", "memory-detail-section");
-  summary.append(
-    memoryElement("h3", "", record.assistant_message_id ? `回复 #${record.assistant_message_id}` : "尚未关联回复"),
+  const items = Array.isArray(record.items) ? record.items : [];
+  const conclusion = memoryElement("section", "memory-detail-section memory-conclusion");
+  const count = record.actual_injected_count;
+  const conclusionText = record.retrieval_status === "not_requested"
+    ? "本轮没有请求长期记忆检索。"
+    : count === null
+      ? "本轮是否把记忆加入发送上下文，现有记录无法确认。"
+      : count === 0
+        ? "本轮有检索或筛选记录，但没有记忆加入发送上下文。"
+        : `本轮记录到 ${count} 条记忆被加入发送上下文。`;
+  conclusion.append(
+    memoryElement("h3", "", "结论"),
+    memoryElement("p", "memory-conclusion-text", conclusionText),
     memoryFacts([
-      ["回复时间", formatMemoryTime(record.created_at)],
-      ["检索状态", memoryLabel(record.retrieval_status)],
-      ["选入长期记忆", record.prepared_memory_count],
-      ["实际注入条数", record.actual_injected_count === null ? "无法确认" : record.actual_injected_count],
-      ["Provider 状态", memoryLabel(record.provider_status)],
+      ["检索", memoryLabel(record.retrieval_status)],
+      ["请求", memoryLabel(record.request_status)],
+      ["Provider 返回", memoryLabel(record.provider_status)],
     ]),
+    memoryElement("p", "memory-evidence-note", "这些记录只能说明应用的检索、筛选与请求提交过程，不能证明模型实际采用了某条记忆。"),
   );
-  if (record.delivery_note) summary.append(memoryElement("p", "memory-note", record.delivery_note));
-  if (record.error) summary.append(memoryElement("p", "memory-error", record.error));
-  summary.append(memoryTechnicalSection([
+  if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
+  if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
+  memoryDetailBody.append(conclusion);
+
+  const sources = memoryElement("section", "memory-detail-section");
+  sources.append(memoryElement("h3", "", "来源摘要"));
+  if (!items.length) sources.append(memoryElement("p", "muted", "无内容"));
+  for (const item of items) {
+    const row = memoryElement("div", "memory-source-summary");
+    row.append(
+      memoryElement("strong", "", item.title || "未命名记录"),
+      memoryElement("span", "", `${SOURCE_LABELS[item.source_type] || item.source_type || "来源未记录"} · ${memoryLabel(item.injection_status)}`),
+    );
+    sources.append(row);
+  }
+  memoryDetailBody.append(sources);
+
+  const technical = memoryTechnicalSection([
+    ["回复时间", formatMemoryTime(record.created_at)],
     ["会话 ID", record.conversation_id],
+    ["回复消息 ID", record.assistant_message_id],
     ["请求 ID", record.request_id],
     ["Provider", record.provider_id],
     ["Profile", record.profile_id],
     ["模型", record.model],
+    ["已准备长期记忆", record.prepared_memory_count],
+    ["加入请求上下文", count === null ? "无法确认" : count],
+    ["排除条数", record.excluded_count],
     ["记忆交付方式", memoryLabel(record.memory_delivery_mode)],
     ["上下文状态", memoryLabel(record.context_status)],
-    ["请求状态", memoryLabel(record.request_status)],
-    ["排除条数", record.excluded_count],
     ["提交尝试时间", formatMemoryTime(record.submission_attempted_at)],
-  ]));
-  memoryDetailBody.append(summary);
-  const list = memoryElement("section", "memory-detail-section");
-  list.append(memoryElement("h3", "", "上下文记录"));
-  if (!record.items.length) list.append(memoryElement("p", "muted", "无可用记录"));
-  for (const item of record.items) {
+  ]);
+  for (const item of items) {
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(
       memoryElement("span", "", item.title),
       memoryPill(memoryLabel(item.injection_status)),
     );
-    details.append(
-      summaryRow,
-      memoryFacts([
+    const original = item.original_text || "";
+    const injected = item.injected_text || "";
+    details.append(summaryRow, memoryFacts([
         ["分类", item.classification === "long_term_memory" ? "长期记忆" : item.classification === "xinchao_now" ? "心潮状态" : "上下文 capsule"],
         ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
         ["来源 ID", item.source_id || "来源未提供唯一 ID"],
@@ -407,15 +468,20 @@ function renderMemoryInjectionDetail(record) {
         ["注入状态", memoryLabel(item.injection_status)],
         ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
         ["是否截断", item.was_truncated ? "是" : "否"],
-      ]),
-      memoryTextBlock("原始内容", item.original_text),
-      memoryTextBlock("实际发送给模型的文本", item.injected_text),
-      memoryElement("p", "memory-evidence-note", "原始对话证据：当前来源未提供可可靠关联的消息证据，不作反向推断。"),
-    );
+      ]));
+    if (original === injected) {
+      details.append(memoryTextBlock("内容", original, "无内容"));
+    } else {
+      details.append(
+        memoryTextBlock("原始内容", original, "无内容"),
+        memoryTextBlock("实际加入请求上下文的内容", injected, "无内容"),
+      );
+    }
+    details.append(memoryElement("p", "memory-evidence-note", "当前来源没有可可靠关联的逐条原始对话证据，不作反向推断。"));
     if (item.error) details.append(memoryElement("p", "memory-error", item.error));
-    list.append(details);
+    technical.append(details);
   }
-  memoryDetailBody.append(list);
+  memoryDetailBody.append(technical);
   memoryDetailBody.scrollTop = 0;
 }
 
@@ -1602,11 +1668,26 @@ function appendAttachment(bubble, attachment, url) {
 
 function putMessageInComposer(message, sendNow) {
   input.value = message?.text || "";
+  editingMessage = message || null;
+  editNotice.classList.toggle("hidden", !editingMessage);
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
+  resizeComposer();
   input.focus();
   if (sendNow) document.querySelector("#composer").requestSubmit();
+}
+
+function clearEditMode() {
+  editingMessage = null;
+  editNotice.classList.add("hidden");
+}
+
+function resizeComposer() {
+  input.style.height = "auto";
+  const height = Math.min(input.scrollHeight, 132);
+  input.style.height = `${height}px`;
+  input.style.overflowY = input.scrollHeight > 132 ? "auto" : "hidden";
 }
 
 function messageTool(label, icon, action) {
@@ -1627,6 +1708,7 @@ const COPY_ICON = '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16
 const MEMORY_ICON = '<path d="M7 6.5A3.5 3.5 0 0 1 10.5 3c.9 0 1.8.4 2.5 1a3.7 3.7 0 0 1 6 3c0 .5-.1 1-.3 1.4A3.5 3.5 0 0 1 18 15h-1v1.5A3.5 3.5 0 0 1 13.5 20c-1 0-1.8-.4-2.5-1a3.7 3.7 0 0 1-6-3c0-.5.1-1 .3-1.4A3.5 3.5 0 0 1 6 8h1V6.5Z"/><path d="M9 8.5c1.5.2 2.5 1.1 3 2.5m3-4c-1.5.2-2.5 1.1-3 2.5m0 1.5v5"/>';
 
 async function copyReply(text, button) {
+  const originalLabel = button.title || "复制";
   try {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -1648,8 +1730,8 @@ async function copyReply(text, button) {
     button.title = "已复制";
     showMemoryToast("已复制", false, 1600);
     setTimeout(() => {
-      button.setAttribute("aria-label", "复制回复");
-      button.title = "复制回复";
+      button.setAttribute("aria-label", originalLabel);
+      button.title = originalLabel;
     }, 1600);
   } catch {
     showMemoryToast("复制失败，请长按正文复制", true, 2200);
@@ -1658,7 +1740,8 @@ async function copyReply(text, button) {
 
 async function retryReply(messageId, mode, button) {
   button.disabled = true;
-  status.textContent = "Lucien 正在重新尝试…";
+  status.textContent = "正在处理";
+  showTypingIndicator();
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/retry`, {
       method: "POST",
@@ -1669,9 +1752,83 @@ async function retryReply(messageId, mode, button) {
     if (!response.ok) throw new Error(result?.error || String(response.status));
     render(result);
   } catch (error) {
+    hideTypingIndicator();
     button.disabled = false;
-    status.textContent = error.message === "conversation is busy" ? "Lucien 还在写…" : "重试未开始";
+    status.textContent = error.message === "conversation is busy" ? "正在处理" : "重试未开始";
     showMemoryToast("重试未开始，请稍后再试", true, 2200);
+  }
+}
+
+async function resendHistoricalMessage(message, text = message?.text || "") {
+  const previewResponse = await fetch(
+    `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
+    { headers: auth() },
+  );
+  const preview = await previewResponse.json().catch(() => null);
+  if (!previewResponse.ok) throw new Error(preview?.error || "无法确认历史消息范围");
+  const count = Number(preview.later_message_count || 0);
+  const confirmed = window.confirm(
+    `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
+    "只截断当前会话；Ombre Brain、心潮等长期记忆不会自动删除。是否继续？",
+  );
+  if (!confirmed) return false;
+
+  status.textContent = "正在处理";
+  showTypingIndicator();
+  const response = await fetch(`${API}/app/messages/${message.id}/resend`, {
+    method: "POST",
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify({
+      conversation_id: conversationId,
+      text,
+      expected_later_count: count,
+    }),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) {
+    hideTypingIndicator();
+    throw new Error(result?.error || "历史消息重发失败");
+  }
+  clearEditMode();
+  input.value = "";
+  resizeComposer();
+  await loadConversation();
+  const hasReply = [...messageCache.values()].some(({ message: item }) =>
+    item.from === "ai" && item.meta?.reply_to_message_id === result.id,
+  );
+  if (!hasReply) showTypingIndicator();
+  return true;
+}
+
+function rebuildMessageTimeline() {
+  messages.querySelectorAll(".time-separator").forEach(node => node.remove());
+  const groups = [...messages.querySelectorAll(".message-group[data-message-id]")];
+  let previous = null;
+  for (const group of groups) {
+    group.classList.remove("same-speaker");
+    const timestamp = Date.parse(group.dataset.timestamp || "");
+    if (previous?.speaker === group.dataset.speaker) group.classList.add("same-speaker");
+    if (Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= TIME_GAP_MS)) {
+      const date = new Date(timestamp);
+      const divider = document.createElement("time");
+      divider.className = "time-separator";
+      divider.dateTime = date.toISOString();
+      divider.dataset.short = date.toLocaleString("zh-CN", {
+        month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
+      });
+      divider.dataset.full = date.toLocaleString("zh-CN", {
+        year: "numeric", month: "2-digit", day: "2-digit", weekday: "short",
+        hour: "2-digit", minute: "2-digit", second: "2-digit",
+      });
+      divider.textContent = divider.dataset.short;
+      divider.title = divider.dataset.full;
+      divider.tabIndex = 0;
+      divider.addEventListener("click", () => {
+        divider.textContent = divider.textContent === divider.dataset.short ? divider.dataset.full : divider.dataset.short;
+      });
+      messages.insertBefore(divider, group);
+    }
+    previous = { speaker: group.dataset.speaker, timestamp };
   }
 }
 
@@ -1709,10 +1866,24 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   }
   const group = document.createElement("div");
   group.className = `message-group ${message.from === "human" ? "human-group" : "ai-reply"}`;
+  group.dataset.messageId = String(message.id);
+  group.dataset.speaker = message.from;
+  group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
   const tools = document.createElement("div");
   tools.className = "message-tools";
   if (message.from === "human") {
+    tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
+    tools.append(messageTool("重发", RETRY_ICON, button => {
+      button.disabled = true;
+      resendHistoricalMessage(message).then(started => {
+        if (!started) button.disabled = false;
+      }).catch(error => {
+        button.disabled = false;
+        status.textContent = "重发未开始";
+        showMemoryToast(error.message, true, 2600);
+      });
+    }));
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
@@ -1728,19 +1899,43 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
   }
+  let pressTimer = null;
+  let touchStart = null;
+  const clearPress = () => { clearTimeout(pressTimer); pressTimer = null; };
+  for (const bubble of bubbles) {
+    bubble.addEventListener("touchstart", event => {
+      if (event.touches.length !== 1) return;
+      touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      clearPress();
+      pressTimer = setTimeout(() => {
+        messages.querySelectorAll(".actions-open").forEach(node => node.classList.remove("actions-open"));
+        group.classList.add("actions-open");
+        group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 480);
+    }, { passive: true });
+    bubble.addEventListener("touchmove", event => {
+      if (!touchStart || !event.touches.length) return;
+      if (Math.hypot(event.touches[0].clientX - touchStart.x, event.touches[0].clientY - touchStart.y) > 12) clearPress();
+    }, { passive: true });
+    bubble.addEventListener("touchend", clearPress);
+    bubble.addEventListener("touchcancel", clearPress);
+  }
+  tools.addEventListener("click", () => group.classList.remove("actions-open"));
   group.append(...bubbles, tools);
+  if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
   else messages.append(group);
   messageNodes.set(message.id, group);
-  if (autoScroll && (wasFollowing || message.from === "human")) {
+  if (!historyRendering) rebuildMessageTimeline();
+  if (autoScroll && wasFollowing) {
     requestAnimationFrame(() => scrollToLatest(false));
   } else {
     requestAnimationFrame(updateScrollButton);
   }
   if (message.from !== "human") {
-    status.textContent = message.meta?.reply_status === "retrying" ? "Lucien 正在重新尝试…" : "在家";
+    status.textContent = message.meta?.reply_status === "retrying" ? "正在处理" : "连接正常";
   }
 }
 
@@ -1761,6 +1956,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   historyRendering = true;
   for (const message of result.messages) render(message, { autoScroll: false });
   historyRendering = false;
+  rebuildMessageTimeline();
   if (scrollAfterLoad) scrollToLatest(false);
   else updateScrollButton();
   return result.conversation;
@@ -1786,6 +1982,7 @@ async function loadOlderHistory() {
       render(message, { autoScroll: false, beforeNode: anchor });
     }
     historyRendering = false;
+    rebuildMessageTimeline();
     historyHasMore = Boolean(result.pagination?.has_more);
     historyBefore = result.pagination?.before || null;
     requestAnimationFrame(() => {
@@ -1803,7 +2000,7 @@ function connectStream() {
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
   stream.onopen = () => {
-    status.textContent = "在家";
+    status.textContent = "连接正常";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {
@@ -1831,6 +2028,7 @@ function connectStream() {
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
     }
+    hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
@@ -1842,7 +2040,10 @@ function connectStream() {
     }));
     if (followLatest) scrollToLatest(false);
   });
-  stream.onerror = () => status.textContent = "正在重新连接…";
+  stream.onerror = () => {
+    hideTypingIndicator();
+    status.textContent = "正在重新连接…";
+  };
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
     if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
@@ -1881,6 +2082,7 @@ async function loadConversation() {
   if ("speechSynthesis" in window) speechSynthesis.cancel();
   messageNodes.clear();
   messageCache.clear();
+  hideTypingIndicator();
   lastHumanMessage = undefined;
   followLatest = true;
   historyBefore = null;
@@ -1906,6 +2108,7 @@ async function switchConversation(id) {
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
+  clearEditMode();
   conversationId = id;
   localStorage.setItem(CONVERSATION_KEY, conversationId);
   await loadConversation();
@@ -1934,7 +2137,7 @@ function showUploadFeedback(text, filesToSend) {
   state.textContent = "正在上传…";
   bubble.append(state);
   messages.append(bubble);
-  scrollToLatest(false);
+  if (followLatest) scrollToLatest(false);
   return {
     fail(message = "上传失败，请重试") {
       state.classList.add("upload-failed");
@@ -2059,6 +2262,25 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   if (send.disabled) return;
   const text = input.value.trim();
   if (!text && !selectedFiles.length) return;
+  if (editingMessage) {
+    if (selectedFiles.length) {
+      showMemoryToast("编辑历史消息时不能新增附件", true, 2200);
+      return;
+    }
+    send.disabled = true;
+    input.readOnly = true;
+    try {
+      await resendHistoricalMessage(editingMessage, text);
+    } catch (error) {
+      status.textContent = "编辑重发未开始";
+      showMemoryToast(error.message, true, 2600);
+    } finally {
+      send.disabled = false;
+      input.readOnly = false;
+      input.focus();
+    }
+    return;
+  }
   const filesToSend = [...selectedFiles];
   send.disabled = true;
   input.readOnly = true;
@@ -2073,6 +2295,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = await Promise.all(filesToSend.map(upload));
     phase = "send";
+    showTypingIndicator();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
@@ -2099,12 +2322,14 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       meta: { conversation_id: conversationId, attachments },
     });
     input.value = "";
+    resizeComposer();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    status.textContent = "Lucien 正在写…";
+    status.textContent = "连接正常";
   } catch (error) {
+    hideTypingIndicator();
     if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
@@ -2153,7 +2378,7 @@ document.querySelector("#openMemoryCenter").addEventListener("click", () => open
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
-document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
+document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 document.querySelector("#chatMenuButton").addEventListener("click", () => chatMenuDialog.showModal());
 window.addEventListener("hashchange", showView);
@@ -2166,6 +2391,33 @@ messages.addEventListener("scroll", () => {
   }
 }, { passive: true });
 scrollToLatestButton.addEventListener("click", () => scrollToLatest(true));
+cancelEdit.addEventListener("click", () => {
+  clearEditMode();
+  input.value = "";
+  resizeComposer();
+  input.focus();
+});
+
+document.addEventListener("pointerdown", event => {
+  if (event.target.closest(".message-group")) return;
+  messages.querySelectorAll(".actions-open").forEach(node => node.classList.remove("actions-open"));
+});
+
+if (window.visualViewport) {
+  let lastViewportHeight = window.visualViewport.height;
+  const syncKeyboardViewport = () => {
+    const viewport = window.visualViewport;
+    document.documentElement.style.setProperty("--visual-viewport-height", `${viewport.height}px`);
+    document.documentElement.style.setProperty("--visual-viewport-offset", `${viewport.offsetTop}px`);
+    const resized = Math.abs(lastViewportHeight - viewport.height) > 8;
+    lastViewportHeight = viewport.height;
+    if (resized && followLatest && currentView() === "chat") requestAnimationFrame(() => scrollToLatest(false));
+  };
+  window.visualViewport.addEventListener("resize", syncKeyboardViewport);
+  window.visualViewport.addEventListener("scroll", syncKeyboardViewport);
+  syncKeyboardViewport();
+}
+
 files.addEventListener("change", () => {
   selectedFiles = Array.from(files.files).slice(0, 4);
   showSelectedFiles();
@@ -2175,6 +2427,8 @@ clearFiles.addEventListener("click", () => {
   files.value = "";
   showSelectedFiles();
 });
+
+input.addEventListener("input", resizeComposer);
 
 input.addEventListener("keydown", event => {
   if (event.key === "Enter" && !event.shiftKey) {

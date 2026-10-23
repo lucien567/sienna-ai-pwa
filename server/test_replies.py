@@ -402,6 +402,37 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(jobs[0]["attachments"]), 1)
         self.assertEqual(len(jobs[1]["attachments"]), 1)
 
+    async def test_history_resend_previews_then_replaces_only_the_selected_tail(self):
+        await self.coordinator.submit("rewrite", "sienna", "codex", "codex", "第一问", [])
+        await self.coordinator.wait_idle("rewrite")
+        second = await self.coordinator.submit("rewrite", "sienna", "codex", "codex", "原来的第二问", [])
+        await self.coordinator.wait_idle("rewrite")
+
+        preview = self.coordinator.history_resend_preview("rewrite", second["id"])
+        self.assertEqual(preview, {"later_message_count": 1, "text": "原来的第二问"})
+
+        resent = await self.coordinator.resend_history_message(
+            "rewrite", second["id"], "修改后的第二问", expected_later_count=1,
+        )
+        await self.coordinator.wait_idle("rewrite")
+
+        rows = self.storage.history("rewrite", 0, 20)
+        self.assertEqual([row["text"] for row in rows], ["第一问", "CODEX:ok", "修改后的第二问", "CODEX:ok"])
+        self.assertEqual(resent["text"], "修改后的第二问")
+
+    async def test_history_resend_never_crosses_conversations(self):
+        source = await self.coordinator.submit("one", "sienna", "codex", "codex", "只在 one", [])
+        await self.coordinator.wait_idle("one")
+        await self.coordinator.submit("two", "sienna", "codex", "codex", "只在 two", [])
+        await self.coordinator.wait_idle("two")
+
+        with self.assertRaisesRegex(ReplyError, "source user message not found"):
+            await self.coordinator.resend_history_message(
+                "two", source["id"], "不能串会话", expected_later_count=1,
+            )
+
+        self.assertEqual([row["text"] for row in self.storage.history("two", 0, 10)], ["只在 two", "CODEX:ok"])
+
     async def test_historical_image_followup_retry_does_not_duplicate_images(self):
         uploaded = self.attachments.upload("history.png", "image/png", b"history")
         await self.coordinator.submit(
