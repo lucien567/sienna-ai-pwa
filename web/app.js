@@ -2213,6 +2213,22 @@ messages.addEventListener("scroll", () => {
   }
 }, { passive: true });
 scrollToLatestButton.addEventListener("click", () => scrollToLatest(true));
+// Keep the composer visible above the Android keyboard without resetting reading position.
+if (window.visualViewport) {
+  let lastViewportHeight = window.visualViewport.height;
+  const syncKeyboardViewport = () => {
+    const viewport = window.visualViewport;
+    const inset = Math.max(0, window.innerHeight - viewport.height - viewport.offsetTop);
+    document.documentElement.style.setProperty("--keyboard-inset", `${inset}px`);
+    const resized = Math.abs(lastViewportHeight - viewport.height) > 8;
+    lastViewportHeight = viewport.height;
+    if (resized && followLatest && currentView() === "chat") requestAnimationFrame(() => scrollToLatest(false));
+  };
+  window.visualViewport.addEventListener("resize", syncKeyboardViewport);
+  window.visualViewport.addEventListener("scroll", syncKeyboardViewport);
+  syncKeyboardViewport();
+}
+
 files.addEventListener("change", () => {
   selectedFiles = Array.from(files.files).slice(0, 4);
   showSelectedFiles();
