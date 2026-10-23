@@ -122,7 +122,6 @@ function showView() {
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
     requestAnimationFrame(() => scrollToLatest(false));
-    if (!document.hidden) input.focus();
     loadPersonalityGrowthNotice();
   }
   if (active === "settings") loadSettings();
@@ -245,7 +244,7 @@ function renderMemoryInjectionCard(item) {
   const heading = memoryElement("span", "memory-record-title");
   heading.append(
     memoryElement("span", "memory-record-kind", "检索与注入"),
-    memoryElement("strong", "", item.assistant_message_id ? `回复 #${item.assistant_message_id}` : "尚未关联回复"),
+    memoryElement("strong", "", item.assistant_message_id ? "回复记忆记录" : "尚未关联回复"),
   );
   head.append(heading, memoryPill(memoryLabel(item.provider_status), item.provider_status === "failed" ? "danger" : ""));
   const injected = item.actual_injected_count === null
@@ -1731,6 +1730,13 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
     }
   }
   group.append(...bubbles, tools);
+  if (message.created_at) {
+    const time = document.createElement("time");
+    time.className = "message-time";
+    time.dateTime = message.created_at;
+    time.textContent = formatMemoryTime(message.created_at);
+    group.append(time);
+  }
   const existing = messageNodes.get(message.id);
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
@@ -2176,6 +2182,11 @@ clearFiles.addEventListener("click", () => {
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
+});
+
+input.addEventListener("input", () => {
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight, 132)}px`;
 });
 
 input.addEventListener("keydown", event => {
