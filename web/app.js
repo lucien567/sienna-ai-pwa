@@ -41,12 +41,15 @@ let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];
+let codexModelCapabilities = [];
 let memoryWriterModels = [];
 let memoryWriterModelRequest = 0;
 const conversationsButton = document.querySelector("#conversationsButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const chatMenuDialog = document.querySelector("#chatMenuDialog");
+const modelSheet = document.querySelector("#modelSheet");
+const modelPillLabel = document.querySelector("#modelPillLabel");
 const memoryList = document.querySelector("#memoryList");
 const memoryListStatus = document.querySelector("#memoryListStatus");
 const memoryLoadMore = document.querySelector("#memoryLoadMore");
@@ -76,6 +79,8 @@ let uploadFeedback;
 let stream;
 let leavingDeleted = false;
 let settingsReturnView = "home";
+let activeSettingsCategory = "";
+const settingsScrollPositions = new Map();
 let memoryTab = "important";
 let memoryFeed = null;
 let memoryLoadToken = 0;
@@ -97,7 +102,7 @@ function updateStatusDot() {
   const text = status.textContent || "连接中";
   status.dataset.state = /失败|错误|超时|未配置|断开|离线/.test(text)
     ? "error"
-    : /连接中|重连|发送|上传|处理/.test(text) ? "connecting" : "connected";
+    : /连接中|重连|发送|上传|处理|等待/.test(text) ? "connecting" : "connected";
   status.setAttribute("aria-label", text);
   status.title = text;
 }
@@ -153,6 +158,7 @@ function showView() {
   if (active === "chat") {
     if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
     loadPersonalityGrowthNotice();
+    if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
@@ -164,9 +170,9 @@ function go(view) {
   location.hash = `#/${view}`;
 }
 
-function openSettings(returnView) {
+function openSettings(returnView, category = "") {
   settingsReturnView = returnView;
-  document.querySelector("#settingsHome").setAttribute("aria-label", returnView === "chat" ? "返回聊天" : "回家");
+  showSettingsCategory(category);
   go("settings");
 }
 
@@ -818,11 +824,266 @@ function setRoute(nextAgent = "codex", nextProvider, bound = false) {
   [providerId, , agentId] = route;
   conversationBound = bound;
   document.querySelector("#agentButton").textContent = `模型通道 · ${route[1]}`;
+  updateModelPill();
   empty.replaceChildren(
     "文字通道已准备好。",
     document.createElement("br"),
     "发给 Lucien 的第一句话吧。",
   );
+}
+
+const REASONING_LABELS = {
+  none: "无", minimal: "极低", low: "低", medium: "中", high: "高",
+  xhigh: "极高", max: "最高", ultra: "极致",
+};
+const SETTINGS_TITLES = {
+  model: "模型与连接",
+  memory: "记忆系统",
+  personalization: "个性化",
+  notifications: "通知",
+  advanced: "诊断与高级设置",
+};
+
+function applySettingsPayload(result) {
+  settingsData = result.claude || settingsData;
+  chatModelSettings = result.chat_model || chatModelSettings;
+  codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
+  codexModelCapabilities = Array.isArray(result.codex_model_capabilities)
+    ? result.codex_model_capabilities
+    : codexModelCapabilities;
+  updateModelPill();
+}
+
+function codexCapability(model) {
+  return codexModelCapabilities.find(item => item.id === model);
+}
+
+function reasoningForModel(model) {
+  const capability = codexCapability(model);
+  const supported = capability?.supported_reasoning_efforts || [];
+  const saved = chatModelSettings.reasoning_efforts?.[model];
+  if (supported.includes(saved)) return saved;
+  return supported.includes(capability?.default_reasoning_effort)
+    ? capability.default_reasoning_effort
+    : "";
+}
+
+function activeExternalProfile(provider) {
+  const config = settingsData.find(item => item.provider_id === provider);
+  return config?.profiles?.find(item => item.id === config.active_profile_id) || config;
+}
+
+function activeChatModel() {
+  if (providerId === "codex") {
+    const model = chatModelSettings.resolved_model || chatModelSettings.default_model || chatModelSettings.model || "Codex";
+    const capability = codexCapability(model);
+    return {
+      provider_id: "codex",
+      model,
+      display_name: capability?.display_name || model,
+      provider_label: "Codex",
+      reasoning_effort: reasoningForModel(model),
+    };
+  }
+  const profile = activeExternalProfile(providerId);
+  const route = ROUTES.find(([id]) => id === providerId);
+  return {
+    provider_id: providerId,
+    profile_id: profile?.id || "",
+    model: profile?.model || "",
+    display_name: profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
+    provider_label: route?.[1] || providerId,
+    reasoning_effort: "",
+  };
+}
+
+function updateModelPill() {
+  if (!modelPillLabel) return;
+  const selected = activeChatModel();
+  const effort = selected.reasoning_effort ? REASONING_LABELS[selected.reasoning_effort] || selected.reasoning_effort : "默认";
+  modelPillLabel.textContent = `${selected.display_name} · ${effort}`;
+  document.querySelector("#modelPill").title = `${selected.display_name} · ${effort}`;
+}
+
+function availableChatModels() {
+  const items = codexModels.map(model => {
+    const capability = codexCapability(model);
+    return {
+      provider_id: "codex",
+      model,
+      display_name: capability?.display_name || model,
+      provider_label: "Codex",
+    };
+  });
+  for (const config of settingsData.filter(item => item.ready)) {
+    if (config.provider_id === "claude_code_cli") {
+      items.push({
+        provider_id: config.provider_id,
+        model: config.model || "",
+        display_name: config.model || "Claude Code 默认",
+        provider_label: "Claude Code",
+      });
+      continue;
+    }
+    for (const profile of config.profiles || []) {
+      if (!profile.model || !profile.api_key_configured) continue;
+      items.push({
+        provider_id: config.provider_id,
+        profile_id: profile.id,
+        model: profile.model,
+        display_name: profile.model,
+        provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
+      });
+    }
+  }
+  return items;
+}
+
+function isActiveChatModel(item, active) {
+  if (item.provider_id !== active.provider_id) return false;
+  if (item.provider_id === "codex") return item.model === active.model;
+  return item.profile_id ? item.profile_id === active.profile_id : item.model === active.model;
+}
+
+function renderModelSheet(filter = "") {
+  const active = activeChatModel();
+  const items = availableChatModels();
+  const query = filter.trim().toLocaleLowerCase("zh-CN");
+  const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
+  const list = document.querySelector("#modelChoiceList");
+  list.replaceChildren(...visible.map(item => {
+    const button = document.createElement("button");
+    const selected = isActiveChatModel(item, active);
+    button.type = "button";
+    button.className = "model-choice";
+    button.setAttribute("role", "option");
+    button.setAttribute("aria-selected", String(selected));
+    button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
+    button.querySelector("strong").textContent = item.display_name;
+    button.querySelector("small").textContent = item.provider_label;
+    button.addEventListener("click", () => selectChatModel(item, button));
+    return button;
+  }));
+  if (!visible.length) list.textContent = query ? "没有匹配的模型。" : "还没有已配置且可用的模型。";
+
+  const reasoning = document.querySelector("#reasoningChoices");
+  const hint = document.querySelector("#reasoningHint");
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  if (!efforts.length) {
+    hint.textContent = active.provider_id === "codex"
+      ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
+      : "这个 Provider 暂未接入可验证的思考强度，保持模型默认。";
+    const button = document.createElement("button");
+    button.type = "button";
+    button.disabled = true;
+    button.className = "reasoning-choice selected";
+    button.textContent = "模型默认";
+    reasoning.replaceChildren(button);
+    return;
+  }
+  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位。`;
+  reasoning.replaceChildren(...efforts.map(effort => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = `reasoning-choice${effort === active.reasoning_effort ? " selected" : ""}`;
+    button.textContent = REASONING_LABELS[effort] || effort;
+    button.addEventListener("click", () => saveReasoningEffort(effort, button));
+    return button;
+  }));
+}
+
+async function switchChatProvider(item) {
+  if (conversationBound && item.provider_id !== providerId) {
+    const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider_id: item.provider_id }),
+    });
+    if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换模型。" : "聊天通道切换失败。");
+  }
+  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+    const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
+    if (!response.ok) throw new Error("模型配置切换失败。");
+    settingsData = (await response.json()).claude;
+  }
+  const nextAgent = ROUTES.find(([id]) => id === item.provider_id)?.[2] || "codex";
+  setRoute(nextAgent, item.provider_id, conversationBound);
+}
+
+async function selectChatModel(item, button) {
+  button.disabled = true;
+  try {
+    await switchChatProvider(item);
+    if (item.provider_id === "codex") {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ model: item.model, reasoning_effort: reasoningForModel(item.model) }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "模型切换失败");
+      chatModelSettings = result.chat_model;
+    }
+    updateModelPill();
+    renderModelSheet(document.querySelector("#modelSearch").value);
+  } catch (error) {
+    showMemoryToast(error.message, true, 2600);
+    button.disabled = false;
+  }
+}
+
+async function saveReasoningEffort(effort, button) {
+  button.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: chatModelSettings.model || "", reasoning_effort: effort }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "思考强度保存失败");
+    chatModelSettings = result.chat_model;
+    updateModelPill();
+    renderModelSheet(document.querySelector("#modelSearch").value);
+  } catch (error) {
+    showMemoryToast(error.message, true, 2600);
+    button.disabled = false;
+  }
+}
+
+async function refreshModelPickerSettings() {
+  const response = await fetch(`${API}/app/settings`);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "模型列表不可用");
+  applySettingsPayload(result);
+}
+
+async function openModelSheet() {
+  document.querySelector("#modelSearch").value = "";
+  renderModelSheet();
+  if (!modelSheet.open) modelSheet.showModal();
+  try {
+    await refreshModelPickerSettings();
+    renderModelSheet();
+  } catch (error) {
+    document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
+  }
+}
+
+function showSettingsCategory(category = "") {
+  settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
+  activeSettingsCategory = category;
+  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+  document.querySelectorAll("[data-settings-category]").forEach(section => {
+    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+  });
+  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+  document.querySelector("#settingsHome").setAttribute("aria-label", category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  requestAnimationFrame(() => {
+    document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
+  });
 }
 
 function showSettingsProviders() {
@@ -1191,7 +1452,7 @@ async function loadPersonalityGrowth() {
   }
 }
 
-personalityGrowthNotice.addEventListener("click", () => openSettings("chat"));
+personalityGrowthNotice.addEventListener("click", () => openSettings("chat", "memory"));
 
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
@@ -1211,6 +1472,8 @@ async function loadSettings() {
     memoryWriterSettings = result.memory_writer || {};
     memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
+    codexModelCapabilities = result.codex_model_capabilities || [];
+    updateModelPill();
     document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
     document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
@@ -1246,7 +1509,16 @@ document.querySelector("#personalizationForm").addEventListener("submit", async 
 });
 document.querySelector("#agentButton").addEventListener("click", () => {
   if (chatMenuDialog.open) chatMenuDialog.close();
-  openSettings("chat");
+  openSettings("chat", "model");
+});
+document.querySelectorAll("[data-settings-target]").forEach(button => {
+  button.addEventListener("click", () => showSettingsCategory(button.dataset.settingsTarget));
+});
+document.querySelector("#modelPill").addEventListener("click", openModelSheet);
+document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
+document.querySelector("#manageModels").addEventListener("click", () => {
+  modelSheet.close();
+  openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
@@ -1269,7 +1541,7 @@ document.querySelector("#refreshChatModels").addEventListener("click", async () 
     const response = await fetch(`${API}/app/settings`);
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "模型列表不可用");
-    codexModels = result.codex_models || [];
+    applySettingsPayload(result);
     showChatModelSettings(preferred);
   } catch (error) {
     showChatModelInput(true, preferred);
@@ -1403,12 +1675,18 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       const response = await fetch(`${API}/app/settings/chat-model`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: currentChatModel(), stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true, claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true }),
+        body: JSON.stringify({
+          model: currentChatModel(),
+          reasoning_effort: reasoningForModel(currentChatModel() || chatModelSettings.default_model),
+          stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true,
+          claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true,
+        }),
       });
       const result = await response.json();
       if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
       chatModelSettings = result.chat_model;
       showChatModelSettings();
+      updateModelPill();
       settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
       return;
     }
@@ -1935,7 +2213,9 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
     requestAnimationFrame(updateScrollButton);
   }
   if (message.from !== "human") {
-    status.textContent = message.meta?.reply_status === "retrying" ? "正在处理" : "连接正常";
+    status.textContent = message.meta?.reply_status === "retrying"
+      ? "正在处理"
+      : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";
   }
 }
 
@@ -2000,7 +2280,7 @@ function connectStream() {
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
   stream.onopen = () => {
-    status.textContent = "连接正常";
+    status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {
@@ -2327,7 +2607,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    status.textContent = "连接正常";
+    status.textContent = "等待模型响应";
   } catch (error) {
     hideTypingIndicator();
     if (phase === "upload") {
@@ -2347,7 +2627,6 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
-    send.textContent = "↑";
     input.focus();
   }
 });
@@ -2362,18 +2641,29 @@ function startConversation() {
 newChat.addEventListener("click", () => startConversation());
 document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
 conversationsButton.addEventListener("click", () => {
-  chatMenuDialog.close();
+  if (chatMenuDialog.open) chatMenuDialog.close();
   openConversations();
 });
 document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+for (const dialog of [chatMenuDialog, conversationDialog, modelSheet]) {
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+}
 pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
-document.querySelector("#backHome").addEventListener("click", () => go("home"));
+document.querySelector("#backHome").addEventListener("click", () => {
+  chatMenuDialog.close();
+  go("home");
+});
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
-document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
+document.querySelector("#settingsHome").addEventListener("click", () => {
+  if (activeSettingsCategory) showSettingsCategory();
+  else go(settingsReturnView);
+});
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
@@ -2381,6 +2671,30 @@ document.querySelector("#memoryWritesTab").addEventListener("click", () => setMe
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 document.querySelector("#chatMenuButton").addEventListener("click", () => chatMenuDialog.showModal());
+
+{
+  const handle = document.querySelector("#modelSheetHandle");
+  let dragStart = 0;
+  let dragging = false;
+  handle.addEventListener("pointerdown", event => {
+    dragStart = event.clientY;
+    dragging = true;
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!dragging) return;
+    modelSheet.style.setProperty("--sheet-drag", `${Math.max(0, event.clientY - dragStart)}px`);
+  });
+  const finishDrag = event => {
+    if (!dragging) return;
+    dragging = false;
+    const distance = Math.max(0, event.clientY - dragStart);
+    modelSheet.style.removeProperty("--sheet-drag");
+    if (distance > 90) modelSheet.close();
+  };
+  handle.addEventListener("pointerup", finishDrag);
+  handle.addEventListener("pointercancel", finishDrag);
+}
 window.addEventListener("hashchange", showView);
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
@@ -2431,7 +2745,7 @@ clearFiles.addEventListener("click", () => {
 input.addEventListener("input", resizeComposer);
 
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     document.querySelector("#composer").requestSubmit();
   }

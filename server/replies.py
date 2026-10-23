@@ -470,6 +470,11 @@ class ReplyCoordinator:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
         queued_at = time.monotonic()
+        chat_settings_snapshot = (
+            dict(self.executor.chat_settings(""))
+            if provider_id == "codex" and hasattr(self.executor, "chat_settings")
+            else {}
+        )
 
         async def run() -> None:
             if previous is not None:
@@ -486,6 +491,7 @@ class ReplyCoordinator:
                 attachments,
                 queued_at,
                 reply_message_id,
+                chat_settings_snapshot=chat_settings_snapshot,
                 independent_auto=independent_auto,
             )
 
@@ -509,6 +515,7 @@ class ReplyCoordinator:
         queued_at: float,
         reply_message_id: int | None = None,
         *,
+        chat_settings_snapshot: dict[str, object] | None = None,
         independent_auto: bool = False,
     ) -> None:
         reply_started = time.monotonic()
@@ -710,6 +717,7 @@ class ReplyCoordinator:
                 "_provider_diagnostic_observer": provider_diagnostic,
                 "_reply_delta_observer": reply_delta,
                 "_auto_draft": independent_auto,
+                "_chat_settings_snapshot": chat_settings_snapshot or {},
             }
 
             prior, vision_attachments = self._history_with_vision(

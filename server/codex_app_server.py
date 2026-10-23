@@ -219,6 +219,7 @@ async def stream_codex_app_server(
     prompt: str,
     image_paths: list[str] | tuple[str, ...],
     reasoning_summary: str,
+    reasoning_effort: str = "",
     spawn: Callable[..., Awaitable[object]] | None = None,
     total_timeout_seconds: float = CODEX_TURN_TIMEOUT_SECONDS,
     no_progress_timeout_seconds: float = CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
@@ -290,15 +291,18 @@ async def stream_codex_app_server(
             {"type": "localImage", "path": str(path)}
             for path in image_paths
         )
+        turn_params = {
+            "threadId": thread_id,
+            "input": inputs,
+            "summary": reasoning_summary,
+        }
+        if reasoning_effort:
+            turn_params["effort"] = reasoning_effort
         turn_result = await _request(
             process,
             3,
             "turn/start",
-            {
-                "threadId": thread_id,
-                "input": inputs,
-                "summary": reasoning_summary,
-            },
+            turn_params,
             pending,
             deadline,
         )

@@ -82,7 +82,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    status.textContent = "连接正常";
+    status.textContent = "等待模型响应";
   } catch (error) {
     hideTypingIndicator();
     if (phase === "upload") {
@@ -102,7 +102,6 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
-    send.textContent = "↑";
     input.focus();
   }
 });
@@ -117,18 +116,29 @@ function startConversation() {
 newChat.addEventListener("click", () => startConversation());
 document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
 conversationsButton.addEventListener("click", () => {
-  chatMenuDialog.close();
+  if (chatMenuDialog.open) chatMenuDialog.close();
   openConversations();
 });
 document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+for (const dialog of [chatMenuDialog, conversationDialog, modelSheet]) {
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) dialog.close();
+  });
+}
 pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
-document.querySelector("#backHome").addEventListener("click", () => go("home"));
+document.querySelector("#backHome").addEventListener("click", () => {
+  chatMenuDialog.close();
+  go("home");
+});
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
-document.querySelector("#settingsHome").addEventListener("click", () => go(settingsReturnView));
+document.querySelector("#settingsHome").addEventListener("click", () => {
+  if (activeSettingsCategory) showSettingsCategory();
+  else go(settingsReturnView);
+});
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
@@ -136,6 +146,30 @@ document.querySelector("#memoryWritesTab").addEventListener("click", () => setMe
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 document.querySelector("#chatMenuButton").addEventListener("click", () => chatMenuDialog.showModal());
+
+{
+  const handle = document.querySelector("#modelSheetHandle");
+  let dragStart = 0;
+  let dragging = false;
+  handle.addEventListener("pointerdown", event => {
+    dragStart = event.clientY;
+    dragging = true;
+    handle.setPointerCapture(event.pointerId);
+  });
+  handle.addEventListener("pointermove", event => {
+    if (!dragging) return;
+    modelSheet.style.setProperty("--sheet-drag", `${Math.max(0, event.clientY - dragStart)}px`);
+  });
+  const finishDrag = event => {
+    if (!dragging) return;
+    dragging = false;
+    const distance = Math.max(0, event.clientY - dragStart);
+    modelSheet.style.removeProperty("--sheet-drag");
+    if (distance > 90) modelSheet.close();
+  };
+  handle.addEventListener("pointerup", finishDrag);
+  handle.addEventListener("pointercancel", finishDrag);
+}
 window.addEventListener("hashchange", showView);
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
@@ -186,7 +220,7 @@ clearFiles.addEventListener("click", () => {
 input.addEventListener("input", resizeComposer);
 
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey) {
+  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     document.querySelector("#composer").requestSubmit();
   }

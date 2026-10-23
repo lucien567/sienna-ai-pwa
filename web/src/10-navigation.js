@@ -46,6 +46,7 @@ function showView() {
   if (active === "chat") {
     if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
     loadPersonalityGrowthNotice();
+    if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
@@ -57,9 +58,9 @@ function go(view) {
   location.hash = `#/${view}`;
 }
 
-function openSettings(returnView) {
+function openSettings(returnView, category = "") {
   settingsReturnView = returnView;
-  document.querySelector("#settingsHome").setAttribute("aria-label", returnView === "chat" ? "返回聊天" : "回家");
+  showSettingsCategory(category);
   go("settings");
 }
 

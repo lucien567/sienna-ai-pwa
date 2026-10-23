@@ -25,7 +25,9 @@ from server.codex_chat import (
     build_model_input,
     codex_route,
     generate_memory_plan,
+    list_codex_model_capabilities,
     list_codex_models,
+    resolve_codex_reasoning_effort,
     stream_chat_events,
     summarize_context,
 )
@@ -232,6 +234,7 @@ class ProviderModelsRequest(BaseModel):
 
 class ChatModelSettingsUpdate(BaseModel):
     model: str = Field(default="", max_length=200)
+    reasoning_effort: str | None = Field(default=None, max_length=20)
     stream_enabled: bool = False
     claude_stream_enabled: bool = False
 
@@ -392,12 +395,21 @@ async def collect_codex_reply(
     submission_observer = external.get("_submission_observer")
     if callable(submission_observer):
         submission_observer()
-    chat_settings = local_executor.chat_settings(codex_route()["model"])
-    selected_model = str(chat_settings["resolved_model"])
+    capabilities = list_codex_model_capabilities()
+    chat_settings = external.get("_chat_settings_snapshot") or local_executor.chat_settings("")
+    selected_model = str(chat_settings.get("model") or codex_route()["model"])
+    selected_effort = resolve_codex_reasoning_effort(
+        selected_model, chat_settings.get("reasoning_efforts"), capabilities,
+    )
     personalization = str(external.get("personalization") or "")
     events = (
-        stream_chat_events(prompt, image_paths, selected_model, personalization=personalization)
-        if personalization else stream_chat_events(prompt, image_paths, selected_model)
+        stream_chat_events(
+            prompt, image_paths, selected_model, selected_effort,
+            personalization=personalization,
+        )
+        if personalization else stream_chat_events(
+            prompt, image_paths, selected_model, selected_effort,
+        )
     )
     async for event in events:
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
@@ -733,12 +745,20 @@ async def get_reply_diagnostics():
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
+        capabilities = list_codex_model_capabilities()
+        chat_model = local_executor.chat_settings(codex_route()["model"])
+        chat_model["reasoning_effort"] = resolve_codex_reasoning_effort(
+            str(chat_model["resolved_model"]),
+            chat_model.get("reasoning_efforts"),
+            capabilities,
+        )
         return {
             "claude": await local_executor.settings(),
-            "chat_model": local_executor.chat_settings(codex_route()["model"]),
+            "chat_model": chat_model,
             "memory_writer": local_executor.writer_settings(codex_route()["model"]),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
+            "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
         }
     except ProviderError:
@@ -754,16 +774,24 @@ async def update_personalization(body: PersonalizationUpdate):
 
 @app.put("/relay/app/settings/chat-model")
 async def update_chat_model_settings(body: ChatModelSettingsUpdate):
-    if reply_coordinator.any_busy:
-        return JSONResponse(
-            {"error": "wait for replies before changing settings"},
-            status_code=409,
-        )
     try:
+        default_model = codex_route()["model"]
+        capabilities = list_codex_model_capabilities()
+        selected_model = body.model or default_model
+        selected = next((item for item in capabilities if item["id"] == selected_model), None)
+        supported = selected.get("supported_reasoning_efforts", []) if selected else []
+        if body.reasoning_effort and body.reasoning_effort not in supported:
+            raise ProviderError("reasoning effort is not supported by this model")
+        settings = local_executor.update_chat_settings(
+            body.model_dump(exclude_unset=True), default_model,
+        )
+        settings["reasoning_effort"] = resolve_codex_reasoning_effort(
+            str(settings["resolved_model"]),
+            settings.get("reasoning_efforts"),
+            capabilities,
+        )
         return {
-            "chat_model": local_executor.update_chat_settings(
-                body.model_dump(), codex_route()["model"],
-            )
+            "chat_model": settings,
         }
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)

@@ -59,7 +59,7 @@ function connectStream() {
   const params = new URLSearchParams({ conversation_id: conversationId });
   stream = new EventSource(`${API}/app/stream?${params}`);
   stream.onopen = () => {
-    status.textContent = "连接正常";
+    status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {

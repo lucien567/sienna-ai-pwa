@@ -41,12 +41,15 @@ let chatModelSettings = {};
 let memoryWriterSettings = {};
 let memoryWriterRetryableCount = 0;
 let codexModels = [];
+let codexModelCapabilities = [];
 let memoryWriterModels = [];
 let memoryWriterModelRequest = 0;
 const conversationsButton = document.querySelector("#conversationsButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const chatMenuDialog = document.querySelector("#chatMenuDialog");
+const modelSheet = document.querySelector("#modelSheet");
+const modelPillLabel = document.querySelector("#modelPillLabel");
 const memoryList = document.querySelector("#memoryList");
 const memoryListStatus = document.querySelector("#memoryListStatus");
 const memoryLoadMore = document.querySelector("#memoryLoadMore");
@@ -76,6 +79,8 @@ let uploadFeedback;
 let stream;
 let leavingDeleted = false;
 let settingsReturnView = "home";
+let activeSettingsCategory = "";
+const settingsScrollPositions = new Map();
 let memoryTab = "important";
 let memoryFeed = null;
 let memoryLoadToken = 0;
@@ -97,7 +102,7 @@ function updateStatusDot() {
   const text = status.textContent || "连接中";
   status.dataset.state = /失败|错误|超时|未配置|断开|离线/.test(text)
     ? "error"
-    : /连接中|重连|发送|上传|处理/.test(text) ? "connecting" : "connected";
+    : /连接中|重连|发送|上传|处理|等待/.test(text) ? "connecting" : "connected";
   status.setAttribute("aria-label", text);
   status.title = text;
 }
