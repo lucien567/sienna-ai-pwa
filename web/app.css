@@ -1155,3 +1155,14 @@ dialog::backdrop {
   backdrop-filter: blur(8px); cursor: pointer; font-size: 1.25rem; transition: opacity .18s; }
 .reading-to-latest.hidden { display: none; }
 @media (max-width:760px) { .reading-to-latest { bottom: 70px; } }
+
+/* Chat polish: soft glass and compact mobile status indicator. */
+.chat-view { background: radial-gradient(ellipse at 90% 80%,rgba(185,207,232,.22),transparent 52%),linear-gradient(155deg,#f7faff,#edf4fb 65%,#e7eff8); }
+.chat-header { position: relative; z-index: 2; }
+.chat-identity #status { display: block; width: 11px; height: 11px; border-radius: 50%; font-size: 0; color: transparent; background: #5dbd90; box-shadow: 0 0 0 4px rgba(93,189,144,.12),0 0 12px rgba(93,189,144,.34); animation: home-status-breathe 3s ease-in-out infinite; }
+.chat-identity #status[data-state="connecting"] { background: #e6b456; box-shadow: 0 0 0 4px rgba(230,180,86,.14); }
+.chat-identity #status[data-state="error"] { background: #e17b7b; box-shadow: 0 0 0 4px rgba(225,123,123,.14); animation: none; }
+@keyframes home-status-breathe { 0%,100% { opacity:.72; transform:scale(.93); } 50% { opacity:1; transform:scale(1.09); } }
+.composer #send { border-radius: 50%; transition: transform .16s ease,box-shadow .16s ease; }
+.composer #send:not(:disabled):active { transform:scale(.92); box-shadow:0 2px 8px rgba(74,144,226,.2); }
+@media (prefers-reduced-motion:reduce) { .chat-identity #status { animation:none; } .composer #send { transition:none; } }
