@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=58">
+  <link rel="stylesheet" href="app.css?v=59">
 </head>
 <body>
   <section id="login" class="login">
@@ -68,7 +68,10 @@
           <span id="status" role="status" aria-label="连接中" title="连接中"></span>
         </button>
         <span aria-hidden="true"></span>
-        <button id="chatMenuButton" class="icon-button" type="button" aria-label="更多选项"><span aria-hidden="true">•••</span></button>
+        <div class="chat-header-actions">
+          <button id="backHome" class="icon-button" type="button" aria-label="回到小家" title="回到小家"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V20h11v-9.5M10 20v-5h4v5"/></svg></button>
+          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="设置" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+        </div>
       </header>
       <section id="messages" aria-live="polite">
         <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
@@ -303,14 +306,6 @@
 
   </main>
 
-  <dialog id="chatMenuDialog" aria-label="聊天菜单">
-    <div class="chat-menu">
-      <button id="backHome" type="button">回到小家</button>
-      <button id="newChat" type="button">新对话</button>
-      <button id="agentButton" type="button">模型与连接</button>
-    </div>
-  </dialog>
-
   <dialog id="conversationDialog">
     <div class="dialog-head"><strong>会话</strong><button id="closeConversations" type="button">关闭</button></div>
     <div id="conversationList" class="conversation-list"></div>
@@ -337,6 +332,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=58"></script>
+  <script type="module" src="app.js?v=59"></script>
 </body>
 </html>

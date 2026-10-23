@@ -39,7 +39,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const filesToSend = [...selectedFiles];
   send.disabled = true;
   input.readOnly = true;
-  for (const button of [newChat, conversationsButton, document.querySelector("#agentButton")]) button.disabled = true;
+  conversationsButton.disabled = true;
   files.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
@@ -98,7 +98,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   } finally {
     send.disabled = false;
     input.readOnly = false;
-    for (const button of [newChat, conversationsButton, document.querySelector("#agentButton")]) button.disabled = false;
+    conversationsButton.disabled = false;
     files.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
@@ -109,29 +109,24 @@ document.querySelector("#composer").addEventListener("submit", async event => {
 function startConversation() {
   setRoute(agentId, providerId, false);
   conversationDialog.close();
-  if (chatMenuDialog.open) chatMenuDialog.close();
   go("chat");
   return switchConversation(`chat-${crypto.randomUUID()}`);
 }
-newChat.addEventListener("click", () => startConversation());
 document.querySelector("#listNewChat").addEventListener("click", () => startConversation());
 conversationsButton.addEventListener("click", () => {
-  if (chatMenuDialog.open) chatMenuDialog.close();
   openConversations();
 });
 document.querySelector("#closeConversations").addEventListener("click", () => conversationDialog.close());
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
-for (const dialog of [chatMenuDialog, conversationDialog, modelSheet]) {
+for (const dialog of [conversationDialog, modelSheet]) {
   dialog.addEventListener("click", event => {
     if (event.target === dialog) dialog.close();
   });
 }
 pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
-document.querySelector("#backHome").addEventListener("click", () => {
-  chatMenuDialog.close();
-  go("home");
-});
+document.querySelector("#backHome").addEventListener("click", () => go("home"));
+document.querySelector("#chatSettingsButton").addEventListener("click", () => openSettings("chat"));
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
@@ -145,8 +140,6 @@ document.querySelector("#memoryAllTab").addEventListener("click", () => setMemor
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
-document.querySelector("#chatMenuButton").addEventListener("click", () => chatMenuDialog.showModal());
-
 {
   const handle = document.querySelector("#modelSheetHandle");
   let dragStart = 0;

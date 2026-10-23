@@ -10,7 +10,6 @@ function setRoute(nextAgent = "codex", nextProvider, bound = false) {
   const route = ROUTES.find(([id]) => id === nextProvider) || ROUTES.find(([, , owner]) => owner === nextAgent) || ROUTES[0];
   [providerId, , agentId] = route;
   conversationBound = bound;
-  document.querySelector("#agentButton").textContent = `模型通道 · ${route[1]}`;
   updateModelPill();
   empty.replaceChildren(
     "文字通道已准备好。",
@@ -693,10 +692,6 @@ document.querySelector("#personalizationForm").addEventListener("submit", async 
   } finally {
     button.disabled = false;
   }
-});
-document.querySelector("#agentButton").addEventListener("click", () => {
-  if (chatMenuDialog.open) chatMenuDialog.close();
-  openSettings("chat", "model");
 });
 document.querySelectorAll("[data-settings-target]").forEach(button => {
   button.addEventListener("click", () => showSettingsCategory(button.dataset.settingsTarget));
