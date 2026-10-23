@@ -16,6 +16,8 @@ const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
 const empty = document.querySelector("#empty");
 const status = document.querySelector("#status");
+const statusObserver = new MutationObserver(() => { const t = status.textContent || ""; status.dataset.state = /失败|错误|超时|未配置|断开/.test(t) ? "error" : /连接中|重连/.test(t) ? "connecting" : "connected"; status.setAttribute("aria-label",t); status.title = t; });
+statusObserver.observe(status,{childList:true,characterData:true,subtree:true});
 const input = document.querySelector("#input");
 const send = document.querySelector("#send");
 const files = document.querySelector("#files");
@@ -2103,7 +2105,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    status.textContent = "Lucien 正在写…";
+    status.textContent = "连接正常";
   } catch (error) {
     if (phase === "upload") {
       uploadFeedback?.fail(error.message);
