@@ -16,6 +16,17 @@ const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
 const empty = document.querySelector("#empty");
 const status = document.querySelector("#status");
+let typingIndicator = null;
+function showTypingIndicator() {
+  if (typingIndicator?.isConnected) return;
+  typingIndicator = document.createElement("div");
+  typingIndicator.className = "message-group ai-reply typing-indicator";
+  typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
+  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  messages.append(typingIndicator);
+  if (followLatest) scrollToLatest(false);
+}
+function hideTypingIndicator() { typingIndicator?.remove(); typingIndicator = null; }
 const statusObserver = new MutationObserver(() => { const t = status.textContent || ""; status.dataset.state = /失败|错误|超时|未配置|断开/.test(t) ? "error" : /连接中|重连/.test(t) ? "connecting" : "connected"; status.setAttribute("aria-label",t); status.title = t; });
 statusObserver.observe(status,{childList:true,characterData:true,subtree:true});
 const input = document.querySelector("#input");
@@ -1730,6 +1741,7 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
     }
   }
   group.append(...bubbles, tools);
+  if (message.from !== "human") hideTypingIndicator();
   if (message.created_at) {
     const time = document.createElement("time");
     time.className = "message-time";
@@ -1839,6 +1851,7 @@ function connectStream() {
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
     }
+    hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
@@ -1850,7 +1863,7 @@ function connectStream() {
     }));
     if (followLatest) scrollToLatest(false);
   });
-  stream.onerror = () => status.textContent = "正在重新连接…";
+  stream.onerror = () => { hideTypingIndicator(); status.textContent = "正在重新连接…"; };
   stream.addEventListener("memory_status", event => {
     const memory = JSON.parse(event.data);
     if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
@@ -2112,7 +2125,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     showSelectedFiles();
     conversationBound = true;
     status.textContent = "连接正常";
+    showTypingIndicator();
   } catch (error) {
+    hideTypingIndicator();
     if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
