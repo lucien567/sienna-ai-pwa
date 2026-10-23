@@ -1724,7 +1724,9 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
   const tools = document.createElement("div");
   tools.className = "message-tools";
   if (message.from === "human") {
+    tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
+    tools.append(messageTool("重发", RETRY_ICON, () => putMessageInComposer(message, true)));
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
@@ -1740,6 +1742,29 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
   }
+  // On touch devices actions are revealed on long press; desktop keeps its toolbar.
+  let pressTimer = null;
+  let touchStart = null;
+  const clearPress = () => { if (pressTimer) clearTimeout(pressTimer); pressTimer = null; };
+  for (const bubble of bubbles) {
+    bubble.addEventListener("touchstart", event => {
+      if (event.touches.length !== 1) return;
+      touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
+      clearPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        group.classList.add("actions-open");
+        group.scrollIntoView({ block: "nearest", behavior: "smooth" });
+      }, 480);
+    }, { passive: true });
+    bubble.addEventListener("touchmove", event => {
+      if (!touchStart || !event.touches.length) return;
+      if (Math.hypot(event.touches[0].clientX - touchStart.x, event.touches[0].clientY - touchStart.y) > 12) clearPress();
+    }, { passive: true });
+    bubble.addEventListener("touchend", clearPress);
+    bubble.addEventListener("touchcancel", clearPress);
+  }
+  tools.addEventListener("click", () => group.classList.remove("actions-open"));
   group.append(...bubbles, tools);
   if (message.from !== "human") hideTypingIndicator();
   if (message.created_at) {
