@@ -76,10 +76,10 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .composer { position: relative; display: block; padding: 12px 14px calc(12px + env(safe-area-inset-bottom)); background: #f7f3edee; border-top: 1px solid #768a9a2b; }
 .scroll-to-latest { position: absolute; z-index: 2; left: 50%; top: -46px; width: 38px; height: 38px; min-width: 38px !important; padding: 0; border: 1px solid #8c796545; border-radius: 50%; background: #fffaf2e8; color: #654d3f; box-shadow: 0 7px 20px #655b4d26; backdrop-filter: blur(10px); opacity: .72; transform: translateX(-50%); transition: opacity .15s ease, transform .15s ease; }
 .scroll-to-latest:hover, .scroll-to-latest:focus-visible, .composer:hover .scroll-to-latest { opacity: 1; transform: translateX(-50%) translateY(-2px); }
-.composer-row { display: flex; gap: 10px; align-items: stretch; }
+.composer-row { display: flex; gap: 10px; align-items: flex-end; }
 .composer textarea { resize: none; min-height: 48px; max-height: 132px; }
 .composer button { min-width: 74px; }
-.attach-button { display: grid; place-items: center; min-width: 48px; border: 1px solid #9cabb755; border-radius: 16px; background: #ffffffcc; color: #344b60; cursor: pointer; font-size: 1.35rem; }
+.attach-button { display: grid; place-items: center; width: 48px; height: 48px; min-width: 48px; flex: 0 0 48px; border: 1px solid #9cabb755; border-radius: 16px; background: #ffffffcc; color: #344b60; cursor: pointer; font-size: 1.35rem; }
 .pending { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: #5e6d78; font-size: .84rem; }
 .pending span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending button { min-width: auto; padding: 2px 8px; background: transparent; color: #7b5550; }
@@ -148,7 +148,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .ai { background: #fffdf9; }
 .composer { background: #fffaf2ed; border-color: #8c79652b; }
 .composer textarea, .attach-button { border-color: #9b897052; background: #fffdf9; }
-.composer #send { min-width: 48px; width: 48px; border-radius: 50%; padding: 0; background: #778c78; font-size: 1.35rem; }
+.composer #send { min-width: 48px; width: 48px; height: 48px; flex: 0 0 48px; border-radius: 50%; padding: 0; background: #778c78; font-size: 1.35rem; }
 
 .memory-content { display: grid; gap: 14px; padding: 18px 16px calc(30px + env(safe-area-inset-bottom)); }
 .memory-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); padding: 4px; border: 1px solid #a28b7038; border-radius: 16px; background: #eee4d8a8; }
