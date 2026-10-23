@@ -1173,7 +1173,3 @@ dialog::backdrop {
 .message-group { display:flex; flex-direction:column; gap:4px; }
 .message-group .message { margin:0; }
 .composer textarea { overflow-y:auto; }
-@media (hover:none) and (pointer:coarse) {
-  .message-tools { opacity:0; visibility:hidden; height:0; min-height:0; overflow:hidden; }
-  .message-group:focus-within .message-tools { opacity:1; visibility:visible; height:auto; min-height:40px; }
-}
