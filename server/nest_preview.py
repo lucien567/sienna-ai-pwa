@@ -7,7 +7,10 @@ editing upstream originals. Never serve the vendor assets from public web/.
 from __future__ import annotations
 
 BOOTSTRAP = '<script id="bookshelf-app">'
-BRIDGE_SCRIPT = '<script src="/relay/app/nest-experiment/bridge.js"></script>'
+BRIDGE_SCRIPT = (
+    '<script src="/relay/app/nest-experiment/bridge.js"></script>'
+    '<script src="/relay/app/nest-experiment/live-chat.js"></script>'
+)
 MOUNT = (
     'ReactDOM.createRoot(document.getElementById("root"))'
     '.render(/* @__PURE__ */ React.createElement(ShelfRoot, null));'
@@ -42,6 +45,22 @@ def build_private_nest_html(original: str) -> str:
     html = _replace_once(original, BOOTSTRAP, BRIDGE_SCRIPT + BOOTSTRAP)
     for start, statement in _GUARDS:
         html = _replace_once(html, start, start + "\n  " + statement)
+    # The hooks are composed in memory; NEST's original HTML stays unmodified.
+    html = _replace_once(
+        html,
+        "  const hostDark = useShelfDark();",
+        "  const hostDark = useShelfDark();\n"
+        "  React.useEffect(() => {\n"
+        "    window.NEST_PRIVATE_CHAT?.enterReader(book);\n"
+        "    return () => window.NEST_PRIVATE_CHAT?.exitReader(book.id);\n"
+        "  }, [bookId]);",
+    )
+    html = _replace_once(
+        html,
+        "  const saveAnchor = (anchor) => {",
+        "  const saveAnchor = (anchor) => {\n"
+        "    window.NEST_PRIVATE_CHAT?.onAnchor(book, anchor);",
+    )
     html = _replace_once(
         html,
         MOUNT,
