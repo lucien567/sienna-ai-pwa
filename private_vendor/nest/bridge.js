@@ -127,6 +127,13 @@
     const truncated = total > shown ? " · 暂显示前 " + shown + " 本" : "";
     bar.textContent = "NEST 私人实验 · 真实书籍只读预览" + truncated + " · 批注/编辑/进度不写回小家";
     document.body.append(bar);
+    const credit = document.createElement("a");
+    credit.href = "https://github.com/nonchaiovo/nest-bookshelf-ui";
+    credit.target = "_blank";
+    credit.rel = "noopener noreferrer";
+    credit.textContent = "NEST UI © nonchaiovo";
+    credit.style.cssText = "position:fixed;z-index:202;right:8px;bottom:calc(5px + env(safe-area-inset-bottom,0px));font:10px/1.4 system-ui;color:var(--text2,#777);opacity:.7;text-decoration:none;pointer-events:auto";
+    document.body.append(credit);
     const close = document.createElement("button");
     close.textContent = "×";
     close.setAttribute("aria-label", "关闭实验说明");
