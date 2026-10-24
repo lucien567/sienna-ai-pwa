@@ -1,6 +1,7 @@
 /* Private NEST experiment bridge. Copyright (c) 2026 Sienna × Lucien Home contributors.
  * Independent bridge logic; upstream NEST copyright remains in LICENSE.
- * Preview only: read-only, no sync of annotations, deletions or reading progress.
+ * Preview defaults to read-only; live-chat.js can sync reading position after explicit opt-in.
+ * Annotation edits, deletions and imports stay blocked.
  */
 (() => {
   "use strict";
@@ -92,8 +93,22 @@
       addedAt: String(book.updated_at || "").slice(0, 10),
       lastReadAt: String(book.updated_at || "").slice(0, 10),
       _lastReadMs: Date.parse(book.updated_at) || 0,
-      toc, annotations, text: [{ chapter: 1, page: 1, paragraphs }]
+      toc, annotations, text: [{ chapter: 1, page: 1, paragraphs }],
+      _homePosition: position, _homeActive: Boolean(book.active),
+      _homeConversation: book.conversation_id
     };
+  }
+
+
+  function anchorToPosition(book, anchor) {
+    const starts = offsetsByBook.get(book?.id);
+    const i = Math.floor(Number(anchor?.paraIdx));
+    if (!starts || !Number.isInteger(i) || i < 0 || i >= starts.length) {
+      return Number(book?._homePosition) || 0;
+    }
+    const paragraph = String(book.text?.[0]?.paragraphs?.[i] || "");
+    const units = Math.max(0, Math.min(paragraph.length, Number(anchor?.offset) || 0));
+    return starts[i] + Array.from(paragraph.slice(0, units)).length;
   }
 
   function errorScreen(message) {
@@ -125,7 +140,7 @@
       "box-shadow:0 3px 18px #1112"
     ].join(";");
     const truncated = total > shown ? " · 暂显示前 " + shown + " 本" : "";
-    bar.textContent = "NEST 私人实验 · 真实书籍只读预览" + truncated + " · 批注/编辑/进度不写回小家";
+    bar.textContent = "NEST 私人实验 · 真实书籍预览" + truncated + " · 修改批注/书籍已禁用；仅开启 Lucien 后同步进度";
     document.body.append(bar);
     const credit = document.createElement("a");
     credit.href = "https://github.com/nonchaiovo/nest-bookshelf-ui";
@@ -167,11 +182,12 @@
         ReactDOM.createRoot(document.getElementById("root"))
           .render(React.createElement(ShelfRoot, null));
         showPreviewNotice((response.books || []).length, mapped.length);
+        window.NEST_PRIVATE_CHAT?.init();
       } catch (error) {
         errorScreen(error instanceof Error ? error.message : String(error));
       }
     },
     // Exposed for isolated tests; no private content leaves same-origin endpoints.
-    mapping: { chaptersAndOffsets, findParagraph, toNestAnnotation }
+    mapping: { chaptersAndOffsets, findParagraph, toNestAnnotation, anchorToPosition }
   };
 })();
