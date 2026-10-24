@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyReadingReplyDelta, completeReadingReply } from "./reading.js";
+import { applyReadingReplyDelta, completeReadingReply, pageIndexForReadingOffset } from "./reading.js";
 
 test("refresh and SSE reconnect preserve independent reply state", () => {
   let state = applyReadingReplyDelta(null, {
@@ -63,4 +63,18 @@ test("parallel reply streams remain isolated by source message ID", () => {
   assert.equal(streams.get(42).text, "自动一自动二");
   streams.delete(41);
   assert.equal(streams.get(42).text, "自动一自动二");
+});
+
+test("reading reflow retains absolute book offsets across new page boundaries", () => {
+  const oldPages = [{ start: 0, end: 500 }, { start: 500, end: 1000 }];
+  const resizedPages = [
+    { start: 0, end: 320 }, { start: 320, end: 640 },
+    { start: 640, end: 960 }, { start: 960, end: 1000 },
+  ];
+  const readingOffset = 742; // Unicode code-point position, not a page number.
+  assert.equal(pageIndexForReadingOffset(oldPages, readingOffset), 1);
+  assert.equal(pageIndexForReadingOffset(resizedPages, readingOffset), 2);
+  assert.equal(pageIndexForReadingOffset(resizedPages, 320), 1);
+  assert.equal(pageIndexForReadingOffset(resizedPages, 1000), 3);
+  assert.equal(pageIndexForReadingOffset([], readingOffset), 0);
 });

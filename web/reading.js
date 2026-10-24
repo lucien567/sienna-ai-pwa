@@ -32,6 +32,14 @@ function pagesFor(text, pageChars = PAGE_CHARS) {
   return result.length ? result : [{ start: 0, end: 0, text: "" }];
 }
 
+// Keep persisted Unicode code-point offsets stable when page lengths change.
+export function pageIndexForReadingOffset(pages, offset) {
+  if (!pages.length) return 0;
+  const target = Number.isFinite(offset) ? Math.max(0, offset) : 0;
+  const index = pages.findIndex(item => target < item.end);
+  return index < 0 ? pages.length - 1 : index;
+}
+
 // Explicit model boundaries take precedence. Short conversational paragraphs may
 // also become separate bubbles without requiring a special model token.
 function splitReadingBubbles(value) {
@@ -152,6 +160,7 @@ export function createReadingRoom({ api, getRoute }) {
   const FONT_MIN = 14;
   const FONT_MAX = 26;
   let readingAppearance = { theme: "blue", fontSize: 17 };
+  let appearanceAnchor = null;
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey) || "{}");
     if (supportedThemes.has(saved.theme)) readingAppearance.theme = saved.theme;
@@ -177,23 +186,74 @@ export function createReadingRoom({ api, getRoute }) {
     });
   }
 
+  // Capture the first visible passage before a settings dialog covers the text.
+  // Date chips are UI decoration and must not count toward persisted book offsets.
+  function visibleReadingAnchor() {
+    const visible = pages[index];
+    if (!visible) return null;
+    const bounds = page.getBoundingClientRect();
+    const y = Math.min(bounds.bottom - 12, bounds.top + 38);
+    const x = bounds.left + Math.min(bounds.width - 12, Math.max(28, bounds.width * .33));
+    if (bounds.width < 24 || bounds.height < 24) return { offset: visible.start, y };
+    try {
+      const caret = document.caretPositionFromPoint?.(x, y);
+      const range = caret ? null : document.caretRangeFromPoint?.(x, y);
+      const node = caret?.offsetNode || range?.startContainer;
+      const point = caret?.offset ?? range?.startOffset;
+      if (node && page.contains(node) && !node.parentElement?.closest(".reading-mark-date")) {
+        const prefix = document.createRange();
+        prefix.selectNodeContents(page);
+        prefix.setEnd(node, point);
+        const fragment = prefix.cloneContents();
+        fragment.querySelectorAll(".reading-mark-date").forEach(element => element.remove());
+        return {
+          offset: Math.max(visible.start, Math.min(visible.end - 1,
+            visible.start + Array.from(fragment.textContent || "").length)),
+          y
+        };
+      }
+    } catch {
+      // Fall back to the visible page's scroll position on browsers without caret hit testing.
+    }
+    const scrollable = Math.max(0, page.scrollHeight - page.clientHeight);
+    const fraction = scrollable ? page.scrollTop / scrollable : 0;
+    return { offset: visible.start + Math.floor(Math.max(0, visible.end - visible.start - 1) * fraction), y };
+  }
+
+  function restoreReadingAnchor(anchor) {
+    if (!anchor || !pages[index]) return;
+    let remaining = Math.max(0, anchor.offset - pages[index].start);
+    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (node.parentElement?.closest(".reading-mark-date")) continue;
+      const chars = Array.from(node.textContent || "");
+      if (!chars.length) continue;
+      if (remaining >= chars.length) { remaining -= chars.length; continue; }
+      const start = chars.slice(0, remaining).join("").length;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, start + chars[remaining].length);
+      const rect = range.getBoundingClientRect();
+      if (rect.height > 0) page.scrollTop += rect.top - anchor.y;
+      return;
+    }
+  }
+
   function setAppearance({ theme = readingAppearance.theme, fontSize = readingAppearance.fontSize }) {
     if (!supportedThemes.has(theme) || !Number.isInteger(fontSize) ||
         fontSize < FONT_MIN || fontSize > FONT_MAX) return;
     const changedFont = fontSize !== readingAppearance.fontSize;
-    // Anchor on the first character of the current page, not the page number.
-    const anchor = pages[index]?.start ?? 0;
+    const anchor = changedFont && book ? (appearanceAnchor || visibleReadingAnchor()) : null;
     readingAppearance = { theme, fontSize };
     localStorage.setItem(appearanceKey, JSON.stringify(readingAppearance));
     updateAppearance();
     if (book && changedFont) {
       pages = pagesFor(book.content, pageSizeForFont());
-      const target = pages.findIndex(item => anchor < item.end);
-      index = target === -1 ? pages.length - 1 : target;
+      index = pageIndexForReadingOffset(pages, anchor?.offset ?? 0);
       page.scrollTop = 0;
       showPage({ allowAutoComment: false });
-      // The content and its stored reading progress never change.
-      // Only the visual pagination is recalculated.
+      restoreReadingAnchor(anchor);
+      // A visual font change never overwrites the persisted reading progress.
     }
   }
 
@@ -261,8 +321,7 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function setPosition(position) {
-    const target = pages.findIndex(item => position < item.end);
-    index = target < 0 ? pages.length - 1 : target;
+    index = pageIndexForReadingOffset(pages, position);
     page.scrollTop = 0;
     showPage();
     return saveProgress(position);
@@ -534,7 +593,7 @@ export function createReadingRoom({ api, getRoute }) {
     setConnection("idle");
   }
 
-  function setPanel(open) {
+  function setPanel(open, { focusInput = false } = {}) {
     panelOpen = Boolean(open && book?.active);
     if (!panelOpen && book?.active) dockFab(true);
     if (panelOpen) dockFab(false);
@@ -548,7 +607,11 @@ export function createReadingRoom({ api, getRoute }) {
       bubble.classList.add("hidden");
       if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
       updateLatestButton();
-      message.focus();
+      if (focusInput || !window.matchMedia("(max-width: 760px)").matches) {
+        message.focus({ preventScroll: true });
+      }
+    } else if (companion.contains(document.activeElement)) {
+      document.activeElement.blur();
     }
   }
 
@@ -934,8 +997,7 @@ export function createReadingRoom({ api, getRoute }) {
     book = result.book;
     contentChars = Array.from(book.content);
     pages = pagesFor(book.content, pageSizeForFont());
-    index = pages.findIndex(x => book.position < x.end);
-    if (index === -1) index = pages.length - 1;
+    index = pageIndexForReadingOffset(pages, book.position);
     lastMessageId = 0;
     readingScrollFollowing = true;
     lastCheckPosition = Math.max(0, (book.position || 0) - 520);
@@ -1086,7 +1148,11 @@ export function createReadingRoom({ api, getRoute }) {
     updateAppearance();
     thread.addEventListener("scroll", updateLatestButton, { passive: true });
     toLatest.addEventListener("click", () => { readingScrollFollowing = true; thread.scrollTo({ top: thread.scrollHeight, behavior: "smooth" }); toLatest.classList.add("hidden"); });
-    el("readingAppearanceButton").addEventListener("click", () => appearanceDialog.showModal());
+    el("readingAppearanceButton").addEventListener("click", () => {
+      appearanceAnchor = visibleReadingAnchor();
+      appearanceDialog.showModal();
+    });
+    appearanceDialog.addEventListener("close", () => { appearanceAnchor = null; });
     el("readingAppearanceClose").addEventListener("click", () => appearanceDialog.close());
     appearanceDialog.addEventListener("click", event => { if (event.target === appearanceDialog) appearanceDialog.close(); });
     appearanceDialog.querySelectorAll("[data-reading-theme]").forEach(button => {
