@@ -94,7 +94,8 @@
       lastReadAt: String(book.updated_at || "").slice(0, 10),
       _lastReadMs: Date.parse(book.updated_at) || 0,
       toc, annotations, text: [{ chapter: 1, page: 1, paragraphs }],
-      _homePosition: position, _homeActive: Boolean(book.active),
+      _homePosition: position, _homeLength: Array.from(book.content).length,
+      _homeActive: Boolean(book.active),
       _homeConversation: book.conversation_id
     };
   }
