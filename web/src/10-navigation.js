@@ -36,12 +36,50 @@ function scrollToLatest(smooth = false) {
   scrollToLatestButton.classList.add("hidden");
 }
 
+function currentAvatar(owner) {
+  const profile = avatarProfiles[owner] || { current_id: "", items: [] };
+  return profile.items.find(item => item.id === profile.current_id) || null;
+}
+
+function syncAvatarElement(element) {
+  const item = currentAvatar(element.dataset.avatarOwner);
+  const image = element.querySelector("img");
+  if (image && item?.url && image.getAttribute("src") !== item.url) image.src = item.url;
+  if (image && !item?.url) image.removeAttribute("src");
+  element.classList.toggle("has-image", Boolean(item?.url));
+}
+
+function refreshAvatarImages() {
+  document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
+}
+
+function messageAvatar(owner) {
+  const avatar = document.createElement("span");
+  avatar.className = "message-avatar";
+  avatar.dataset.avatarOwner = owner;
+  avatar.setAttribute("aria-label", `${owner === "sienna" ? "Sienna" : "Lucien"} 的头像`);
+  const fallback = document.createElement("span");
+  fallback.textContent = owner === "sienna" ? "S" : "L";
+  fallback.setAttribute("aria-hidden", "true");
+  const image = document.createElement("img");
+  image.alt = "";
+  avatar.append(fallback, image);
+  syncAvatarElement(avatar);
+  return avatar;
+}
+
 function showTypingIndicator() {
   if (typingIndicator?.isConnected) return;
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";
   typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
-  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const content = document.createElement("div");
+  content.className = "message-content";
+  const bubble = document.createElement("div");
+  bubble.className = "message ai typing-bubble";
+  bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  content.append(bubble);
+  typingIndicator.append(messageAvatar("lucien"), content);
   messages.append(typingIndicator);
   schedulePinToLatest();
 }

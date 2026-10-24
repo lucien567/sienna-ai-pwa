@@ -94,6 +94,11 @@ let historyHasMore = false;
 let historyLoading = false;
 let editingMessage = null;
 let typingIndicator = null;
+let avatarProfiles = {
+  sienna: { current_id: "", items: [] },
+  lucien: { current_id: "", items: [] },
+};
+let avatarGeneration = { available: false, reason: "当前聊天通道仅支持图片输入，尚未接入图片生成服务。" };
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
@@ -149,12 +154,50 @@ function scrollToLatest(smooth = false) {
   scrollToLatestButton.classList.add("hidden");
 }
 
+function currentAvatar(owner) {
+  const profile = avatarProfiles[owner] || { current_id: "", items: [] };
+  return profile.items.find(item => item.id === profile.current_id) || null;
+}
+
+function syncAvatarElement(element) {
+  const item = currentAvatar(element.dataset.avatarOwner);
+  const image = element.querySelector("img");
+  if (image && item?.url && image.getAttribute("src") !== item.url) image.src = item.url;
+  if (image && !item?.url) image.removeAttribute("src");
+  element.classList.toggle("has-image", Boolean(item?.url));
+}
+
+function refreshAvatarImages() {
+  document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
+}
+
+function messageAvatar(owner) {
+  const avatar = document.createElement("span");
+  avatar.className = "message-avatar";
+  avatar.dataset.avatarOwner = owner;
+  avatar.setAttribute("aria-label", `${owner === "sienna" ? "Sienna" : "Lucien"} 的头像`);
+  const fallback = document.createElement("span");
+  fallback.textContent = owner === "sienna" ? "S" : "L";
+  fallback.setAttribute("aria-hidden", "true");
+  const image = document.createElement("img");
+  image.alt = "";
+  avatar.append(fallback, image);
+  syncAvatarElement(avatar);
+  return avatar;
+}
+
 function showTypingIndicator() {
   if (typingIndicator?.isConnected) return;
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";
   typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
-  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const content = document.createElement("div");
+  content.className = "message-content";
+  const bubble = document.createElement("div");
+  bubble.className = "message ai typing-bubble";
+  bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  content.append(bubble);
+  typingIndicator.append(messageAvatar("lucien"), content);
   messages.append(typingIndicator);
   schedulePinToLatest();
 }
@@ -1476,6 +1519,9 @@ async function loadSettings() {
   document.querySelector("#saveChatModel").disabled = true;
   settingsProvider.disabled = true;
   settingsMessage.textContent = "加载中…";
+  loadAvatars().catch(error => {
+    document.querySelectorAll("[data-avatar-status]").forEach(node => { node.textContent = `头像读取失败：${error.message}`; });
+  });
   try {
     const response = await fetch(`${API}/app/settings`);
     if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
@@ -1521,6 +1567,224 @@ document.querySelector("#personalizationForm").addEventListener("submit", async 
     notice.textContent = `保存失败：${error.message}`;
   } finally {
     button.disabled = false;
+  }
+});
+
+function avatarOwnerLabel(owner) {
+  return owner === "sienna" ? "Sienna" : "Lucien";
+}
+
+function applyAvatarPayload(payload) {
+  for (const owner of ["sienna", "lucien"]) {
+    const profile = payload?.[owner];
+    avatarProfiles[owner] = {
+      current_id: typeof profile?.current_id === "string" ? profile.current_id : "",
+      items: Array.isArray(profile?.items) ? profile.items : [],
+    };
+  }
+  refreshAvatarImages();
+  renderAvatarSettings();
+}
+
+function renderAvatarSettings() {
+  for (const owner of ["lucien", "sienna"]) {
+    const gallery = document.querySelector(`[data-avatar-gallery="${owner}"]`);
+    if (!gallery) continue;
+    const profile = avatarProfiles[owner];
+    gallery.replaceChildren(...profile.items.map(item => {
+      const favorite = document.createElement("div");
+      favorite.className = "avatar-favorite";
+      const select = document.createElement("button");
+      select.type = "button";
+      select.className = "avatar-favorite-select";
+      select.setAttribute("aria-pressed", String(item.id === profile.current_id));
+      select.setAttribute("aria-label", item.id === profile.current_id ? "当前头像" : `使用这张 ${avatarOwnerLabel(owner)} 头像`);
+      const image = document.createElement("img");
+      image.src = item.url;
+      image.alt = "";
+      select.append(image);
+      select.addEventListener("click", () => selectAvatar(owner, item.id, select));
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "avatar-favorite-delete";
+      remove.textContent = "×";
+      remove.setAttribute("aria-label", "删除收藏头像");
+      remove.addEventListener("click", () => removeAvatar(owner, item.id, item.id === profile.current_id, remove));
+      favorite.append(select, remove);
+      return favorite;
+    }));
+    const note = document.querySelector(`[data-avatar-generation-note="${owner}"]`);
+    if (note) note.textContent = avatarGeneration.reason || "尚未接入图片生成服务。";
+  }
+}
+
+async function loadAvatars() {
+  const response = await fetch(`${API}/app/avatars`, { headers: auth() });
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(result?.error || result?.detail || "服务不可用");
+  avatarGeneration = result.generation || avatarGeneration;
+  applyAvatarPayload(result.avatars);
+}
+
+function avatarStatus(owner, text) {
+  const node = document.querySelector(`[data-avatar-status="${owner}"]`);
+  if (node) node.textContent = text;
+}
+
+async function selectAvatar(owner, avatarId, button) {
+  if (avatarProfiles[owner]?.current_id === avatarId) return;
+  button.disabled = true;
+  avatarStatus(owner, "正在切换…");
+  try {
+    const response = await fetch(`${API}/app/avatars/${owner}/${avatarId}/current`, { method: "PUT", headers: auth() });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || result?.detail || "切换失败");
+    applyAvatarPayload(result.avatars);
+    avatarStatus(owner, "已设为当前头像。历史聊天会统一显示这张头像。");
+  } catch (error) {
+    avatarStatus(owner, `切换失败：${error.message}`);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+async function removeAvatar(owner, avatarId, isCurrent, button) {
+  const suffix = isCurrent ? "；当前头像会切换到收藏夹中的上一张，或恢复默认头像" : "";
+  if (!confirm(`从 ${avatarOwnerLabel(owner)} 的头像收藏夹删除这张头像${suffix}？`)) return;
+  button.disabled = true;
+  avatarStatus(owner, "正在删除…");
+  try {
+    const response = await fetch(`${API}/app/avatars/${owner}/${avatarId}`, { method: "DELETE", headers: auth() });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || result?.detail || "删除失败");
+    applyAvatarPayload(result.avatars);
+    avatarStatus(owner, "已从收藏夹删除。");
+  } catch (error) {
+    avatarStatus(owner, `删除失败：${error.message}`);
+    button.disabled = false;
+  }
+}
+
+const avatarEditor = document.querySelector("#avatarEditor");
+const avatarCanvas = document.querySelector("#avatarCropCanvas");
+const avatarZoom = document.querySelector("#avatarZoom");
+let avatarCropState = null;
+
+function drawAvatarCrop() {
+  if (!avatarCropState) return;
+  const { image } = avatarCropState;
+  const context = avatarCanvas.getContext("2d");
+  const scale = Math.max(avatarCanvas.width / image.naturalWidth, avatarCanvas.height / image.naturalHeight) * Number(avatarZoom.value);
+  const width = image.naturalWidth * scale;
+  const height = image.naturalHeight * scale;
+  const maxX = Math.max(0, (width - avatarCanvas.width) / 2);
+  const maxY = Math.max(0, (height - avatarCanvas.height) / 2);
+  avatarCropState.offsetX = Math.max(-maxX, Math.min(maxX, avatarCropState.offsetX));
+  avatarCropState.offsetY = Math.max(-maxY, Math.min(maxY, avatarCropState.offsetY));
+  context.fillStyle = "#e8f0f4";
+  context.fillRect(0, 0, avatarCanvas.width, avatarCanvas.height);
+  context.drawImage(
+    image,
+    (avatarCanvas.width - width) / 2 + avatarCropState.offsetX,
+    (avatarCanvas.height - height) / 2 + avatarCropState.offsetY,
+    width,
+    height,
+  );
+}
+
+function discardAvatarCrop(close = true) {
+  if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
+  avatarCropState = null;
+  if (close && avatarEditor.open) avatarEditor.close();
+}
+
+function openAvatarEditor(owner, file) {
+  if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+    avatarStatus(owner, "请选择 PNG、JPEG 或 WebP 图片。");
+    return;
+  }
+  discardAvatarCrop();
+  const objectUrl = URL.createObjectURL(file);
+  const image = new Image();
+  image.onload = () => {
+    avatarCropState = { owner, image, objectUrl, offsetX: 0, offsetY: 0, drag: null };
+    avatarZoom.value = "1";
+    document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
+    drawAvatarCrop();
+    avatarEditor.showModal();
+  };
+  image.onerror = () => {
+    URL.revokeObjectURL(objectUrl);
+    avatarStatus(owner, "图片读取失败，请重新选择。");
+  };
+  image.src = objectUrl;
+}
+
+avatarCanvas.addEventListener("pointerdown", event => {
+  if (!avatarCropState || !event.isPrimary) return;
+  avatarCropState.drag = { pointerId: event.pointerId, x: event.clientX, y: event.clientY };
+  avatarCanvas.setPointerCapture(event.pointerId);
+});
+avatarCanvas.addEventListener("pointermove", event => {
+  const drag = avatarCropState?.drag;
+  if (!drag || drag.pointerId !== event.pointerId) return;
+  event.preventDefault();
+  const ratio = avatarCanvas.width / avatarCanvas.getBoundingClientRect().width;
+  avatarCropState.offsetX += (event.clientX - drag.x) * ratio;
+  avatarCropState.offsetY += (event.clientY - drag.y) * ratio;
+  drag.x = event.clientX;
+  drag.y = event.clientY;
+  drawAvatarCrop();
+});
+function finishAvatarDrag(event) {
+  if (!avatarCropState?.drag || avatarCropState.drag.pointerId !== event.pointerId) return;
+  if (avatarCanvas.hasPointerCapture(event.pointerId)) avatarCanvas.releasePointerCapture(event.pointerId);
+  avatarCropState.drag = null;
+}
+avatarCanvas.addEventListener("pointerup", finishAvatarDrag);
+avatarCanvas.addEventListener("pointercancel", finishAvatarDrag);
+avatarZoom.addEventListener("input", drawAvatarCrop);
+document.querySelectorAll("[data-avatar-upload]").forEach(inputNode => {
+  inputNode.addEventListener("change", event => {
+    const file = event.target.files?.[0];
+    if (file) openAvatarEditor(inputNode.dataset.avatarUpload, file);
+    event.target.value = "";
+  });
+});
+document.querySelector("#avatarEditorClose").addEventListener("click", () => discardAvatarCrop());
+document.querySelector("#avatarEditorCancel").addEventListener("click", () => discardAvatarCrop());
+avatarEditor.addEventListener("cancel", event => {
+  event.preventDefault();
+  discardAvatarCrop();
+});
+avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
+  if (!avatarCropState) return;
+  const { owner } = avatarCropState;
+  const button = event.currentTarget;
+  button.disabled = true;
+  button.textContent = "正在保存…";
+  try {
+    const blob = await new Promise((resolve, reject) => avatarCanvas.toBlob(
+      value => value ? resolve(value) : reject(new Error("无法生成裁剪图片")),
+      "image/jpeg",
+      .9,
+    ));
+    const response = await fetch(`${API}/app/avatars/${owner}`, {
+      method: "POST",
+      headers: { ...auth(), "Content-Type": "image/jpeg" },
+      body: blob,
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || result?.detail || "保存失败");
+    applyAvatarPayload(result.avatars);
+    discardAvatarCrop();
+    avatarStatus(owner, "已保存到收藏夹并设为当前头像。");
+  } catch (error) {
+    showMemoryToast(`头像保存失败：${error.message}`, true, 2600);
+  } finally {
+    button.disabled = false;
+    button.textContent = "保存并使用";
   }
 });
 document.querySelectorAll("[data-settings-target]").forEach(button => {
@@ -2305,7 +2569,10 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.addEventListener("touchcancel", clearPress);
   }
   tools.addEventListener("click", () => group.classList.remove("actions-open"));
-  group.append(...bubbles, tools);
+  const content = document.createElement("div");
+  content.className = "message-content";
+  content.append(...bubbles, tools);
+  group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
@@ -2410,6 +2677,9 @@ function connectStream() {
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
       preview.className = "message-group ai-reply message-enter";
+      const content = document.createElement("div");
+      content.className = "message-content";
+      preview.append(messageAvatar("lucien"), content);
       messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
@@ -2423,14 +2693,15 @@ function connectStream() {
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
     if (!parts.length) parts.push("");
-    while (preview.children.length < parts.length) {
+    const content = preview.querySelector(".message-content");
+    while (content.children.length < parts.length) {
       const bubble = document.createElement("div");
       bubble.className = "message ai";
-      preview.append(bubble);
+      content.append(bubble);
     }
-    while (preview.children.length > parts.length) preview.lastElementChild.remove();
+    while (content.children.length > parts.length) content.lastElementChild.remove();
     parts.forEach((part, index) => {
-      if (preview.children[index].textContent !== part) preview.children[index].textContent = part;
+      if (content.children[index].textContent !== part) content.children[index].textContent = part;
     });
     schedulePinToLatest();
   });
@@ -2460,6 +2731,7 @@ async function enter(forceHome = false) {
   await loadConversation();
   login.classList.add("hidden");
   app.classList.remove("hidden");
+  loadAvatars().catch(() => {});
   if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
   updateHomeTime();
   showView();
@@ -2518,9 +2790,13 @@ function showUploadFeedback(text, filesToSend) {
   uploadFeedback?.remove();
   empty.remove();
   const bubble = document.createElement("div");
+  const group = document.createElement("div");
+  const content = document.createElement("div");
   const state = document.createElement("span");
   const objectUrls = [];
-  bubble.className = "message human pending-upload";
+  group.className = "message-group human-group pending-upload";
+  content.className = "message-content";
+  bubble.className = "message human";
   bubble.textContent = text || "请查看我发送的附件。";
   for (const file of filesToSend) {
     const url = URL.createObjectURL(file);
@@ -2530,7 +2806,9 @@ function showUploadFeedback(text, filesToSend) {
   state.className = "upload-state";
   state.textContent = "正在上传…";
   bubble.append(state);
-  messages.append(bubble);
+  content.append(bubble);
+  group.append(messageAvatar("sienna"), content);
+  messages.append(group);
   schedulePinToLatest();
   return {
     fail(message = "上传失败，请重试") {
@@ -2539,7 +2817,7 @@ function showUploadFeedback(text, filesToSend) {
     },
     remove() {
       objectUrls.forEach(URL.revokeObjectURL);
-      bubble.remove();
+      group.remove();
     },
   };
 }
@@ -2770,6 +3048,7 @@ modelSheet.addEventListener("click", event => {
 let drawerGesture = null;
 let suppressDrawerClick = false;
 const DRAWER_TRIGGER_RATIO = .28;
+const DRAWER_INTENT_DISTANCE = 7;
 
 function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
@@ -2799,9 +3078,9 @@ function moveDrawerGesture(event) {
   const direction = dialog.dataset.drawerSide === "left" ? 1 : -1;
   const travel = dx * direction;
   if (!gesture.active) {
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAWER_INTENT_DISTANCE) return;
     const wrongDirection = gesture.opening ? travel <= 0 : travel >= 0;
-    if (Math.abs(dx) <= Math.abs(dy) * 1.2 || wrongDirection) {
+    if (Math.abs(dx) <= Math.abs(dy) * 1.15 || wrongDirection) {
       finishDrawerGesture(event, true);
       return;
     }

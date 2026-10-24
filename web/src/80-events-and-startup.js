@@ -131,6 +131,7 @@ modelSheet.addEventListener("click", event => {
 let drawerGesture = null;
 let suppressDrawerClick = false;
 const DRAWER_TRIGGER_RATIO = .28;
+const DRAWER_INTENT_DISTANCE = 7;
 
 function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
@@ -160,9 +161,9 @@ function moveDrawerGesture(event) {
   const direction = dialog.dataset.drawerSide === "left" ? 1 : -1;
   const travel = dx * direction;
   if (!gesture.active) {
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAWER_INTENT_DISTANCE) return;
     const wrongDirection = gesture.opening ? travel <= 0 : travel >= 0;
-    if (Math.abs(dx) <= Math.abs(dy) * 1.2 || wrongDirection) {
+    if (Math.abs(dx) <= Math.abs(dy) * 1.15 || wrongDirection) {
       finishDrawerGesture(event, true);
       return;
     }

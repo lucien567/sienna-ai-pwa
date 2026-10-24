@@ -94,6 +94,11 @@ let historyHasMore = false;
 let historyLoading = false;
 let editingMessage = null;
 let typingIndicator = null;
+let avatarProfiles = {
+  sienna: { current_id: "", items: [] },
+  lucien: { current_id: "", items: [] },
+};
+let avatarGeneration = { available: false, reason: "当前聊天通道仅支持图片输入，尚未接入图片生成服务。" };
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});

@@ -308,7 +308,10 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.addEventListener("touchcancel", clearPress);
   }
   tools.addEventListener("click", () => group.classList.remove("actions-open"));
-  group.append(...bubbles, tools);
+  const content = document.createElement("div");
+  content.className = "message-content";
+  content.append(...bubbles, tools);
+  group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");

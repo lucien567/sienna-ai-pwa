@@ -82,6 +82,9 @@ function connectStream() {
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
       preview.className = "message-group ai-reply message-enter";
+      const content = document.createElement("div");
+      content.className = "message-content";
+      preview.append(messageAvatar("lucien"), content);
       messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
@@ -95,14 +98,15 @@ function connectStream() {
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
     if (!parts.length) parts.push("");
-    while (preview.children.length < parts.length) {
+    const content = preview.querySelector(".message-content");
+    while (content.children.length < parts.length) {
       const bubble = document.createElement("div");
       bubble.className = "message ai";
-      preview.append(bubble);
+      content.append(bubble);
     }
-    while (preview.children.length > parts.length) preview.lastElementChild.remove();
+    while (content.children.length > parts.length) content.lastElementChild.remove();
     parts.forEach((part, index) => {
-      if (preview.children[index].textContent !== part) preview.children[index].textContent = part;
+      if (content.children[index].textContent !== part) content.children[index].textContent = part;
     });
     schedulePinToLatest();
   });
@@ -132,6 +136,7 @@ async function enter(forceHome = false) {
   await loadConversation();
   login.classList.add("hidden");
   app.classList.remove("hidden");
+  loadAvatars().catch(() => {});
   if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
   updateHomeTime();
   showView();

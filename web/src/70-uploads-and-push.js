@@ -7,9 +7,13 @@ function showUploadFeedback(text, filesToSend) {
   uploadFeedback?.remove();
   empty.remove();
   const bubble = document.createElement("div");
+  const group = document.createElement("div");
+  const content = document.createElement("div");
   const state = document.createElement("span");
   const objectUrls = [];
-  bubble.className = "message human pending-upload";
+  group.className = "message-group human-group pending-upload";
+  content.className = "message-content";
+  bubble.className = "message human";
   bubble.textContent = text || "请查看我发送的附件。";
   for (const file of filesToSend) {
     const url = URL.createObjectURL(file);
@@ -19,7 +23,9 @@ function showUploadFeedback(text, filesToSend) {
   state.className = "upload-state";
   state.textContent = "正在上传…";
   bubble.append(state);
-  messages.append(bubble);
+  content.append(bubble);
+  group.append(messageAvatar("sienna"), content);
+  messages.append(group);
   schedulePinToLatest();
   return {
     fail(message = "上传失败，请重试") {
@@ -28,7 +34,7 @@ function showUploadFeedback(text, filesToSend) {
     },
     remove() {
       objectUrls.forEach(URL.revokeObjectURL);
-      bubble.remove();
+      group.remove();
     },
   };
 }
