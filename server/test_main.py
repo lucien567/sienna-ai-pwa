@@ -101,7 +101,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="agentButton"', html)
         self.assertIn('id="backHome"', html)
         self.assertIn('id="chatSettingsButton"', html)
-        self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => openSettings("chat"));', script)
+        self.assertIn('id="settingsDrawer"', html)
+        self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
+        self.assertIn("showSettingsDrawer();", script)
         self.assertIn('go(settingsReturnView)', script)
         self.assertIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/memory-writer/retry', script)
@@ -153,7 +155,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
-    async def test_mobile_chat_uses_stacked_composer_stable_streaming_and_drag_drawer(self):
+    async def test_mobile_chat_uses_stacked_composer_stable_streaming_and_dual_drag_drawers(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
         styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
@@ -171,11 +173,31 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("preview.children[index].textContent", script)
         self.assertNotIn("preview.replaceChildren", script)
         self.assertIn('group.classList.add("message-enter")', script)
+        self.assertRegex(
+            script,
+            re.compile(
+                r'render\(\{\s*id: result\.id,\s*from: "human".*?\}\);'
+                r'.*?showTypingIndicator\(\);',
+                re.DOTALL,
+            ),
+        )
+        send_flow = script.split('document.querySelector("#composer").addEventListener("submit"', 1)[1]
+        send_flow = send_flow.split("function startConversation", 1)[0]
+        self.assertLess(send_flow.index('render({'), send_flow.index("showTypingIndicator();"))
         self.assertIn("function moveDrawerGesture(event)", script)
+        self.assertIn("const DRAWER_TRIGGER_RATIO = .28", script)
+        self.assertIn('event.target.closest("textarea,input,[contenteditable=\'true\']") || window.getSelection()?.toString()', script)
         self.assertIn('opening && event.target.closest("button,a,label,summary")', script)
-        self.assertIn('conversationDialog.style.setProperty("--drawer-x"', script)
+        self.assertIn('dialog.style.setProperty("--drawer-x"', script)
+        self.assertIn('dialog.dataset.drawerSide === "left" ? 1 : -1', script)
         self.assertIn("gesture.velocity > .45", script)
-        self.assertIn('event.clientX < 10 || event.clientX > 38', script)
+        self.assertIn("settingsDrawerCategories.replaceChildren", script)
+        self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
+        self.assertEqual(html.count("data-settings-target="), 5)
+        self.assertIn(".side-drawer", styles)
+        self.assertIn("#settingsDrawer", styles)
+        self.assertIn("position:absolute", styles)
+        self.assertIn("backdrop-filter:blur(32px) saturate(155%)", styles)
         self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
         self.assertIn('#status.conversation-status[data-state="error"]', styles)
         self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
@@ -191,11 +213,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=60"', html)
-        self.assertIn('href="app.css?v=60"', html)
-        self.assertIn('"sienna-ai-v60"', worker)
-        self.assertIn('"/app.js?v=60"', worker)
-        self.assertIn('"/app.css?v=60"', worker)
+        self.assertIn('src="app.js?v=61"', html)
+        self.assertIn('href="app.css?v=61"', html)
+        self.assertIn('"sienna-ai-v61"', worker)
+        self.assertIn('"/app.js?v=61"', worker)
+        self.assertIn('"/app.css?v=61"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")

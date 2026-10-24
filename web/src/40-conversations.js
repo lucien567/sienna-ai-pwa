@@ -1,46 +1,91 @@
+const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
 
-function resetConversationDrawerPosition(preserveReady = false) {
+function drawerButton(dialog) {
+  return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
+}
+
+function drawerClosedX(dialog) {
+  return (dialog.dataset.drawerSide === "left" ? -1 : 1) * dialog.offsetWidth;
+}
+
+function resetDrawerPosition(dialog, preserveReady = false) {
   clearTimeout(drawerSettleTimer);
-  conversationDialog.classList.remove("drawer-dragging", "drawer-settling");
-  if (!preserveReady) conversationDialog.classList.remove("drawer-ready");
-  conversationDialog.style.removeProperty("--drawer-x");
-  conversationDialog.style.removeProperty("--drawer-backdrop");
+  dialog.classList.remove("drawer-dragging", "drawer-settling");
+  if (!preserveReady) dialog.classList.remove("drawer-ready");
+  dialog.style.removeProperty("--drawer-x");
+  dialog.style.removeProperty("--drawer-backdrop");
+}
+
+function syncDrawerButton(dialog, open) {
+  const button = drawerButton(dialog);
+  button.setAttribute("aria-expanded", String(open));
+  button.setAttribute("aria-label", open
+    ? `关闭${dialog === conversationDialog ? "会话列表" : "设置分类"}`
+    : `打开${dialog === conversationDialog ? "会话列表" : "设置分类"}`);
+}
+
+function showDrawer(dialog) {
+  for (const other of [conversationDialog, settingsDrawer]) {
+    if (other !== dialog && other.open) other.close();
+  }
+  if (dialog.open) return;
+  resetDrawerPosition(dialog);
+  dialog.showModal();
+  syncDrawerButton(dialog, true);
+}
+
+function settleDrawer(dialog, keepOpen) {
+  if (!dialog.open) return;
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging");
+  dialog.classList.add("drawer-settling");
+  if (!dialog.style.getPropertyValue("--drawer-x")) {
+    dialog.style.setProperty("--drawer-x", "0px");
+    dialog.style.setProperty("--drawer-backdrop", String(DRAWER_BACKDROP_OPACITY));
+    void dialog.offsetWidth;
+  }
+  dialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", keepOpen ? String(DRAWER_BACKDROP_OPACITY) : "0");
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 210;
+  drawerSettleTimer = setTimeout(() => {
+    if (!keepOpen && dialog.open) dialog.close();
+    else {
+      dialog.classList.add("drawer-ready");
+      resetDrawerPosition(dialog, true);
+    }
+  }, duration);
+}
+
+function closeDrawer(dialog, animate = true) {
+  if (!dialog.open) return;
+  if (animate) settleDrawer(dialog, false);
+  else dialog.close();
 }
 
 function showConversationDrawer() {
-  if (conversationDialog.open) return;
-  resetConversationDrawerPosition();
-  conversationDialog.showModal();
-  conversationsButton.setAttribute("aria-expanded", "true");
-  conversationsButton.setAttribute("aria-label", "关闭会话列表");
-}
-
-function settleConversationDrawer(keepOpen) {
-  if (!conversationDialog.open) return;
-  clearTimeout(drawerSettleTimer);
-  conversationDialog.classList.remove("drawer-dragging");
-  conversationDialog.classList.add("drawer-settling");
-  if (!conversationDialog.style.getPropertyValue("--drawer-x")) {
-    conversationDialog.style.setProperty("--drawer-x", "0px");
-    conversationDialog.style.setProperty("--drawer-backdrop", ".24");
-    void conversationDialog.offsetWidth;
-  }
-  conversationDialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${-conversationDialog.offsetWidth}px`);
-  conversationDialog.style.setProperty("--drawer-backdrop", keepOpen ? ".24" : "0");
-  drawerSettleTimer = setTimeout(() => {
-    if (!keepOpen && conversationDialog.open) conversationDialog.close();
-    else {
-      conversationDialog.classList.add("drawer-ready");
-      resetConversationDrawerPosition(true);
-    }
-  }, 210);
+  showDrawer(conversationDialog);
 }
 
 function closeConversationDrawer(animate = true) {
-  if (!conversationDialog.open) return;
-  if (animate) settleConversationDrawer(false);
-  else conversationDialog.close();
+  closeDrawer(conversationDialog, animate);
+}
+
+function populateSettingsDrawer() {
+  if (settingsDrawerCategories.childElementCount) return;
+  const categories = document.querySelector("#settingsCategories");
+  settingsDrawerCategories.replaceChildren(...[...categories.children].map(button => button.cloneNode(true)));
+  settingsDrawerCategories.querySelectorAll("[data-settings-target]").forEach(button => {
+    button.addEventListener("click", () => {
+      closeDrawer(settingsDrawer, false);
+      openSettings("chat", button.dataset.settingsTarget);
+    });
+  });
+}
+
+function showSettingsDrawer() {
+  populateSettingsDrawer();
+  showDrawer(settingsDrawer);
 }
 
 async function openConversations() {

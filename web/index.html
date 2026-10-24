@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=60">
+  <link rel="stylesheet" href="app.css?v=61">
 </head>
 <body>
   <section id="login" class="login">
@@ -72,7 +72,7 @@
         <span aria-hidden="true"></span>
         <div class="chat-header-actions">
           <button id="backHome" class="icon-button" type="button" aria-label="回到小家" title="回到小家"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V20h11v-9.5M10 20v-5h4v5"/></svg></button>
-          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="设置" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="打开设置分类" aria-expanded="false" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
         </div>
       </header>
       <section id="messages" aria-live="polite">
@@ -308,14 +308,23 @@
 
   </main>
 
-  <dialog id="conversationDialog">
+  <dialog id="conversationDialog" class="side-drawer" data-drawer-side="left" aria-labelledby="conversationDrawerTitle">
     <div class="dialog-head">
       <button id="closeConversations" class="drawer-trigger" type="button" aria-label="关闭会话列表"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg></button>
-      <strong>会话</strong>
+      <strong id="conversationDrawerTitle">会话</strong>
       <span aria-hidden="true"></span>
     </div>
     <div id="conversationList" class="conversation-list"></div>
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
+  </dialog>
+
+  <dialog id="settingsDrawer" class="side-drawer" data-drawer-side="right" aria-labelledby="settingsDrawerTitle">
+    <div class="dialog-head">
+      <span aria-hidden="true"></span>
+      <strong id="settingsDrawerTitle">设置</strong>
+      <button id="closeSettingsDrawer" class="drawer-trigger" type="button" aria-label="关闭设置分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    </div>
+    <nav id="settingsDrawerCategories" class="settings-categories drawer-settings-categories" aria-label="设置分类"></nav>
   </dialog>
 
   <dialog id="modelSheet" class="model-sheet" aria-labelledby="modelSheetTitle">
@@ -338,6 +347,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=60"></script>
+  <script type="module" src="app.js?v=61"></script>
 </body>
 </html>

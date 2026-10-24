@@ -46,6 +46,9 @@ let memoryWriterModelRequest = 0;
 const conversationsButton = document.querySelector("#conversationsButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
+const settingsDrawer = document.querySelector("#settingsDrawer");
+const settingsDrawerCategories = document.querySelector("#settingsDrawerCategories");
+const chatSettingsButton = document.querySelector("#chatSettingsButton");
 const modelSheet = document.querySelector("#modelSheet");
 const modelPillLabel = document.querySelector("#modelPillLabel");
 const memoryList = document.querySelector("#memoryList");
@@ -1814,49 +1817,94 @@ document.querySelector("#retryMemoryWriter").addEventListener("click", async () 
   }
 });
 
+const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
 
-function resetConversationDrawerPosition(preserveReady = false) {
+function drawerButton(dialog) {
+  return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
+}
+
+function drawerClosedX(dialog) {
+  return (dialog.dataset.drawerSide === "left" ? -1 : 1) * dialog.offsetWidth;
+}
+
+function resetDrawerPosition(dialog, preserveReady = false) {
   clearTimeout(drawerSettleTimer);
-  conversationDialog.classList.remove("drawer-dragging", "drawer-settling");
-  if (!preserveReady) conversationDialog.classList.remove("drawer-ready");
-  conversationDialog.style.removeProperty("--drawer-x");
-  conversationDialog.style.removeProperty("--drawer-backdrop");
+  dialog.classList.remove("drawer-dragging", "drawer-settling");
+  if (!preserveReady) dialog.classList.remove("drawer-ready");
+  dialog.style.removeProperty("--drawer-x");
+  dialog.style.removeProperty("--drawer-backdrop");
+}
+
+function syncDrawerButton(dialog, open) {
+  const button = drawerButton(dialog);
+  button.setAttribute("aria-expanded", String(open));
+  button.setAttribute("aria-label", open
+    ? `关闭${dialog === conversationDialog ? "会话列表" : "设置分类"}`
+    : `打开${dialog === conversationDialog ? "会话列表" : "设置分类"}`);
+}
+
+function showDrawer(dialog) {
+  for (const other of [conversationDialog, settingsDrawer]) {
+    if (other !== dialog && other.open) other.close();
+  }
+  if (dialog.open) return;
+  resetDrawerPosition(dialog);
+  dialog.showModal();
+  syncDrawerButton(dialog, true);
+}
+
+function settleDrawer(dialog, keepOpen) {
+  if (!dialog.open) return;
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging");
+  dialog.classList.add("drawer-settling");
+  if (!dialog.style.getPropertyValue("--drawer-x")) {
+    dialog.style.setProperty("--drawer-x", "0px");
+    dialog.style.setProperty("--drawer-backdrop", String(DRAWER_BACKDROP_OPACITY));
+    void dialog.offsetWidth;
+  }
+  dialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", keepOpen ? String(DRAWER_BACKDROP_OPACITY) : "0");
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 210;
+  drawerSettleTimer = setTimeout(() => {
+    if (!keepOpen && dialog.open) dialog.close();
+    else {
+      dialog.classList.add("drawer-ready");
+      resetDrawerPosition(dialog, true);
+    }
+  }, duration);
+}
+
+function closeDrawer(dialog, animate = true) {
+  if (!dialog.open) return;
+  if (animate) settleDrawer(dialog, false);
+  else dialog.close();
 }
 
 function showConversationDrawer() {
-  if (conversationDialog.open) return;
-  resetConversationDrawerPosition();
-  conversationDialog.showModal();
-  conversationsButton.setAttribute("aria-expanded", "true");
-  conversationsButton.setAttribute("aria-label", "关闭会话列表");
-}
-
-function settleConversationDrawer(keepOpen) {
-  if (!conversationDialog.open) return;
-  clearTimeout(drawerSettleTimer);
-  conversationDialog.classList.remove("drawer-dragging");
-  conversationDialog.classList.add("drawer-settling");
-  if (!conversationDialog.style.getPropertyValue("--drawer-x")) {
-    conversationDialog.style.setProperty("--drawer-x", "0px");
-    conversationDialog.style.setProperty("--drawer-backdrop", ".24");
-    void conversationDialog.offsetWidth;
-  }
-  conversationDialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${-conversationDialog.offsetWidth}px`);
-  conversationDialog.style.setProperty("--drawer-backdrop", keepOpen ? ".24" : "0");
-  drawerSettleTimer = setTimeout(() => {
-    if (!keepOpen && conversationDialog.open) conversationDialog.close();
-    else {
-      conversationDialog.classList.add("drawer-ready");
-      resetConversationDrawerPosition(true);
-    }
-  }, 210);
+  showDrawer(conversationDialog);
 }
 
 function closeConversationDrawer(animate = true) {
-  if (!conversationDialog.open) return;
-  if (animate) settleConversationDrawer(false);
-  else conversationDialog.close();
+  closeDrawer(conversationDialog, animate);
+}
+
+function populateSettingsDrawer() {
+  if (settingsDrawerCategories.childElementCount) return;
+  const categories = document.querySelector("#settingsCategories");
+  settingsDrawerCategories.replaceChildren(...[...categories.children].map(button => button.cloneNode(true)));
+  settingsDrawerCategories.querySelectorAll("[data-settings-target]").forEach(button => {
+    button.addEventListener("click", () => {
+      closeDrawer(settingsDrawer, false);
+      openSettings("chat", button.dataset.settingsTarget);
+    });
+  });
+}
+
+function showSettingsDrawer() {
+  populateSettingsDrawer();
+  showDrawer(settingsDrawer);
 }
 
 async function openConversations() {
@@ -2641,7 +2689,6 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = await Promise.all(filesToSend.map(upload));
     phase = "send";
-    showTypingIndicator();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
@@ -2667,6 +2714,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       text,
       meta: { conversation_id: conversationId, attachments },
     });
+    showTypingIndicator();
     input.value = "";
     resizeComposer();
     selectedFiles = [];
@@ -2709,6 +2757,11 @@ conversationsButton.addEventListener("click", () => {
   else openConversations();
 });
 document.querySelector("#closeConversations").addEventListener("click", () => closeConversationDrawer());
+document.querySelector("#chatSettingsButton").addEventListener("click", () => {
+  if (settingsDrawer.open) closeDrawer(settingsDrawer);
+  else showSettingsDrawer();
+});
+document.querySelector("#closeSettingsDrawer").addEventListener("click", () => closeDrawer(settingsDrawer));
 document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
 modelSheet.addEventListener("click", event => {
   if (event.target === modelSheet) modelSheet.close();
@@ -2716,12 +2769,14 @@ modelSheet.addEventListener("click", event => {
 
 let drawerGesture = null;
 let suppressDrawerClick = false;
+const DRAWER_TRIGGER_RATIO = .28;
 
-function startDrawerGesture(event, opening) {
+function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
-  if (event.target.closest("textarea,input,[contenteditable='true']")) return;
+  if (event.target.closest("textarea,input,[contenteditable='true']") || window.getSelection()?.toString()) return;
   if (opening && event.target.closest("button,a,label,summary")) return;
   drawerGesture = {
+    dialog,
     opening,
     active: false,
     captureTarget: event.currentTarget,
@@ -2738,11 +2793,15 @@ function startDrawerGesture(event, opening) {
 function moveDrawerGesture(event) {
   const gesture = drawerGesture;
   if (!gesture || event.pointerId !== gesture.pointerId) return;
+  const dialog = gesture.dialog;
   const dx = event.clientX - gesture.startX;
   const dy = event.clientY - gesture.startY;
+  const direction = dialog.dataset.drawerSide === "left" ? 1 : -1;
+  const travel = dx * direction;
   if (!gesture.active) {
-    if (Math.max(Math.abs(dx), Math.abs(dy)) < 8) return;
-    if (Math.abs(dy) >= Math.abs(dx) || (gesture.opening ? dx <= 0 : dx >= 0)) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < 10) return;
+    const wrongDirection = gesture.opening ? travel <= 0 : travel >= 0;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.2 || wrongDirection) {
       finishDrawerGesture(event, true);
       return;
     }
@@ -2750,23 +2809,23 @@ function moveDrawerGesture(event) {
     clearTimeout(drawerSettleTimer);
     gesture.captureTarget.setPointerCapture(event.pointerId);
     if (gesture.opening) {
-      showConversationDrawer();
-      openConversations();
+      if (dialog === conversationDialog) openConversations();
+      else showSettingsDrawer();
     }
-    conversationDialog.classList.remove("drawer-settling");
-    conversationDialog.classList.add("drawer-dragging");
-    conversationDialog.style.setProperty("--drawer-x", gesture.opening ? `${-conversationDialog.offsetWidth}px` : "0px");
-    conversationDialog.style.setProperty("--drawer-backdrop", gesture.opening ? "0" : ".24");
+    dialog.classList.remove("drawer-settling");
+    dialog.classList.add("drawer-dragging");
+    dialog.style.setProperty("--drawer-x", gesture.opening ? `${drawerClosedX(dialog)}px` : "0px");
+    dialog.style.setProperty("--drawer-backdrop", gesture.opening ? "0" : String(DRAWER_BACKDROP_OPACITY));
   }
   event.preventDefault();
-  const width = Math.max(1, conversationDialog.offsetWidth);
+  const width = Math.max(1, dialog.offsetWidth);
   gesture.progress = gesture.opening
-    ? Math.max(0, Math.min(1, dx / width))
-    : Math.max(0, Math.min(1, 1 + dx / width));
-  conversationDialog.style.setProperty("--drawer-x", `${(gesture.progress - 1) * width}px`);
-  conversationDialog.style.setProperty("--drawer-backdrop", String(gesture.progress * .24));
+    ? Math.max(0, Math.min(1, travel / width))
+    : Math.max(0, Math.min(1, 1 + travel / width));
+  dialog.style.setProperty("--drawer-x", `${(1 - gesture.progress) * drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", String(gesture.progress * DRAWER_BACKDROP_OPACITY));
   const elapsed = event.timeStamp - gesture.lastTime;
-  if (elapsed > 0) gesture.velocity = (event.clientX - gesture.lastX) / elapsed;
+  if (elapsed > 0) gesture.velocity = ((event.clientX - gesture.lastX) * direction) / elapsed;
   gesture.lastX = event.clientX;
   gesture.lastTime = event.timeStamp;
 }
@@ -2781,45 +2840,60 @@ function finishDrawerGesture(event, cancelled = false) {
   const keepOpen = cancelled
     ? !gesture.opening
     : gesture.velocity > .45 || (gesture.velocity >= -.45 && gesture.progress >= (gesture.opening ? .35 : .65));
-  settleConversationDrawer(keepOpen);
+  settleDrawer(gesture.dialog, keepOpen);
   setTimeout(() => { suppressDrawerClick = false; }, 0);
 }
 
-// Start slightly inside Android's reserved system-back edge, then wait for
-// clear horizontal intent before taking control from the chat's vertical pan.
+// A broad inner trigger zone avoids Android's reserved edge; direction is
+// claimed only after the movement is clearly more horizontal than vertical.
 views.chat.addEventListener("pointerdown", event => {
-  if (conversationDialog.open || currentView() !== "chat") return;
-  if (event.clientX < 10 || event.clientX > 38) return;
-  startDrawerGesture(event, true);
+  if (conversationDialog.open || settingsDrawer.open || currentView() !== "chat") return;
+  const bounds = views.chat.getBoundingClientRect();
+  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, conversationDialog, true);
+  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, settingsDrawer, true);
+  }
 });
 views.chat.addEventListener("pointermove", moveDrawerGesture);
 views.chat.addEventListener("pointerup", event => finishDrawerGesture(event));
 views.chat.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
 
-conversationDialog.addEventListener("pointerdown", event => {
-  if (event.clientX <= conversationDialog.getBoundingClientRect().right) startDrawerGesture(event, false);
-});
-conversationDialog.addEventListener("pointermove", moveDrawerGesture);
-conversationDialog.addEventListener("pointerup", event => finishDrawerGesture(event));
-conversationDialog.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
-conversationDialog.addEventListener("click", event => {
-  if (suppressDrawerClick) {
+for (const dialog of [conversationDialog, settingsDrawer]) {
+  dialog.addEventListener("pointerdown", event => {
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom) {
+      startDrawerGesture(event, dialog, false);
+    }
+  });
+  dialog.addEventListener("pointermove", moveDrawerGesture);
+  dialog.addEventListener("pointerup", event => finishDrawerGesture(event));
+  dialog.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+  dialog.addEventListener("click", event => {
+    const bounds = dialog.getBoundingClientRect();
+    const outside = event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom;
+    if (suppressDrawerClick) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      suppressDrawerClick = false;
+    } else if (event.target === dialog && outside) {
+      closeDrawer(dialog);
+    }
+  }, true);
+  dialog.addEventListener("cancel", event => {
     event.preventDefault();
-    event.stopImmediatePropagation();
-    suppressDrawerClick = false;
-  } else if (event.target === conversationDialog) {
-    closeConversationDrawer();
-  }
-}, true);
-conversationDialog.addEventListener("close", () => {
-  conversationsButton.setAttribute("aria-expanded", "false");
-  conversationsButton.setAttribute("aria-label", "打开会话列表");
-  resetConversationDrawerPosition();
-});
+    closeDrawer(dialog);
+  });
+  dialog.addEventListener("close", () => {
+    syncDrawerButton(dialog, false);
+    resetDrawerPosition(dialog);
+  });
+}
 pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#chatSettingsButton").addEventListener("click", () => openSettings("chat"));
 document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
