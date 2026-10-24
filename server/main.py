@@ -1259,4 +1259,20 @@ def nest_private_bridge() -> FileResponse:
     )
 
 
+@app.get("/relay/app/nest-experiment/live-chat.js", include_in_schema=False)
+def nest_private_live_chat() -> FileResponse:
+    asset = _ROOT / "private_vendor" / "nest" / "live-chat.js"
+    if not asset.is_file():
+        raise HTTPException(status_code=503, detail="NEST 实时共读资源未就绪")
+    return FileResponse(
+        asset,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+
+
+
 app.mount("/", PwaStaticFiles(directory=_ROOT / "web", html=True), name="pwa")
