@@ -216,11 +216,13 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=63"', html)
-        self.assertIn('href="app.css?v=63"', html)
-        self.assertIn('"sienna-ai-v63"', worker)
-        self.assertIn('"/app.js?v=63"', worker)
-        self.assertIn('"/app.css?v=63"', worker)
+        self.assertIn('src="app.js?v=64"', html)
+        self.assertIn('href="app.css?v=64"', html)
+        self.assertIn('"sienna-ai-v64"', worker)
+        self.assertIn('"/app.js?v=64"', worker)
+        self.assertIn('"/app.css?v=64"', worker)
+        self.assertIn('id="readingNestExperiment"', html)
+        self.assertIn('href="/relay/app/nest-experiment"', html)
 
     async def test_final_mobile_glass_fullscreen_and_avatar_controls_are_shipped(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -229,7 +231,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         manifest = json.loads((WEB_ROOT / "manifest.webmanifest").read_text(encoding="utf-8"))
 
         self.assertEqual(manifest["display"], "fullscreen")
-        self.assertIn('rel="manifest" href="manifest.webmanifest?v=63"', html)
+        self.assertIn('rel="manifest" href="manifest.webmanifest?v=64"', html)
         self.assertIn(".chat-header::after { display:none; }", styles)
         self.assertRegex(styles, re.compile(r"\.chat-header \{.*?background:transparent;", re.DOTALL))
         self.assertRegex(styles, re.compile(r"\.composer \{.*?background:transparent;", re.DOTALL))
