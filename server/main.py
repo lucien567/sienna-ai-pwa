@@ -15,7 +15,7 @@ from fastapi.exception_handlers import (
     request_validation_exception_handler,
 )
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
@@ -37,6 +37,7 @@ from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryPlanError, MemoryWriteCoordinator
+from server.nest_preview import build_private_nest_html
 from server.personality_review import (
     list_personality_reviews,
     promote_i_candidate,
@@ -1293,6 +1294,57 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"started": True, "id": message["id"]}
+
+
+# NEST source is under private_vendor/, deliberately outside the public web/ tree.
+# All NEST experiment routes stay beneath /relay/ (authenticated by RelayAuth).
+@app.get("/relay/app/nest-experiment", include_in_schema=False)
+def nest_private_experiment() -> HTMLResponse:
+    original_path = _ROOT / "private_vendor" / "nest" / "index.html"
+    try:
+        html = build_private_nest_html(original_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as error:
+        raise HTTPException(status_code=503, detail="NEST 私人预览未就绪") from error
+    return HTMLResponse(
+        html,
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+            "X-Frame-Options": "SAMEORIGIN",
+            "Referrer-Policy": "no-referrer",
+        },
+    )
+
+
+@app.get("/relay/app/nest-experiment/bridge.js", include_in_schema=False)
+def nest_private_bridge() -> FileResponse:
+    bridge = _ROOT / "private_vendor" / "nest" / "bridge.js"
+    if not bridge.is_file():
+        raise HTTPException(status_code=503, detail="NEST 预览资源未就绪")
+    return FileResponse(
+        bridge,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+
+
+@app.get("/relay/app/nest-experiment/live-chat.js", include_in_schema=False)
+def nest_private_live_chat() -> FileResponse:
+    asset = _ROOT / "private_vendor" / "nest" / "live-chat.js"
+    if not asset.is_file():
+        raise HTTPException(status_code=503, detail="NEST 实时共读资源未就绪")
+    return FileResponse(
+        asset,
+        media_type="application/javascript",
+        headers={
+            "Cache-Control": "private, no-store",
+            "X-Robots-Tag": "noindex, nofollow",
+        },
+    )
+
 
 
 app.mount("/", PwaStaticFiles(directory=_ROOT / "web", html=True), name="pwa")
