@@ -25,4 +25,5 @@ jobs:
       - name: Check bridge syntax and Unicode mapping
         run: |
           node --check private_vendor/nest/bridge.js
+          node --check private_vendor/nest/live-chat.js
           node --test private_vendor/nest/test_bridge.mjs
