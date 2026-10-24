@@ -13,7 +13,7 @@ function records(kind, numbers) {
   }));
 }
 
-function fixture(data, { waitForWrites } = {}) {
+function fixture(data, { waitForInjections } = {}) {
   const list = {
     children: [],
     append(...nodes) { this.children.push(...nodes); },
@@ -60,7 +60,7 @@ function fixture(data, { waitForWrites } = {}) {
       assert.ok(kind, url);
       const params = new URLSearchParams(url.split("?")[1]);
       requests.push({ kind, params: params.toString() });
-      if (kind === "writes" && waitForWrites) await waitForWrites();
+      if (kind === "injections" && waitForInjections) await waitForInjections();
       const items = data[kind];
       let first = 0;
       if (kind === "writes" && params.has("before_at")) {
@@ -101,19 +101,28 @@ test("unified view merges two paginated sources in global time order", async () 
   assert.deepEqual(new Set(ui.requests.map(request => request.kind)), new Set(["writes", "injections"]));
 });
 
-test("write-only and injection-only filters fetch just their source", async () => {
+test("write-only and important filters fetch their expected sources", async () => {
+  const injections = records("injections", [12, 11, 10]).map((record, index) => ({
+    ...record,
+    retrieval_status: index === 0 ? "not_requested" : "completed",
+    actual_injected_count: index === 0 ? 0 : 1,
+    provider_status: "completed",
+  }));
   const ui = fixture({
     writes: records("writes", [7, 6, 5]),
-    injections: records("injections", [12, 11, 10]),
+    injections,
   });
   ui.context.setMemoryTab("writes", false);
   await ui.context.loadMemoryList(true);
   assert.equal(ui.buttons.memoryWritesTab.attributes["aria-selected"], "true");
   assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes", "writes"]);
   assert.deepEqual(ui.requests.map(row => row.kind), ["writes"]);
-  ui.context.setMemoryTab("injections", false);
+  ui.requests.length = 0;
+  ui.context.setMemoryTab("important", false);
   await ui.context.loadMemoryList(true);
-  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "injections"]);
+  assert.equal(ui.buttons.memoryInjectionsTab.attributes["aria-selected"], "true");
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "writes", "writes", "writes"]);
+  assert.deepEqual(ui.requests.map(row => row.kind), ["writes", "injections"]);
   assert.equal(ui.loadMore.hidden, true);
 });
 
@@ -123,15 +132,15 @@ test("switching filters ignores results from an obsolete request", async () => {
   const ui = fixture({
     writes: records("writes", [20, 19]),
     injections: records("injections", [8, 7]),
-  }, { waitForWrites: () => gate });
+  }, { waitForInjections: () => gate });
   const oldLoad = ui.context.loadMemoryList(true);
-  ui.context.setMemoryTab("injections", false);
+  ui.context.setMemoryTab("writes", false);
   const newLoad = ui.context.loadMemoryList(true);
   await newLoad;
-  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections"]);
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes"]);
   release();
   await oldLoad;
-  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections"]);
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes"]);
 });
 
 test("detail dialog resets content scroll when opening a new record", () => {
