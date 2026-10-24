@@ -5,10 +5,10 @@
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#eaf4ff">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="manifest" href="manifest.webmanifest?v=62">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=59">
+  <link rel="stylesheet" href="app.css?v=62">
 </head>
 <body>
   <section id="login" class="login">
@@ -63,14 +63,16 @@
 
     <section id="chatView" class="view chat-view hidden" aria-label="与 Lucien 聊天">
       <header class="chat-header">
-        <button id="conversationsButton" class="conversation-trigger" type="button" aria-label="打开会话列表">
-          <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg>
-          <span id="status" role="status" aria-label="连接中" title="连接中"></span>
-        </button>
+        <div class="conversation-entry">
+          <button id="conversationsButton" class="conversation-trigger" type="button" aria-label="打开会话列表" aria-expanded="false">
+            <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg>
+          </button>
+          <span id="status" class="conversation-status" role="status" aria-label="连接中" title="连接中"></span>
+        </div>
         <span aria-hidden="true"></span>
         <div class="chat-header-actions">
           <button id="backHome" class="icon-button" type="button" aria-label="回到小家" title="回到小家"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V20h11v-9.5M10 20v-5h4v5"/></svg></button>
-          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="设置" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="打开设置分类" aria-expanded="false" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
         </div>
       </header>
       <section id="messages" aria-live="polite">
@@ -82,12 +84,12 @@
         <div id="editNotice" class="edit-notice hidden"><span>正在编辑历史消息</span><button id="cancelEdit" type="button">取消</button></div>
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
         <div class="composer-row">
-          <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
-          <div class="composer-input">
-            <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
+          <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
+          <div class="composer-toolbar">
+            <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
             <button id="modelPill" class="model-pill" type="button" aria-haspopup="dialog" aria-controls="modelSheet"><span id="modelPillLabel">模型默认</span><span aria-hidden="true">⌄</span></button>
+            <button id="send" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
           </div>
-          <button id="send" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
         </div>
       </form>
     </section>
@@ -150,6 +152,41 @@
             <button id="savePersonalization" class="primary-button" type="submit">保存个性化指令</button>
             <p id="personalizationMessage" class="muted" role="status"></p>
           </form>
+        </section>
+        <section class="settings-section hidden" data-settings-category="personalization">
+          <h2>双人头像</h2>
+          <p class="muted">聊天统一显示当前头像；历史消息正文和记忆不会改变。</p>
+          <div class="avatar-profiles">
+            <article class="avatar-profile" data-avatar-profile="lucien">
+              <div class="avatar-profile-head">
+                <span class="avatar-current" data-avatar-owner="lucien"><span aria-hidden="true">L</span><img alt="Lucien 当前头像"></span>
+                <div><strong>Lucien</strong><small>所有聊天模型共用</small></div>
+                <label class="avatar-upload-button">上传并裁剪<input type="file" accept="image/png,image/jpeg,image/webp" data-avatar-upload="lucien" hidden></label>
+              </div>
+              <p class="avatar-status muted" data-avatar-status="lucien" role="status"></p>
+              <div class="avatar-gallery" data-avatar-gallery="lucien" aria-label="Lucien 头像收藏夹"></div>
+              <div class="avatar-ai-entry">
+                <label>AI 形象描述<textarea rows="2" maxlength="800" data-avatar-prompt="lucien" placeholder="描述希望 Lucien 呈现的形象"></textarea></label>
+                <button class="secondary-button" type="button" data-avatar-generate="lucien" disabled>暂未接入图片生成</button>
+                <small data-avatar-generation-note="lucien">当前聊天通道仅支持图片输入，尚未接入图片生成服务。</small>
+              </div>
+              <p class="avatar-tool-note">Lucien 暂不能在聊天中直接换头像；未来接入头像工具后，仍需 Sienna 在这里确认“设为当前”。</p>
+            </article>
+            <article class="avatar-profile" data-avatar-profile="sienna">
+              <div class="avatar-profile-head">
+                <span class="avatar-current" data-avatar-owner="sienna"><span aria-hidden="true">S</span><img alt="Sienna 当前头像"></span>
+                <div><strong>Sienna</strong><small>你的聊天头像</small></div>
+                <label class="avatar-upload-button">上传并裁剪<input type="file" accept="image/png,image/jpeg,image/webp" data-avatar-upload="sienna" hidden></label>
+              </div>
+              <p class="avatar-status muted" data-avatar-status="sienna" role="status"></p>
+              <div class="avatar-gallery" data-avatar-gallery="sienna" aria-label="Sienna 头像收藏夹"></div>
+              <div class="avatar-ai-entry">
+                <label>AI 形象描述<textarea rows="2" maxlength="800" data-avatar-prompt="sienna" placeholder="描述希望 Sienna 呈现的形象"></textarea></label>
+                <button class="secondary-button" type="button" data-avatar-generate="sienna" disabled>暂未接入图片生成</button>
+                <small data-avatar-generation-note="sienna">当前聊天通道仅支持图片输入，尚未接入图片生成服务。</small>
+              </div>
+            </article>
+          </div>
         </section>
         <section class="settings-section hidden" data-settings-category="memory">
           <h2>记忆整理模型</h2>
@@ -306,10 +343,23 @@
 
   </main>
 
-  <dialog id="conversationDialog">
-    <div class="dialog-head"><strong>会话</strong><button id="closeConversations" type="button">关闭</button></div>
+  <dialog id="conversationDialog" class="side-drawer" data-drawer-side="left" aria-labelledby="conversationDrawerTitle">
+    <div class="dialog-head">
+      <button id="closeConversations" class="drawer-trigger" type="button" aria-label="关闭会话列表"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg></button>
+      <strong id="conversationDrawerTitle">会话</strong>
+      <span aria-hidden="true"></span>
+    </div>
     <div id="conversationList" class="conversation-list"></div>
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
+  </dialog>
+
+  <dialog id="settingsDrawer" class="side-drawer" data-drawer-side="right" aria-labelledby="settingsDrawerTitle">
+    <div class="dialog-head">
+      <span aria-hidden="true"></span>
+      <strong id="settingsDrawerTitle">设置</strong>
+      <button id="closeSettingsDrawer" class="drawer-trigger" type="button" aria-label="关闭设置分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
+    </div>
+    <nav id="settingsDrawerCategories" class="settings-categories drawer-settings-categories" aria-label="设置分类"></nav>
   </dialog>
 
   <dialog id="modelSheet" class="model-sheet" aria-labelledby="modelSheetTitle">
@@ -327,11 +377,21 @@
     <button id="manageModels" class="manage-models" type="button">管理模型与连接 <span aria-hidden="true">›</span></button>
   </dialog>
 
+  <dialog id="avatarEditor" class="avatar-editor" aria-labelledby="avatarEditorTitle">
+    <div class="dialog-head"><strong id="avatarEditorTitle">调整头像</strong><button id="avatarEditorClose" type="button">取消</button></div>
+    <div class="avatar-editor-body">
+      <canvas id="avatarCropCanvas" width="512" height="512" aria-label="头像裁剪预览"></canvas>
+      <p class="muted">拖动图片调整位置，再用滑杆缩放。</p>
+      <label class="avatar-zoom">缩放<input id="avatarZoom" type="range" min="1" max="3" step="0.01" value="1"></label>
+    </div>
+    <div class="dialog-footer"><button id="avatarEditorCancel" class="secondary-button" type="button">取消</button><button id="avatarEditorSave" type="button">保存并使用</button></div>
+  </dialog>
+
   <dialog id="memoryDetailDialog" class="memory-detail-dialog" aria-labelledby="memoryDetailTitle">
     <div class="dialog-head"><strong id="memoryDetailTitle">记忆详情</strong><button type="button" data-close="memoryDetailDialog">关闭</button></div>
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=59"></script>
+  <script type="module" src="app.js?v=62"></script>
 </body>
 </html>

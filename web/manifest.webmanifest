@@ -3,9 +3,9 @@
   "short_name": "我们的家",
   "start_url": "./#/home",
   "scope": ".",
-  "display": "standalone",
-  "background_color": "#f4ede3",
-  "theme_color": "#f4ede3",
+  "display": "fullscreen",
+  "background_color": "#e7eff5",
+  "theme_color": "#e7eff5",
   "icons": [
     { "src": "icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
     { "src": "icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" }

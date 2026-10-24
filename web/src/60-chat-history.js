@@ -64,10 +64,13 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
+    let hadStreamingPreview = false;
     if (message.from === "ai") {
-      document.querySelector("#liveReplyPreview")?.remove();
+      const preview = document.querySelector("#liveReplyPreview");
+      hadStreamingPreview = Boolean(preview);
+      preview?.remove();
     }
-    render(message);
+    render(message, { animate: !hadStreamingPreview });
   };
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
@@ -78,7 +81,10 @@ function connectStream() {
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply";
+      preview.className = "message-group ai-reply message-enter";
+      const content = document.createElement("div");
+      content.className = "message-content";
+      preview.append(messageAvatar("lucien"), content);
       messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
@@ -91,13 +97,18 @@ function connectStream() {
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
     const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
-    preview.replaceChildren(...parts.map(part => {
+    if (!parts.length) parts.push("");
+    const content = preview.querySelector(".message-content");
+    while (content.children.length < parts.length) {
       const bubble = document.createElement("div");
       bubble.className = "message ai";
-      bubble.textContent = part;
-      return bubble;
-    }));
-    if (followLatest) scrollToLatest(false);
+      content.append(bubble);
+    }
+    while (content.children.length > parts.length) content.lastElementChild.remove();
+    parts.forEach((part, index) => {
+      if (content.children[index].textContent !== part) content.children[index].textContent = part;
+    });
+    schedulePinToLatest();
   });
   stream.onerror = () => {
     hideTypingIndicator();
@@ -125,6 +136,7 @@ async function enter(forceHome = false) {
   await loadConversation();
   login.classList.add("hidden");
   app.classList.remove("hidden");
+  loadAvatars().catch(() => {});
   if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
   updateHomeTime();
   showView();

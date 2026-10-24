@@ -47,7 +47,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "/": ("index.html", "text/html", "no-cache"),
             "/app.js": ("app.js", "text/javascript", "public, max-age=86400"),
             "/app.css": ("app.css", "text/css", "public, max-age=86400"),
-            "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "public, max-age=86400"),
+            "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
             "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
             "/icon-512.png": ("icon-512.png", "image/png", "public, max-age=86400"),
             "/sw.js": ("sw.js", "text/javascript", "no-cache"),
@@ -101,7 +101,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="agentButton"', html)
         self.assertIn('id="backHome"', html)
         self.assertIn('id="chatSettingsButton"', html)
-        self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => openSettings("chat"));', script)
+        self.assertIn('id="settingsDrawer"', html)
+        self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
+        self.assertIn("showSettingsDrawer();", script)
         self.assertIn('go(settingsReturnView)', script)
         self.assertIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/memory-writer/retry', script)
@@ -153,6 +155,56 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             ),
         )
 
+    async def test_mobile_chat_uses_stacked_composer_stable_streaming_and_dual_drag_drawers(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+
+        self.assertIn('<div class="composer-toolbar">', html)
+        self.assertNotIn('class="composer-input"', html)
+        self.assertIn("grid-template-rows:auto auto", styles)
+        self.assertIn(".composer-row > textarea", styles)
+        self.assertIn("max-height:132px", styles)
+        self.assertNotIn("padding:10px 10px 34px", styles)
+        self.assertIn("Math.max(44, Math.min(input.scrollHeight, 132))", script)
+        self.assertIn("function schedulePinToLatest()", script)
+        self.assertIn("if (!followLatest || latestScrollFrame) return", script)
+        self.assertIn('preview.className = "message-group ai-reply message-enter"', script)
+        self.assertIn("content.children[index].textContent", script)
+        self.assertNotIn("preview.replaceChildren", script)
+        self.assertIn('group.classList.add("message-enter")', script)
+        self.assertRegex(
+            script,
+            re.compile(
+                r'render\(\{\s*id: result\.id,\s*from: "human".*?\}\);'
+                r'.*?showTypingIndicator\(\);',
+                re.DOTALL,
+            ),
+        )
+        send_flow = script.split('document.querySelector("#composer").addEventListener("submit"', 1)[1]
+        send_flow = send_flow.split("function startConversation", 1)[0]
+        self.assertLess(send_flow.index('render({'), send_flow.index("showTypingIndicator();"))
+        self.assertIn("function moveDrawerGesture(event)", script)
+        self.assertIn("const DRAWER_TRIGGER_RATIO = .28", script)
+        self.assertIn("const DRAWER_INTENT_DISTANCE = 7", script)
+        self.assertIn('event.target.closest("textarea,input,[contenteditable=\'true\']") || window.getSelection()?.toString()', script)
+        self.assertIn('opening && event.target.closest("button,a,label,summary")', script)
+        self.assertIn('dialog.style.setProperty("--drawer-x"', script)
+        self.assertIn('dialog.dataset.drawerSide === "left" ? 1 : -1', script)
+        self.assertIn("gesture.velocity > .45", script)
+        self.assertIn("settingsDrawerCategories.replaceChildren", script)
+        self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
+        self.assertEqual(html.count("data-settings-target="), 5)
+        self.assertIn(".side-drawer", styles)
+        self.assertIn("#settingsDrawer", styles)
+        self.assertIn("touch-action:pan-y", styles)
+        self.assertIn(".side-drawer[open].drawer-dragging", styles)
+        self.assertIn("position:absolute", styles)
+        self.assertIn("backdrop-filter:blur(32px) saturate(155%)", styles)
+        self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
+        self.assertIn('#status.conversation-status[data-state="error"]', styles)
+        self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
+
     async def test_model_settings_initialize_and_ship_fresh_assets(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
         script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
@@ -164,11 +216,32 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=59"', html)
-        self.assertIn('href="app.css?v=59"', html)
-        self.assertIn('"sienna-ai-v59"', worker)
-        self.assertIn('"/app.js?v=59"', worker)
-        self.assertIn('"/app.css?v=59"', worker)
+        self.assertIn('src="app.js?v=62"', html)
+        self.assertIn('href="app.css?v=62"', html)
+        self.assertIn('"sienna-ai-v62"', worker)
+        self.assertIn('"/app.js?v=62"', worker)
+        self.assertIn('"/app.css?v=62"', worker)
+
+    async def test_final_mobile_glass_fullscreen_and_avatar_controls_are_shipped(self):
+        html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
+        script = (WEB_ROOT / "app.js").read_text(encoding="utf-8")
+        styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
+        manifest = json.loads((WEB_ROOT / "manifest.webmanifest").read_text(encoding="utf-8"))
+
+        self.assertEqual(manifest["display"], "fullscreen")
+        self.assertIn('rel="manifest" href="manifest.webmanifest?v=62"', html)
+        self.assertIn(".chat-header::after { display:none; }", styles)
+        self.assertRegex(styles, re.compile(r"\.chat-header \{.*?background:transparent;", re.DOTALL))
+        self.assertRegex(styles, re.compile(r"\.composer \{.*?background:transparent;", re.DOTALL))
+        self.assertIn("background:linear-gradient(145deg,rgba(255,253,249,.76),rgba(242,243,239,.66));", styles)
+        self.assertEqual(html.count('data-avatar-upload='), 2)
+        self.assertEqual(html.count('data-avatar-gallery='), 2)
+        self.assertIn('id="avatarCropCanvas"', html)
+        self.assertIn('data-avatar-generate="lucien" disabled', html)
+        self.assertIn('data-avatar-generate="sienna" disabled', html)
+        self.assertIn('messageAvatar(message.from === "human" ? "sienna" : "lucien")', script)
+        self.assertIn('preview.append(messageAvatar("lucien"), content)', script)
+        self.assertIn("/app/avatars/${owner}", script)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")

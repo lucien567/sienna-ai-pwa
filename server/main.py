@@ -20,6 +20,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
     build_model_input,
@@ -57,7 +58,7 @@ class PwaStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = (
                 "no-cache"
-                if path in {"", ".", "index.html", "sw.js"}
+                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest"}
                 else "public, max-age=86400"
             )
         return response
@@ -86,10 +87,12 @@ storage = ChatStorage(
     Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
 )
 reading_library = ReadingLibrary(storage.path)
+_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
-    Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads"),
+    _UPLOAD_ROOT,
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
+avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
 memory_service = MemoryService(
     os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
@@ -734,6 +737,47 @@ def download_attachment(stored_name: str) -> FileResponse:
         path,
         media_type=mime,
         headers={"Cache-Control": "private, max-age=86400"},
+    )
+
+
+@app.get("/relay/app/avatars")
+async def list_avatars() -> dict[str, object]:
+    return {
+        "avatars": avatar_store.list(),
+        "generation": {
+            "available": False,
+            "reason": "当前聊天通道仅支持图片输入，尚未接入图片生成服务。",
+        },
+    }
+
+
+@app.post("/relay/app/avatars/{owner}", status_code=201)
+async def upload_avatar(owner: Literal["sienna", "lucien"], request: Request) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > avatar_store.max_bytes:
+            raise HTTPException(status_code=413, detail="avatar is too large")
+        content.extend(chunk)
+    return {"avatars": avatar_store.add(owner, bytes(content))}
+
+
+@app.put("/relay/app/avatars/{owner}/{avatar_id}/current")
+async def select_avatar(owner: Literal["sienna", "lucien"], avatar_id: str) -> dict[str, object]:
+    return {"avatars": avatar_store.set_current(owner, avatar_id)}
+
+
+@app.delete("/relay/app/avatars/{owner}/{avatar_id}")
+async def delete_avatar(owner: Literal["sienna", "lucien"], avatar_id: str) -> dict[str, object]:
+    return {"avatars": avatar_store.delete(owner, avatar_id)}
+
+
+@app.get("/relay/avatars/{avatar_id}")
+def download_avatar(avatar_id: str) -> FileResponse:
+    path, mime = avatar_store.read(avatar_id)
+    return FileResponse(
+        path,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"},
     )
 
 
