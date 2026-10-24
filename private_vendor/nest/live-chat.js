@@ -151,12 +151,11 @@
     await enqueueProgress(book, at);
   }
   function onAnchor(book, anchor) {
-    if (activeBook !== book || !canWrite) return;
+    if (activeBook !== book) return;
     const offset = window.NEST_PRIVATE_BRIDGE?.mapping.anchorToPosition(book, anchor);
     if (!Number.isFinite(offset)) return;
-    const limit = (book.text?.[0]?.paragraphs || [])
-      .reduce((length, paragraph) => length + Array.from(paragraph).length + 1, 0);
-    currentPosition = Math.max(0, Math.min(offset, limit));
+    currentPosition = Math.max(0, Math.min(offset, Number(book._homeLength) || 0));
+    if (!canWrite) return;
     if (progressTimer) clearTimeout(progressTimer);
     progressTimer = setTimeout(() => flush().catch(e => say("保存进度失败：" + e.message, true)), 900);
   }
@@ -172,12 +171,23 @@
         book._homeActive = true;
       }
       if (book !== activeBook) return;
+      // Read the current NEST anchor, including pages read before opting in.
+      try {
+        const anchor = JSON.parse(localStorage.getItem(
+          "nest_bookshelf_demo_reader_anchor_" + book.id) || "null");
+        if (anchor) currentPosition = Math.max(0, Math.min(
+          window.NEST_PRIVATE_BRIDGE.mapping.anchorToPosition(book, anchor),
+          Number(book._homeLength) || 0));
+      } catch { /* Storage is optional. */ }
       canWrite = true;
       id("enable").hidden = true;
       id("form").hidden = false;
       await flush();
       say("已连接 · 仅在本页面主动开启后同步阅读位置");
       connect();
+      if (!refreshTimer) refreshTimer = setInterval(() => {
+        if (activeBook && !id("panel").hidden) refresh().catch(() => {});
+      }, 5000);
       refresh().catch(() => {});
     } catch (error) {
       canWrite = false;
