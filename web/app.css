@@ -1211,3 +1211,37 @@ dialog::backdrop {
 .memory-source-summary:first-of-type { border-top:0; padding-top:0; }
 .memory-source-summary strong { font-size:.88rem; font-weight:600; }
 .memory-source-summary span { color:#71889d; font-size:.78rem; }
+
+
+/* Co-reading V5: fit chat into the visible mobile viewport and soften notes. */
+@media (max-width: 760px) {
+  .reading-reader .reading-companion {
+    min-height: 0;
+    max-height: max(150px, calc(var(--visual-viewport-height, 100dvh) - 20px - env(safe-area-inset-bottom)));
+  }
+  .reading-companion .reading-thread { overscroll-behavior: contain; }
+  .reading-note-dialog {
+    position: fixed;
+    inset: auto 0 max(0px, calc(100dvh - var(--visual-viewport-height, 100dvh) - var(--visual-viewport-offset, 0px))) 0;
+    margin: 0;
+    width: 100%;
+    max-width: none;
+    max-height: min(86dvh, calc(var(--visual-viewport-height, 100dvh) - 12px));
+    overflow: auto;
+    overscroll-behavior: contain;
+    padding: 18px 18px max(18px, env(safe-area-inset-bottom));
+    border-radius: 24px 24px 0 0;
+    background: rgba(239, 247, 255, .97);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+  .reading-note-dialog[open] { animation: reading-note-sheet-in .22s cubic-bezier(.2,.75,.25,1) both; }
+  .reading-note-dialog::backdrop { background: rgba(31, 52, 72, .32); }
+}
+@keyframes reading-note-sheet-in {
+  from { opacity: .8; transform: translateY(18px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .reading-note-dialog[open] { animation: none; }
+}
