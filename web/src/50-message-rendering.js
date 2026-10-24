@@ -41,7 +41,7 @@ function appendAttachment(bubble, attachment, url) {
     image.alt = attachment.name;
     image.loading = "lazy";
     image.addEventListener("load", () => {
-      if (followLatest) scrollToLatest(false);
+      if (followLatest) schedulePinToLatest();
       else updateScrollButton();
     });
     link.append(image);
@@ -67,10 +67,14 @@ function clearEditMode() {
 }
 
 function resizeComposer() {
+  const caretAtEnd = input.selectionEnd === input.value.length;
   input.style.height = "auto";
-  const height = Math.min(input.scrollHeight, 132);
+  const height = Math.max(44, Math.min(input.scrollHeight, 132));
   input.style.height = `${height}px`;
-  input.style.overflowY = input.scrollHeight > 132 ? "auto" : "hidden";
+  const overflowing = input.scrollHeight > 132;
+  input.style.overflowY = overflowing ? "auto" : "hidden";
+  if (!overflowing) input.scrollTop = 0;
+  else if (caretAtEnd) input.scrollTop = input.scrollHeight;
 }
 
 function messageTool(label, icon, action) {
@@ -215,7 +219,7 @@ function rebuildMessageTimeline() {
   }
 }
 
-function render(message, { autoScroll = true, beforeNode = null } = {}) {
+function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
   const wasFollowing = followLatest;
@@ -304,21 +308,27 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
     bubble.addEventListener("touchcancel", clearPress);
   }
   tools.addEventListener("click", () => group.classList.remove("actions-open"));
-  group.append(...bubbles, tools);
+  const content = document.createElement("div");
+  content.className = "message-content";
+  content.append(...bubbles, tools);
+  group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
+  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
   if (existing) existing.replaceWith(group);
   else if (beforeNode) messages.insertBefore(group, beforeNode);
   else messages.append(group);
   messageNodes.set(message.id, group);
-  if (!historyRendering) rebuildMessageTimeline();
+  if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
-    requestAnimationFrame(() => scrollToLatest(false));
+    schedulePinToLatest();
   } else {
     requestAnimationFrame(updateScrollButton);
   }
   if (message.from !== "human") {
-    status.textContent = message.meta?.reply_status === "retrying" ? "正在处理" : "连接正常";
+    status.textContent = message.meta?.reply_status === "retrying"
+      ? "正在处理"
+      : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";
   }
 }
 

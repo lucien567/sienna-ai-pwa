@@ -14,10 +14,58 @@ function updateScrollButton() {
   scrollToLatestButton.classList.toggle("hidden", distanceFromBottom() <= SCROLL_THRESHOLD);
 }
 
+let latestScrollFrame = 0;
+
+function pinToLatest() {
+  if (!followLatest) return;
+  messages.scrollTop = messages.scrollHeight;
+  scrollToLatestButton.classList.add("hidden");
+}
+
+function schedulePinToLatest() {
+  if (!followLatest || latestScrollFrame) return;
+  latestScrollFrame = requestAnimationFrame(() => {
+    latestScrollFrame = 0;
+    pinToLatest();
+  });
+}
+
 function scrollToLatest(smooth = false) {
   followLatest = true;
   messages.scrollTo({ top: messages.scrollHeight, behavior: smooth ? "smooth" : "auto" });
   scrollToLatestButton.classList.add("hidden");
+}
+
+function currentAvatar(owner) {
+  const profile = avatarProfiles[owner] || { current_id: "", items: [] };
+  return profile.items.find(item => item.id === profile.current_id) || null;
+}
+
+function syncAvatarElement(element) {
+  const item = currentAvatar(element.dataset.avatarOwner);
+  const image = element.querySelector("img");
+  if (image && item?.url && image.getAttribute("src") !== item.url) image.src = item.url;
+  if (image && !item?.url) image.removeAttribute("src");
+  element.classList.toggle("has-image", Boolean(item?.url));
+}
+
+function refreshAvatarImages() {
+  document.querySelectorAll("[data-avatar-owner]").forEach(syncAvatarElement);
+}
+
+function messageAvatar(owner) {
+  const avatar = document.createElement("span");
+  avatar.className = "message-avatar";
+  avatar.dataset.avatarOwner = owner;
+  avatar.setAttribute("aria-label", `${owner === "sienna" ? "Sienna" : "Lucien"} 的头像`);
+  const fallback = document.createElement("span");
+  fallback.textContent = owner === "sienna" ? "S" : "L";
+  fallback.setAttribute("aria-hidden", "true");
+  const image = document.createElement("img");
+  image.alt = "";
+  avatar.append(fallback, image);
+  syncAvatarElement(avatar);
+  return avatar;
 }
 
 function showTypingIndicator() {
@@ -25,9 +73,15 @@ function showTypingIndicator() {
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";
   typingIndicator.setAttribute("aria-label", "Lucien 正在输入");
-  typingIndicator.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  const content = document.createElement("div");
+  content.className = "message-content";
+  const bubble = document.createElement("div");
+  bubble.className = "message ai typing-bubble";
+  bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
+  content.append(bubble);
+  typingIndicator.append(messageAvatar("lucien"), content);
   messages.append(typingIndicator);
-  if (followLatest) scrollToLatest(false);
+  schedulePinToLatest();
 }
 
 function hideTypingIndicator() {
@@ -44,8 +98,9 @@ function showView() {
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
-    if (!messageNodes.size || followLatest) requestAnimationFrame(() => scrollToLatest(false));
+    if (!messageNodes.size || followLatest) schedulePinToLatest();
     loadPersonalityGrowthNotice();
+    if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
@@ -57,9 +112,9 @@ function go(view) {
   location.hash = `#/${view}`;
 }
 
-function openSettings(returnView) {
+function openSettings(returnView, category = "") {
   settingsReturnView = returnView;
-  document.querySelector("#settingsHome").setAttribute("aria-label", returnView === "chat" ? "返回聊天" : "回家");
+  showSettingsCategory(category);
   go("settings");
 }
 

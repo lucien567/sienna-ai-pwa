@@ -1003,10 +1003,17 @@ class LocalExecutor:
 
     def chat_settings(self, default_codex_model: str) -> dict[str, object]:
         model = str(self.chat.get("model") or "")
+        saved_efforts = self.chat.get("reasoning_efforts")
+        reasoning_efforts = {
+            str(key): str(value)
+            for key, value in saved_efforts.items()
+            if isinstance(key, str) and isinstance(value, str)
+        } if isinstance(saved_efforts, dict) else {}
         return {
             "model": model,
             "default_model": default_codex_model,
             "resolved_model": model or default_codex_model,
+            "reasoning_efforts": reasoning_efforts,
             "legacy_default": not bool(model),
             "stream_enabled": self.chat.get("stream_enabled") is True,
             "claude_stream_enabled": self.chat.get("claude_stream_enabled") is True,
@@ -1026,7 +1033,22 @@ class LocalExecutor:
         claude_stream_enabled = settings.get("claude_stream_enabled", self.chat.get("claude_stream_enabled", False))
         if not isinstance(claude_stream_enabled, bool):
             raise ProviderError("claude_stream_enabled must be true or false")
-        self.chat = {"model": model, "stream_enabled": stream_enabled, "claude_stream_enabled": claude_stream_enabled}
+        reasoning_efforts = dict(self.chat.get("reasoning_efforts") or {})
+        if "reasoning_effort" in settings:
+            reasoning_effort = settings.get("reasoning_effort")
+            if not isinstance(reasoning_effort, str) or len(reasoning_effort) > 20 or "\r" in reasoning_effort or "\n" in reasoning_effort:
+                raise ProviderError("invalid reasoning_effort")
+            selected_model = model or default_codex_model
+            if reasoning_effort:
+                reasoning_efforts[selected_model] = reasoning_effort
+            else:
+                reasoning_efforts.pop(selected_model, None)
+        self.chat = {
+            "model": model,
+            "reasoning_efforts": reasoning_efforts,
+            "stream_enabled": stream_enabled,
+            "claude_stream_enabled": claude_stream_enabled,
+        }
         self._save_settings()
         return self.chat_settings(default_codex_model)
 

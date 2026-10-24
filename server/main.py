@@ -20,12 +20,15 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
     build_model_input,
     codex_route,
     generate_memory_plan,
+    list_codex_model_capabilities,
     list_codex_models,
+    resolve_codex_reasoning_effort,
     stream_chat_events,
     summarize_context,
 )
@@ -55,7 +58,7 @@ class PwaStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = (
                 "no-cache"
-                if path in {"", ".", "index.html", "sw.js"}
+                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest"}
                 else "public, max-age=86400"
             )
         return response
@@ -84,10 +87,12 @@ storage = ChatStorage(
     Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
 )
 reading_library = ReadingLibrary(storage.path)
+_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
-    Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads"),
+    _UPLOAD_ROOT,
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
 )
+avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
 memory_service = MemoryService(
     os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
@@ -232,6 +237,7 @@ class ProviderModelsRequest(BaseModel):
 
 class ChatModelSettingsUpdate(BaseModel):
     model: str = Field(default="", max_length=200)
+    reasoning_effort: str | None = Field(default=None, max_length=20)
     stream_enabled: bool = False
     claude_stream_enabled: bool = False
 
@@ -392,12 +398,21 @@ async def collect_codex_reply(
     submission_observer = external.get("_submission_observer")
     if callable(submission_observer):
         submission_observer()
-    chat_settings = local_executor.chat_settings(codex_route()["model"])
-    selected_model = str(chat_settings["resolved_model"])
+    capabilities = list_codex_model_capabilities()
+    chat_settings = external.get("_chat_settings_snapshot") or local_executor.chat_settings("")
+    selected_model = str(chat_settings.get("model") or codex_route()["model"])
+    selected_effort = resolve_codex_reasoning_effort(
+        selected_model, chat_settings.get("reasoning_efforts"), capabilities,
+    )
     personalization = str(external.get("personalization") or "")
     events = (
-        stream_chat_events(prompt, image_paths, selected_model, personalization=personalization)
-        if personalization else stream_chat_events(prompt, image_paths, selected_model)
+        stream_chat_events(
+            prompt, image_paths, selected_model, selected_effort,
+            personalization=personalization,
+        )
+        if personalization else stream_chat_events(
+            prompt, image_paths, selected_model, selected_effort,
+        )
     )
     async for event in events:
         if event.get("type") == "chunk" and isinstance(event.get("content"), str):
@@ -725,6 +740,47 @@ def download_attachment(stored_name: str) -> FileResponse:
     )
 
 
+@app.get("/relay/app/avatars")
+async def list_avatars() -> dict[str, object]:
+    return {
+        "avatars": avatar_store.list(),
+        "generation": {
+            "available": False,
+            "reason": "当前聊天通道仅支持图片输入，尚未接入图片生成服务。",
+        },
+    }
+
+
+@app.post("/relay/app/avatars/{owner}", status_code=201)
+async def upload_avatar(owner: Literal["sienna", "lucien"], request: Request) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > avatar_store.max_bytes:
+            raise HTTPException(status_code=413, detail="avatar is too large")
+        content.extend(chunk)
+    return {"avatars": avatar_store.add(owner, bytes(content))}
+
+
+@app.put("/relay/app/avatars/{owner}/{avatar_id}/current")
+async def select_avatar(owner: Literal["sienna", "lucien"], avatar_id: str) -> dict[str, object]:
+    return {"avatars": avatar_store.set_current(owner, avatar_id)}
+
+
+@app.delete("/relay/app/avatars/{owner}/{avatar_id}")
+async def delete_avatar(owner: Literal["sienna", "lucien"], avatar_id: str) -> dict[str, object]:
+    return {"avatars": avatar_store.delete(owner, avatar_id)}
+
+
+@app.get("/relay/avatars/{avatar_id}")
+def download_avatar(avatar_id: str) -> FileResponse:
+    path, mime = avatar_store.read(avatar_id)
+    return FileResponse(
+        path,
+        media_type=mime,
+        headers={"Cache-Control": "private, max-age=31536000, immutable", "X-Content-Type-Options": "nosniff"},
+    )
+
+
 @app.get("/relay/app/reply-diagnostics")
 async def get_reply_diagnostics():
     return {"items": recent_reply_diagnostics()}
@@ -733,12 +789,20 @@ async def get_reply_diagnostics():
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
+        capabilities = list_codex_model_capabilities()
+        chat_model = local_executor.chat_settings(codex_route()["model"])
+        chat_model["reasoning_effort"] = resolve_codex_reasoning_effort(
+            str(chat_model["resolved_model"]),
+            chat_model.get("reasoning_efforts"),
+            capabilities,
+        )
         return {
             "claude": await local_executor.settings(),
-            "chat_model": local_executor.chat_settings(codex_route()["model"]),
+            "chat_model": chat_model,
             "memory_writer": local_executor.writer_settings(codex_route()["model"]),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
+            "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
         }
     except ProviderError:
@@ -754,16 +818,24 @@ async def update_personalization(body: PersonalizationUpdate):
 
 @app.put("/relay/app/settings/chat-model")
 async def update_chat_model_settings(body: ChatModelSettingsUpdate):
-    if reply_coordinator.any_busy:
-        return JSONResponse(
-            {"error": "wait for replies before changing settings"},
-            status_code=409,
-        )
     try:
+        default_model = codex_route()["model"]
+        capabilities = list_codex_model_capabilities()
+        selected_model = body.model or default_model
+        selected = next((item for item in capabilities if item["id"] == selected_model), None)
+        supported = selected.get("supported_reasoning_efforts", []) if selected else []
+        if body.reasoning_effort and body.reasoning_effort not in supported:
+            raise ProviderError("reasoning effort is not supported by this model")
+        settings = local_executor.update_chat_settings(
+            body.model_dump(exclude_unset=True), default_model,
+        )
+        settings["reasoning_effort"] = resolve_codex_reasoning_effort(
+            str(settings["resolved_model"]),
+            settings.get("reasoning_efforts"),
+            capabilities,
+        )
         return {
-            "chat_model": local_executor.update_chat_settings(
-                body.model_dump(), codex_route()["model"],
-            )
+            "chat_model": settings,
         }
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)

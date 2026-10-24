@@ -57,6 +57,8 @@ class FakeExecutor:
         self.available = {"claude_code_cli", "anthropic_compatible", "openai_compatible", "codex"}
         self.vision_error = ""
         self.stream_enabled = False
+        self.chat_model = "model-a"
+        self.reasoning_efforts = {"model-a": "high"}
 
     async def available_providers(self):
         return self.available
@@ -66,7 +68,12 @@ class FakeExecutor:
             raise ProviderError(self.vision_error)
 
     def chat_settings(self, _default_codex_model):
-        return {"stream_enabled": self.stream_enabled, "claude_stream_enabled": False}
+        return {
+            "model": self.chat_model,
+            "reasoning_efforts": dict(self.reasoning_efforts),
+            "stream_enabled": self.stream_enabled,
+            "claude_stream_enabled": False,
+        }
 
     async def execute(self, job):
         self.jobs.append(job)
@@ -217,6 +224,19 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             [row["text"] for row in self.storage.history("prefs", 0, 10)],
             ["第一句", "CODEX:ok", "第二句", "CODEX:ok"],
         )
+
+    async def test_chat_model_settings_are_frozen_when_the_message_is_queued(self):
+        await self.coordinator.submit("snapshot", "sienna", "codex", "codex", "你好", [])
+        self.executor.chat_model = "model-b"
+        self.executor.reasoning_efforts = {"model-b": "low"}
+        await asyncio.wait_for(self.coordinator.wait_idle("snapshot"), timeout=3)
+
+        self.assertEqual(self.codex_calls[-1][2]["_chat_settings_snapshot"], {
+            "model": "model-a",
+            "reasoning_efforts": {"model-a": "high"},
+            "stream_enabled": False,
+            "claude_stream_enabled": False,
+        })
 
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
