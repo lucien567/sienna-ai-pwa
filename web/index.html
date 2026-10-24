@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=57">
+  <link rel="stylesheet" href="app.css?v=59">
 </head>
 <body>
   <section id="login" class="login">
@@ -63,12 +63,15 @@
 
     <section id="chatView" class="view chat-view hidden" aria-label="与 Lucien 聊天">
       <header class="chat-header">
-        <button id="backHome" class="plain-button" type="button">‹ 回家</button>
-        <div class="chat-identity">
-          <strong>Lucien</strong>
+        <button id="conversationsButton" class="conversation-trigger" type="button" aria-label="打开会话列表">
+          <svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg>
           <span id="status" role="status" aria-label="连接中" title="连接中"></span>
+        </button>
+        <span aria-hidden="true"></span>
+        <div class="chat-header-actions">
+          <button id="backHome" class="icon-button" type="button" aria-label="回到小家" title="回到小家"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V20h11v-9.5M10 20v-5h4v5"/></svg></button>
+          <button id="chatSettingsButton" class="icon-button" type="button" aria-label="设置" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
         </div>
-        <button id="chatMenuButton" class="icon-button" type="button" aria-label="聊天菜单">•••</button>
       </header>
       <section id="messages" aria-live="polite">
         <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
@@ -80,8 +83,11 @@
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
         <div class="composer-row">
           <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
-          <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
-          <button id="send" type="submit" aria-label="发送消息">↑</button>
+          <div class="composer-input">
+            <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
+            <button id="modelPill" class="model-pill" type="button" aria-haspopup="dialog" aria-controls="modelSheet"><span id="modelPillLabel">模型默认</span><span aria-hidden="true">⌄</span></button>
+          </div>
+          <button id="send" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
         </div>
       </form>
     </section>
@@ -93,7 +99,14 @@
         <span aria-hidden="true"></span>
       </div>
       <div class="settings-content">
-        <section class="settings-section">
+        <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
+          <button type="button" data-settings-target="model"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>模型与连接</strong><small>聊天通道、模型与连接配置</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆系统</strong><small>记忆中心、整理模型与成长</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好与个性化指令</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
+        </nav>
+        <section class="settings-section hidden" data-settings-category="model">
           <h2>Lucien 模型通道</h2>
           <p class="muted">这里只决定 Lucien 通过哪条线路与你说话。</p>
           <form id="settingsForm" autocomplete="off">
@@ -122,13 +135,13 @@
             <button id="useProvider" class="primary-button" type="button">使用此接入方式</button>
           </form>
         </section>
-        <section class="settings-section">
+        <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
           <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
           <button id="refreshReplyDiagnostics" class="secondary-button" type="button">查看最近回复</button>
           <div id="replyDiagnostics" class="muted" role="status"></div>
         </section>
-        <section class="settings-section">
+        <section class="settings-section hidden" data-settings-category="personalization">
           <h2>个性化指令</h2>
           <p class="muted">只填写希望 Lucien 怎样聊天。所有对话共用；保存后下一轮回复生效。共同经历仍交给记忆系统。</p>
           <form id="personalizationForm">
@@ -138,7 +151,7 @@
             <p id="personalizationMessage" class="muted" role="status"></p>
           </form>
         </section>
-        <section class="settings-section">
+        <section class="settings-section hidden" data-settings-category="memory">
           <h2>记忆整理模型</h2>
           <p class="muted">聊天与记忆整理是两个独立任务，可以用同一个模型，也可以分开。</p>
           <form id="memoryWriterForm">
@@ -164,17 +177,17 @@
             <p id="memoryWriterMessage" class="muted" role="status"></p>
           </form>
         </section>
-        <section class="settings-section settings-row">
+        <section class="settings-section settings-row hidden" data-settings-category="memory">
           <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
           <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
         </section>
-        <section class="settings-section">
+        <section class="settings-section hidden" data-settings-category="memory">
           <h2>记忆与成长</h2>
           <p class="muted">Lucien 可以自己形成候选；只有沉淀成熟、准备正式写入人格时才请你决定。</p>
           <p id="personalityGrowthStatus" class="muted" role="status"></p>
           <div id="personalityGrowthList" class="personality-growth-list"></div>
         </section>
-        <section class="settings-section settings-row">
+        <section class="settings-section settings-row hidden" data-settings-category="notifications">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
           <button id="pushButton" class="secondary-button" type="button">通知</button>
         </section>
@@ -293,19 +306,25 @@
 
   </main>
 
-  <dialog id="chatMenuDialog" aria-label="聊天菜单">
-    <div class="dialog-head"><strong>聊天</strong><button type="button" data-close="chatMenuDialog">关闭</button></div>
-    <div class="chat-menu">
-      <button id="conversationsButton" type="button">会话</button>
-      <button id="newChat" type="button">新对话</button>
-      <button id="agentButton" type="button">模型通道</button>
-    </div>
-  </dialog>
-
   <dialog id="conversationDialog">
     <div class="dialog-head"><strong>会话</strong><button id="closeConversations" type="button">关闭</button></div>
     <div id="conversationList" class="conversation-list"></div>
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
+  </dialog>
+
+  <dialog id="modelSheet" class="model-sheet" aria-labelledby="modelSheetTitle">
+    <div id="modelSheetHandle" class="sheet-handle-zone"><span class="sheet-handle" aria-hidden="true"></span></div>
+    <div class="model-sheet-head"><h2 id="modelSheetTitle">选择聊天模型</h2><button type="button" data-close="modelSheet" aria-label="关闭">×</button></div>
+    <div class="model-sheet-scroll">
+      <label id="modelSearchWrap" class="model-search hidden"><span class="visually-hidden">搜索模型</span><input id="modelSearch" type="search" placeholder="搜索模型或 Provider" autocomplete="off"></label>
+      <div id="modelChoiceList" class="model-choice-list" role="listbox" aria-label="聊天模型"></div>
+      <section class="reasoning-section" aria-labelledby="reasoningTitle">
+        <h3 id="reasoningTitle">思考强度</h3>
+        <p id="reasoningHint" class="muted"></p>
+        <div id="reasoningChoices" class="reasoning-choices"></div>
+      </section>
+    </div>
+    <button id="manageModels" class="manage-models" type="button">管理模型与连接 <span aria-hidden="true">›</span></button>
   </dialog>
 
   <dialog id="memoryDetailDialog" class="memory-detail-dialog" aria-labelledby="memoryDetailTitle">
@@ -313,6 +332,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=56"></script>
+  <script type="module" src="app.js?v=59"></script>
 </body>
 </html>

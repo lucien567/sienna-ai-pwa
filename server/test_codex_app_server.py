@@ -176,6 +176,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
                 prompt="完整提示词",
                 image_paths=[r"C:\images\one.png"],
                 reasoning_summary="auto",
+                reasoning_effort="high",
                 spawn=spawn,
             )
         ]
@@ -210,6 +211,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(thread_params["ephemeral"])
         turn_params = sent[3]["params"]
         self.assertEqual(turn_params["summary"], "auto")
+        self.assertEqual(turn_params["effort"], "high")
         self.assertEqual(turn_params["input"][0], {"type": "text", "text": "完整提示词"})
         self.assertEqual(
             turn_params["input"][1],

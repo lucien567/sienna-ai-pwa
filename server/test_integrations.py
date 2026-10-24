@@ -756,7 +756,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             executor.update_writer_settings({
                 "mode": "dedicated", "provider_id": "codex", "model": "writer-model",
             }, "default-model")
-            selected = executor.update_chat_settings({"model": "chat-model"}, "default-model")
+            selected = executor.update_chat_settings({
+                "model": "chat-model", "reasoning_effort": "high",
+            }, "default-model")
             reloaded = LocalExecutor(
                 ChatStorage(root / "relay-2.db"),
                 settings_path,
@@ -767,6 +769,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(legacy["resolved_model"], "default-model")
             self.assertEqual(selected["resolved_model"], "chat-model")
             self.assertEqual(reloaded.chat_settings("default-model")["model"], "chat-model")
+            self.assertEqual(
+                reloaded.chat_settings("default-model")["reasoning_efforts"],
+                {"chat-model": "high"},
+            )
             self.assertEqual(reloaded.writer_settings("default-model")["model"], "writer-model")
 
             cleared = reloaded.update_chat_settings({"model": ""}, "default-model")

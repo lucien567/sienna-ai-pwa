@@ -318,7 +318,9 @@ function render(message, { autoScroll = true, beforeNode = null } = {}) {
     requestAnimationFrame(updateScrollButton);
   }
   if (message.from !== "human") {
-    status.textContent = message.meta?.reply_status === "retrying" ? "正在处理" : "连接正常";
+    status.textContent = message.meta?.reply_status === "retrying"
+      ? "正在处理"
+      : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";
   }
 }
 

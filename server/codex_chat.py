@@ -129,6 +129,7 @@ def _codex_events(
     image_paths: list[str] | tuple[str, ...] = (),
     command: list[str] | None = None,
     model: str = "",
+    reasoning_effort: str = "",
     personalization: str = "",
 ):
     return stream_codex_app_server(
@@ -139,6 +140,7 @@ def _codex_events(
         prompt=prompt,
         image_paths=image_paths,
         reasoning_summary="auto",
+        reasoning_effort=reasoning_effort,
     )
 
 
@@ -167,7 +169,7 @@ def codex_route(model: str = "") -> dict[str, str]:
     return RouteSnapshot("codex", model or _MODEL).public()
 
 
-def list_codex_models(catalog_path: Path | None = None) -> list[str]:
+def list_codex_model_capabilities(catalog_path: Path | None = None) -> list[dict[str, object]]:
     path = catalog_path or _MODEL_CATALOG
     try:
         catalog = json.loads(path.read_text(encoding="utf-8"))
@@ -176,13 +178,51 @@ def list_codex_models(catalog_path: Path | None = None) -> list[str]:
     items = catalog.get("models") if isinstance(catalog, dict) else None
     if not isinstance(items, list):
         return []
-    return [
-        str(item.get("slug") or item.get("id") or "").strip()
-        for item in items
-        if isinstance(item, dict)
-        and item.get("visibility") != "hide"
-        and str(item.get("slug") or item.get("id") or "").strip()
-    ]
+    result = []
+    for item in items:
+        if not isinstance(item, dict) or item.get("visibility") == "hide":
+            continue
+        model = str(item.get("slug") or item.get("id") or "").strip()
+        if not model:
+            continue
+        levels = item.get("supported_reasoning_levels")
+        efforts = [
+            str(level.get("effort") or "").strip()
+            for level in levels if isinstance(level, dict) and level.get("effort")
+        ] if isinstance(levels, list) else []
+        default = str(item.get("default_reasoning_level") or "").strip()
+        result.append({
+            "id": model,
+            "display_name": str(item.get("display_name") or model).strip(),
+            "supported_reasoning_efforts": list(dict.fromkeys(efforts)),
+            "default_reasoning_effort": default if default in efforts else "",
+        })
+    return result
+
+
+def list_codex_models(catalog_path: Path | None = None) -> list[str]:
+    return [str(item["id"]) for item in list_codex_model_capabilities(catalog_path)]
+
+
+def resolve_codex_reasoning_effort(
+    model: str,
+    saved_efforts: object,
+    capabilities: list[dict[str, object]] | None = None,
+) -> str:
+    item = next(
+        (candidate for candidate in (capabilities or list_codex_model_capabilities())
+         if candidate.get("id") == model),
+        None,
+    )
+    if not item:
+        return ""
+    supported = item.get("supported_reasoning_efforts")
+    supported = supported if isinstance(supported, list) else []
+    saved = saved_efforts.get(model) if isinstance(saved_efforts, dict) else ""
+    if saved in supported:
+        return str(saved)
+    default = item.get("default_reasoning_effort")
+    return str(default) if default in supported else ""
 
 
 async def summarize_context(request: SummaryRequest) -> str:
@@ -256,13 +296,19 @@ async def stream_chat_events(
     message: str,
     image_paths: list[str] | tuple[str, ...] = (),
     model: str = "",
+    reasoning_effort: str = "",
     personalization: str = "",
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
         events = (
-            _codex_events(message, image_paths, model=model, personalization=personalization)
-            if personalization else _codex_events(message, image_paths, model=model)
+            _codex_events(
+                message, image_paths, model=model,
+                reasoning_effort=reasoning_effort, personalization=personalization,
+            )
+            if personalization else _codex_events(
+                message, image_paths, model=model, reasoning_effort=reasoning_effort,
+            )
         )
         async for event in events:
             if event.kind == "text_delta" and event.text:

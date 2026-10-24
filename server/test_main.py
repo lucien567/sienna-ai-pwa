@@ -96,7 +96,12 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
-        self.assertIn('openSettings("chat")', script)
+        self.assertNotIn('id="chatMenuDialog"', html)
+        self.assertNotIn('id="newChat"', html)
+        self.assertNotIn('id="agentButton"', html)
+        self.assertIn('id="backHome"', html)
+        self.assertIn('id="chatSettingsButton"', html)
+        self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => openSettings("chat"));', script)
         self.assertIn('go(settingsReturnView)', script)
         self.assertIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/memory-writer/retry', script)
@@ -105,6 +110,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('确认人格晋升', script)
         self.assertIn('confirm_external_evidence', script)
         self.assertIn('codexModels = result.codex_models', script)
+        self.assertIn('codexModelCapabilities = result.codex_model_capabilities', script)
+        self.assertIn('id="modelSheet"', html)
+        self.assertIn('data-settings-target="model"', html)
+        self.assertIn('event.isComposing', script)
         self.assertIn('loadMemoryWriterModels', script)
         self.assertIn('ensureSelectedProviderVision', script)
         self.assertIn('vision_enabled', script)
@@ -155,11 +164,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=56"', html)
-        self.assertIn('href="app.css?v=57"', html)
-        self.assertIn('"sienna-ai-v57"', worker)
-        self.assertIn('"/app.js?v=56"', worker)
-        self.assertIn('"/app.css?v=57"', worker)
+        self.assertIn('src="app.js?v=59"', html)
+        self.assertIn('href="app.css?v=59"', html)
+        self.assertIn('"sienna-ai-v59"', worker)
+        self.assertIn('"/app.js?v=59"', worker)
+        self.assertIn('"/app.css?v=59"', worker)
 
     async def test_memory_center_uses_read_only_records_and_mobile_layout(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -240,16 +249,19 @@ class PublicServices:
             "model": "chat-model",
             "default_model": default_codex_model,
             "resolved_model": "chat-model",
+            "reasoning_efforts": {},
             "legacy_default": False,
         }
 
     def update_chat_settings(self, body, default_codex_model):
         self.calls.append(("update_chat_settings", (body,)))
         model = str(body.get("model") or "")
+        effort = str(body.get("reasoning_effort") or "")
         return {
             "model": model,
             "default_model": default_codex_model,
             "resolved_model": model or default_codex_model,
+            "reasoning_efforts": {model or default_codex_model: effort} if effort else {},
             "legacy_default": not bool(model),
         }
 
@@ -666,15 +678,30 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_settings_and_push_call_only_explicit_service_actions(self):
         headers = await self.login_headers()
-        with patch("server.main.list_codex_models", return_value=["codex-a"]):
+        capabilities = [{
+            "id": "codex-a", "display_name": "Codex A",
+            "supported_reasoning_efforts": ["low", "high"],
+            "default_reasoning_effort": "low",
+        }]
+        with (
+            patch("server.main.list_codex_models", return_value=["codex-a"]),
+            patch("server.main.list_codex_model_capabilities", return_value=capabilities),
+        ):
             settings = await self.request("GET", "/relay/app/settings", headers=headers)
         self.assertEqual(settings.status_code, 200)
         self.assertEqual(settings.json()["codex_models"], ["codex-a"])
+        self.assertEqual(settings.json()["codex_model_capabilities"], capabilities)
         self.assertEqual(settings.json()["chat_model"]["model"], "chat-model")
-        chat_model = await self.request("PUT", "/relay/app/settings/chat-model", {
-            "model": "codex-selected",
-        }, headers)
-        self.assertEqual(chat_model.json()["chat_model"]["resolved_model"], "codex-selected")
+        with patch("server.main.list_codex_model_capabilities", return_value=capabilities):
+            chat_model = await self.request("PUT", "/relay/app/settings/chat-model", {
+                "model": "codex-a", "reasoning_effort": "high",
+            }, headers)
+            unsupported = await self.request("PUT", "/relay/app/settings/chat-model", {
+                "model": "codex-a", "reasoning_effort": "xhigh",
+            }, headers)
+        self.assertEqual(chat_model.json()["chat_model"]["resolved_model"], "codex-a")
+        self.assertEqual(chat_model.json()["chat_model"]["reasoning_effort"], "high")
+        self.assertEqual(unsupported.status_code, 400)
         updated = await self.request("PUT", "/relay/app/settings/claude/anthropic_compatible", {
             "base_url": "https://gateway.test/v1", "api_key": "key", "model": "model",
             "vision_enabled": True,

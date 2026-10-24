@@ -10,7 +10,9 @@ from server.codex_chat import (
     build_codex_command,
     build_model_input,
     generate_memory_plan,
+    list_codex_model_capabilities,
     list_codex_models,
+    resolve_codex_reasoning_effort,
     summarize_context,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
@@ -72,15 +74,34 @@ class CodexChatConfigurationTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             catalog = Path(directory) / "models.json"
             catalog.write_text(json.dumps({"models": [
-                {"slug": "gpt-visible", "visibility": "list"},
+                {
+                    "slug": "gpt-visible", "display_name": "GPT Visible", "visibility": "list",
+                    "default_reasoning_level": "medium",
+                    "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
+                },
                 {"slug": "gpt-hidden", "visibility": "hide"},
                 {"id": "gpt-fallback"},
             ]}), encoding="utf-8")
             models = list_codex_models(catalog)
+            capabilities = list_codex_model_capabilities(catalog)
             catalog.write_text("not-json", encoding="utf-8")
             invalid = list_codex_models(catalog)
 
         self.assertEqual(models, ["gpt-visible", "gpt-fallback"])
+        self.assertEqual(capabilities[0], {
+            "id": "gpt-visible",
+            "display_name": "GPT Visible",
+            "supported_reasoning_efforts": ["low", "medium"],
+            "default_reasoning_effort": "medium",
+        })
+        self.assertEqual(resolve_codex_reasoning_effort("gpt-visible", {}, capabilities), "medium")
+        self.assertEqual(resolve_codex_reasoning_effort(
+            "gpt-visible", {"gpt-visible": "low"}, capabilities,
+        ), "low")
+        self.assertEqual(resolve_codex_reasoning_effort(
+            "gpt-visible", {"gpt-visible": "xhigh"}, capabilities,
+        ), "medium")
+        self.assertEqual(resolve_codex_reasoning_effort("unknown", {}, capabilities), "")
         self.assertEqual(invalid, [])
 
 
@@ -88,8 +109,8 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_collects_stream_events_inside_fastapi(self):
         calls = []
 
-        async def fake_stream(message, image_paths, model):
-            calls.append((message, image_paths, model))
+        async def fake_stream(message, image_paths, model, reasoning_effort):
+            calls.append((message, image_paths, model, reasoning_effort))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
 
@@ -98,7 +119,13 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.stream_chat_events", new=fake_stream),
             patch("server.main.local_executor.chat_settings", return_value={
                 "model": "gpt-selected", "resolved_model": "gpt-selected",
+                "reasoning_efforts": {"gpt-selected": "high"},
             }),
+            patch("server.main.list_codex_model_capabilities", return_value=[{
+                "id": "gpt-selected", "display_name": "GPT Selected",
+                "supported_reasoning_efforts": ["low", "high"],
+                "default_reasoning_effort": "low",
+            }]),
         ):
             reply = await collect_codex_reply("main", 7, {
                 "home_memory": "",
@@ -109,7 +136,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["text"], "你好")
         self.assertEqual(reply["route"]["provider_id"], "codex")
         self.assertEqual(reply["route"]["model"], "gpt-selected")
-        self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"], "gpt-selected")])
+        self.assertEqual(calls, [("final prompt", [r"C:\images\scan.png"], "gpt-selected", "high")])
 
     async def test_stream_forwards_selected_model_to_codex_app_server(self):
         calls = []
@@ -122,10 +149,13 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         with patch("server.codex_chat._codex_events", new=fake_events):
             from server.codex_chat import stream_chat_events
 
-            events = [event async for event in stream_chat_events("prompt", (), "gpt-selected")]
+            events = [event async for event in stream_chat_events(
+                "prompt", (), "gpt-selected", "xhigh",
+            )]
 
         self.assertTrue(events[-1]["ok"])
         self.assertEqual(calls[0][1]["model"], "gpt-selected")
+        self.assertEqual(calls[0][1]["reasoning_effort"], "xhigh")
 
     async def test_stream_forwards_provider_diagnostic_phases(self):
         async def fake_events(*_args, **_kwargs):
