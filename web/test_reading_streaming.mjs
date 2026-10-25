@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import {
-  applyReadingReplyDelta, completeReadingReply, pageIndexForReadingOffset, paragraphsForReading,
+  applyReadingReplyDelta, completeReadingReply, createReadingProgressQueue,
+  pageIndexForReadingOffset, paragraphsForReading,
 } from "./reading.js";
 
 test("refresh and SSE reconnect preserve independent reply state", () => {
@@ -88,4 +90,49 @@ test("reader paragraphs preserve Unicode code-point offsets across layout reflow
   assert.equal(paragraphs.at(-1).end, Array.from(text).length);
   assert.equal(paragraphs.map(item => item.text).join(""), text);
   assert.equal(paragraphs[1].start, Array.from(paragraphs[0].text).length);
+});
+
+test("slow progress writes keep order and coalesce each book to its latest position", async () => {
+  const writes = [];
+  const releases = [];
+  const save = createReadingProgressQueue(value => new Promise(resolve => {
+    writes.push(value);
+    releases.push(resolve);
+  }));
+
+  const first = save({ id: "a", position: 100 });
+  save({ id: "a", position: 200 });
+  save({ id: "a", position: 300 });
+  save({ id: "b", position: 50 });
+  assert.deepEqual(writes, [{ id: "a", position: 100 }]);
+  releases.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes, [
+    { id: "a", position: 100 },
+    { id: "a", position: 300 },
+  ]);
+  releases.shift()();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(writes.at(-1), { id: "b", position: 50 });
+  releases.shift()();
+  await first;
+
+  const backward = save({ id: "a", position: 180 });
+  assert.deepEqual(writes.at(-1), { id: "a", position: 180 });
+  releases.shift()();
+  await backward;
+});
+
+test("reader keeps only theme-aware edge paging controls", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /id="readingPrevious"|id="readingNext"|class="reading-pager"/);
+  assert.match(html, /id="readingPreviousEdge"/);
+  assert.match(html, /id="readingNextEdge"/);
+  assert.match(styles, /@media \(hover:hover\) and \(pointer:fine\)/);
+  assert.match(styles, /\.reading-scroll-mode \.reading-page-edge \{ display:none; \}/);
+  assert.match(styles, /background:color-mix\(in srgb,var\(--reading-paper\) 82%,transparent\)/);
+  assert.doesNotMatch(source, /if \(delta > 0\) await saveProgress/);
+  assert.match(source, /void saveProgress\(position\)/);
 });

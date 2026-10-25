@@ -657,8 +657,6 @@ dialog::backdrop {
   font-family: "Noto Serif SC", "Songti SC", "SimSun", serif; scrollbar-width: thin;
 }
 .reading-page:focus-visible { outline: 2px solid #8dbae1; outline-offset: -3px; }
-.reading-pager { display: flex; justify-content: space-between; padding: 12px 20px; gap: 10px; border-top: 1px solid #b5c9dd49; }
-.reading-pager button { min-width: 100px; padding: 9px 14px; }
 .reading-companion-top { padding: 16px 18px 12px; border-bottom: 1px solid #b5c9dd49; }
 .reading-companion-top strong { display: block; font-size: 1rem; }
 .reading-companion-top p { margin: 5px 0 0; font-size: .78rem; color: #7790a7; }
@@ -692,7 +690,6 @@ dialog::backdrop {
   .reading-book-panel, .reading-companion { border-radius: 17px; }
   .reading-paper-top { padding: 12px 15px 10px; }
   .reading-page { padding: 12px 17px; line-height: 1.85; font-size: .94rem; }
-  .reading-pager { padding: 8px 12px; }
   .reading-companion-top { padding: 9px 13px; }
   .reading-thread { padding: 10px 12px; gap: 8px; }
   .reading-comment { padding: 8px 10px; }
@@ -877,7 +874,6 @@ dialog::backdrop {
   .reading-fab.reading-thinking { animation: reading-breath 2.5s ease-in-out infinite; }
   .reading-float-zone:has(.reading-fab[aria-expanded="true"]) .reading-fab { visibility: hidden; pointer-events: none; }
   .reading-privacy { padding-top: 0; }
-  .reading-reader .reading-pager { position: relative; z-index: 3; }
   .reading-float-zone { z-index: 36; }
   .reading-note-dialog { width: calc(100vw - 24px); }
 }
@@ -974,6 +970,8 @@ dialog::backdrop {
   --reading-muted: #71869a;
   --reading-control-bg: #edf5fce8;
   --reading-control-ink: #496a88;
+  --reading-accent: #6b9dc3;
+  --reading-track: #b8c9d6;
 }
 .reading-reader.reading-theme-day {
   --reading-paper: #f8f6ef;
@@ -983,6 +981,8 @@ dialog::backdrop {
   --reading-muted: #797165;
   --reading-control-bg: #efe9dc;
   --reading-control-ink: #63584b;
+  --reading-accent: #8c7c67;
+  --reading-track: #c7bcaa;
 }
 .reading-reader.reading-theme-warm {
   --reading-paper: #ded0b5;
@@ -992,14 +992,15 @@ dialog::backdrop {
   --reading-muted: #72644f;
   --reading-control-bg: #e5d7bd;
   --reading-control-ink: #564938;
+  --reading-accent: #856f4f;
+  --reading-track: #b8a88e;
 }
 .reading-reader .reading-book-panel {
   background: var(--reading-paper);
   color: var(--reading-ink);
   transition: background-color .15s ease, color .15s ease;
 }
-.reading-reader .reading-paper-top,
-.reading-reader .reading-pager {
+.reading-reader .reading-paper-top {
   color: var(--reading-ink);
   border-color: var(--reading-hairline);
 }
@@ -1010,11 +1011,20 @@ dialog::backdrop {
   overflow-wrap: break-word;
   white-space: pre-wrap;
 }
-.reading-reader .reading-pager button {
-  background: var(--reading-control-bg);
+.reading-reader .reading-toolbar {
+  color: var(--reading-ink);
+  border-bottom: 1px solid var(--reading-hairline);
+}
+.reading-reader .reading-back-shelf,
+.reading-reader .reading-book-edit,
+.reading-reader .reading-appearance-button {
+  background: color-mix(in srgb,var(--reading-control-bg) 82%,transparent);
   color: var(--reading-control-ink);
   border-color: var(--reading-hairline);
 }
+.reading-reader .reading-toolbar .reading-toggle { color: var(--reading-control-ink); }
+.reading-reader .reading-toggle-track { background: var(--reading-track); }
+.reading-reader .reading-toggle[aria-checked="true"] .reading-toggle-track { background: var(--reading-accent); }
 .reading-reader .reading-highlight {
   background: transparent;
   border-bottom: 1px dashed #83b6d7;
@@ -1024,10 +1034,10 @@ dialog::backdrop {
   flex: 0 0 auto;
   min-height: 34px; min-width: 34px;
   padding: 5px 6px;
-  border: 1px solid #c3d7e8;
+  border: 1px solid var(--reading-hairline);
   border-radius: 9px;
-  background: #ecf5fc;
-  color: #4b7393;
+  background: color-mix(in srgb,var(--reading-control-bg) 82%,transparent);
+  color: var(--reading-control-ink);
   font: 600 .85rem/1 Georgia, serif;
   white-space: nowrap;
 }
@@ -1626,7 +1636,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .reading-chat-backdrop:not(.hidden) { display:block; position:fixed; inset:0; z-index:38; background:#324e6d30; backdrop-filter:blur(1px); }
 .reading-float-zone { display:flex; position:absolute; right:16px; bottom:calc(22px + env(safe-area-inset-bottom)); z-index:39; flex-direction:column; align-items:end; gap:11px; pointer-events:none; }
 .reading-bubble,.reading-fab { pointer-events:auto; }
-.reading-reader .reading-toolbar { position:absolute; z-index:35; top:0; left:0; right:0; max-height:none; padding:calc(8px + env(safe-area-inset-top)) 12px 9px; background:#edf6fee8; backdrop-filter:blur(18px) saturate(135%); -webkit-backdrop-filter:blur(18px) saturate(135%); transition:transform .25s cubic-bezier(.2,0,.2,1),opacity .2s; }
+.reading-reader .reading-toolbar { position:absolute; z-index:35; top:0; left:0; right:0; max-height:none; padding:calc(8px + env(safe-area-inset-top)) 12px 9px; background:color-mix(in srgb,var(--reading-paper) 82%,transparent); box-shadow:0 8px 24px color-mix(in srgb,var(--reading-ink) 8%,transparent); backdrop-filter:blur(18px) saturate(125%); -webkit-backdrop-filter:blur(18px) saturate(125%); transition:transform .25s cubic-bezier(.2,0,.2,1),opacity .2s,background-color .15s ease,color .15s ease; }
 .reading-reader.reading-immersive .reading-toolbar { display:flex; transform:translateY(-105%); opacity:0; pointer-events:none; padding:calc(8px + env(safe-area-inset-top)) 12px 9px; }
 .reading-paper-top { position:absolute; z-index:4; top:calc(12px + env(safe-area-inset-top)); left:24px; right:24px; padding:0; border:0; background:transparent; pointer-events:none; opacity:.68; }
 .reading-paper-top h2 { display:none; }
@@ -1637,13 +1647,19 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .reading-page p.reading-empty-paragraph { min-height:.7em; margin:0; }
 .reading-viewport[data-reading-mode="scroll"] { overflow-y:auto; padding-top:calc(70px + env(safe-area-inset-top)); }
 .reading-viewport[data-reading-mode="scroll"] .reading-page { height:auto; min-height:100%; column-width:auto!important; column-count:auto; transform:none!important; padding-bottom:20px; }
-.reading-reader .reading-pager { position:absolute; z-index:12; left:50%; bottom:calc(7px + env(safe-area-inset-bottom)); transform:translateX(-50%); width:auto; gap:12px; padding:0; border:0; background:transparent; }
-.reading-pager button { min-width:100px; padding:7px 13px; border-radius:999px; backdrop-filter:blur(10px); }
-.reading-scroll-mode .reading-pager { display:none; }
-.reading-page-edge { position:absolute; z-index:5; top:45px; bottom:48px; width:19px; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
+.reading-page-edge { position:absolute; z-index:11; top:45px; bottom:48px; width:19px; display:grid; place-items:center; padding:0; border:0; border-radius:0; background:transparent; color:var(--reading-control-ink); box-shadow:none; opacity:0; }
+.reading-page-edge::before { display:none; }
+.reading-page-edge-previous::before { content:"‹"; }
+.reading-page-edge-next::before { content:"›"; }
+.reading-page-edge:disabled { opacity:0; pointer-events:none; }
 .reading-page-edge-previous { left:0; }
 .reading-page-edge-next { right:0; }
 .reading-scroll-mode .reading-page-edge { display:none; }
+@media (hover:hover) and (pointer:fine) {
+  .reading-page-edge { width:34px; transition:opacity .16s ease; }
+  .reading-page-edge::before { display:grid; place-items:center; width:28px; height:46px; border:1px solid var(--reading-hairline); border-radius:999px; background:color-mix(in srgb,var(--reading-control-bg) 72%,transparent); box-shadow:0 5px 18px color-mix(in srgb,var(--reading-ink) 9%,transparent); backdrop-filter:blur(10px) saturate(120%); -webkit-backdrop-filter:blur(10px) saturate(120%); font:400 1.45rem/1 Georgia,serif; }
+  .reading-page-edge:hover,.reading-page-edge:focus-visible { opacity:.82; }
+}
 .reading-reader-soft-edge { z-index:10; }
 .reading-reader-soft-edge-top { top:0; height:calc(58px + env(safe-area-inset-top)); opacity:var(--reading-soft-top,0); }
 .reading-reader-soft-edge-bottom { bottom:0; height:calc(40px + env(safe-area-inset-bottom)); opacity:var(--reading-soft-bottom,0); transform:rotate(180deg); }

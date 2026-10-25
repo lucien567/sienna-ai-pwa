@@ -33,6 +33,24 @@ export function paragraphsForReading(text) {
   });
 }
 
+export function createReadingProgressQueue(write) {
+  const pending = new Map();
+  let active = null;
+  return value => {
+    pending.set(value.id, value);
+    if (!active) {
+      active = (async () => {
+        while (pending.size) {
+          const current = pending.values().next().value;
+          pending.delete(current.id);
+          await write(current);
+        }
+      })().finally(() => { active = null; });
+    }
+    return active;
+  };
+}
+
 function readerTextRects(paragraph) {
   const nodes = [];
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -122,8 +140,6 @@ export function createReadingRoom({ api, getRoute }) {
   const page = el("readingPage");
   const viewport = el("readingViewport");
   const progress = el("readingProgress");
-  const previous = el("readingPrevious");
-  const next = el("readingNext");
   const toggle = el("readingToggle");
   const thread = el("readingThread");
   const form = el("readingForm");
@@ -166,7 +182,6 @@ export function createReadingRoom({ api, getRoute }) {
   let lastSeenAnnotationAt = 0;
   let readingScrollFollowing = true;
   let generation = 0;
-  let progressQueue = Promise.resolve();
   let lastMessageId = 0;
   let discussionLoaded = false;
   let panelOpen = false;
@@ -208,6 +223,16 @@ export function createReadingRoom({ api, getRoute }) {
   const FONT_MAX = 26;
   let noteColor = "blue";
   let readingAppearance = { theme: "blue", fontSize: 17, mode: "paged" };
+  const queueProgress = createReadingProgressQueue(async ({ id, position }) => {
+    try {
+      const result = await request(endpoint(id) + "/progress", {
+        method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ position })
+      });
+      if (book?.id === id) book.position = result.book.position;
+    } catch (error) {
+      say("进度保存失败：" + error.message);
+    }
+  });
   let appearanceAnchor = null;
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey) || "{}");
@@ -899,11 +924,9 @@ export function createReadingRoom({ api, getRoute }) {
       ? Math.round(visible.end / Math.max(1, book.length) * 100) + "%"
       : "第 " + (index + 1) + " / " + pages.length + " 页 · " + Math.round(visible.end / Math.max(1, book.length) * 100) + "%");
     if (readingAppearance.mode === "paged") {
-      page.style.transition = animate ? "transform 340ms cubic-bezier(.3,0,.2,1)" : "none";
+      page.style.transition = animate ? "transform 240ms cubic-bezier(.2,.75,.25,1)" : "none";
       page.style.transform = `translateX(${-index * readerGeometry.step}px)`;
     }
-    previous.disabled = index === 0;
-    next.disabled = index === pages.length - 1;
     el("readingPreviousEdge").disabled = index === 0;
     el("readingNextEdge").disabled = index === pages.length - 1;
     updateMode();
@@ -913,13 +936,7 @@ export function createReadingRoom({ api, getRoute }) {
   function saveProgress(position) {
     const id = book?.id;
     if (!id) return Promise.resolve();
-    progressQueue = progressQueue.catch(() => {}).then(async () => {
-      const result = await request(endpoint(id) + "/progress", {
-        method: "PUT", headers: JSON_HEADERS, body: JSON.stringify({ position })
-      });
-      if (book?.id === id) book.position = result.book.position;
-    });
-    return progressQueue.catch(error => say("进度保存失败：" + error.message));
+    return queueProgress({ id, position });
   }
 
   // Use reading-progress checkpoints instead of a mandatory timed literary comment.
@@ -940,7 +957,7 @@ export function createReadingRoom({ api, getRoute }) {
     lastCheckPosition = position;
     try {
       await saveProgress(Math.max(readingPosition(), position));
-      if (book?.id !== id) return;
+      if (book?.id !== id || Number(book.position) < position) return;
       const route = getRoute();
       const result = await request(endpoint(id) + "/comment", {
         method: "POST", headers: JSON_HEADERS,
@@ -963,13 +980,15 @@ export function createReadingRoom({ api, getRoute }) {
     }, 2600);
   }
 
-  async function movePage(delta) {
+  function movePage(delta) {
     if (!book || readingAppearance.mode === "scroll" || !layoutReady) return;
-    if (delta > 0) await saveProgress(readingPosition());
-    index = Math.max(0, Math.min(pages.length - 1, index + delta));
+    const target = Math.max(0, Math.min(pages.length - 1, index + delta));
+    if (target === index) return;
+    const position = delta > 0 ? readingPosition() : pages[target].start;
+    index = target;
     readerAnchorOffset = pages[index]?.start || 0;
     showPage();
-    if (delta < 0) await saveProgress(pages[index].start);
+    void saveProgress(position);
   }
 
   function previewReply(item) {
@@ -1540,8 +1559,6 @@ export function createReadingRoom({ api, getRoute }) {
     editForm.addEventListener("submit", saveDetails);
     deleteButton.addEventListener("click", removeBook);
     toggle.addEventListener("click", toggleReading);
-    previous.addEventListener("click", () => movePage(-1));
-    next.addEventListener("click", () => movePage(1));
     el("readingPreviousEdge").addEventListener("click", event => { event.stopPropagation(); movePage(-1); });
     el("readingNextEdge").addEventListener("click", event => { event.stopPropagation(); movePage(1); });
     form.addEventListener("submit", talk);
