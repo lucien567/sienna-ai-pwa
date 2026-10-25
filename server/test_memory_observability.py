@@ -451,7 +451,7 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detail["actual_injected_count"])
         self.assertIsNotNone(detail["assistant_message_id"])
 
-    async def test_claude_resume_is_opaque_and_consecutive_replies_stay_separate(self):
+    async def test_claude_resume_resends_explicit_memory_and_consecutive_replies_stay_separate(self):
         await self.send("claude", "claude_code_cli")
         await self.send("claude", "claude_code_cli")
         events = self.storage.list_memory_injections(None, 10)
@@ -460,10 +460,10 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         first = self.observability.injection_detail(events[1]["id"])
         self.assertEqual(first["memory_delivery_mode"], "explicit_blocks")
         self.assertEqual(first["actual_injected_count"], 2)
-        self.assertEqual(latest["memory_delivery_mode"], "provider_resume_opaque")
-        self.assertIn("Provider 内部上下文不可追溯", latest["delivery_note"])
-        self.assertEqual(latest["retrieval_status"], "not_requested")
-        self.assertIsNone(latest["actual_injected_count"])
+        self.assertEqual(latest["memory_delivery_mode"], "explicit_blocks")
+        self.assertIsNone(latest["delivery_note"])
+        self.assertEqual(latest["retrieval_status"], "succeeded")
+        self.assertEqual(latest["actual_injected_count"], 2)
         long_term = next(
             item for item in latest["items"]
             if item["classification"] == "long_term_memory"
@@ -474,7 +474,7 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(
             long_term["injection_status"],
-            "not_resent_provider_context_untraceable",
+            "provider_returned",
         )
         self.assertEqual(xinchao["injection_status"], "provider_returned")
         self.assertNotEqual(first["assistant_message_id"], latest["assistant_message_id"])

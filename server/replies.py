@@ -32,7 +32,6 @@ _PROVIDER_AGENTS = {
     "anthropic_compatible": "claude",
     "openai_compatible": "claude",
 }
-_MEMORY_EVERY_REPLY = {"codex", "anthropic_compatible", "openai_compatible"}
 _RECALL_GREETING = re.compile(r"^(?:你好|嗨|早安|早上好|晚安|在吗|老公|哈哈|嗯|好呀|谢谢)[！!。~～ ]*$")
 # shortcut: local cues can miss implicit topics; calibrate against labeled chats before production enablement.
 _RECALL_PERSONAL = re.compile(r"我|我们|咱们|以前|过去|上次|还记得|记不记得|忘|想起|想念|发现|感觉|觉得|曾经|经常|总是|习惯|担心|难过|开心")
@@ -616,16 +615,32 @@ class ReplyCoordinator:
             conversation = self.storage.get_conversation(conversation_id) or {}
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
-            inject_memory = not same_provider or not bool(conversation.get("memory_loaded"))
-            include_memory = inject_memory or provider_id in _MEMORY_EVERY_REPLY
             # OB owns recall decisions; Home calls its native tools on every turn.
             include_memory = True
+            ob_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
+
             async def safe_ob_input() -> dict[str, object]:
                 observed = getattr(self.memory, "read_ob_for_turn_observed", None)
                 if observed is None:
-                    return await self._memory_input("ob")
+                    # Keep compatibility with memory adapters that predate native per-turn retrieval.
+                    try:
+                        query = self._reliable_query(
+                            conversation_id, message_id, text, attachments, reply_message_id,
+                        )
+                        reliable = await self._reliable_ob_input(conversation_id, query)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:
+                        _LOG.warning(
+                            "reliable_recall status=failed gateway_request=unknown "
+                            "embedding_outbound=unknown injected=0"
+                        )
+                        reliable = None
+                    if reliable is None and self._reliable_enabled_for(conversation_id, text):
+                        return {"text": "", "items": [self._reliable_item("not_requested")]}
+                    return reliable or await self._memory_input("ob")
                 try:
-                    return await observed(text)
+                    return await observed(ob_query)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
@@ -718,9 +733,8 @@ class ReplyCoordinator:
                 publish_visible_delta(action_filter.feed(delta))
 
             try:
-                context_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
                 cross_space = (
-                    self.space_context(conversation_id, message_id, context_query)
+                    self.space_context(conversation_id, message_id, ob_query)
                     if self.space_context else ""
                 )
             except Exception:

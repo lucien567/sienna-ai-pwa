@@ -1408,7 +1408,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.codex_calls[-1][2]["ob_memory"], "")
         self.assertEqual(self.storage.history("timeout", 0, 10)[-1]["text"], "CODEX:ok")
 
-    async def test_delayed_local_gateway_contract_reaches_real_reply_context(self):
+    async def test_native_ob_gateway_reads_breath_and_search_into_reply_context(self):
         class Gateway(BaseHTTPRequestHandler):
             def log_message(self, *_args):
                 pass
@@ -1430,52 +1430,40 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                     self.respond({"ok": True})
                     return
                 self.server.calls += 1
-                time.sleep(8.5)  # Observed production gateway completion exceeded the old 7s budget.
-                query = body["params"]["arguments"]["query"]
-                admission = {
-                    "status": "admitted", "reason": "semantic_high",
-                    "lexical_support": 0, "semantic_score": 0.88,
-                }
-                contract = {
-                    "schema": 1, "tool": "breath_reliable", "mode": "automatic",
-                    "contract_scope": "retrieval_relevance_only",
-                    "query_hash": hashlib.sha256(query.encode()).hexdigest()[:12],
-                    "semantic_capability": {"status": "available", "available": True, "engine": {}},
-                    "counts": {
-                        "recalled": 1, "eligible": 1, "admitted": 1, "returned": 1,
-                        "omitted_by_policy": 0, "omitted_malformed": 0,
-                    },
-                    "candidates": [{
-                        "bucket_id": "latency-1", "candidate_rank": 1, "admission": admission,
-                    }],
-                    "results": [{
-                        "bucket_id": "latency-1", "candidate_rank": 1, "result_rank": 1,
-                        "admission": admission, "historical_fact_proof": False,
-                        "content": "Sienna 曾把学习卡片放在桌边。",
-                    }],
-                }
-                self.respond({"result": {"content": [{"text": json.dumps(contract)}]}})
+                name = body["params"]["name"]
+                self.server.names.append(name)
+                time.sleep(0.1)
+                if name == "breath_search":
+                    self.server.query = body["params"]["arguments"]["query"]
+                    text = "Sienna 曾把学习卡片放在桌边。"
+                else:
+                    text = "OB 自主浮现的相关记忆。"
+                self.respond({"result": {"content": [{"text": text}]}})
 
         gateway = ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
         gateway.calls = 0
+        gateway.names = []
+        gateway.query = ""
         thread = threading.Thread(target=gateway.serve_forever, daemon=True)
         thread.start()
         try:
             self.coordinator.memory = MemoryService(
                 f"http://127.0.0.1:{gateway.server_port}", "local-test", [],
             )
-            self.coordinator.reliable_recall_enabled = True
             started = time.monotonic()
             await self.coordinator.submit(
                 "latency", "sienna", "codex", "codex",
                 "我发现学过的东西过些日子又忘了。", [],
             )
-            await asyncio.wait_for(self.coordinator.wait_idle("latency"), timeout=14)
+            await asyncio.wait_for(self.coordinator.wait_idle("latency"), timeout=3)
             elapsed = time.monotonic() - started
-            self.assertEqual(gateway.calls, 1)
-            self.assertGreaterEqual(elapsed, 8)
-            self.assertLess(elapsed, 12)
-            self.assertIn("latency-1", self.codex_calls[-1][2]["ob_memory"])
+            self.assertEqual(gateway.calls, 2)
+            self.assertEqual(set(gateway.names), {"breath", "breath_search"})
+            self.assertEqual(gateway.query, "我发现学过的东西过些日子又忘了。")
+            self.assertGreaterEqual(elapsed, 0.1)
+            self.assertLess(elapsed, 1)
+            self.assertIn("OB 自主浮现的相关记忆", self.codex_calls[-1][2]["ob_memory"])
+            self.assertIn("Sienna 曾把学习卡片放在桌边", self.codex_calls[-1][2]["ob_memory"])
         finally:
             gateway.shutdown()
             gateway.server_close()
@@ -1950,6 +1938,12 @@ class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_cross_space_recall_query_includes_current_reading_context(self):
         queries = []
+
+        async def read_ob_for_turn(query):
+            queries.append(("ob", query))
+            return {"text": "", "items": []}
+
+        self.memory.read_ob_for_turn_observed = read_ob_for_turn
         coordinator = ReplyCoordinator(
             self.storage,
             self.attachments,
@@ -1959,7 +1953,7 @@ class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
             self.coordinator.codex_reply,
             self.memory_writer,
             self.memory_observability,
-            space_context=lambda _conversation_id, _message_id, query: queries.append(query) or "",
+            space_context=lambda _conversation_id, _message_id, query: queries.append(("space", query)) or "",
         )
 
         await coordinator.submit(
@@ -1968,9 +1962,10 @@ class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
         )
         await coordinator.wait_idle("reading-book")
 
-        self.assertEqual(len(queries), 1)
-        self.assertIn("她在爱与自由之间迟疑", queries[0])
-        self.assertIn("你怎么看这段", queries[0])
+        self.assertEqual([source for source, _query in queries], ["ob", "space"])
+        self.assertEqual(queries[0][1], queries[1][1])
+        self.assertIn("她在爱与自由之间迟疑", queries[0][1])
+        self.assertIn("你怎么看这段", queries[0][1])
 
     async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
         started = []
