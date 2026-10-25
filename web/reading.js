@@ -1,6 +1,5 @@
 // Shared mobile/desktop visual bookshelf and floating Lucien co-reading.
 const JSON_HEADERS = { "Content-Type": "application/json" };
-const PAGE_CHARS = 1500;
 
 async function request(url, options = {}) {
   const response = await fetch(url, { credentials: "same-origin", ...options });
@@ -15,29 +14,63 @@ async function request(url, options = {}) {
   return result || {};
 }
 
-function pagesFor(text, pageChars = PAGE_CHARS) {
-  // Python's SQLite positions count Unicode code points, not UTF-16 code units.
-  const chars = Array.from(text);
-  const result = [];
-  let start = 0;
-  while (start < chars.length) {
-    let end = Math.min(chars.length, start + pageChars);
-    if (end < chars.length) {
-      const stop = chars.lastIndexOf("\n", end);
-      if (stop > start + Math.floor(pageChars * .46)) end = stop + 1;
-    }
-    result.push({ start, end, text: chars.slice(start, end).join("") });
-    start = end;
-  }
-  return result.length ? result : [{ start: 0, end: 0, text: "" }];
-}
-
 // Keep persisted Unicode code-point offsets stable when page lengths change.
 export function pageIndexForReadingOffset(pages, offset) {
   if (!pages.length) return 0;
   const target = Number.isFinite(offset) ? Math.max(0, offset) : 0;
   const index = pages.findIndex(item => target < item.end);
   return index < 0 ? pages.length - 1 : index;
+}
+
+export function paragraphsForReading(text) {
+  const parts = String(text || "").match(/[^\n]+(?:\n+|$)|\n+/gu) || [""];
+  let start = 0;
+  return parts.map(value => {
+    const length = Array.from(value).length;
+    const paragraph = { start, end: start + length, text: value };
+    start += length;
+    return paragraph;
+  });
+}
+
+function readerTextRects(paragraph) {
+  const nodes = [];
+  const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
+  let node;
+  let length = 0;
+  while ((node = walker.nextNode())) {
+    if (node.parentElement?.closest(".reading-mark-date")) continue;
+    const chars = Array.from(node.data || "");
+    if (!chars.length) continue;
+    nodes.push({ node, chars, start: length, end: length + chars.length });
+    length += chars.length;
+  }
+  const range = document.createRange();
+  return { length, at(offset) {
+    if (!length) return paragraph.getBoundingClientRect();
+    const index = Math.max(0, Math.min(length - 1, offset));
+    const part = nodes.find(item => item.end > index);
+    const local = index - part.start;
+    const utf16 = part.chars.slice(0, local).join("").length;
+    range.setStart(part.node, utf16);
+    range.setEnd(part.node, utf16 + part.chars[local].length);
+    return range.getBoundingClientRect();
+  }};
+}
+
+function readerOffsetAtPosition(rects, origin, position, scrollMode, step) {
+  let low = 0;
+  let high = Math.max(0, rects.length - 1);
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    const rect = rects.at(middle);
+    const before = scrollMode
+      ? rect.bottom - origin.top <= position + 1
+      : Math.floor((rect.left - origin.left + 2) / step) < position;
+    if (before) low = middle + 1;
+    else high = middle;
+  }
+  return low;
 }
 
 // Explicit model boundaries take precedence. Short conversational paragraphs may
@@ -82,9 +115,12 @@ export function createReadingRoom({ api, getRoute }) {
   const el = id => document.getElementById(id);
   const shelfView = el("readingLibrary");
   const shelf = el("readingShelfGrid");
+  const shelfContinue = el("readingContinue");
+  const detail = el("readingDetail");
   const reader = el("readingReader");
   const title = el("readingBookTitle");
   const page = el("readingPage");
+  const viewport = el("readingViewport");
   const progress = el("readingProgress");
   const previous = el("readingPrevious");
   const next = el("readingNext");
@@ -117,6 +153,7 @@ export function createReadingRoom({ api, getRoute }) {
 
   let books = [];
   let book = null;
+  let detailBook = null;
   let pages = [];
   let index = 0;
   let entered = false;
@@ -138,6 +175,16 @@ export function createReadingRoom({ api, getRoute }) {
   let lastManualAt = 0;
   let annotations = [];
   let contentChars = [];
+  let paragraphs = [];
+  let readerGeometry = { entries: [], step: 1, count: 1, mode: "paged" };
+  let readerAnchorOffset = 0;
+  let readerResizeObserver = null;
+  let readerResizeTimer = null;
+  let readerResizeAnchor = null;
+  let readerScrollFrame = null;
+  let scrollProgressTimer = null;
+  let readerTouch = null;
+  let layoutReady = false;
   let noteSelection = null;
   let selectedRange = null;
   let editingNoteId = null;
@@ -159,7 +206,8 @@ export function createReadingRoom({ api, getRoute }) {
   const supportedThemes = new Set(["blue", "day", "warm"]);
   const FONT_MIN = 14;
   const FONT_MAX = 26;
-  let readingAppearance = { theme: "blue", fontSize: 17 };
+  let noteColor = "blue";
+  let readingAppearance = { theme: "blue", fontSize: 17, mode: "paged" };
   let appearanceAnchor = null;
   try {
     const saved = JSON.parse(localStorage.getItem(appearanceKey) || "{}");
@@ -167,94 +215,108 @@ export function createReadingRoom({ api, getRoute }) {
     if (Number.isInteger(saved.fontSize) && saved.fontSize >= FONT_MIN && saved.fontSize <= FONT_MAX) {
       readingAppearance.fontSize = saved.fontSize;
     }
+    if (saved.mode === "scroll") readingAppearance.mode = "scroll";
   } catch {
     // Invalid local appearance data falls back to existing ice-blue reader.
-  }
-
-  function pageSizeForFont() {
-    return Math.max(660, Math.min(1900, Math.round(PAGE_CHARS * Math.pow(17 / readingAppearance.fontSize, 1.55))));
   }
 
   function updateAppearance() {
     for (const theme of supportedThemes) reader.classList.toggle("reading-theme-" + theme, readingAppearance.theme === theme);
     page.style.fontSize = readingAppearance.fontSize + "px";
+    viewport.dataset.readingMode = readingAppearance.mode;
+    reader.classList.toggle("reading-scroll-mode", readingAppearance.mode === "scroll");
     fontValue.textContent = readingAppearance.fontSize + "px";
     fontDecrease.disabled = readingAppearance.fontSize <= FONT_MIN;
     fontIncrease.disabled = readingAppearance.fontSize >= FONT_MAX;
     appearanceDialog.querySelectorAll("[data-reading-theme]").forEach(button => {
       button.setAttribute("aria-pressed", String(button.dataset.readingTheme === readingAppearance.theme));
     });
+    appearanceDialog.querySelectorAll("[data-reading-mode]").forEach(button => {
+      button.setAttribute("aria-pressed", String(button.dataset.readingMode === readingAppearance.mode));
+    });
   }
 
-  // Capture the first visible passage before a settings dialog covers the text.
-  // Date chips are UI decoration and must not count toward persisted book offsets.
+  function offsetAtVisualPosition(position) {
+    const entry = readerGeometry.entries.find(item => item.end > position + .01) || readerGeometry.entries.at(-1);
+    const paragraph = entry && page.querySelector(`[data-reading-paragraph="${entry.paragraphIndex}"]`);
+    if (!entry || !paragraph) return pages[index]?.start || 0;
+    const local = readerOffsetAtPosition(
+      readerTextRects(paragraph), page.getBoundingClientRect(), position,
+      readingAppearance.mode === "scroll", readerGeometry.step,
+    );
+    return Math.min(entry.textEnd, entry.textStart + local);
+  }
+
   function visibleReadingAnchor() {
-    const visible = pages[index];
-    if (!visible) return null;
-    const bounds = page.getBoundingClientRect();
-    const y = Math.min(bounds.bottom - 12, bounds.top + 38);
-    const x = bounds.left + Math.min(bounds.width - 12, Math.max(28, bounds.width * .33));
-    if (bounds.width < 24 || bounds.height < 24) return { offset: visible.start, y };
-    try {
-      const caret = document.caretPositionFromPoint?.(x, y);
-      const range = caret ? null : document.caretRangeFromPoint?.(x, y);
-      const node = caret?.offsetNode || range?.startContainer;
-      const point = caret?.offset ?? range?.startOffset;
-      if (node && page.contains(node) && !node.parentElement?.closest(".reading-mark-date")) {
-        const prefix = document.createRange();
-        prefix.selectNodeContents(page);
-        prefix.setEnd(node, point);
-        const fragment = prefix.cloneContents();
-        fragment.querySelectorAll(".reading-mark-date").forEach(element => element.remove());
-        return {
-          offset: Math.max(visible.start, Math.min(visible.end - 1,
-            visible.start + Array.from(fragment.textContent || "").length)),
-          y
-        };
-      }
-    } catch {
-      // Fall back to the visible page's scroll position on browsers without caret hit testing.
-    }
-    const scrollable = Math.max(0, page.scrollHeight - page.clientHeight);
-    const fraction = scrollable ? page.scrollTop / scrollable : 0;
-    return { offset: visible.start + Math.floor(Math.max(0, visible.end - visible.start - 1) * fraction), y };
+    if (!book || !layoutReady) return { offset: book?.position || 0 };
+    return { offset: readerAnchorOffset };
   }
 
-  function restoreReadingAnchor(anchor) {
-    if (!anchor || !pages[index]) return;
-    let remaining = Math.max(0, anchor.offset - pages[index].start);
-    const walker = document.createTreeWalker(page, NodeFilter.SHOW_TEXT);
-    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-      if (node.parentElement?.closest(".reading-mark-date")) continue;
-      const chars = Array.from(node.textContent || "");
-      if (!chars.length) continue;
-      if (remaining >= chars.length) { remaining -= chars.length; continue; }
-      const start = chars.slice(0, remaining).join("").length;
-      const range = document.createRange();
-      range.setStart(node, start);
-      range.setEnd(node, start + chars[remaining].length);
-      const rect = range.getBoundingClientRect();
-      if (rect.height > 0) page.scrollTop += rect.top - anchor.y;
-      return;
+  function measureReaderLayout(anchor = visibleReadingAnchor()) {
+    if (!book || reader.classList.contains("hidden") || !viewport.clientWidth || !viewport.clientHeight) return;
+    layoutReady = false;
+    const scrollMode = readingAppearance.mode === "scroll";
+    page.style.transition = "none";
+    page.style.transform = "none";
+    viewport.scrollLeft = 0;
+    viewport.scrollTop = 0;
+    const styles = getComputedStyle(viewport);
+    const width = viewport.clientWidth - parseFloat(styles.paddingLeft) - parseFloat(styles.paddingRight);
+    const gap = 64;
+    page.style.columnWidth = scrollMode ? "auto" : width + "px";
+    const step = scrollMode ? viewport.clientHeight : width + gap;
+    const count = Math.max(1, scrollMode
+      ? Math.ceil(page.scrollHeight / Math.max(1, step))
+      : Math.round((page.scrollWidth + gap) / Math.max(1, step)));
+    const pageBounds = page.getBoundingClientRect();
+    const entries = [...page.querySelectorAll("[data-reading-paragraph]")].map(paragraph => {
+      const rects = [...paragraph.getClientRects()];
+      const first = rects[0] || paragraph.getBoundingClientRect();
+      const last = rects.at(-1) || first;
+      return {
+        paragraphIndex: Number(paragraph.dataset.readingParagraph),
+        textStart: Number(paragraph.dataset.start),
+        textEnd: Number(paragraph.dataset.end),
+        start: scrollMode ? first.top - pageBounds.top : Math.max(0, Math.floor((first.left - pageBounds.left + 2) / step)),
+        end: scrollMode ? last.bottom - pageBounds.top : Math.floor((last.left - pageBounds.left + 2) / step) + 1,
+      };
+    });
+    readerGeometry = { entries, step, count, mode: readingAppearance.mode };
+    pages = Array.from({ length: count }, (_, pageIndex) => ({
+      start: offsetAtVisualPosition(scrollMode ? pageIndex * step : pageIndex),
+      end: pageIndex + 1 < count
+        ? offsetAtVisualPosition(scrollMode ? (pageIndex + 1) * step : pageIndex + 1)
+        : contentChars.length,
+    }));
+    const targetOffset = Math.max(0, Math.min(contentChars.length, Number(anchor?.offset) || 0));
+    const targetEntry = entries.find(item => item.textEnd > targetOffset) || entries.at(-1);
+    const targetParagraph = targetEntry && page.querySelector(`[data-reading-paragraph="${targetEntry.paragraphIndex}"]`);
+    let visual = 0;
+    if (targetEntry && targetParagraph) {
+      const rect = readerTextRects(targetParagraph).at(Math.max(0, targetOffset - targetEntry.textStart));
+      visual = scrollMode ? rect.top - pageBounds.top : Math.floor((rect.left - pageBounds.left + 2) / step);
     }
+    index = Math.max(0, Math.min(count - 1, Math.floor(scrollMode ? visual / step : visual)));
+    readerAnchorOffset = targetOffset;
+    if (scrollMode) viewport.scrollTop = Math.max(0, visual);
+    else page.style.transform = `translateX(${-index * step}px)`;
+    layoutReady = true;
+    showPage({ allowAutoComment: false, animate: false });
   }
 
-  function setAppearance({ theme = readingAppearance.theme, fontSize = readingAppearance.fontSize }) {
+  function setAppearance({
+    theme = readingAppearance.theme,
+    fontSize = readingAppearance.fontSize,
+    mode = readingAppearance.mode,
+  }) {
     if (!supportedThemes.has(theme) || !Number.isInteger(fontSize) ||
-        fontSize < FONT_MIN || fontSize > FONT_MAX) return;
-    const changedFont = fontSize !== readingAppearance.fontSize;
-    const anchor = changedFont && book ? (appearanceAnchor || visibleReadingAnchor()) : null;
-    readingAppearance = { theme, fontSize };
+        fontSize < FONT_MIN || fontSize > FONT_MAX || !["paged", "scroll"].includes(mode)) return;
+    const reflow = fontSize !== readingAppearance.fontSize || mode !== readingAppearance.mode;
+    const anchor = reflow && book ? (appearanceAnchor || visibleReadingAnchor()) : null;
+    readingAppearance = { theme, fontSize, mode };
     localStorage.setItem(appearanceKey, JSON.stringify(readingAppearance));
     updateAppearance();
-    if (book && changedFont) {
-      pages = pagesFor(book.content, pageSizeForFont());
-      index = pageIndexForReadingOffset(pages, anchor?.offset ?? 0);
-      page.scrollTop = 0;
-      showPage({ allowAutoComment: false });
-      restoreReadingAnchor(anchor);
-      // A visual font change never overwrites the persisted reading progress.
-    }
+    if (book && reflow) requestAnimationFrame(() => measureReaderLayout(anchor));
   }
 
 
@@ -321,9 +383,7 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function setPosition(position) {
-    index = pageIndexForReadingOffset(pages, position);
-    page.scrollTop = 0;
-    showPage();
+    measureReaderLayout({ offset: position });
     return saveProgress(position);
   }
 
@@ -341,7 +401,9 @@ export function createReadingRoom({ api, getRoute }) {
     const prefix = range.cloneRange();
     prefix.selectNodeContents(page);
     prefix.setEnd(range.startContainer, range.startOffset);
-    const start = pages[index].start + Array.from(prefix.toString()).length;
+    const fragment = prefix.cloneContents();
+    fragment.querySelectorAll?.(".reading-mark-date").forEach(element => element.remove());
+    const start = Array.from(fragment.textContent || "").length;
     const end = start + Array.from(range.toString()).length;
     const quote = range.toString();
     if (!quote.trim() || Array.from(quote).length > 2000 || contentChars.slice(start, end).join("") !== quote) return null;
@@ -365,13 +427,15 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function jumpToAnnotation(item) {
-    notesDialog.close();
+    closeReadingDialog(notesDialog);
     setPosition(item.start_offset).then(() => {
       requestAnimationFrame(() => {
         const marked = [...page.querySelectorAll(".reading-highlight")]
           .find(node => node.dataset.annotationId === item.id);
         if (!marked) return;
-        marked.scrollIntoView({ block: "center", behavior: "smooth" });
+        if (readingAppearance.mode === "scroll") {
+          marked.scrollIntoView({ block: "center", behavior: "smooth" });
+        }
         marked.classList.add("reading-highlight-target");
         setTimeout(() => marked.classList.remove("reading-highlight-target"), 2400);
       });
@@ -380,59 +444,100 @@ export function createReadingRoom({ api, getRoute }) {
 
   function discussAnnotation(item) {
     if (!book?.active) { say("先开启共读，再讨论批注"); return; }
-    if (notesDialog.open) notesDialog.close();
-    if (noteDialog.open) noteDialog.close();
-    setPanel(true);
-    message.value = "我想听听你对这条批注的看法。\n【原文摘录】\n「" +
-      item.quote + "」\n【我的批注】\n" + (item.note || "这里只是划线，没有写文字批注。");
-    message.focus();
+    if (notesDialog.open) closeReadingDialog(notesDialog);
+    if (noteDialog.open) closeReadingDialog(noteDialog);
+    setTimeout(() => {
+      setPanel(true);
+      message.value = "我想听听你对这条批注的看法。\n【原文摘录】\n「" +
+        item.quote + "」\n【页边批注】\n" + (item.note || "这里只是划线，没有写文字批注。");
+      message.focus({ preventScroll: true });
+    }, noteDialog.open || notesDialog.open ? 220 : 0);
   }
 
-  function renderAnnotations() {
-    if (!book || !pages.length) return;
-    const visible = pages[index];
-    const relevant = annotations.filter(a => a.end_offset > visible.start &&
-      a.start_offset < visible.end).sort((a,b) => a.start_offset-b.start_offset);
+  function renderAnnotations(anchorOverride = null) {
+    if (!book) return;
+    const anchor = anchorOverride || (layoutReady ? visibleReadingAnchor() : { offset: book.position || 0 });
     page.replaceChildren();
-    let cursor = visible.start;
-    for (const item of relevant) {
-      const start = Math.max(cursor, visible.start, item.start_offset);
-      const end = Math.min(visible.end, item.end_offset);
-      if (end <= start) continue;
-      if (start > cursor) page.append(document.createTextNode(contentChars.slice(cursor, start).join("")));
-      const marked = document.createElement("mark");
-      marked.className = "reading-highlight";
-      marked.dataset.annotationId = item.id;
-      marked.textContent = contentChars.slice(start,end).join("");
-      marked.title = item.note || "我的划线";
-      marked.addEventListener("click", event => {
-        event.stopPropagation();
-        openNote(item);
-      });
-      page.append(marked);
-      if (item.note?.trim() && end === item.end_offset) {
+    for (const [paragraphIndex, paragraph] of paragraphs.entries()) {
+      const element = document.createElement("p");
+      element.dataset.readingParagraph = String(paragraphIndex);
+      element.dataset.start = String(paragraph.start);
+      element.dataset.end = String(paragraph.end);
+      if (!paragraph.text.trim()) element.className = "reading-empty-paragraph";
+      const relevant = annotations.filter(item => item.end_offset > paragraph.start && item.start_offset < paragraph.end);
+      const boundaries = [...new Set([
+        paragraph.start, paragraph.end,
+        ...relevant.flatMap(item => [
+          Math.max(paragraph.start, item.start_offset),
+          Math.min(paragraph.end, item.end_offset),
+        ]),
+      ])].sort((a, b) => a - b);
+      for (let boundaryIndex = 0; boundaryIndex < boundaries.length - 1; boundaryIndex++) {
+        const start = boundaries[boundaryIndex];
+        const end = boundaries[boundaryIndex + 1];
+        if (end <= start) continue;
+        const active = relevant.filter(item => item.start_offset <= start && item.end_offset >= end);
+        if (!active.length) {
+          element.append(document.createTextNode(contentChars.slice(start, end).join("")));
+          continue;
+        }
+        const marked = document.createElement("mark");
+        const authors = new Set(active.map(item => item.author || "sienna"));
+        marked.className = "reading-highlight " + active.map(item => "reading-highlight-" + (item.color || "blue")).join(" ");
+        if (authors.size > 1) marked.classList.add("reading-highlight-dual");
+        marked.dataset.annotationId = active[0].id;
+        marked.textContent = contentChars.slice(start, end).join("");
+        marked.title = active.map(item => `${item.author === "lucien" ? "Lucien" : "Sienna"}：${item.note || "划线"}`).join("\n");
+        marked.addEventListener("click", event => { event.stopPropagation(); openNote(active[0]); });
+        element.append(marked);
+      }
+      for (const item of relevant.filter(note => note.note?.trim() && note.end_offset <= paragraph.end)) {
         const date = document.createElement("button");
         date.type = "button";
-        date.className = "reading-mark-date";
+        date.className = "reading-mark-date reading-mark-" + (item.author || "sienna");
         date.dataset.annotationId = item.id;
-        date.textContent = readingDate(item.created_at);
-        date.title = "查看批注";
+        date.textContent = (item.author === "lucien" ? "L·" : "S·") + readingDate(item.created_at);
+        date.title = `查看 ${item.author === "lucien" ? "Lucien" : "Sienna"} 的批注`;
         date.addEventListener("click", event => { event.stopPropagation(); openNote(item); });
-        page.append(date);
+        element.append(date);
       }
-      cursor = end;
+      page.append(element);
     }
-    if (cursor < visible.end) page.append(document.createTextNode(contentChars.slice(cursor, visible.end).join("")));
     if (!page.childNodes.length) page.textContent = "（空白页）";
+    requestAnimationFrame(() => measureReaderLayout(anchor));
   }
 
   function openNote(item = null) {
     editingNoteId = item?.id || null;
     noteSelection = item ? null : selectedRange && { ...selectedRange };
-    el("readingNoteTitle").textContent = item ? "编辑批注" : "给这段文字写批注";
+    const mine = !item || item.author !== "lucien";
+    noteColor = item?.color || "blue";
+    el("readingNoteTitle").textContent = item ? "页边批注" : "给这段文字写批注";
+    el("readingNoteAuthor").textContent = item ? `${mine ? "Sienna" : "Lucien"} · ${readingDate(item.created_at, true)}` : "Sienna";
     el("readingNoteQuote").textContent = item?.quote || selectedRange?.quote || "";
     el("readingNoteText").value = item?.note || "";
-    noteDialog.showModal();
+    el("readingNoteText").readOnly = !mine;
+    el("readingNoteSave").classList.toggle("hidden", !mine);
+    el("readingNoteDelete").classList.toggle("hidden", !item || !mine);
+    el("readingReplyForm").classList.toggle("hidden", !item);
+    el("readingDiscussNote").classList.toggle("hidden", !item);
+    el("readingNoteColors").querySelectorAll("[data-note-color]").forEach(button => {
+      button.disabled = !mine;
+      button.setAttribute("aria-pressed", String(button.dataset.noteColor === noteColor));
+    });
+    const replies = el("readingNoteReplies");
+    replies.replaceChildren(...(item?.replies || []).map(reply => {
+      const card = document.createElement("div");
+      card.className = "reading-note-reply reading-note-reply-" + reply.author;
+      const meta = document.createElement("strong");
+      meta.textContent = `${reply.author === "lucien" ? "Lucien" : "Sienna"} · ${readingDate(reply.created_at)}`;
+      const text = document.createElement("p");
+      text.textContent = reply.text;
+      card.append(meta, text);
+      return card;
+    }));
+    el("readingReplyText").value = "";
+    if (!noteDialog.open) noteDialog.showModal();
   }
 
   async function createAnnotation(note = "") {
@@ -440,7 +545,7 @@ export function createReadingRoom({ api, getRoute }) {
     if (!chosen || !book) return;
     const response = await request(endpoint() + "/annotations", {
       method: "POST", headers: JSON_HEADERS,
-      body: JSON.stringify({ ...chosen, note })
+      body: JSON.stringify({ ...chosen, note, color: noteColor })
     });
     annotations.push(response.annotation);
     window.getSelection()?.removeAllRanges();
@@ -471,7 +576,7 @@ export function createReadingRoom({ api, getRoute }) {
       button.textContent = entry.title;
       button.dataset.position = entry.position;
       button.addEventListener("click", () => {
-        tocDialog.close();
+        closeReadingDialog(tocDialog);
         setPosition(entry.position).catch(e => say(e.message, 6000));
       });
       list.append(button);
@@ -492,40 +597,27 @@ export function createReadingRoom({ api, getRoute }) {
     list.replaceChildren();
     for (const item of annotations) {
       const card = document.createElement("div");
-      card.className = "reading-note-card";
+      card.className = "reading-note-card reading-note-card-" + (item.author || "sienna");
+      const author = document.createElement("strong");
+      author.className = "reading-note-card-author";
+      author.textContent = item.author === "lucien" ? "Lucien" : "Sienna";
       const quote = document.createElement("button");
       quote.type = "button";
       quote.textContent = item.quote.slice(0, 110);
       quote.addEventListener("click", () => {
-        notesDialog.close();
+        closeReadingDialog(notesDialog);
         jumpToAnnotation(item);
       });
       const note = document.createElement("p");
       note.textContent = item.note || "已划线";
       const date = document.createElement("small");
       date.className = "reading-note-date";
-      date.textContent = readingDate(item.created_at, true);
-      const discuss = document.createElement("button");
-      discuss.type = "button";
-      discuss.textContent = "听听 Lucien 的看法";
-      discuss.addEventListener("click", () => discussAnnotation(item));
-      const edit = document.createElement("button");
-      edit.type = "button";
-      edit.textContent = "编辑";
-      edit.addEventListener("click", () => { notesDialog.close(); openNote(item); });
-      const remove = document.createElement("button");
-      remove.type = "button";
-      remove.textContent = "删除";
-      remove.addEventListener("click", async () => {
-        if (!window.confirm("删除这条划线及批注？")) return;
-        try {
-          await request(endpoint() + "/annotations/" + item.id, { method: "DELETE" });
-          annotations = annotations.filter(a => a.id !== item.id);
-          renderAnnotations();
-          showNotes();
-        } catch (e) { say(e.message, 6000); }
-      });
-      card.append(quote, date, note, discuss, edit, remove);
+      date.textContent = `${readingDate(item.created_at, true)} · ${(item.replies || []).length} 条回复`;
+      const view = document.createElement("button");
+      view.type = "button";
+      view.textContent = "查看对话";
+      view.addEventListener("click", () => { closeReadingDialog(notesDialog); setTimeout(() => openNote(item), 220); });
+      card.append(author, quote, date, note, view);
       list.append(card);
     }
     if (!annotations.length) list.textContent = "还没有划线或笔记。选中文字就可以开始。";
@@ -533,7 +625,9 @@ export function createReadingRoom({ api, getRoute }) {
   }
   function endpoint(id = book?.id) { return api + "/app/reading/books/" + encodeURIComponent(id); }
   function readingPosition() { return pages[index]?.end ?? 0; }
-  function reachedPageEnd() { return page.scrollTop + page.clientHeight >= page.scrollHeight - 32; }
+  function reachedPageEnd() {
+    return readingAppearance.mode !== "scroll" || viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 32;
+  }
 
   // Keep the bubble and its preview together; only the circular handle moves.
   function locateFab(side = "right", fraction = 0.56) {
@@ -653,13 +747,42 @@ export function createReadingRoom({ api, getRoute }) {
 
   function renderShelf() {
     shelf.replaceChildren();
+    shelfContinue.replaceChildren();
+    el("readingShelfCount").textContent = books.length ? books.length + " 本" : "";
     if (!books.length) {
+      shelfContinue.classList.add("hidden");
       const empty = document.createElement("p");
       empty.className = "reading-shelf-empty";
       empty.textContent = "书架还是空的。点右上角的「添加书籍」，把第一本书放进来。";
       shelf.append(empty);
       return;
     }
+    const resume = books.find(item => item.position > 0 && item.position < item.length) || books[0];
+    const resumeCover = makeCover(resume);
+    resumeCover.classList.add("reading-continue-cover");
+    const resumeCopy = document.createElement("div");
+    resumeCopy.className = "reading-continue-copy";
+    const eyebrow = document.createElement("span");
+    eyebrow.textContent = resume.position ? "继续阅读" : "从这本开始";
+    const heading = document.createElement("h3");
+    heading.textContent = resume.title;
+    const byline = document.createElement("p");
+    byline.textContent = resume.author || "私藏读本";
+    const resumeBottom = document.createElement("div");
+    const resumeProgress = document.createElement("span");
+    resumeProgress.textContent = "已读 " + Math.round(resume.position / Math.max(1, resume.length) * 100) + "%";
+    const resumeButton = document.createElement("button");
+    resumeButton.type = "button";
+    resumeButton.textContent = "接着读";
+    resumeButton.addEventListener("click", event => {
+      event.stopPropagation();
+      openBook(resume.id).catch(error => say(error.message, 6000));
+    });
+    resumeBottom.append(resumeProgress, resumeButton);
+    resumeCopy.append(eyebrow, heading, byline, resumeBottom);
+    shelfContinue.append(resumeCover, resumeCopy);
+    shelfContinue.classList.remove("hidden");
+    shelfContinue.onclick = () => showDetail(resume, resumeCover);
     for (const item of books) {
       const card = document.createElement("button");
       card.type = "button";
@@ -683,8 +806,70 @@ export function createReadingRoom({ api, getRoute }) {
       fill.style.width = percent + "%";
       track.append(fill);
       card.append(name, author, status, track);
-      card.addEventListener("click", () => openBook(item.id).catch(e => say(e.message)));
+      card.addEventListener("click", () => showDetail(item, card.querySelector(".reading-cover")));
       shelf.append(card);
+    }
+  }
+
+  function transitionReadingSurface(update) {
+    if (document.startViewTransition && !window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return document.startViewTransition(update).finished;
+    }
+    update();
+    return Promise.resolve();
+  }
+
+  async function showDetail(item, sourceCover = null) {
+    clearConnection();
+    detailBook = item;
+    book = item;
+    if (sourceCover) sourceCover.style.viewTransitionName = "reading-book-cover";
+    const detailCover = makeCover(item);
+    detailCover.style.viewTransitionName = "reading-book-cover";
+    el("readingDetailCover").replaceChildren(detailCover);
+    el("readingDetailTitle").textContent = item.title;
+    el("readingDetailAuthor").textContent = item.author || "私藏读本";
+    const percent = Math.round(item.position / Math.max(1, item.length) * 100);
+    el("readingDetailStatus").textContent = item.position === 0 ? "尚未开始" : item.position >= item.length ? "已经读完" : "正在阅读 · " + percent + "%";
+    el("readingDetailProgress").textContent = percent + "%";
+    el("readingDetailChapters").textContent = String((item.toc || []).length);
+    el("readingDetailNotes").textContent = "…";
+    const toc = el("readingDetailToc");
+    toc.replaceChildren(...(item.toc || []).slice(0, 8).map((entry, tocIndex) => {
+      const row = document.createElement("button");
+      row.type = "button";
+      row.innerHTML = `<span>${String(tocIndex + 1).padStart(2, "0")}</span><strong></strong>`;
+      row.querySelector("strong").textContent = entry.title;
+      row.addEventListener("click", () => openBook(item.id, entry.position).catch(error => say(error.message, 6000)));
+      return row;
+    }));
+    if (!toc.childElementCount) toc.textContent = "暂无可识别目录";
+    el("readingDetailAnnotations").textContent = "正在读取双方批注…";
+    await transitionReadingSurface(() => {
+      shelfView.classList.add("hidden");
+      reader.classList.add("hidden");
+      detail.classList.remove("hidden");
+      el("readingView").classList.add("reading-has-book");
+    });
+    if (sourceCover) sourceCover.style.viewTransitionName = "";
+    detailCover.style.viewTransitionName = "";
+    try {
+      const result = await request(endpoint(item.id) + "/annotations");
+      if (detailBook?.id !== item.id || detail.classList.contains("hidden")) return;
+      el("readingDetailNotes").textContent = String(result.annotations.length);
+      const recent = el("readingDetailAnnotations");
+      recent.replaceChildren(...result.annotations.slice(-4).reverse().map(note => {
+        const row = document.createElement("button");
+        row.type = "button";
+        row.innerHTML = `<strong>${note.author === "lucien" ? "Lucien" : "Sienna"}</strong><q></q><span></span>`;
+        row.querySelector("q").textContent = note.quote.slice(0, 80);
+        row.querySelector("span").textContent = note.note || "划线";
+        row.addEventListener("click", () => openBook(item.id, note.start_offset, note.id).catch(error => say(error.message, 6000)));
+        return row;
+      }));
+      if (!recent.childElementCount) recent.textContent = "还没有页边批注。";
+    } catch (error) {
+      el("readingDetailAnnotations").textContent = "批注暂时无法读取。";
     }
   }
 
@@ -693,24 +878,34 @@ export function createReadingRoom({ api, getRoute }) {
     liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
-    reader.classList.add("hidden");
-    el("readingView").classList.remove("reading-has-book");
-    shelfView.classList.remove("hidden");
+    transitionReadingSurface(() => {
+      reader.classList.add("hidden");
+      detail.classList.add("hidden");
+      el("readingView").classList.remove("reading-has-book");
+      shelfView.classList.remove("hidden");
+    });
     if (book) localStorage.setItem("reading_book_id", book.id);
     book = null;
+    detailBook = null;
     ++generation;
     loadShelf(false).catch(error => say("书架无法读取：" + error.message));
   }
 
-  function showPage({ allowAutoComment = true } = {}) {
+  function showPage({ allowAutoComment = true, animate = true } = {}) {
     if (!book) return;
-    const visible = pages[index];
+    const visible = pages[index] || { start: 0, end: 0 };
     title.textContent = book.title;
-    renderAnnotations();
-    progress.textContent = "第 " + (index + 1) + " / " + pages.length + " 页 · " +
-      Math.round(visible.end / Math.max(1, book.length) * 100) + "%";
+    progress.textContent = (readingAppearance.mode === "scroll"
+      ? Math.round(visible.end / Math.max(1, book.length) * 100) + "%"
+      : "第 " + (index + 1) + " / " + pages.length + " 页 · " + Math.round(visible.end / Math.max(1, book.length) * 100) + "%");
+    if (readingAppearance.mode === "paged") {
+      page.style.transition = animate ? "transform 340ms cubic-bezier(.3,0,.2,1)" : "none";
+      page.style.transform = `translateX(${-index * readerGeometry.step}px)`;
+    }
     previous.disabled = index === 0;
     next.disabled = index === pages.length - 1;
+    el("readingPreviousEdge").disabled = index === 0;
+    el("readingNextEdge").disabled = index === pages.length - 1;
     updateMode();
     if (allowAutoComment) scheduleComment();
   }
@@ -769,10 +964,10 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   async function movePage(delta) {
-    if (!book) return;
+    if (!book || readingAppearance.mode === "scroll" || !layoutReady) return;
     if (delta > 0) await saveProgress(readingPosition());
     index = Math.max(0, Math.min(pages.length - 1, index + delta));
-    page.scrollTop = 0;
+    readerAnchorOffset = pages[index]?.start || 0;
     showPage();
     if (delta < 0) await saveProgress(pages[index].start);
   }
@@ -819,6 +1014,7 @@ export function createReadingRoom({ api, getRoute }) {
       }
       for (const item of result.messages) {
         if (item.origin === "auto" && item.text?.trim() === "[SKIP]") continue;
+        if (item.origin === "annotation" || item.origin === "annotation_reply") continue;
         const portions = item.from === "ai" && item.meta?.reply_status !== "failed"
           ? splitReadingBubbles(item.text) : [item.text];
         const card = document.createElement("div");
@@ -865,7 +1061,13 @@ export function createReadingRoom({ api, getRoute }) {
         fab.classList.toggle("reading-thinking", currentPending.size > 0);
         if (incoming.some(x => x.meta?.reply_status === "failed")) setConnection("failed");
       }
-      if (announce && discussionLoaded) incoming.filter(x => x.text?.trim() !== "[SKIP]").forEach(previewReply);
+      if (announce && discussionLoaded) incoming.filter(x =>
+        x.text?.trim() !== "[SKIP]" && x.origin !== "annotation" && x.origin !== "annotation_reply"
+      ).forEach(previewReply);
+      if (incoming.some(item => item.origin === "annotation" || item.origin === "annotation_reply")) {
+        loadAnnotations().catch(error => say("Lucien 的批注刷新失败：" + error.message, 6000));
+        say("Lucien 在页边留下了新内容");
+      }
       lastMessageId = Math.max(lastMessageId, maxId);
       discussionLoaded = true;
       renderReplyIndicator();
@@ -976,16 +1178,19 @@ export function createReadingRoom({ api, getRoute }) {
     if (readingScrollFollowing) thread.scrollTop = thread.scrollHeight;
   }
 
-  async function openBook(id) {
+  async function openBook(id, requestedPosition = null, annotationId = "") {
     const run = ++generation;
     clearConnection();
     liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
-    toolbarHidden = false;
+    toolbarHidden = true;
     updateToolbar();
     annotations = [];
     contentChars = [];
+    paragraphs = [];
+    pages = [{ start: 0, end: 0 }];
+    layoutReady = false;
     noteSelection = null;
     currentPending.clear();
     readingScrollFollowing = true;
@@ -996,8 +1201,10 @@ export function createReadingRoom({ api, getRoute }) {
     if (run !== generation || !entered) return;
     book = result.book;
     contentChars = Array.from(book.content);
-    pages = pagesFor(book.content, pageSizeForFont());
-    index = pageIndexForReadingOffset(pages, book.position);
+    paragraphs = paragraphsForReading(book.content);
+    const initialPosition = Number.isInteger(requestedPosition) ? requestedPosition : book.position;
+    pages = [{ start: 0, end: contentChars.length }];
+    index = 0;
     lastMessageId = 0;
     readingScrollFollowing = true;
     lastCheckPosition = Math.max(0, (book.position || 0) - 520);
@@ -1006,13 +1213,34 @@ export function createReadingRoom({ api, getRoute }) {
     unreadCount = 0;
     unread.classList.add("hidden");
     localStorage.setItem("reading_book_id", book.id);
-    shelfView.classList.add("hidden");
-    reader.classList.remove("hidden");
-    el("readingView").classList.add("reading-has-book");
-    // Opening a saved book is not fresh reading progress.
-    showPage({ allowAutoComment: false });
+    await transitionReadingSurface(() => {
+      shelfView.classList.add("hidden");
+      detail.classList.add("hidden");
+      reader.classList.remove("hidden");
+      el("readingView").classList.add("reading-has-book");
+    });
+    renderAnnotations({ offset: initialPosition });
+    readerResizeObserver?.disconnect();
+    clearTimeout(readerResizeTimer);
+    readerResizeAnchor = null;
+    readerResizeObserver = new ResizeObserver(() => {
+      if (message === document.activeElement || noteDialog.contains(document.activeElement)) return;
+      if (!layoutReady) return;
+      readerResizeAnchor ||= visibleReadingAnchor();
+      clearTimeout(readerResizeTimer);
+      readerResizeTimer = setTimeout(() => {
+        const anchor = readerResizeAnchor;
+        readerResizeAnchor = null;
+        requestAnimationFrame(() => measureReaderLayout(anchor));
+      }, 90);
+    });
+    readerResizeObserver.observe(viewport);
     restoreFabPosition();
-    loadAnnotations().catch(e => say("批注加载失败：" + e.message, 6000));
+    loadAnnotations().then(() => {
+      if (!annotationId || book?.id !== id) return;
+      const item = annotations.find(note => note.id === annotationId);
+      if (item) { jumpToAnnotation(item); openNote(item); }
+    }).catch(e => say("批注加载失败：" + e.message, 6000));
     refreshDiscussion(false).catch(() => {});
     if (book.active) {
       connect();
@@ -1091,6 +1319,12 @@ export function createReadingRoom({ api, getRoute }) {
         book.cover_url = upload.book.cover_url;
       }
       title.textContent = book.title;
+      if (!detail.classList.contains("hidden") && detailBook?.id === book.id) {
+        detailBook = book;
+        el("readingDetailCover").replaceChildren(makeCover(book));
+        el("readingDetailTitle").textContent = book.title;
+        el("readingDetailAuthor").textContent = book.author || "私藏读本";
+      }
       editDialog.close();
       say("书名、作者与封面已更新");
     } catch (error) { say("保存失败：" + error.message); }
@@ -1142,6 +1376,21 @@ export function createReadingRoom({ api, getRoute }) {
     finally { busy = false; send.disabled = false; }
   }
 
+  function closeReadingDialog(dialog) {
+    if (!dialog?.open || dialog.classList.contains("reading-dialog-closing")) return;
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { dialog.close(); return; }
+    dialog.classList.add("reading-dialog-closing");
+    setTimeout(() => { dialog.classList.remove("reading-dialog-closing"); dialog.close(); }, 220);
+  }
+
+  function openBookEditor() {
+    if (!book) return;
+    el("readingEditTitle").value = book.title;
+    el("readingEditAuthor").value = book.author || "";
+    el("readingEditCover").value = "";
+    editDialog.showModal();
+  }
+
   function setup() {
     if (initialized) return;
     initialized = true;
@@ -1153,23 +1402,26 @@ export function createReadingRoom({ api, getRoute }) {
       appearanceDialog.showModal();
     });
     appearanceDialog.addEventListener("close", () => { appearanceAnchor = null; });
-    el("readingAppearanceClose").addEventListener("click", () => appearanceDialog.close());
-    appearanceDialog.addEventListener("click", event => { if (event.target === appearanceDialog) appearanceDialog.close(); });
+    el("readingAppearanceClose").addEventListener("click", () => closeReadingDialog(appearanceDialog));
+    appearanceDialog.addEventListener("click", event => { if (event.target === appearanceDialog) closeReadingDialog(appearanceDialog); });
     appearanceDialog.querySelectorAll("[data-reading-theme]").forEach(button => {
       button.addEventListener("click", () => setAppearance({ theme: button.dataset.readingTheme }));
+    });
+    appearanceDialog.querySelectorAll("[data-reading-mode]").forEach(button => {
+      button.addEventListener("click", () => setAppearance({ mode: button.dataset.readingMode }));
     });
     fontDecrease.addEventListener("click", () => setAppearance({ fontSize: Math.max(FONT_MIN, readingAppearance.fontSize - 1) }));
     fontIncrease.addEventListener("click", () => setAppearance({ fontSize: Math.min(FONT_MAX, readingAppearance.fontSize + 1) }));
     el("readingTocButton").addEventListener("click", showToc);
     el("readingNotesButton").addEventListener("click", showNotes);
-    el("readingTocClose").addEventListener("click", () => tocDialog.close());
-    tocDialog.addEventListener("click", event => { if (event.target === tocDialog) tocDialog.close(); });
+    el("readingTocClose").addEventListener("click", () => closeReadingDialog(tocDialog));
+    tocDialog.addEventListener("click", event => { if (event.target === tocDialog) closeReadingDialog(tocDialog); });
     tocDialog.addEventListener("touchstart", event => { tocTouchStart = event.touches[0]?.clientX ?? null; }, { passive: true });
     tocDialog.addEventListener("touchend", event => {
-      if (tocTouchStart != null && tocTouchStart - (event.changedTouches[0]?.clientX ?? tocTouchStart) > 75) tocDialog.close();
+      if (tocTouchStart != null && tocTouchStart - (event.changedTouches[0]?.clientX ?? tocTouchStart) > 75) closeReadingDialog(tocDialog);
       tocTouchStart = null;
     }, { passive: true });
-    el("readingNotesClose").addEventListener("click", () => notesDialog.close());
+    el("readingNotesClose").addEventListener("click", () => closeReadingDialog(notesDialog));
     el("readingTocForm").addEventListener("submit", async event => {
       event.preventDefault();
       if (!book) return;
@@ -1179,7 +1431,7 @@ export function createReadingRoom({ api, getRoute }) {
           body: JSON.stringify({title: el("readingTocTitle").value, position: pages[index].start})
         });
         book.toc = response.toc;
-        tocDialog.close();
+        closeReadingDialog(tocDialog);
         el("readingTocTitle").value = "";
         say("章节已加入目录");
       } catch (e) { say(e.message, 6000); }
@@ -1202,23 +1454,59 @@ export function createReadingRoom({ api, getRoute }) {
       message.value = "我想和你讨论这段原文：\n「" + quote + "」\n";
       message.focus();
     });
-    el("readingNoteCancel").addEventListener("click", () => noteDialog.close());
+    el("readingNoteCancel").addEventListener("click", () => closeReadingDialog(noteDialog));
+    el("readingNoteColors").querySelectorAll("[data-note-color]").forEach(button => {
+      button.addEventListener("click", () => {
+        noteColor = button.dataset.noteColor;
+        el("readingNoteColors").querySelectorAll("[data-note-color]").forEach(choice => {
+          choice.setAttribute("aria-pressed", String(choice.dataset.noteColor === noteColor));
+        });
+      });
+    });
     el("readingNoteForm").addEventListener("submit", async event => {
       event.preventDefault();
       const note = el("readingNoteText").value;
       try {
         if (editingNoteId) {
           await request(endpoint() + "/annotations/" + editingNoteId, {
-            method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ note })
+            method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ note, color: noteColor })
           });
           const item = annotations.find(a => a.id === editingNoteId);
-          if (item) item.note = note;
+          if (item) { item.note = note; item.color = noteColor; }
           renderAnnotations();
           if (item && note.trim()) considerAnnotation(item);
           say("批注已更新");
         } else await createAnnotation(note);
-        noteDialog.close();
+        closeReadingDialog(noteDialog);
       } catch (error) { say("批注保存失败：" + error.message, 6500); }
+    });
+    el("readingNoteDelete").addEventListener("click", async () => {
+      if (!editingNoteId || !window.confirm("删除这条划线、批注及其回复？")) return;
+      try {
+        await request(endpoint() + "/annotations/" + editingNoteId, { method: "DELETE" });
+        annotations = annotations.filter(item => item.id !== editingNoteId);
+        closeReadingDialog(noteDialog);
+        renderAnnotations();
+        say("批注已删除");
+      } catch (error) { say(error.message, 6000); }
+    });
+    el("readingReplyForm").addEventListener("submit", async event => {
+      event.preventDefault();
+      const item = annotations.find(annotation => annotation.id === editingNoteId);
+      const text = el("readingReplyText").value.trim();
+      if (!item || !text) return;
+      try {
+        const result = await request(endpoint() + "/annotations/" + item.id + "/replies", {
+          method: "POST", headers: JSON_HEADERS, body: JSON.stringify({ text }),
+        });
+        item.replies = [...(item.replies || []), result.reply];
+        openNote(item);
+        considerAnnotation(item);
+      } catch (error) { say("回复保存失败：" + error.message, 6000); }
+    });
+    el("readingDiscussNote").addEventListener("click", () => {
+      const item = annotations.find(annotation => annotation.id === editingNoteId);
+      if (item) discussAnnotation(item);
     });
     page.addEventListener("contextmenu", event => {
       if (getSelectionOffsets()) { event.preventDefault(); showSelectionTools(); }
@@ -1232,6 +1520,7 @@ export function createReadingRoom({ api, getRoute }) {
     });
     page.addEventListener("click", event => {
       if (event.target.closest("mark")) return;
+      if (event.target.closest("button,a,input,textarea,select")) return;
       if (window.getSelection()?.toString().trim()) return;
       if (!selectionTools.classList.contains("hidden")) { hideSelection(); return; }
       toolbarHidden = !toolbarHidden;
@@ -1241,19 +1530,20 @@ export function createReadingRoom({ api, getRoute }) {
     importButton.addEventListener("click", () => importInput.click());
     el("readingReturn").addEventListener("click", () => { location.hash = "#/home"; });
     el("readingBackShelf").addEventListener("click", showShelf);
-    el("readingEditBook").addEventListener("click", () => {
-      if (!book) return;
-      el("readingEditTitle").value = book.title;
-      el("readingEditAuthor").value = book.author || "";
-      el("readingEditCover").value = "";
-      editDialog.showModal();
+    el("readingDetailBack").addEventListener("click", showShelf);
+    el("readingDetailContinue").addEventListener("click", () => {
+      if (detailBook) openBook(detailBook.id).catch(error => say(error.message, 6000));
     });
+    el("readingDetailEdit").addEventListener("click", openBookEditor);
+    el("readingEditBook").addEventListener("click", openBookEditor);
     el("readingEditCancel").addEventListener("click", () => editDialog.close());
     editForm.addEventListener("submit", saveDetails);
     deleteButton.addEventListener("click", removeBook);
     toggle.addEventListener("click", toggleReading);
     previous.addEventListener("click", () => movePage(-1));
     next.addEventListener("click", () => movePage(1));
+    el("readingPreviousEdge").addEventListener("click", event => { event.stopPropagation(); movePage(-1); });
+    el("readingNextEdge").addEventListener("click", event => { event.stopPropagation(); movePage(1); });
     form.addEventListener("submit", talk);
     fab.addEventListener("pointerdown", event => {
       if (event.button !== 0 || !book?.active) return;
@@ -1282,16 +1572,76 @@ export function createReadingRoom({ api, getRoute }) {
     fab.addEventListener("pointercancel", finishFabDrag);
     fab.addEventListener("click", () => {
       if (suppressFabClick) { suppressFabClick = false; return; }
-      if (fabWasDockedOnDown) { fabWasDockedOnDown = false; dockFab(false); return; }
+      if (fabWasDockedOnDown) {
+        fabWasDockedOnDown = false;
+        dockFab(false);
+        setPanel(true);
+        return;
+      }
       setPanel(!panelOpen);
     });
     window.addEventListener("resize", restoreFabPosition);
     bubble.addEventListener("click", () => setPanel(true));
     backdrop.addEventListener("click", () => setPanel(false));
     el("readingCloseChat").addEventListener("click", () => setPanel(false));
-    page.addEventListener("scroll", () => {
-      if (reachedPageEnd()) scheduleComment();
+    viewport.addEventListener("scroll", () => {
+      if (readingAppearance.mode !== "scroll" || !layoutReady || readerScrollFrame != null) return;
+      readerScrollFrame = requestAnimationFrame(() => {
+        readerScrollFrame = null;
+        index = Math.max(0, Math.min(pages.length - 1, Math.floor(viewport.scrollTop / readerGeometry.step)));
+        readerAnchorOffset = offsetAtVisualPosition(viewport.scrollTop + 1);
+        showPage({ allowAutoComment: false, animate: false });
+        const remaining = Math.max(0, viewport.scrollHeight - viewport.clientHeight - viewport.scrollTop);
+        reader.style.setProperty("--reading-soft-top", String(Math.min(1, viewport.scrollTop / 32)));
+        reader.style.setProperty("--reading-soft-bottom", String(Math.min(1, remaining / 32)));
+        clearTimeout(scrollProgressTimer);
+        scrollProgressTimer = setTimeout(() => {
+          saveProgress(readingPosition());
+          if (reachedPageEnd()) scheduleComment();
+        }, 420);
+      });
     }, { passive: true });
+    viewport.addEventListener("touchstart", event => {
+      if (readingAppearance.mode === "scroll" || event.touches.length !== 1) { readerTouch = null; return; }
+      const touch = event.touches[0];
+      readerTouch = { id: touch.identifier, x: touch.clientX, y: touch.clientY, time: Date.now() };
+    }, { passive: true });
+    viewport.addEventListener("touchmove", event => {
+      if (event.touches.length !== 1) readerTouch = null;
+    }, { passive: true });
+    viewport.addEventListener("touchcancel", () => { readerTouch = null; }, { passive: true });
+    viewport.addEventListener("touchend", event => {
+      const start = readerTouch;
+      readerTouch = null;
+      if (!start || readingAppearance.mode === "scroll" || event.touches.length || window.getSelection()?.toString()) return;
+      const touch = [...event.changedTouches].find(item => item.identifier === start.id);
+      if (!touch) return;
+      const dx = touch.clientX - start.x;
+      const dy = touch.clientY - start.y;
+      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.6 && Date.now() - start.time < 600) {
+        movePage(dx < 0 ? 1 : -1);
+      }
+    }, { passive: true });
+    window.addEventListener("keydown", event => {
+      if (readingAppearance.mode === "scroll" || reader.classList.contains("hidden") ||
+          event.target.closest?.("input,textarea,[contenteditable=true]") ||
+          [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog].some(dialog => dialog.open)) return;
+      if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        movePage(event.key === "ArrowRight" ? 1 : -1);
+      }
+    });
+    shelfView.addEventListener("scroll", () => {
+      const remaining = Math.max(0, shelfView.scrollHeight - shelfView.clientHeight - shelfView.scrollTop);
+      shelfView.style.setProperty("--soft-top", String(Math.min(1, shelfView.scrollTop / 32)));
+      shelfView.style.setProperty("--soft-bottom", String(Math.min(1, remaining / 32)));
+    }, { passive: true });
+    const updateVisualViewport = () => {
+      const visual = window.visualViewport;
+      document.documentElement.style.setProperty("--reading-visual-height", (visual?.height || window.innerHeight) + "px");
+    };
+    window.visualViewport?.addEventListener("resize", updateVisualViewport);
+    updateVisualViewport();
     document.addEventListener("visibilitychange", () => {
       if (!entered) return;
       if (document.hidden) clearConnection();
@@ -1305,6 +1655,7 @@ export function createReadingRoom({ api, getRoute }) {
       if (entered) return;
       entered = true;
       shelfView.classList.remove("hidden");
+      detail.classList.add("hidden");
       reader.classList.add("hidden");
       say("正在打开书架…");
       try { await loadShelf(false); say(""); }
@@ -1316,6 +1667,10 @@ export function createReadingRoom({ api, getRoute }) {
       ++generation;
       setPanel(false);
       clearConnection();
+      readerResizeObserver?.disconnect();
+      clearTimeout(readerResizeTimer);
+      readerResizeAnchor = null;
+      clearTimeout(scrollProgressTimer);
       liveReplyStates.clear();
       ++discussionRequest;
     }

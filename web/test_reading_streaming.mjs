@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { applyReadingReplyDelta, completeReadingReply, pageIndexForReadingOffset } from "./reading.js";
+import {
+  applyReadingReplyDelta, completeReadingReply, pageIndexForReadingOffset, paragraphsForReading,
+} from "./reading.js";
 
 test("refresh and SSE reconnect preserve independent reply state", () => {
   let state = applyReadingReplyDelta(null, {
@@ -77,4 +79,13 @@ test("reading reflow retains absolute book offsets across new page boundaries", 
   assert.equal(pageIndexForReadingOffset(resizedPages, 320), 1);
   assert.equal(pageIndexForReadingOffset(resizedPages, 1000), 3);
   assert.equal(pageIndexForReadingOffset([], readingOffset), 0);
+});
+
+test("reader paragraphs preserve Unicode code-point offsets across layout reflow", () => {
+  const text = "第一段🙂\n\n第二段𠮷";
+  const paragraphs = paragraphsForReading(text);
+  assert.equal(paragraphs[0].start, 0);
+  assert.equal(paragraphs.at(-1).end, Array.from(text).length);
+  assert.equal(paragraphs.map(item => item.text).join(""), text);
+  assert.equal(paragraphs[1].start, Array.from(paragraphs[0].text).length);
 });
