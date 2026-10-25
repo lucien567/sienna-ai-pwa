@@ -1,3 +1,5 @@
+import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=1";
+
 // Shared mobile/desktop visual bookshelf and floating Lucien co-reading.
 const JSON_HEADERS = { "Content-Type": "application/json" };
 
@@ -13,7 +15,6 @@ async function request(url, options = {}) {
   }
   return result || {};
 }
-
 // Keep persisted Unicode code-point offsets stable when page lengths change.
 export function pageIndexForReadingOffset(pages, offset) {
   if (!pages.length) return 0;
@@ -94,9 +95,7 @@ function readerOffsetAtPosition(rects, origin, position, scrollMode, step) {
 // Explicit model boundaries take precedence. Short conversational paragraphs may
 // also become separate bubbles without requiring a special model token.
 function splitReadingBubbles(value) {
-  const text = String(value || "").trim();
-  if (!text) return [""];
-  return text.split(/\r?\n[ \t]*\r?\n+/).map(s => s.trim()).filter(Boolean);
+  return splitMarkdownBubbles(value);
 }
 
 export function applyReadingReplyDelta(state, update) {
@@ -1052,8 +1051,8 @@ export function createReadingRoom({ api, getRoute }) {
             segment.classList.add("reading-new-bubble");
             segment.style.animationDelay = Math.min(partIndex, 2) * 320 + "ms";
           }
-          const text = document.createElement("p");
-          text.textContent = part.trim();
+          const text = document.createElement("div");
+          renderMarkdown(text, part.trim());
           if (partIndex === 0 && automatic) segment.append(autoMarker);
           segment.append(text);
           thread.append(segment);
@@ -1372,6 +1371,7 @@ export function createReadingRoom({ api, getRoute }) {
     event.preventDefault();
     const text = message.value.trim();
     if (!text || !book?.active || busy) return;
+    if (window.matchMedia("(max-width: 760px)").matches) message.blur();
     busy = true;
     send.disabled = true;
     lastManualAt = Date.now();

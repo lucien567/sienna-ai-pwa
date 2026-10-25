@@ -96,7 +96,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+    const parts = splitMarkdownBubbles(preview.dataset.text);
     if (!parts.length) parts.push("");
     const content = preview.querySelector(".message-content");
     while (content.children.length < parts.length) {

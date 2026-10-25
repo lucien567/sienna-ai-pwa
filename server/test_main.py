@@ -172,6 +172,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('preview.className = "message-group ai-reply message-enter"', script)
         self.assertIn("content.children[index].textContent", script)
         self.assertNotIn("preview.replaceChildren", script)
+        self.assertIn("splitMarkdownBubbles(preview.dataset.text)", script)
+        self.assertIn("renderMarkdown(bubble, paragraph)", script)
         self.assertIn('group.classList.add("message-enter")', script)
         self.assertRegex(
             script,
@@ -192,6 +194,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('dialog.style.setProperty("--drawer-x"', script)
         self.assertIn('dialog.dataset.drawerSide === "left" ? 1 : -1', script)
         self.assertIn("gesture.velocity > .45", script)
+        self.assertRegex(styles, re.compile(r"#conversationDialog \.conversation-list \{[^}]*touch-action:pan-y;"))
+        self.assertRegex(styles, re.compile(r"#settingsDrawer \.drawer-settings-categories \{[^}]*touch-action:pan-y;"))
         self.assertIn("settingsDrawerCategories.replaceChildren", script)
         self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
         self.assertEqual(html.count("data-settings-target="), 5)
@@ -204,6 +208,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
         self.assertIn('#status.conversation-status[data-state="error"]', styles)
         self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
+        self.assertIn('const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;', script)
+        self.assertIn("if (!keepComposerFocus) input.blur();", script)
+        self.assertIn("if (keepComposerFocus) input.focus();", script)
 
     async def test_model_settings_initialize_and_ship_fresh_assets(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")
@@ -216,11 +223,13 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=73"', html)
-        self.assertIn('href="app.css?v=73"', html)
-        self.assertIn('"sienna-ai-v76"', worker)
-        self.assertIn('"/app.js?v=73"', worker)
-        self.assertIn('"/app.css?v=73"', worker)
+        self.assertIn('src="app.js?v=74"', html)
+        self.assertIn('href="app.css?v=74"', html)
+        self.assertIn('"sienna-ai-v77"', worker)
+        self.assertIn('"/app.js?v=74"', worker)
+        self.assertIn('"/app.css?v=74"', worker)
+        self.assertIn('"/markdown.js?v=1"', worker)
+        self.assertIn('"/reading.js?v=60"', worker)
 
     async def test_final_mobile_glass_fullscreen_and_avatar_controls_are_shipped(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")

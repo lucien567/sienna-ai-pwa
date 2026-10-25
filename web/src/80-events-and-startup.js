@@ -17,6 +17,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   if (send.disabled) return;
   const text = input.value.trim();
   if (!text && !selectedFiles.length) return;
+  const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
+  if (!keepComposerFocus) input.blur();
   if (editingMessage) {
     if (selectedFiles.length) {
       showMemoryToast("编辑历史消息时不能新增附件", true, 2200);
@@ -32,7 +34,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     } finally {
       send.disabled = false;
       input.readOnly = false;
-      input.focus();
+      if (keepComposerFocus) input.focus();
     }
     return;
   }
@@ -102,7 +104,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
-    input.focus();
+    if (keepComposerFocus) input.focus();
   }
 });
 

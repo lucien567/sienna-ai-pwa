@@ -1191,7 +1191,8 @@ dialog::backdrop {
 @media (max-width: 760px) {
   .shell { position:fixed; top:var(--visual-viewport-offset,0px); right:0; left:0; height:var(--visual-viewport-height,100dvh); transform:none; }
   .chat-view { min-height:0; overflow:hidden; }
-  #messages { min-height:0; overscroll-behavior-y:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+  #messages { min-height:0; padding-inline:10px; overscroll-behavior-y:contain; touch-action:pan-y; -webkit-overflow-scrolling:touch; }
+  .message-group { max-width:min(100%,800px); }
   .memory-detail-dialog { position:fixed; inset:auto 0 0; width:100%; max-width:none; max-height:86dvh; margin:0; border-radius:24px 24px 0 0; }
   .memory-detail-dialog[open] { height:min(86dvh,760px); }
   .memory-detail-dialog::backdrop { background:rgba(47,69,88,.38); }
@@ -1298,12 +1299,12 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 @keyframes drawer-in-right { from { transform:translateX(100%); } to { transform:translateX(0); } }
 .side-drawer .dialog-head { display:grid; grid-template-columns:44px 1fr 44px; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; background:rgba(241,248,252,.34); border-color:rgba(255,255,255,.58); backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%); }
 .side-drawer .dialog-head strong { text-align:center; }
-#conversationDialog .conversation-list { flex:1; min-height:0; overscroll-behavior:contain; }
+#conversationDialog .conversation-list { flex:1; min-height:0; overscroll-behavior:contain; touch-action:pan-y; }
 #conversationDialog .conversation-item { min-height:54px; border-color:rgba(255,255,255,.32); border-radius:16px; background:rgba(244,249,252,.18); }
 #conversationDialog .conversation-actions summary { min-width:44px; min-height:44px; display:grid; place-items:center; padding:0; border-radius:14px; color:#577791; }
 #conversationDialog .dialog-footer { padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
 #conversationDialog .new-chat { width:100%; min-height:46px; border-radius:15px; }
-#settingsDrawer .drawer-settings-categories { flex:1; min-height:0; align-content:start; overflow-y:auto; overscroll-behavior:contain; padding:14px 12px calc(18px + env(safe-area-inset-bottom)); }
+#settingsDrawer .drawer-settings-categories { flex:1; min-height:0; align-content:start; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; padding:14px 12px calc(18px + env(safe-area-inset-bottom)); }
 #settingsDrawer .settings-categories > button { min-height:72px; background:linear-gradient(145deg,rgba(250,253,255,.32),rgba(216,231,241,.14)); border-color:rgba(255,255,255,.62); box-shadow:0 10px 24px rgba(52,79,100,.08),inset 0 1px 0 rgba(255,255,255,.78); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 
 .composer {
@@ -1733,3 +1734,28 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   .reading-detail,.reading-notes-drawer[open],.reading-note-dialog[open],.reading-dialog-closing { animation:none!important; }
   .reading-page,.reading-book-card .reading-cover,.reading-soft-edge,.reading-reader-soft-edge { transition:none!important; }
 }
+
+/* Shared safe Markdown presentation for saved chat and co-reading messages. */
+.message.markdown-body,.reading-comment .markdown-body { white-space:normal; }
+.markdown-body > :first-child { margin-top:0; }
+.markdown-body > :last-child { margin-bottom:0; }
+.markdown-body p { margin:0 0 .65em; white-space:pre-wrap; }
+.markdown-body h1,.markdown-body h2,.markdown-body h3,.markdown-body h4,.markdown-body h5,.markdown-body h6 { margin:.2em 0 .55em; line-height:1.35; color:inherit; }
+.markdown-body h1 { font-size:1.22em; }
+.markdown-body h2 { font-size:1.15em; }
+.markdown-body h3 { font-size:1.08em; }
+.markdown-body h4,.markdown-body h5,.markdown-body h6 { font-size:1em; }
+.markdown-body ul,.markdown-body ol { margin:.25em 0 .7em; padding-left:1.45em; }
+.markdown-body li + li { margin-top:.2em; }
+.markdown-body blockquote { margin:.3em 0 .75em; padding:.2em 0 .2em .8em; border-left:3px solid rgba(101,139,169,.42); color:#607b92; }
+.markdown-body a { color:#3e78a6; text-decoration-color:rgba(62,120,166,.45); text-underline-offset:2px; }
+.markdown-body code { padding:.1em .32em; border-radius:5px; background:rgba(73,103,128,.1); font: .88em/1.45 ui-monospace,SFMono-Regular,Consolas,monospace; }
+.markdown-table-wrap { max-width:100%; margin:.35em 0 .75em; overflow-x:auto; }
+.markdown-table-wrap table { width:max-content; min-width:100%; border-collapse:collapse; font-size:.9em; }
+.markdown-table-wrap th,.markdown-table-wrap td { padding:.42em .58em; border:1px solid rgba(117,148,172,.28); }
+.markdown-table-wrap th { background:rgba(224,236,245,.52); font-weight:650; }
+.markdown-code-block { max-width:100%; margin:.4em 0 .75em; overflow:hidden; border:1px solid rgba(116,145,168,.28); border-radius:12px; background:rgba(39,56,70,.94); color:#e8f0f6; }
+.markdown-code-toolbar { display:flex; align-items:center; justify-content:space-between; min-height:34px; padding:3px 6px 3px 11px; color:#adc1d1; background:rgba(255,255,255,.055); font-size:.7rem; }
+.markdown-code-toolbar button { width:auto; min-width:44px; min-height:30px; padding:4px 8px; border:0; border-radius:8px; background:transparent; box-shadow:none; color:#d9e7f1; font-size:.7rem; }
+.markdown-code-block pre { max-width:100%; margin:0; padding:12px 13px; overflow:auto; white-space:pre; -webkit-overflow-scrolling:touch; }
+.markdown-code-block pre code { padding:0; background:transparent; color:inherit; font: .82rem/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }

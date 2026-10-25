@@ -237,12 +237,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const paragraphs = message.from === "human"
     ? [message.text || ""]
-    : (message.text || "").split(/\r?\n[ \t]*\r?\n+/).filter(part => part.trim());
+    : splitMarkdownBubbles(message.text);
   if (!paragraphs.length) paragraphs.push("");
   const bubbles = paragraphs.map(paragraph => {
     const bubble = document.createElement("div");
     bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
-    bubble.textContent = paragraph;
+    renderMarkdown(bubble, paragraph);
     return bubble;
   });
   if (message.from === "human" && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
