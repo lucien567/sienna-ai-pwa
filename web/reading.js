@@ -52,6 +52,10 @@ export function createReadingProgressQueue(write) {
   };
 }
 
+export function readingCheckpointReached(position, lastPosition, distance = 520) {
+  return position >= 200 && (lastPosition < 0 || Math.abs(position - lastPosition) >= distance);
+}
+
 function readerTextRects(paragraph) {
   const nodes = [];
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -178,7 +182,7 @@ export function createReadingRoom({ api, getRoute }) {
   let commentTimer = null;
   let lastCheckPosition = -1;
   let lastAutoCheckAt = 0;
-  let lastSeenAnnotationAt = 0;
+  let autoCheckPending = false;
   let readingScrollFollowing = true;
   let generation = 0;
   let lastMessageId = 0;
@@ -203,6 +207,9 @@ export function createReadingRoom({ api, getRoute }) {
   let selectedRange = null;
   let editingNoteId = null;
   let currentPending = new Set();
+  const pendingAnnotationEvents = new Map();
+  let annotationDrainTimer = null;
+  let annotationDrainActive = false;
   // Preserve one SSE sequence cursor for each concurrently generated reply.
   const liveReplyStates = new Map();
   let discussionRequest = 0;
@@ -579,7 +586,12 @@ export function createReadingRoom({ api, getRoute }) {
     noteSelection = null;
     renderAnnotations();
     say(note ? "批注已保存" : "划线已保存");
-    if (note.trim()) considerAnnotation(response.annotation);
+    if (note.trim()) {
+      considerAnnotation(
+        response.annotation,
+        `annotation:${response.annotation.id}:${response.annotation.updated_at}`,
+      );
+    }
   }
 
   async function loadAnnotations() {
@@ -651,10 +663,6 @@ export function createReadingRoom({ api, getRoute }) {
   }
   function endpoint(id = book?.id) { return api + "/app/reading/books/" + encodeURIComponent(id); }
   function readingPosition() { return pages[index]?.end ?? 0; }
-  function reachedPageEnd() {
-    return readingAppearance.mode !== "scroll" || viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight - 32;
-  }
-
   // Keep the bubble and its preview together; only the circular handle moves.
   function locateFab(side = "right", fraction = 0.56) {
     const zone = el("readingFloatZone");
@@ -733,6 +741,7 @@ export function createReadingRoom({ api, getRoute }) {
     } else if (companion.contains(document.activeElement)) {
       document.activeElement.blur();
     }
+    if (!panelOpen) scheduleAnnotationDrain();
   }
 
   function updateMode() {
@@ -901,6 +910,8 @@ export function createReadingRoom({ api, getRoute }) {
 
   function showShelf() {
     clearConnection();
+    clearTimeout(annotationDrainTimer);
+    pendingAnnotationEvents.clear();
     liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
@@ -945,17 +956,21 @@ export function createReadingRoom({ api, getRoute }) {
     clearTimeout(commentTimer);
     if (!entered || document.hidden || !book?.active || panelOpen) return;
     const position = readingPosition();
-    if (position < 200 || (lastCheckPosition >= 0 && position < lastCheckPosition + 520)) return;
+    if (!readingCheckpointReached(position, lastCheckPosition)) return;
     if (Date.now() - lastAutoCheckAt < 70_000) return;
     const id = book.id;
     commentTimer = setTimeout(() => requestAutoComment(id, position), 1700);
   }
 
-  async function requestAutoComment(id, position, annotationId = "") {
+  async function requestAutoComment(id, position, annotationId = "", annotationEventId = "") {
+    const focusedAnnotation = Boolean(annotationId);
     if (!entered || document.hidden || !book?.active || book.id !== id ||
-        panelOpen || busy || currentPending.size || Date.now() - lastManualAt < 180_000) return;
-    lastAutoCheckAt = Date.now();
-    lastCheckPosition = position;
+        panelOpen || busy || currentPending.size || autoCheckPending ||
+        (!focusedAnnotation && Date.now() - lastManualAt < 180_000)) {
+      return { started: false, reason: "client_blocked" };
+    }
+    if (!focusedAnnotation) lastAutoCheckAt = Date.now();
+    autoCheckPending = true;
     try {
       await saveProgress(Math.max(readingPosition(), position));
       if (book?.id !== id || Number(book.position) < position) return;
@@ -963,22 +978,70 @@ export function createReadingRoom({ api, getRoute }) {
       const result = await request(endpoint(id) + "/comment", {
         method: "POST", headers: JSON_HEADERS,
         body: JSON.stringify({
-          position, annotation_id: annotationId,
+          position, annotation_id: annotationId, annotation_event_id: annotationEventId,
           agent_id: route.agentId, provider_id: route.providerId
         })
       });
-      if (result.started) { setReplyPending(true, result.id); beginPendingPoll(); }
-    } catch (error) { say("主动评论暂时不可用：" + error.message); }
+      if (result.started) {
+        if (!focusedAnnotation) lastCheckPosition = position;
+        setReplyPending(true, result.id);
+        beginPendingPoll();
+      } else {
+        console.debug("Co-reading check not started:", result.reason || "unknown");
+      }
+      return result;
+    } catch (error) {
+      console.debug("Co-reading check failed:", error);
+      say("主动评论暂时不可用：" + error.message);
+      return { started: false, reason: "request_failed" };
+    } finally {
+      autoCheckPending = false;
+      if (!focusedAnnotation) scheduleAnnotationDrain();
+    }
   }
 
-  function considerAnnotation(item) {
-    if (!book?.active || panelOpen || currentPending.size || !item?.note?.trim()) return;
-    if (Date.now() - lastSeenAnnotationAt < 120_000) return;
-    lastSeenAnnotationAt = Date.now();
-    const id = book.id;
-    setTimeout(() => {
-      if (book?.id === id) requestAutoComment(id, Math.max(readingPosition(), item.end_offset), item.id);
-    }, 2600);
+  function scheduleAnnotationDrain(delay = 0) {
+    clearTimeout(annotationDrainTimer);
+    if (!pendingAnnotationEvents.size) return;
+    annotationDrainTimer = setTimeout(() => { void drainAnnotationEvents(); }, delay);
+  }
+
+  async function drainAnnotationEvents() {
+    if (annotationDrainActive || !pendingAnnotationEvents.size || !entered || document.hidden ||
+        !book?.active || panelOpen || busy || currentPending.size || autoCheckPending) return;
+    const pending = pendingAnnotationEvents.values().next().value;
+    if (pending.bookId !== book.id) {
+      pendingAnnotationEvents.delete(pending.eventId);
+      scheduleAnnotationDrain();
+      return;
+    }
+    annotationDrainActive = true;
+    try {
+      const result = await requestAutoComment(
+        pending.bookId, pending.position, pending.annotationId, pending.eventId,
+      );
+      if (result?.started || result?.reason === "duplicate_event") {
+        pendingAnnotationEvents.delete(pending.eventId);
+      } else if (result?.reason === "busy") {
+        scheduleAnnotationDrain(3200);
+      } else if (result?.reason === "request_failed" && pending.attempts++ < 1) {
+        scheduleAnnotationDrain(5000);
+      }
+    } finally {
+      annotationDrainActive = false;
+    }
+  }
+
+  function considerAnnotation(item, eventId) {
+    if (!book?.active || !item || !eventId) return;
+    pendingAnnotationEvents.set(eventId, {
+      bookId: book.id,
+      position: Math.max(readingPosition(), item.end_offset),
+      annotationId: item.id,
+      eventId,
+      attempts: 0,
+    });
+    scheduleAnnotationDrain(2600);
   }
 
   function movePage(delta) {
@@ -1095,6 +1158,7 @@ export function createReadingRoom({ api, getRoute }) {
       if (followBefore) thread.scrollTop = thread.scrollHeight;
       else thread.scrollTop = oldTop;
       updateLatestButton();
+      scheduleAnnotationDrain();
     } catch (error) { say("共读讨论暂时加载失败：" + error.message); }
   }
 
@@ -1131,6 +1195,7 @@ export function createReadingRoom({ api, getRoute }) {
           fab.classList.remove("reading-thinking");
           await refreshDiscussion(true);
           clearInterval(pendingPoll); pendingPoll = null;
+          scheduleAnnotationDrain();
         }
       } catch {
         // Keep the pending indicator until the connection recovers.
@@ -1149,6 +1214,7 @@ export function createReadingRoom({ api, getRoute }) {
       if (book?.id === id && entered) {
         setConnection("connected");
         refreshDiscussion(false);
+        scheduleAnnotationDrain();
       }
     };
     stream.onmessage = event => {
@@ -1213,6 +1279,8 @@ export function createReadingRoom({ api, getRoute }) {
   async function openBook(id, requestedPosition = null, annotationId = "") {
     const run = ++generation;
     clearConnection();
+    clearTimeout(annotationDrainTimer);
+    pendingAnnotationEvents.clear();
     liveReplyStates.clear();
     ++discussionRequest;
     setPanel(false);
@@ -1239,8 +1307,9 @@ export function createReadingRoom({ api, getRoute }) {
     index = 0;
     lastMessageId = 0;
     readingScrollFollowing = true;
-    lastCheckPosition = Math.max(0, (book.position || 0) - 520);
+    lastCheckPosition = Math.max(0, initialPosition || 0);
     lastAutoCheckAt = 0;
+    autoCheckPending = false;
     discussionLoaded = false;
     unreadCount = 0;
     unread.classList.add("hidden");
@@ -1406,7 +1475,7 @@ export function createReadingRoom({ api, getRoute }) {
       beginPendingPoll();
       await refreshDiscussion();
     } catch (error) { say("发送失败：" + error.message, 6500); }
-    finally { busy = false; send.disabled = false; }
+    finally { busy = false; send.disabled = false; scheduleAnnotationDrain(); }
   }
 
   function closeReadingDialog(dialog) {
@@ -1501,13 +1570,16 @@ export function createReadingRoom({ api, getRoute }) {
       const note = el("readingNoteText").value;
       try {
         if (editingNoteId) {
-          await request(endpoint() + "/annotations/" + editingNoteId, {
+          const item = annotations.find(a => a.id === editingNoteId);
+          const previousNote = item?.note?.trim() || "";
+          const response = await request(endpoint() + "/annotations/" + editingNoteId, {
             method: "PATCH", headers: JSON_HEADERS, body: JSON.stringify({ note, color: noteColor })
           });
-          const item = annotations.find(a => a.id === editingNoteId);
-          if (item) { item.note = note; item.color = noteColor; }
+          if (item) Object.assign(item, response.annotation);
           renderAnnotations();
-          if (item && note.trim()) considerAnnotation(item);
+          if (item && note.trim() && note.trim() !== previousNote) {
+            considerAnnotation(item, `annotation:${item.id}:${item.updated_at}`);
+          }
           say("批注已更新");
         } else await createAnnotation(note);
         closeReadingDialog(noteDialog);
@@ -1534,7 +1606,7 @@ export function createReadingRoom({ api, getRoute }) {
         });
         item.replies = [...(item.replies || []), result.reply];
         openNote(item);
-        considerAnnotation(item);
+        considerAnnotation(item, `reply:${result.reply.id}`);
       } catch (error) { say("回复保存失败：" + error.message, 6000); }
     });
     el("readingDiscussNote").addEventListener("click", () => {
@@ -1628,7 +1700,7 @@ export function createReadingRoom({ api, getRoute }) {
         clearTimeout(scrollProgressTimer);
         scrollProgressTimer = setTimeout(() => {
           saveProgress(readingPosition());
-          if (reachedPageEnd()) scheduleComment();
+          scheduleComment();
         }, 420);
       });
     }, { passive: true });
@@ -1676,7 +1748,7 @@ export function createReadingRoom({ api, getRoute }) {
     document.addEventListener("visibilitychange", () => {
       if (!entered) return;
       if (document.hidden) clearConnection();
-      else if (book?.active) { connect(); scheduleComment(); }
+      else if (book?.active) { connect(); scheduleComment(); scheduleAnnotationDrain(); }
     });
   }
 
@@ -1718,6 +1790,8 @@ export function createReadingRoom({ api, getRoute }) {
       clearTimeout(readerResizeTimer);
       readerResizeAnchor = null;
       clearTimeout(scrollProgressTimer);
+      clearTimeout(annotationDrainTimer);
+      pendingAnnotationEvents.clear();
       liveReplyStates.clear();
       ++discussionRequest;
       entryReturnView = "home";

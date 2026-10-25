@@ -4,7 +4,7 @@ import test from "node:test";
 
 import {
   applyReadingReplyDelta, completeReadingReply, createReadingProgressQueue,
-  pageIndexForReadingOffset, paragraphsForReading,
+  pageIndexForReadingOffset, paragraphsForReading, readingCheckpointReached,
 } from "./reading.js";
 
 test("refresh and SSE reconnect preserve independent reply state", () => {
@@ -121,6 +121,24 @@ test("slow progress writes keep order and coalesce each book to its latest posit
   assert.deepEqual(writes.at(-1), { id: "a", position: 180 });
   releases.shift()();
   await backward;
+});
+
+test("reading checkpoints use bidirectional distance without repeating one position", () => {
+  assert.equal(readingCheckpointReached(1520, 1000), true);
+  assert.equal(readingCheckpointReached(480, 1000), true);
+  assert.equal(readingCheckpointReached(1000, 1000), false);
+  assert.equal(readingCheckpointReached(700, 1000), false);
+  assert.equal(readingCheckpointReached(199, -1), false);
+});
+
+test("continuous scrolling and annotation events use their dedicated trigger paths", () => {
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.match(source, /scrollProgressTimer = setTimeout\(\(\) => \{\s*saveProgress\(readingPosition\(\)\);\s*scheduleComment\(\);/s);
+  assert.doesNotMatch(source, /reachedPageEnd\(\)/);
+  assert.match(source, /annotation_event_id: annotationEventId/);
+  assert.match(source, /considerAnnotation\(item, `reply:\$\{result\.reply\.id\}`\)/);
+  assert.match(source, /pendingAnnotationEvents\.set\(eventId/);
+  assert.match(source, /result\?\.reason === "busy"/);
 });
 
 test("reader keeps only theme-aware edge paging controls", () => {
