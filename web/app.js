@@ -1,5 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { createReadingRoom } from "./reading.js?v=59";
+import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=1";
+import { createReadingRoom } from "./reading.js?v=60";
 
 const API = "/relay";
 const SENDER_ID = "sienna";
@@ -2498,12 +2499,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const paragraphs = message.from === "human"
     ? [message.text || ""]
-    : (message.text || "").split(/\r?\n[ \t]*\r?\n+/).filter(part => part.trim());
+    : splitMarkdownBubbles(message.text);
   if (!paragraphs.length) paragraphs.push("");
   const bubbles = paragraphs.map(paragraph => {
     const bubble = document.createElement("div");
     bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
-    bubble.textContent = paragraph;
+    renderMarkdown(bubble, paragraph);
     return bubble;
   });
   if (message.from === "human" && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -2691,7 +2692,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = preview.dataset.text.split(/\r?\n[ \t]*\r?\n+/).filter(Boolean);
+    const parts = splitMarkdownBubbles(preview.dataset.text);
     if (!parts.length) parts.push("");
     const content = preview.querySelector(".message-content");
     while (content.children.length < parts.length) {
@@ -2934,6 +2935,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   if (send.disabled) return;
   const text = input.value.trim();
   if (!text && !selectedFiles.length) return;
+  const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
+  if (!keepComposerFocus) input.blur();
   if (editingMessage) {
     if (selectedFiles.length) {
       showMemoryToast("编辑历史消息时不能新增附件", true, 2200);
@@ -2949,7 +2952,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     } finally {
       send.disabled = false;
       input.readOnly = false;
-      input.focus();
+      if (keepComposerFocus) input.focus();
     }
     return;
   }
@@ -3019,7 +3022,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
-    input.focus();
+    if (keepComposerFocus) input.focus();
   }
 });
 
