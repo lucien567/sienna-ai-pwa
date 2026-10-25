@@ -216,11 +216,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=65"', html)
-        self.assertIn('href="app.css?v=65"', html)
-        self.assertIn('"sienna-ai-v65"', worker)
-        self.assertIn('"/app.js?v=65"', worker)
-        self.assertIn('"/app.css?v=65"', worker)
+        self.assertIn('src="app.js?v=73"', html)
+        self.assertIn('href="app.css?v=73"', html)
+        self.assertIn('"sienna-ai-v76"', worker)
+        self.assertIn('"/app.js?v=73"', worker)
+        self.assertIn('"/app.css?v=73"', worker)
 
     async def test_final_mobile_glass_fullscreen_and_avatar_controls_are_shipped(self):
         html = (WEB_ROOT / "index.html").read_text(encoding="utf-8")

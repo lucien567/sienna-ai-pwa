@@ -26,6 +26,12 @@ MAX_BOOK_CHARS = 1_200_000
 MAX_EPUB_UNCOMPRESSED = 24 * 1024 * 1024
 _BOOK_ID = re.compile(r"^[0-9a-f]{32}$")
 _BREAK_TAGS = {"p", "div", "br", "section", "article", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote"}
+_ANNOTATION_AUTHORS = {"sienna", "lucien"}
+_ANNOTATION_COLORS = {"blue", "yellow", "pink", "green"}
+_SEARCH_STOP = {
+    "一个", "一些", "一样", "不是", "什么", "他们", "你们", "我们", "这个", "那个",
+    "这里", "那里", "已经", "还是", "只是", "可以", "没有", "自己", "觉得", "因为",
+}
 
 
 class ReadingError(ValueError):
@@ -34,6 +40,28 @@ class ReadingError(ValueError):
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _search_terms(value: str) -> list[str]:
+    """Small local tokenizer for bounded SQLite reading recall, not semantic memory."""
+    terms: list[str] = []
+    for word in re.findall(r"[A-Za-z0-9]{3,}|[\u3400-\u9fff]{2,}", value[-1600:]):
+        candidates = [word] if len(word) <= 8 else [
+            *[word[index:index + 4] for index in range(0, len(word) - 3, 3)],
+            *[word[index:index + 2] for index in range(0, len(word) - 1, 2)],
+        ]
+        for candidate in candidates:
+            normalized = candidate.lower()
+            if normalized not in _SEARCH_STOP and normalized not in terms:
+                terms.append(normalized)
+            if len(terms) >= 12:
+                return terms
+    return terms
+
+
+def _term_score(value: str, terms: list[str]) -> int:
+    lowered = value.lower()
+    return sum(min(3, lowered.count(term)) * min(6, len(term)) for term in terms if term in lowered)
 
 
 class _TextFromHtml(HTMLParser):
@@ -332,7 +360,33 @@ class ReadingLibrary:
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
                     FOREIGN KEY(book_id) REFERENCES reading_books(id) ON DELETE CASCADE
                 )""")
+                annotation_columns = {row[1] for row in db.execute("PRAGMA table_info(reading_annotations)")}
+                for col, typ in (
+                    ("author", "TEXT NOT NULL DEFAULT 'sienna'"),
+                    ("color", "TEXT NOT NULL DEFAULT 'blue'"),
+                    ("source_message_id", "INTEGER"),
+                ):
+                    if col not in annotation_columns:
+                        db.execute(f"ALTER TABLE reading_annotations ADD COLUMN {col} {typ}")
                 db.execute("CREATE INDEX IF NOT EXISTS reading_annotations_book ON reading_annotations(book_id,start_offset)")
+                db.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS reading_annotations_source "
+                    "ON reading_annotations(source_message_id) WHERE source_message_id IS NOT NULL"
+                )
+                db.execute("""CREATE TABLE IF NOT EXISTS reading_annotation_replies (
+                    id TEXT PRIMARY KEY, annotation_id TEXT NOT NULL,
+                    author TEXT NOT NULL, text TEXT NOT NULL,
+                    source_message_id INTEGER, created_at TEXT NOT NULL,
+                    FOREIGN KEY(annotation_id) REFERENCES reading_annotations(id) ON DELETE CASCADE
+                )""")
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS reading_annotation_replies_annotation "
+                    "ON reading_annotation_replies(annotation_id,created_at)"
+                )
+                db.execute(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS reading_annotation_replies_source "
+                    "ON reading_annotation_replies(source_message_id) WHERE source_message_id IS NOT NULL"
+                )
             self._initialized = True
 
     @staticmethod
@@ -449,12 +503,28 @@ class ReadingLibrary:
         self.get(book_id, include_content=False)
         with self._database() as db:
             rows = db.execute(
-                "SELECT id,start_offset,end_offset,quote,note,created_at,updated_at "
+                "SELECT id,start_offset,end_offset,quote,note,author,color,created_at,updated_at "
                 "FROM reading_annotations WHERE book_id=? ORDER BY start_offset LIMIT 1000", (book_id,)
             ).fetchall()
-        return [dict(row) for row in rows]
+            replies = db.execute(
+                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at "
+                "FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id "
+                "WHERE a.book_id=? ORDER BY r.created_at,r.id", (book_id,)
+            ).fetchall()
+        by_annotation: dict[str, list[dict[str, object]]] = {}
+        for reply in replies:
+            by_annotation.setdefault(str(reply["annotation_id"]), []).append(dict(reply))
+        result = []
+        for row in rows:
+            item = dict(row)
+            item["replies"] = by_annotation.get(str(row["id"]), [])
+            result.append(item)
+        return result
 
-    def save_annotation(self, book_id: str, start: int, end: int, quote: str, note: str) -> dict[str, object]:
+    def save_annotation(
+        self, book_id: str, start: int, end: int, quote: str, note: str, *,
+        author: str = "sienna", color: str = "blue", source_message_id: int | None = None,
+    ) -> dict[str, object]:
         book = self.get(book_id)
         if not (0 <= start < end <= len(book["content"])) or end - start > 2000:
             raise ReadingError("划线范围无效（最多2000字）")
@@ -462,35 +532,90 @@ class ReadingLibrary:
             raise ReadingError("原文位置已变化，请重新选择")
         if len(note) > 3000:
             raise ReadingError("批注不能超过3000字")
+        if author not in _ANNOTATION_AUTHORS or color not in _ANNOTATION_COLORS:
+            raise ReadingError("批注作者或颜色无效")
         annotation_id = uuid.uuid4().hex
         now = _now()
         with self._database() as db:
-            db.execute(
-                "INSERT INTO reading_annotations(id,book_id,start_offset,end_offset,quote,note,created_at,updated_at)"
-                " VALUES (?,?,?,?,?,?,?,?)", (annotation_id, book_id, start, end, quote, note, now, now)
-            )
+            try:
+                db.execute(
+                    "INSERT INTO reading_annotations(id,book_id,start_offset,end_offset,quote,note,author,color,source_message_id,created_at,updated_at)"
+                    " VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    (annotation_id, book_id, start, end, quote, note, author, color, source_message_id, now, now),
+                )
+            except sqlite3.IntegrityError:
+                if source_message_id is None:
+                    raise
+                row = db.execute(
+                    "SELECT id FROM reading_annotations WHERE source_message_id=?", (source_message_id,)
+                ).fetchone()
+                if row is None:
+                    raise
+                return next(item for item in self.annotations(book_id) if item["id"] == row["id"])
         return {"id": annotation_id, "start_offset": start, "end_offset": end,
-                "quote": quote, "note": note, "created_at": now, "updated_at": now}
+                "quote": quote, "note": note, "author": author, "color": color,
+                "created_at": now, "updated_at": now, "replies": []}
 
-    def edit_annotation(self, book_id: str, annotation_id: str, note: str) -> None:
+    def edit_annotation(self, book_id: str, annotation_id: str, note: str, color: str = "blue") -> dict[str, object]:
         self._valid_id(annotation_id)
         self.get(book_id, include_content=False)
-        if len(note) > 3000:
-            raise ReadingError("批注不能超过3000字")
+        if len(note) > 3000 or color not in _ANNOTATION_COLORS:
+            raise ReadingError("批注内容或颜色无效")
         with self._database() as db:
             cursor = db.execute(
-                "UPDATE reading_annotations SET note=?,updated_at=? WHERE id=? AND book_id=?",
-                (note, _now(), annotation_id, book_id)
+                "UPDATE reading_annotations SET note=?,color=?,updated_at=? "
+                "WHERE id=? AND book_id=? AND author='sienna'",
+                (note, color, _now(), annotation_id, book_id)
             )
         if not cursor.rowcount:
-            raise LookupError("批注不存在")
+            raise LookupError("批注不存在或不能编辑 Lucien 的批注")
+        return next(item for item in self.annotations(book_id) if item["id"] == annotation_id)
+
+    def add_reply(
+        self, book_id: str, annotation_id: str, text: str, *,
+        author: str = "sienna", source_message_id: int | None = None,
+    ) -> dict[str, object]:
+        self._valid_id(annotation_id)
+        self.get(book_id, include_content=False)
+        value = text.strip()
+        if author not in _ANNOTATION_AUTHORS or not value or len(value) > 2000:
+            raise ReadingError("回复内容或作者无效")
+        reply_id, now = uuid.uuid4().hex, _now()
+        with self._database() as db:
+            exists = db.execute(
+                "SELECT 1 FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id)
+            ).fetchone()
+            if exists is None:
+                raise LookupError("批注不存在")
+            try:
+                db.execute(
+                    "INSERT INTO reading_annotation_replies(id,annotation_id,author,text,source_message_id,created_at) "
+                    "VALUES (?,?,?,?,?,?)", (reply_id, annotation_id, author, value, source_message_id, now),
+                )
+            except sqlite3.IntegrityError:
+                if source_message_id is None:
+                    raise
+                row = db.execute(
+                    "SELECT id,annotation_id,author,text,created_at FROM reading_annotation_replies "
+                    "WHERE source_message_id=?", (source_message_id,)
+                ).fetchone()
+                if row is None:
+                    raise
+                return dict(row)
+        return {"id": reply_id, "annotation_id": annotation_id, "author": author,
+                "text": value, "created_at": now}
 
     def remove_annotation(self, book_id: str, annotation_id: str) -> None:
         self._valid_id(annotation_id)
         self.get(book_id, include_content=False)
         with self._database() as db:
-            cursor = db.execute("DELETE FROM reading_annotations WHERE id=? AND book_id=?",
-                                (annotation_id, book_id))
+            row = db.execute(
+                "SELECT author FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id)
+            ).fetchone()
+            if row is None or row["author"] != "sienna":
+                raise LookupError("批注不存在或不能删除 Lucien 的批注")
+            db.execute("DELETE FROM reading_annotation_replies WHERE annotation_id=?", (annotation_id,))
+            cursor = db.execute("DELETE FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id))
         if not cursor.rowcount:
             raise LookupError("批注不存在")
 
@@ -503,6 +628,10 @@ class ReadingLibrary:
     def delete(self, book_id: str) -> None:
         self.get(book_id, include_content=False)
         with self._database() as db:
+            db.execute(
+                "DELETE FROM reading_annotation_replies WHERE annotation_id IN "
+                "(SELECT id FROM reading_annotations WHERE book_id=?)", (book_id,)
+            )
             db.execute("DELETE FROM reading_annotations WHERE book_id=?", (book_id,))
             db.execute("DELETE FROM reading_books WHERE id=?", (book_id,))
 
@@ -526,6 +655,147 @@ class ReadingLibrary:
             raise ReadingError("阅读位置无效")
         # Only the text up to the confirmed reading position is passed to the model.
         return book, str(book["content"])[max(0, position - max_chars):position]
+
+    def apply_ai_action(
+        self, book_id: str, source_message_id: int, position: int, action: dict[str, object],
+    ) -> dict[str, object] | None:
+        """Persist a validated model action once; model text never controls arbitrary offsets."""
+        book = self.get(book_id)
+        with self._database() as db:
+            existing = db.execute(
+                "SELECT id FROM reading_annotations WHERE book_id=? AND source_message_id=?",
+                (book_id, source_message_id),
+            ).fetchone()
+            if existing:
+                return next(item for item in self.annotations(book_id) if item["id"] == existing["id"])
+            reply = db.execute(
+                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at "
+                "FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id "
+                "WHERE a.book_id=? AND r.source_message_id=?", (book_id, source_message_id),
+            ).fetchone()
+            if reply:
+                return dict(reply)
+        boundary = min(position, int(book["position"]), len(str(book["content"])))
+        kind = action.get("action")
+        if kind == "annotate":
+            quote = str(action.get("quote") or "").strip()
+            note = str(action.get("text") or "").strip()
+            if not quote or len(quote) > 500 or not note or len(note) > 1200:
+                raise ReadingError("Lucien 批注内容无效")
+            start = str(book["content"]).rfind(quote, max(0, boundary - 6000), boundary)
+            if start < 0:
+                raise ReadingError("Lucien 批注未匹配到已读原文")
+            return self.save_annotation(
+                book_id, start, start + len(quote), quote, note,
+                author="lucien", color=str(action.get("color") or "blue"),
+                source_message_id=source_message_id,
+            )
+        if kind == "reply":
+            annotation_id = str(action.get("annotation_id") or "")
+            self._valid_id(annotation_id)
+            target = next((item for item in self.annotations(book_id) if item["id"] == annotation_id), None)
+            if target is None or int(target["end_offset"]) > boundary:
+                raise ReadingError("Lucien 回复的批注不在已读范围")
+            return self.add_reply(
+                book_id, annotation_id, str(action.get("text") or ""),
+                author="lucien", source_message_id=source_message_id,
+            )
+        return None
+
+    def related(self, current_book_id: str, query: str, *, limit: int = 6) -> list[dict[str, object]]:
+        """Retrieve traceable cross-book evidence from this SQLite file only."""
+        self._valid_id(current_book_id)
+        self.initialize()
+        terms = _search_terms(query)
+        if not terms:
+            return []
+        candidates: list[dict[str, object]] = []
+        with self._database() as db:
+            annotation_rows = db.execute(
+                "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author "
+                "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
+                "WHERE a.book_id<>? AND a.end_offset<=b.position ORDER BY a.updated_at DESC LIMIT 500",
+                (current_book_id,),
+            ).fetchall()
+            for row in annotation_rows:
+                text = f"{row['quote']}\n{row['note']}"
+                score = _term_score(text, terms)
+                if score:
+                    candidates.append({
+                        "type": "annotation", "source_id": row["id"], "book_id": row["book_id"],
+                        "book_title": row["title"], "position": row["end_offset"],
+                        "speaker": row["author"], "text": text[:700], "score": score + 2,
+                    })
+            reply_rows = db.execute(
+                "SELECT r.id,a.book_id,b.title,a.end_offset,r.author,r.text "
+                "FROM reading_annotation_replies r "
+                "JOIN reading_annotations a ON a.id=r.annotation_id "
+                "JOIN reading_books b ON b.id=a.book_id "
+                "WHERE a.book_id<>? AND a.end_offset<=b.position ORDER BY r.created_at DESC LIMIT 500",
+                (current_book_id,),
+            ).fetchall()
+            for row in reply_rows:
+                score = _term_score(str(row["text"]), terms)
+                if score:
+                    candidates.append({
+                        "type": "annotation_reply", "source_id": row["id"], "book_id": row["book_id"],
+                        "book_title": row["title"], "position": row["end_offset"],
+                        "speaker": row["author"], "text": str(row["text"])[:700], "score": score + 1,
+                    })
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "messages" in tables:
+                message_rows = db.execute(
+                    "SELECT m.id,m.role,m.sender_id,m.text,m.reply_to_message_id,b.id AS book_id,b.title,b.position,"
+                    "source.text AS source_text FROM messages m "
+                    "JOIN reading_books b ON m.conversation_id='reading-' || b.id "
+                    "LEFT JOIN messages source ON source.id=m.reply_to_message_id "
+                    "WHERE b.id<>? AND (m.role='assistant' OR m.sender_id='sienna') "
+                    "ORDER BY m.id DESC LIMIT 500", (current_book_id,),
+                ).fetchall()
+                for row in message_rows:
+                    value = str(row["text"])
+                    if row["role"] == "user":
+                        value = value.split("\n【Sienna 的话】\n", 1)[-1]
+                    if value.lstrip().startswith("{") and '\"action\"' in value[:80]:
+                        continue
+                    source_text = str(row["source_text"] or row["text"])
+                    match = re.search(r"已读进度：(\d+)/", source_text)
+                    if match is None:
+                        continue
+                    position = int(match.group(1))
+                    if position > int(row["position"]):
+                        continue
+                    score = _term_score(value, terms)
+                    if score:
+                        candidates.append({
+                            "type": "discussion", "source_id": int(row["id"]), "book_id": row["book_id"],
+                            "book_title": row["title"], "position": position,
+                            "speaker": "lucien" if row["role"] == "assistant" else "sienna",
+                            "text": value[-700:], "score": score,
+                        })
+            for term in terms[:5]:
+                fragment_rows = db.execute(
+                    "SELECT id,title,position,instr(substr(content,1,position),?) AS hit,"
+                    "substr(substr(content,1,position),max(1,instr(substr(content,1,position),?)-180),520) AS snippet "
+                    "FROM reading_books WHERE id<>? AND position>0 "
+                    "AND instr(substr(content,1,position),?)>0 ORDER BY updated_at DESC LIMIT 8",
+                    (term, term, current_book_id, term),
+                ).fetchall()
+                for row in fragment_rows:
+                    score = _term_score(str(row["snippet"]), terms)
+                    if score:
+                        candidates.append({
+                            "type": "passage", "source_id": f"{row['id']}:{int(row['hit']) - 1}", "book_id": row["id"],
+                            "book_title": row["title"], "position": int(row["hit"]) - 1,
+                            "speaker": "book", "text": str(row["snippet"]), "score": score,
+                        })
+        unique: dict[tuple[str, object], dict[str, object]] = {}
+        for item in candidates:
+            key = (str(item["type"]), item["source_id"])
+            if key not in unique or int(item["score"]) > int(unique[key]["score"]):
+                unique[key] = item
+        ranked = sorted(unique.values(), key=lambda item: (-int(item["score"]), str(item["book_title"])))
+        return [item for item in ranked if int(item["score"]) >= 4][:max(1, min(limit, 10))]
 
     def reserve_auto(self, book_id: str, position: int, *, now: float | None = None) -> bool:
         self._valid_id(book_id)

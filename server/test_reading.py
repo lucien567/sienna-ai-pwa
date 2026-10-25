@@ -162,6 +162,75 @@ class ReadingLibraryTest(unittest.TestCase):
         self.library.remove_annotation(book["id"], annotation["id"])
         self.assertFalse(self.library.annotations(book["id"]))
 
+    def test_two_way_annotations_keep_authors_colors_and_threaded_replies(self):
+        content = "同一句原文，也可以留下两个人不同的看法。"
+        book = self.library.add("together.txt", content.encode())
+        annotation = self.library.save_annotation(
+            book["id"], 0, 5, content[:5], "Sienna 的想法", color="yellow",
+        )
+        reply = self.library.add_reply(book["id"], annotation["id"], "我看到的是另一层。", author="lucien")
+        saved = self.library.annotations(book["id"])[0]
+        self.assertEqual((saved["author"], saved["color"]), ("sienna", "yellow"))
+        self.assertEqual(saved["replies"][0]["id"], reply["id"])
+        changed = self.library.edit_annotation(book["id"], annotation["id"], "改过的想法", "green")
+        self.assertEqual((changed["note"], changed["color"]), ("改过的想法", "green"))
+
+    def test_ai_annotation_actions_are_exact_read_bounded_and_idempotent(self):
+        content = "已经读过的句子。后面是还没有读到的秘密。"
+        book = self.library.add("bounded.txt", content.encode())
+        boundary = content.index("后面")
+        self.library.update_position(book["id"], boundary)
+        action = {"action": "annotate", "quote": "读过的句子", "text": "我想把这句留在页边。", "color": "blue"}
+        first = self.library.apply_ai_action(book["id"], 42, boundary, action)
+        self.library.update_position(book["id"], 1)
+        second = self.library.apply_ai_action(book["id"], 42, boundary, action)
+        self.assertEqual(first["id"], second["id"])
+        self.assertEqual(first["author"], "lucien")
+        with self.assertRaises(ReadingError):
+            self.library.apply_ai_action(
+                book["id"], 43, len(content),
+                {"action": "annotate", "quote": "没有读到的秘密", "text": "不该出现"},
+            )
+
+    def test_cross_book_retrieval_is_traceable_and_never_reads_unread_suffix(self):
+        current = self.library.add("current.txt", "选择会把人带去哪里？".encode())
+        prior_text = "选择并不会立刻改变一个人。UNREAD_ENDING"
+        prior = self.library.add("prior.txt", prior_text.encode())
+        boundary = prior_text.index("UNREAD_ENDING")
+        self.library.update_position(prior["id"], boundary)
+        annotation = self.library.save_annotation(
+            prior["id"], 0, 2, "选择", "Sienna 说选择也会留下没有走的路。",
+        )
+        self.library.add_reply(prior["id"], annotation["id"], "Lucien 也在想选择留下的另一条路。", author="lucien")
+        chat = ChatStorage(self.library.path)
+        source = chat.save_message(
+            "reading-" + prior["id"], "sienna", "codex", "user",
+            f"已读进度：{boundary}/{len(prior_text)}\n【Sienna 的话】\n我在想选择留下的另一条路。", [],
+        )
+        chat.save_message(
+            "reading-" + prior["id"], "lucien", "codex", "assistant",
+            "Lucien 觉得选择也定义了那些没有发生的可能。", [],
+            reply_to_message_id=source["id"],
+        )
+        future = chat.save_message(
+            "reading-" + prior["id"], "sienna", "codex", "user",
+            f"已读进度：{len(prior_text)}/{len(prior_text)}\n【Sienna 的话】\n结局秘密是什么？", [],
+        )
+        chat.save_message(
+            "reading-" + prior["id"], "lucien", "codex", "assistant",
+            "结局秘密不应在退回的阅读进度里出现。", [], reply_to_message_id=future["id"],
+        )
+        results = self.library.related(current["id"], "选择留下的另一条路")
+        self.assertTrue(results)
+        self.assertTrue(all(item["book_title"] == "prior" for item in results))
+        self.assertTrue(any(item["type"] == "annotation" for item in results))
+        self.assertTrue(any(item["type"] == "annotation_reply" for item in results))
+        self.assertNotIn("UNREAD_ENDING", "\n".join(str(item["text"]) for item in results))
+        passage_results = self.library.related(current["id"], "改变一个人")
+        self.assertTrue(any(item["type"] == "passage" for item in passage_results))
+        self.assertNotIn("UNREAD_ENDING", "\n".join(str(item["text"]) for item in passage_results))
+        self.assertFalse(self.library.related(current["id"], "结局秘密"))
+
     def test_manual_chat_cooldown_blocks_proactive_comment(self):
         book = self.library.add("essay.txt", b"A" * 1200)
         self.library.set_active(book["id"], True)
@@ -209,7 +278,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             ("POST", f"/relay/app/reading/books/{book_id}/annotations"),
             ("PATCH", f"/relay/app/reading/books/{book_id}/annotations/{annotation_id}"),
             ("DELETE", f"/relay/app/reading/books/{book_id}/annotations/{annotation_id}"),
+            ("POST", f"/relay/app/reading/books/{book_id}/annotations/{annotation_id}/replies"),
             ("POST", f"/relay/app/reading/books/{book_id}/toc"),
+            ("GET", f"/relay/app/reading/books/{book_id}/related"),
         ]
         for method, path in cases:
             with self.subTest(method=method, path=path):
@@ -270,8 +341,46 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1], "co-reading")
         self.assertEqual(args[2:4], ("claude", "openai_compatible"))
         self.assertIn("她这样做公平吗？", args[4])
-        self.assertIn("[SKIP]", args[4])
+        self.assertIn('{"action":"skip"}', args[4])
         self.assertNotIn("UNREAD_SECRET", args[4])
+
+    async def test_structured_ai_annotation_is_materialized_once_and_not_shown_as_json(self):
+        from server import main
+
+        source = self.storage.save_message(
+            "reading-" + self.book["id"], "co-reading", "codex", "user",
+            f"已读进度：500/{self.book['length']}", [],
+        )
+        self.storage.save_message(
+            "reading-" + self.book["id"], "lucien", "codex", "assistant",
+            '{"action":"annotate","quote":"xxxxxxxx","text":"我想把这句留在这里。","color":"green"}',
+            [], reply_to_message_id=source["id"],
+        )
+        with patch.object(main, "reading_library", self.library):
+            first = await main.reading_discussion(self.book["id"])
+            second = await main.reading_discussion(self.book["id"])
+        notes = self.library.annotations(self.book["id"])
+        self.assertEqual(len(notes), 1)
+        self.assertEqual((notes[0]["author"], notes[0]["color"]), ("lucien", "green"))
+        ai = next(item for item in first["messages"] if item["from"] == "ai")
+        self.assertEqual(ai["origin"], "annotation")
+        self.assertEqual(ai["text"], "我想把这句留在这里。")
+        self.assertNotIn('"action"', str(second))
+
+    async def test_structured_ai_actions_are_projected_as_context_not_raw_json(self):
+        from server import main
+
+        messages = [
+            {"id": 1, "role": "assistant", "sender_id": "lucien", "text": '{"action":"skip"}'},
+            {"id": 2, "role": "assistant", "sender_id": "lucien", "text": '{"action":"annotate","text":"留在页边"}'},
+            {"id": 3, "role": "user", "sender_id": "sienna", "text": "当前消息"},
+        ]
+        projected = main._reading_projection_messages("reading-" + "a" * 32, 3, messages)
+        self.assertEqual([item["id"] for item in projected], [2, 3])
+        self.assertEqual(projected[0]["text"], "【Lucien 的页边批注】\n留在页边")
+        self.assertIsNone(await main.reconcile_reading_auto_comment(
+            '{"action":"skip"}', [{"role": "user", "text": "后来聊了别的"}],
+        ))
 
 
 
