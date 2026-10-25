@@ -150,6 +150,28 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
 
+    async def test_ob_turn_read_runs_native_breath_and_search_with_partial_failure(self):
+        calls = []
+
+        async def request(_path, **kwargs):
+            params = kwargs["body"]["params"]
+            calls.append(params)
+            if params["name"] == "breath_search":
+                raise TimeoutError("search timeout")
+            return {"result": {"content": [{"text": "自主浮现"}]}}
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        result = await service.read_ob_for_turn_observed("当前话题")
+
+        self.assertEqual({call["name"] for call in calls}, {"breath", "breath_search"})
+        search = next(call for call in calls if call["name"] == "breath_search")
+        self.assertEqual(search["arguments"], {"query": "当前话题"})
+        self.assertEqual(result["text"], "自主浮现")
+        self.assertEqual(
+            [(item["source_type"], item["retrieval_status"]) for item in result["items"]],
+            [("ob_breath", "succeeded"), ("ob_breath_search", "failed")],
+        )
+
     async def test_reliable_retrieval_accepts_only_the_versioned_machine_contract(self):
         calls = []
         query = "海洋馆 小熊"
