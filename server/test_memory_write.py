@@ -7,6 +7,7 @@ from server.memory_write import (
     MemoryPlanError,
     MemoryWriteCoordinator,
     _idempotency_key,
+    _memory_text,
     memory_intent,
 )
 from server.storage import ChatStorage
@@ -66,6 +67,24 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         ):
             expected = "suppress" if "别记" in text or "不要记" in text or "别放进" in text else ""
             self.assertEqual(memory_intent(text), expected, text)
+
+    def test_reading_memory_keeps_real_voices_and_omits_internal_triggers(self):
+        legacy = {
+            "conversation_id": "reading-book", "sender_id": "sienna", "role": "user",
+            "text": "书名：窄门\n已读进度：120/500\n【Sienna 的话】\n我不愿意拿自由交换爱。",
+        }
+        automatic = {
+            "conversation_id": "reading-book", "sender_id": "co-reading", "role": "user",
+            "text": "内部自动评论提示与原文片段",
+        }
+        annotation = {
+            "conversation_id": "reading-book", "sender_id": "lucien", "role": "assistant",
+            "text": '{"action":"annotate","text":"我想把这一句留在页边。"}',
+        }
+
+        self.assertEqual(_memory_text(legacy), "我不愿意拿自由交换爱。")
+        self.assertEqual(_memory_text(automatic), "")
+        self.assertEqual(_memory_text(annotation), "我想把这一句留在页边。")
 
     def test_policy_requires_both_original_voices_and_traceability(self):
         coordinator = MemoryWriteCoordinator(

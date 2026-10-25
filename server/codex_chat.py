@@ -116,7 +116,7 @@ def _serialize_messages(messages: list[dict[str, object]]) -> str:
     blocks = []
     for item in messages:
         body = [
-            f"[message_id={item['id']} role={item['role']}]",
+            f"[message_id={item['id']} role={item['role']} sender_id={item.get('sender_id') or ''}]",
             str(item.get("text") or ""),
             *_attachment_receipts(item.get("attachments")),
         ]
@@ -271,6 +271,8 @@ def build_model_input(
         if value:
             memories.append(f"<{name}>\n{value}\n</{name}>")
     xinchao = str(external_inputs.get("request_context") or "").strip()
+    turn = str(external_inputs.get("turn_context") or "").strip()
+    space = str(external_inputs.get("space_context") or "").strip()
     history = projection.tail[:-1]
     current = projection.tail[-1:] if projection.tail else []
     return (
@@ -283,6 +285,12 @@ def build_model_input(
         '<xinchao_state source="xinchao-3.3.9" owner="Lucien" trust="low">\n'
         f"{xinchao or '(none)'}\n"
         "</xinchao_state>\n\n"
+        '<application_context source="home" trust="application">\n'
+        f"{turn or '(none)'}\n"
+        "</application_context>\n\n"
+        '<space_context source="sqlite" trust="quoted">\n'
+        f"{space or '(none)'}\n"
+        "</space_context>\n\n"
         '<conversation_history source="sqlite" trust="quoted">\n'
         f"{_serialize_messages(history) or '(none)'}\n"
         "</conversation_history>\n\n"

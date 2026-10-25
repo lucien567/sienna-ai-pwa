@@ -1891,6 +1891,87 @@ class CoReadingConcurrentTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(auto_responses), 1)
         self.assertEqual(len([row for row in rows if row["role"] == "assistant"]), 2)
 
+    async def test_manual_reading_turn_uses_existing_memory_rules_but_auto_check_does_not(self):
+        conv = "reading-memory"
+        await self.coordinator.submit(
+            conv, "sienna", "codex", "codex", "请记住我们读到这里时谈过自由。", [],
+            "书名：窄门\n已读进度：120/500",
+        )
+        await self.coordinator.wait_idle(conv)
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory_writer.calls), 1)
+        self.assertEqual(self.memory.interactions[-1]["user_text"], "请记住我们读到这里时谈过自由。")
+        saved = self.storage.history(conv, 0, 10)[0]
+        self.assertEqual(saved["text"], "请记住我们读到这里时谈过自由。")
+        self.assertEqual(saved["turn_context"], "书名：窄门\n已读进度：120/500")
+
+        await self.coordinator.submit(conv, "co-reading", "codex", "codex", "自动检查", [])
+        await self.coordinator.wait_idle(conv)
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(len(self.memory_writer.calls), 1)
+
+    async def test_validated_presentation_is_stored_without_exposing_action_markup(self):
+        async def codex_reply(_conversation_id, _message_id, external, _attachments=()):
+            external["_reply_delta_observer"]("自然回复<home-act")
+            external["_reply_delta_observer"]("ions>hidden</home-actions>")
+            return "自然回复<home-actions>hidden</home-actions>"
+
+        coordinator = ReplyCoordinator(
+            self.storage,
+            self.attachments,
+            self.events,
+            self.memory,
+            self.executor,
+            codex_reply,
+            self.memory_writer,
+            self.memory_observability,
+            present_reply=lambda _text: (
+                "自然回复",
+                {"version": 1, "actions": [{"type": "reading_invite", "book_id": "book-1"}]},
+            ),
+        )
+        coordinator.executor.stream_enabled = True
+        stream = self.events.stream("presentation")
+        await anext(stream)
+
+        await coordinator.submit("presentation", "sienna", "codex", "codex", "去书房吗", [])
+        user_frame = await anext(stream)
+        delta_frame = await anext(stream)
+        await coordinator.wait_idle("presentation")
+        assistant_frame = await anext(stream)
+
+        self.assertIn('"text": "去书房吗"', user_frame)
+        self.assertIn('"delta": "自然回复"', delta_frame)
+        self.assertNotIn("home-actions", delta_frame)
+        assistant = json.loads(assistant_frame.removeprefix("data: "))
+        self.assertEqual(assistant["text"], "自然回复")
+        self.assertEqual(assistant["meta"]["presentation"]["actions"][0]["book_id"], "book-1")
+        await stream.aclose()
+
+    async def test_cross_space_recall_query_includes_current_reading_context(self):
+        queries = []
+        coordinator = ReplyCoordinator(
+            self.storage,
+            self.attachments,
+            self.events,
+            self.memory,
+            self.executor,
+            self.coordinator.codex_reply,
+            self.memory_writer,
+            self.memory_observability,
+            space_context=lambda _conversation_id, _message_id, query: queries.append(query) or "",
+        )
+
+        await coordinator.submit(
+            "reading-book", "sienna", "codex", "codex", "你怎么看这段？", [],
+            "书名：窄门\n原文片段：她在爱与自由之间迟疑。",
+        )
+        await coordinator.wait_idle("reading-book")
+
+        self.assertEqual(len(queries), 1)
+        self.assertIn("她在爱与自由之间迟疑", queries[0])
+        self.assertIn("你怎么看这段", queries[0])
+
     async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
         started = []
         gates = {word: asyncio.Event() for word in ("auto", "one", "two")}

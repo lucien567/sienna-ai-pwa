@@ -136,3 +136,15 @@ test("reader keeps only theme-aware edge paging controls", () => {
   assert.doesNotMatch(source, /if \(delta > 0\) await saveProgress/);
   assert.match(source, /void saveProgress\(position\)/);
 });
+
+test("cross-space cards reuse the existing reader and preserve the mounted chat", () => {
+  const app = readFileSync(new URL("./app.js", import.meta.url), "utf8");
+  const reader = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.match(app, /function presentationCard\(action\)/);
+  assert.match(app, /readingRoom\.openFrom\(\{ bookId: action\.book_id/);
+  assert.match(app, /await switchConversation\(action\.conversation_id\)/);
+  assert.match(app, /toLocaleString\("zh-CN", \{ dateStyle: "short", timeStyle: "short" \}\)/);
+  assert.match(reader, /openFrom\(\{ bookId, position = null, annotationId = "", returnView = "chat" \}\)/);
+  assert.match(reader, /location\.hash = "#\/" \+ entryReturnView/);
+  assert.match(reader, /returnView === "chat" \? "返回聊天" : "返回小家"/);
+});

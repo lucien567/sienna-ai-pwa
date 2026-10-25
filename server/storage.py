@@ -63,6 +63,8 @@ class ChatStorage:
                       attachments TEXT NOT NULL DEFAULT '[]',
                       reply_to_message_id INTEGER,
                       reply_status TEXT NOT NULL DEFAULT 'succeeded',
+                      turn_context TEXT NOT NULL DEFAULT '',
+                      presentation TEXT NOT NULL DEFAULT '{}',
                       created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS messages_conversation_id_id
@@ -1055,6 +1057,8 @@ class ChatStorage:
             "agent_id": "TEXT NOT NULL DEFAULT 'codex'",
             "reply_to_message_id": "INTEGER",
             "reply_status": "TEXT NOT NULL DEFAULT 'succeeded'",
+            "turn_context": "TEXT NOT NULL DEFAULT ''",
+            "presentation": "TEXT NOT NULL DEFAULT '{}'",
         }.items():
             if name not in message_columns:
                 db.execute(f"ALTER TABLE messages ADD COLUMN {name} {definition}")
@@ -1206,6 +1210,8 @@ class ChatStorage:
         attachments: list[dict[str, object]],
         reply_to_message_id: int | None = None,
         reply_status: str = "succeeded",
+        turn_context: str = "",
+        presentation: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.initialize()
         created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -1214,8 +1220,8 @@ class ChatStorage:
                 """
                 INSERT INTO messages
                   (conversation_id, sender_id, agent_id, role, text, attachments,
-                   reply_to_message_id, reply_status, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   reply_to_message_id, reply_status, turn_context, presentation, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     conversation_id,
@@ -1226,6 +1232,8 @@ class ChatStorage:
                     json.dumps(attachments, ensure_ascii=False),
                     reply_to_message_id,
                     reply_status,
+                    turn_context,
+                    json.dumps(presentation or {}, ensure_ascii=False),
                     created_at,
                 ),
             )
@@ -1238,6 +1246,7 @@ class ChatStorage:
         text: str,
         reply_status: str,
         reply_to_message_id: int | None = None,
+        presentation: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.initialize()
         with self._database() as db:
@@ -1245,10 +1254,14 @@ class ChatStorage:
                 """
                 UPDATE messages
                 SET text = ?, reply_status = ?,
-                    reply_to_message_id = COALESCE(?, reply_to_message_id)
+                    reply_to_message_id = COALESCE(?, reply_to_message_id),
+                    presentation = ?
                 WHERE id = ? AND role = 'assistant'
                 """,
-                (text, reply_status, reply_to_message_id, message_id),
+                (
+                    text, reply_status, reply_to_message_id,
+                    json.dumps(presentation or {}, ensure_ascii=False), message_id,
+                ),
             )
             if cursor.rowcount == 0:
                 raise LookupError("assistant message not found")
@@ -1324,6 +1337,51 @@ class ChatStorage:
     ) -> list[dict[str, object]]:
         rows, _ = self.history_page(conversation_id, before_id, limit)
         return rows
+
+    def cross_space_bridge(
+        self,
+        conversation_id: str,
+        current_message_id: int,
+        limit: int = 8,
+    ) -> list[dict[str, object]]:
+        """Messages created in the other room since this room was last active."""
+        self.initialize()
+        reading = conversation_id.startswith("reading-")
+        other = "conversation_id NOT LIKE 'reading-%'" if reading else "conversation_id LIKE 'reading-%'"
+        with self._database() as db:
+            prior = db.execute(
+                "SELECT COALESCE(MAX(id), 0) AS id FROM messages "
+                "WHERE conversation_id=? AND id < ?",
+                (conversation_id, current_message_id),
+            ).fetchone()
+            rows = db.execute(
+                f"""
+                SELECT * FROM (
+                  SELECT * FROM messages
+                  WHERE {other} AND id > ? AND id < ?
+                  ORDER BY id DESC LIMIT ?
+                ) ORDER BY id ASC
+                """,
+                (int(prior["id"]), current_message_id, max(1, min(limit, 20))),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
+    def cross_space_messages(
+        self,
+        conversation_id: str,
+        current_message_id: int,
+        limit: int = 400,
+    ) -> list[dict[str, object]]:
+        """A bounded candidate set for query-driven recall from the other room."""
+        self.initialize()
+        reading = conversation_id.startswith("reading-")
+        other = "conversation_id NOT LIKE 'reading-%'" if reading else "conversation_id LIKE 'reading-%'"
+        with self._database() as db:
+            rows = db.execute(
+                f"SELECT * FROM messages WHERE {other} AND id < ? ORDER BY id DESC LIMIT ?",
+                (current_message_id, max(1, min(limit, 500))),
+            ).fetchall()
+        return [dict(row) for row in rows]
 
     def later_message_count(self, conversation_id: str, message_id: int) -> int:
         self.initialize()

@@ -15,6 +15,7 @@ from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError
+from server.space_context import ActionStreamFilter
 from server.memory_observability import safe_error
 from server.storage import ChatStorage
 
@@ -91,6 +92,12 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
         attachments = []
     if not isinstance(attachments, list):
         attachments = []
+    try:
+        presentation = json.loads(str(row.get("presentation") or "{}"))
+    except json.JSONDecodeError:
+        presentation = {}
+    if not isinstance(presentation, dict):
+        presentation = {}
     role = str(row["role"])
     return {
         "id": row["id"],
@@ -104,6 +111,7 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
             "agent_id": row.get("agent_id") or "codex",
             "reply_to_message_id": row.get("reply_to_message_id"),
             "reply_status": row.get("reply_status") or "succeeded",
+            **({"presentation": presentation} if presentation else {}),
             **({"attachments": attachments} if attachments else {}),
         },
     }
@@ -124,6 +132,8 @@ class ReplyCoordinator:
         reliable_trial_conversation_id: str | None = None,
         reliable_trial_message_sha256: str | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
+        space_context: Callable[[str, int, str], str] | None = None,
+        present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -151,6 +161,8 @@ class ReplyCoordinator:
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
         self.auto_reconcile = auto_reconcile
+        self.space_context = space_context
+        self.present_reply = present_reply
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
         self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
@@ -199,6 +211,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
+        turn_context: str = "",
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -255,11 +268,13 @@ class ReplyCoordinator:
             "user",
             text,
             public_attachments,
+            turn_context=turn_context,
         )
         reading_turn = conversation_id.startswith("reading-")
-        if self.memory_writer and not reading_turn:
+        memory_eligible = not reading_turn or sender_id == "sienna"
+        if self.memory_writer and memory_eligible:
             self.memory_writer.note_activity(conversation_id, int(row["id"]))
-        memory_intent = self.memory_writer.intent(text) if self.memory_writer and not reading_turn else ""
+        memory_intent = self.memory_writer.intent(text) if self.memory_writer and memory_eligible else ""
         if not self._trial_message(conversation_id, text):
             if memory_intent == "remember":
                 self.memory_writer.begin(conversation_id, int(row["id"]))
@@ -272,6 +287,8 @@ class ReplyCoordinator:
         self._enqueue(
             conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
             independent_auto=(reading_turn and sender_id == "co-reading" and provider_id == "codex"),
+            turn_context=turn_context,
+            memory_eligible=memory_eligible,
         )
         return message
 
@@ -349,6 +366,7 @@ class ReplyCoordinator:
             provider_id,
             text,
             attachments,
+            str(source.get("turn_context") or ""),
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
@@ -403,6 +421,8 @@ class ReplyCoordinator:
             int(source["id"]),
             resolved,
             assistant_message_id,
+            turn_context=str(source.get("turn_context") or ""),
+            memory_eligible=(not conversation_id.startswith("reading-") or source.get("sender_id") == "sienna"),
         )
         return message
 
@@ -466,6 +486,8 @@ class ReplyCoordinator:
         reply_message_id: int | None = None,
         *,
         independent_auto: bool = False,
+        turn_context: str = "",
+        memory_eligible: bool = True,
     ) -> None:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
@@ -493,6 +515,8 @@ class ReplyCoordinator:
                 reply_message_id,
                 chat_settings_snapshot=chat_settings_snapshot,
                 independent_auto=independent_auto,
+                turn_context=turn_context,
+                memory_eligible=memory_eligible,
             )
 
         task = asyncio.create_task(run())
@@ -517,6 +541,8 @@ class ReplyCoordinator:
         *,
         chat_settings_snapshot: dict[str, object] | None = None,
         independent_auto: bool = False,
+        turn_context: str = "",
+        memory_eligible: bool = True,
     ) -> None:
         reply_started = time.monotonic()
         phase_times: dict[str, float] = {}
@@ -683,7 +709,7 @@ class ReplyCoordinator:
                     reconnect_seconds += now - reconnect_started_at
                     reconnect_started_at = None
 
-            memory_intent = self.memory_writer.intent(text) if self.memory_writer and not conversation_id.startswith("reading-") else ""
+            memory_intent = self.memory_writer.intent(text) if self.memory_writer and memory_eligible else ""
             chat_options = self.executor.chat_settings("") if hasattr(self.executor, "chat_settings") else {}
             stream_enabled = (
                 chat_options.get("stream_enabled") is True
@@ -693,10 +719,11 @@ class ReplyCoordinator:
                 else (self.executor._config(provider_id) or {}).get("stream_enabled") is True if hasattr(self.executor, "_config") else False
             )
             delta_sequence = 0
+            action_filter = ActionStreamFilter()
 
-            def reply_delta(delta: str) -> None:
+            def publish_visible_delta(delta: str) -> None:
                 nonlocal delta_sequence
-                if not stream_enabled or independent_auto or not delta:
+                if not delta:
                     return
                 partial_chunks.append(delta)
                 delta_sequence += 1
@@ -706,11 +733,27 @@ class ReplyCoordinator:
                 )
                 phase_times.setdefault("first_published_delta", time.monotonic())
 
+            def reply_delta(delta: str) -> None:
+                if not stream_enabled or independent_auto or not delta:
+                    return
+                publish_visible_delta(action_filter.feed(delta))
+
+            try:
+                context_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
+                cross_space = (
+                    self.space_context(conversation_id, message_id, context_query)
+                    if self.space_context else ""
+                )
+            except Exception:
+                _LOG.warning("Cross-space context retrieval failed", exc_info=True)
+                cross_space = ""
             external = {
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
                 "request_context": now,
+                "turn_context": turn_context,
+                "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
                 "_projection_observer": projection_prepared,
@@ -749,6 +792,8 @@ class ReplyCoordinator:
                         "home_memory": home,
                         "ob_memory": ob,
                         "xinchao_state": now,
+                        "turn_context": turn_context,
+                        "space_context": external["space_context"],
                         "history": prior,
                         "attachments": attachments,
                         "_context_prepared_observer": context_prepared,
@@ -768,12 +813,20 @@ class ReplyCoordinator:
             phase_times["provider_finished"] = provider_done
             usage = result.get("usage") if isinstance(result, dict) else None
             usage = usage if isinstance(usage, dict) else {}
+            if stream_enabled and not independent_auto:
+                publish_visible_delta(action_filter.finish())
             if independent_auto:
                 # The draft was not streamed or published. Only publish after
                 # newer manual turns have finished and the draft was reconciled.
                 reply_text = await self._settle_auto_comment(
                     conversation_id, message_id, reply_text,
                 )
+            presentation: dict[str, object] = {}
+            if self.present_reply:
+                try:
+                    reply_text, presentation = self.present_reply(reply_text)
+                except Exception:
+                    _LOG.warning("Reply presentation validation failed", exc_info=True)
 
             if self.memory_observability:
                 self.memory_observability.finish(
@@ -797,6 +850,7 @@ class ReplyCoordinator:
                     [],
                     reply_to_message_id=message_id,
                     reply_status="succeeded",
+                    presentation=presentation,
                 )
             else:
                 assistant_row = self.storage.update_reply(
@@ -804,6 +858,7 @@ class ReplyCoordinator:
                     reply_text,
                     "succeeded",
                     message_id,
+                    presentation=presentation,
                 )
             assistant = public_message(assistant_row)
             if self.memory_observability:
@@ -836,7 +891,7 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Web Push notification failed", exc_info=True)
             try:
-                if not conversation_id.startswith("reading-"):
+                if memory_eligible:
                     await self.memory.record(
                     {
                         "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
@@ -874,7 +929,7 @@ class ReplyCoordinator:
                 not memory_intent
                 and self.memory_writer
                 and self.memory_writer.autonomous_enabled
-                and not conversation_id.startswith("reading-")
+                and memory_eligible
                 and not self._trial_message(conversation_id, text)
             ):
                 self._start_memory_write(

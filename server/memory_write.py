@@ -27,6 +27,7 @@ _REMEMBER = re.compile(
     r"(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?).{0,12}(?:记住|记一下|记下来|别忘)"
     r"|(?:记住|记一下|记下来|别忘).{0,12}(?:这个|这段|刚才(?:这些|那些|那段)?|今天(?:这些|这段)?|昨(?:天|晚)(?:这些|这段)?|前面(?:聊的)?(?:这个|这段|那个)?|[：:])"
     r"|(?:请|帮我)?记住这个(?:[：:,，]|\s)"
+    r"|(?:请|帮我)记住(?:我们|我)(?=.{1,40})"
     r"|(?:把|将)?(?:这段|这些|刚才|前面|我们(?:这段)?对话).{0,12}(?:写|存|放)(?:进|到|入)(?:去|来|里面)?"
     r"|(?:写|存|放)(?:进|到|入)?\s*(?:OB|[Oo]mbre\s*Brain|长期记忆|记忆里|我们家)"
     r")"
@@ -1125,6 +1126,10 @@ def _evidence(
     history_expanded: bool,
     mode: str,
 ) -> dict[str, object]:
+    public_messages = [
+        item for message in messages
+        if (item := _public_evidence_message(message)) is not None
+    ]
     return {
         "conversation_id": conversation_id,
         "trigger_message_id": user_message_id,
@@ -1133,21 +1138,41 @@ def _evidence(
         "mode": mode,
         "timezone": "Asia/Shanghai",
         "history_expanded": history_expanded,
-        "messages": [_public_evidence_message(item) for item in messages],
+        "messages": public_messages,
     }
 
 
-def _public_evidence_message(message: dict[str, object]) -> dict[str, object]:
+def _memory_text(message: dict[str, object]) -> str:
+    if message.get("sender_id") == "co-reading":
+        return ""
+    text = str(message.get("text") or "")
+    if str(message.get("conversation_id") or "").startswith("reading-"):
+        if message.get("role") == "user":
+            return text.split("\n【Sienna 的话】\n", 1)[-1]
+        if message.get("role") == "assistant":
+            try:
+                action = json.loads(text)
+            except json.JSONDecodeError:
+                action = None
+            if isinstance(action, dict) and action.get("action") in {"skip", "chat", "annotate", "reply"}:
+                return "" if action["action"] == "skip" else str(action.get("text") or "")
+    return text
+
+
+def _public_evidence_message(message: dict[str, object]) -> dict[str, object] | None:
     try:
         attachments = json.loads(str(message.get("attachments") or "[]"))
     except json.JSONDecodeError:
         attachments = []
     if not isinstance(attachments, list):
         attachments = []
+    text = _memory_text(message).strip()
+    if not text:
+        return None
     return {
         "id": int(message["id"]),
         "role": str(message["role"]),
-        "text": str(message.get("text") or ""),
+        "text": text,
         "created_at": str(message.get("created_at") or ""),
         "attachments": attachments,
     }
@@ -1382,7 +1407,7 @@ def _source_document(messages: list[dict[str, object]]) -> tuple[str, dict[int, 
         lines.append(
             f"[message_id={message['id']} role={message['role']} at={message['created_at']}]"
         )
-        lines.extend(str(message.get("text") or "").splitlines() or [""])
+        lines.extend(_memory_text(message).splitlines() or [""])
         try:
             attachments = json.loads(str(message.get("attachments") or "[]"))
         except json.JSONDecodeError:

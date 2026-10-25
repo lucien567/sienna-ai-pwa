@@ -222,6 +222,8 @@ export function createReadingRoom({ api, getRoute }) {
   const FONT_MAX = 26;
   let noteColor = "blue";
   let readingAppearance = { theme: "blue", fontSize: 17, mode: "paged" };
+  let entryReturnView = "home";
+  let pendingEntry = null;
   const queueProgress = createReadingProgressQueue(async ({ id, position }) => {
     try {
       const result = await request(endpoint(id) + "/progress", {
@@ -1174,6 +1176,18 @@ export function createReadingRoom({ api, getRoute }) {
       liveReplyStates.set(delta.message_id, applied.state);
       renderLiveReply();
     });
+    stream.addEventListener("memory_status", event => {
+      let memory;
+      try { memory = JSON.parse(event.data); } catch { return; }
+      const labels = {
+        written: "这段共读经历已保存到长期记忆",
+        failed: "记忆整理失败，可稍后到记忆中心重试",
+        write_failed: "记忆写入失败",
+        result_uncertain: "记忆写入结果暂时无法确认",
+        needs_confirmation: "保存这段经历前，需要到记忆中心确认来源",
+      };
+      if (labels[memory.status]) say(labels[memory.status], 6500);
+    });
     stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
   }
 
@@ -1547,7 +1561,7 @@ export function createReadingRoom({ api, getRoute }) {
     });
     importInput.addEventListener("change", importBook);
     importButton.addEventListener("click", () => importInput.click());
-    el("readingReturn").addEventListener("click", () => { location.hash = "#/home"; });
+    el("readingReturn").addEventListener("click", () => { location.hash = "#/" + entryReturnView; });
     el("readingBackShelf").addEventListener("click", showShelf);
     el("readingDetailBack").addEventListener("click", showShelf);
     el("readingDetailContinue").addEventListener("click", () => {
@@ -1675,8 +1689,24 @@ export function createReadingRoom({ api, getRoute }) {
       detail.classList.add("hidden");
       reader.classList.add("hidden");
       say("正在打开书架…");
-      try { await loadShelf(false); say(""); }
+      try {
+        await loadShelf(false);
+        const entry = pendingEntry;
+        pendingEntry = null;
+        if (entry?.bookId) await openBook(entry.bookId, entry.position, entry.annotationId || "");
+        say("");
+      }
       catch (error) { say("书架暂时无法打开：" + error.message); }
+    },
+    openFrom({ bookId, position = null, annotationId = "", returnView = "chat" }) {
+      entryReturnView = returnView;
+      el("readingReturn").setAttribute("aria-label", returnView === "chat" ? "返回聊天" : "返回小家");
+      pendingEntry = { bookId, position, annotationId };
+      if (entered) {
+        const entry = pendingEntry;
+        pendingEntry = null;
+        openBook(entry.bookId, entry.position, entry.annotationId).catch(error => say(error.message, 6000));
+      }
     },
     leave() {
       if (!entered) return;
@@ -1690,6 +1720,8 @@ export function createReadingRoom({ api, getRoute }) {
       clearTimeout(scrollProgressTimer);
       liveReplyStates.clear();
       ++discussionRequest;
+      entryReturnView = "home";
+      el("readingReturn").setAttribute("aria-label", "返回小家");
     }
   };
 }
