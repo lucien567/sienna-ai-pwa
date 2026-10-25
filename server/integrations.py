@@ -396,6 +396,43 @@ class MemoryService:
             }],
         }
 
+    async def read_ob_for_turn_observed(self, query: str) -> dict[str, object]:
+        """Use OB's native surfacing and topical search each turn."""
+        results = await asyncio.gather(
+            self._tool("breath", {}),
+            self._tool("breath_search", {"query": query}),
+            return_exceptions=True,
+        )
+        blocks = []
+        items = []
+        for name, result in zip(("breath", "breath_search"), results):
+            if isinstance(result, BaseException):
+                _LOG.warning("OB %s read failed", name)
+                items.append({
+                    "classification": "long_term_memory",
+                    "source_type": "ob_" + name,
+                    "source_id": None,
+                    "title": "Ombre Brain " + name,
+                    "retrieval_status": "failed",
+                    "selection_status": "not_selected",
+                    "last_error": type(result).__name__,
+                })
+                continue
+            original = str(result or "")
+            if original:
+                blocks.append(original)
+            items.append({
+                "classification": "long_term_memory",
+                "source_type": "ob_" + name,
+                "source_id": None,
+                "title": "Ombre Brain " + name,
+                "retrieval_status": "succeeded" if original else "empty",
+                "selection_status": "selected" if original else "not_selected",
+                "original_text": original,
+                "injected_text": original,
+            })
+        return {"text": "\n\n".join(blocks), "items": items}
+
     async def search_memories(self, memory: dict[str, object]) -> dict[str, object]:
         raw_response = await self._tool(
             "breath_search",
