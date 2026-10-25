@@ -592,55 +592,34 @@ class ReplyCoordinator:
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             inject_memory = not same_provider or not bool(conversation.get("memory_loaded"))
             include_memory = inject_memory or provider_id in _MEMORY_EVERY_REPLY
-            try:
-                reliable_query = self._reliable_query(
-                    conversation_id, message_id, text, attachments, reply_message_id,
-                )
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                _LOG.warning("reliable_recall status=failed gateway_request=unknown embedding_outbound=unknown injected=0")
-                reliable_query = ""
-
-            async def safe_reliable_input() -> dict[str, object] | None:
+            # OB owns recall decisions; Home calls its native tools on every turn.
+            include_memory = True
+            async def safe_ob_input() -> dict[str, object]:
+                observed = getattr(self.memory, "read_ob_for_turn_observed", None)
+                if observed is None:
+                    return await self._memory_input("ob")
                 try:
-                    return await self._reliable_ob_input(conversation_id, reliable_query)
+                    return await observed(text)
                 except asyncio.CancelledError:
                     raise
                 except Exception:
-                    _LOG.warning("reliable_recall status=failed gateway_request=unknown embedding_outbound=unknown injected=0")
-                    return None
+                    _LOG.warning("OB native turn retrieval failed", exc_info=True)
+                    return await self._memory_input("ob")
 
             async with asyncio.TaskGroup() as tasks:
-                reliable_task = tasks.create_task(safe_reliable_input())
+                ob_task = tasks.create_task(safe_ob_input())
                 now_task = tasks.create_task(self._xinchao_input())
-                home_task = tasks.create_task(self._memory_input("home")) if include_memory else None
-            reliable_ob = reliable_task.result()
+                home_task = tasks.create_task(self._memory_input("home"))
+            ob_result = ob_task.result()
             now_result = now_task.result()
             phase_times["prefetch_done"] = time.monotonic()
-            if reliable_ob is None and self._reliable_enabled_for(conversation_id, text):
-                reliable_ob = {"text": "", "items": [self._reliable_item("not_requested")]}
-            if reliable_ob and reliable_ob["text"]:
-                include_memory = True
-            delivery_mode = (
-                "provider_resume_opaque"
-                if provider_id == "claude_code_cli" and not include_memory
-                else "explicit_blocks"
-            )
+            delivery_mode = "explicit_blocks"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
                 )
             now = str(now_result["text"])
-            if include_memory:
-                home_result = home_task.result() if home_task else await self._memory_input("home")
-                ob_result = reliable_ob or (
-                    self._not_requested_memory("ob") if self._reliable_enabled_for(conversation_id, text)
-                    else await self._memory_input("ob")
-                )
-            else:
-                home_result = self._not_requested_memory("home")
-                ob_result = reliable_ob or self._not_requested_memory("ob")
+            home_result = home_task.result()
             home = str(home_result["text"])
             ob = str(ob_result["text"])
             if self.memory_observability:
