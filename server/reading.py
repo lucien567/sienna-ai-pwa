@@ -702,20 +702,22 @@ class ReadingLibrary:
             )
         return None
 
-    def related(self, current_book_id: str, query: str, *, limit: int = 6) -> list[dict[str, object]]:
+    def related(self, current_book_id: str | None, query: str, *, limit: int = 6) -> list[dict[str, object]]:
         """Retrieve traceable cross-book evidence from this SQLite file only."""
-        self._valid_id(current_book_id)
+        if current_book_id:
+            self._valid_id(current_book_id)
         self.initialize()
+        excluded = current_book_id or ""
         terms = _search_terms(query)
         if not terms:
             return []
         candidates: list[dict[str, object]] = []
         with self._database() as db:
             annotation_rows = db.execute(
-                "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author "
+                "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at "
                 "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
-                "WHERE a.book_id<>? AND a.end_offset<=b.position ORDER BY a.updated_at DESC LIMIT 500",
-                (current_book_id,),
+                "WHERE (?='' OR a.book_id<>?) AND a.end_offset<=b.position ORDER BY a.updated_at DESC LIMIT 500",
+                (excluded, excluded),
             ).fetchall()
             for row in annotation_rows:
                 text = f"{row['quote']}\n{row['note']}"
@@ -724,15 +726,16 @@ class ReadingLibrary:
                     candidates.append({
                         "type": "annotation", "source_id": row["id"], "book_id": row["book_id"],
                         "book_title": row["title"], "position": row["end_offset"],
-                        "speaker": row["author"], "text": text[:700], "score": score + 2,
+                        "speaker": row["author"], "created_at": row["created_at"],
+                        "text": text[:700], "score": score + 2,
                     })
             reply_rows = db.execute(
-                "SELECT r.id,a.book_id,b.title,a.end_offset,r.author,r.text "
+                "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at "
                 "FROM reading_annotation_replies r "
                 "JOIN reading_annotations a ON a.id=r.annotation_id "
                 "JOIN reading_books b ON b.id=a.book_id "
-                "WHERE a.book_id<>? AND a.end_offset<=b.position ORDER BY r.created_at DESC LIMIT 500",
-                (current_book_id,),
+                "WHERE (?='' OR a.book_id<>?) AND a.end_offset<=b.position ORDER BY r.created_at DESC LIMIT 500",
+                (excluded, excluded),
             ).fetchall()
             for row in reply_rows:
                 score = _term_score(str(row["text"]), terms)
@@ -740,17 +743,23 @@ class ReadingLibrary:
                     candidates.append({
                         "type": "annotation_reply", "source_id": row["id"], "book_id": row["book_id"],
                         "book_title": row["title"], "position": row["end_offset"],
-                        "speaker": row["author"], "text": str(row["text"])[:700], "score": score + 1,
+                        "annotation_id": row["annotation_id"], "speaker": row["author"],
+                        "created_at": row["created_at"], "text": str(row["text"])[:700], "score": score + 1,
                     })
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "messages" in tables:
+                message_columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
+                source_text = (
+                    "COALESCE(source.turn_context,source.text,m.turn_context,m.text)"
+                    if "turn_context" in message_columns else "COALESCE(source.text,m.text)"
+                )
                 message_rows = db.execute(
                     "SELECT m.id,m.role,m.sender_id,m.text,m.reply_to_message_id,b.id AS book_id,b.title,b.position,"
-                    "source.text AS source_text FROM messages m "
+                    f"{source_text} AS source_text FROM messages m "
                     "JOIN reading_books b ON m.conversation_id='reading-' || b.id "
                     "LEFT JOIN messages source ON source.id=m.reply_to_message_id "
-                    "WHERE b.id<>? AND (m.role='assistant' OR m.sender_id='sienna') "
-                    "ORDER BY m.id DESC LIMIT 500", (current_book_id,),
+                    "WHERE (?='' OR b.id<>?) AND (m.role='assistant' OR m.sender_id='sienna') "
+                    "ORDER BY m.id DESC LIMIT 500", (excluded, excluded),
                 ).fetchall()
                 for row in message_rows:
                     value = str(row["text"])
@@ -777,9 +786,9 @@ class ReadingLibrary:
                 fragment_rows = db.execute(
                     "SELECT id,title,position,instr(substr(content,1,position),?) AS hit,"
                     "substr(substr(content,1,position),max(1,instr(substr(content,1,position),?)-180),520) AS snippet "
-                    "FROM reading_books WHERE id<>? AND position>0 "
+                    "FROM reading_books WHERE (?='' OR id<>?) AND position>0 "
                     "AND instr(substr(content,1,position),?)>0 ORDER BY updated_at DESC LIMIT 8",
-                    (term, term, current_book_id, term),
+                    (term, term, excluded, excluded, term),
                 ).fetchall()
                 for row in fragment_rows:
                     score = _term_score(str(row["snippet"]), terms)
@@ -796,6 +805,65 @@ class ReadingLibrary:
                 unique[key] = item
         ranked = sorted(unique.values(), key=lambda item: (-int(item["score"]), str(item["book_title"])))
         return [item for item in ranked if int(item["score"]) >= 4][:max(1, min(limit, 10))]
+
+    def related_any(self, query: str, *, limit: int = 6) -> list[dict[str, object]]:
+        return self.related(None, query, limit=limit)
+
+    def source(
+        self, source_type: str, source_id: str, book_id: str = "",
+    ) -> dict[str, object] | None:
+        """Resolve model-selected reading evidence back to canonical SQLite content."""
+        self.initialize()
+        with self._database() as db:
+            if source_type == "annotation":
+                row = db.execute(
+                    "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at "
+                    "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
+                    "WHERE a.id=? AND a.end_offset<=b.position", (source_id,),
+                ).fetchone()
+                if row:
+                    return {
+                        "source_type": "annotation", "source_id": row["id"],
+                        "space": "reading", "book_id": row["book_id"],
+                        "book_title": row["title"], "position": row["end_offset"],
+                        "annotation_id": row["id"], "created_at": row["created_at"],
+                        "speaker": "Sienna" if row["author"] == "sienna" else "Lucien",
+                        "text": f"{row['quote']}\n{row['note']}".strip()[:900],
+                    }
+            elif source_type == "annotation_reply":
+                row = db.execute(
+                    "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at "
+                    "FROM reading_annotation_replies r "
+                    "JOIN reading_annotations a ON a.id=r.annotation_id "
+                    "JOIN reading_books b ON b.id=a.book_id "
+                    "WHERE r.id=? AND a.end_offset<=b.position", (source_id,),
+                ).fetchone()
+                if row:
+                    return {
+                        "source_type": "annotation_reply", "source_id": row["id"],
+                        "space": "reading", "book_id": row["book_id"],
+                        "book_title": row["title"], "position": row["end_offset"],
+                        "annotation_id": row["annotation_id"], "created_at": row["created_at"],
+                        "speaker": "Sienna" if row["author"] == "sienna" else "Lucien",
+                        "text": str(row["text"])[:900],
+                    }
+            elif source_type == "passage" and ":" in source_id:
+                source_book, raw_position = source_id.rsplit(":", 1)
+                if raw_position.isdecimal() and (not book_id or book_id == source_book):
+                    row = db.execute(
+                        "SELECT id,title,content,position FROM reading_books WHERE id=?",
+                        (source_book,),
+                    ).fetchone()
+                    position = int(raw_position)
+                    if row and 0 <= position <= int(row["position"]):
+                        text = str(row["content"])
+                        return {
+                            "source_type": "passage", "source_id": source_id,
+                            "space": "reading", "book_id": row["id"],
+                            "book_title": row["title"], "position": position,
+                            "speaker": "原文", "text": text[max(0, position - 180):position + 340],
+                        }
+        return None
 
     def reserve_auto(self, book_id: str, position: int, *, now: float | None = None) -> bool:
         self._valid_id(book_id)

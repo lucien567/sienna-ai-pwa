@@ -205,7 +205,8 @@ class ReadingLibraryTest(unittest.TestCase):
         chat = ChatStorage(self.library.path)
         source = chat.save_message(
             "reading-" + prior["id"], "sienna", "codex", "user",
-            f"已读进度：{boundary}/{len(prior_text)}\n【Sienna 的话】\n我在想选择留下的另一条路。", [],
+            "我在想选择留下的另一条路。", [],
+            turn_context=f"已读进度：{boundary}/{len(prior_text)}",
         )
         chat.save_message(
             "reading-" + prior["id"], "lucien", "codex", "assistant",
@@ -214,7 +215,8 @@ class ReadingLibraryTest(unittest.TestCase):
         )
         future = chat.save_message(
             "reading-" + prior["id"], "sienna", "codex", "user",
-            f"已读进度：{len(prior_text)}/{len(prior_text)}\n【Sienna 的话】\n结局秘密是什么？", [],
+            "结局秘密是什么？", [],
+            turn_context=f"已读进度：{len(prior_text)}/{len(prior_text)}",
         )
         chat.save_message(
             "reading-" + prior["id"], "lucien", "codex", "assistant",
@@ -303,8 +305,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         args = submit.await_args.args
         self.assertEqual(args[0], "reading-" + self.book["id"])
         self.assertEqual(args[1], "sienna")
-        self.assertIn("这段你怎么看？", args[4])
-        self.assertNotIn("UNREAD_SECRET", args[4])
+        self.assertEqual(args[4], "这段你怎么看？")
+        self.assertIn("已读原文", args[6])
+        self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_proactive_uses_system_origin_and_does_not_repeat(self):
         from server import main

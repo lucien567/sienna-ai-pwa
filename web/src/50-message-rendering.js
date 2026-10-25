@@ -219,6 +219,90 @@ function rebuildMessageTimeline() {
   }
 }
 
+async function openChatSource(action) {
+  go("chat");
+  if (action.conversation_id && action.conversation_id !== conversationId) {
+    await switchConversation(action.conversation_id);
+  }
+  const id = Number(action.source_id);
+  for (let attempt = 0; Number.isInteger(id) && !messageNodes.has(id) && historyHasMore && attempt < 8; attempt += 1) {
+    await loadOlderHistory();
+  }
+  const node = messageNodes.get(id);
+  if (node) {
+    node.scrollIntoView({ block: "center", behavior: "smooth" });
+    node.classList.add("cross-space-source-focus");
+    setTimeout(() => node.classList.remove("cross-space-source-focus"), 1800);
+  }
+}
+
+function presentationCard(action) {
+  if (action.type === "reading_invite") {
+    const card = document.createElement("article");
+    card.className = "cross-space-card reading-invite-card";
+    const cover = action.cover_url ? document.createElement("img") : document.createElement("span");
+    cover.className = "cross-space-book-cover";
+    if (action.cover_url) { cover.src = action.cover_url; cover.alt = ""; }
+    else { cover.textContent = "书"; cover.setAttribute("aria-hidden", "true"); }
+    const copy = document.createElement("div");
+    const label = document.createElement("small");
+    label.textContent = "一起去书房";
+    const title = document.createElement("strong");
+    title.textContent = action.title;
+    const detail = document.createElement("span");
+    const percent = action.length ? Math.round(100 * action.position / action.length) : 0;
+    detail.textContent = [action.author, percent ? `已读 ${percent}%` : ""].filter(Boolean).join(" · ");
+    copy.append(label, title, detail);
+    if (action.reason) {
+      const reason = document.createElement("p");
+      reason.textContent = action.reason;
+      copy.append(reason);
+    }
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = "进入共读";
+    open.addEventListener("click", () => {
+      readingRoom.openFrom({ bookId: action.book_id, position: action.position, returnView: "chat" });
+      go("reading");
+    });
+    card.append(cover, copy, open);
+    return card;
+  }
+  if (action.type === "source_quote") {
+    const card = document.createElement("details");
+    card.className = "cross-space-card source-quote-card";
+    const summary = document.createElement("summary");
+    summary.textContent = action.space === "reading"
+      ? `来自《${action.book_title || "共读"}》的真实记录`
+      : "来自另一段真实聊天";
+    const quote = document.createElement("blockquote");
+    quote.textContent = action.text;
+    const source = document.createElement("small");
+    const timestamp = Date.parse(String(action.created_at || ""));
+    const sourceTime = Number.isFinite(timestamp)
+      ? new Date(timestamp).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" })
+      : "";
+    source.textContent = [action.speaker, sourceTime].filter(Boolean).join(" · ");
+    const open = document.createElement("button");
+    open.type = "button";
+    open.textContent = action.space === "reading" ? "去书房原处" : "回到这段聊天";
+    open.addEventListener("click", () => {
+      if (action.space === "reading") {
+        readingRoom.openFrom({
+          bookId: action.book_id,
+          position: Number.isInteger(action.position) ? action.position : null,
+          annotationId: action.annotation_id || "",
+          returnView: "chat",
+        });
+        go("reading");
+      } else openChatSource(action).catch(() => showMemoryToast("原话暂时无法定位", true));
+    });
+    card.append(summary, quote, source, open);
+    return card;
+  }
+  return null;
+}
+
 function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
@@ -310,7 +394,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   tools.addEventListener("click", () => group.classList.remove("actions-open"));
   const content = document.createElement("div");
   content.className = "message-content";
-  content.append(...bubbles, tools);
+  const presentation = (message.meta?.presentation?.actions || [])
+    .map(presentationCard).filter(Boolean);
+  content.append(...bubbles, ...presentation, tools);
   group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);

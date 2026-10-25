@@ -46,6 +46,7 @@ from server.personality_review import (
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
+from server.space_context import SpaceContinuity
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -87,6 +88,7 @@ storage = ChatStorage(
     Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
 )
 reading_library = ReadingLibrary(storage.path)
+space_continuity = SpaceContinuity(storage, reading_library)
 _UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
@@ -194,6 +196,8 @@ class ChatRequest(BaseModel):
     home_memory: str = Field(default="", max_length=200_000)
     ob_memory: str = Field(default="", max_length=200_000)
     request_context: str = Field(default="", max_length=200_000)
+    turn_context: str = Field(default="", max_length=200_000)
+    space_context: str = Field(default="", max_length=200_000)
 
 
 class ReplySend(BaseModel):
@@ -312,7 +316,7 @@ def _reading_projection_messages(
         if item.get("sender_id") == "sienna" and _READING_SIENNA_MARKER in text:
             text = "【共读历史中的 Sienna 发言】\n" + text.split(_READING_SIENNA_MARKER, 1)[1]
         elif item.get("sender_id") == "co-reading":
-            progress = _READING_PROGRESS.search(text)
+            progress = _READING_PROGRESS.search(str(item.get("turn_context") or text))
             text = "【共读室先前自动评论触发，不是 Sienna 发言】"
             if progress:
                 text += "\n" + progress.group(0)
@@ -351,6 +355,8 @@ async def prepare_chat_prompt(
             "home_memory": body.home_memory,
             "ob_memory": body.ob_memory,
             "request_context": body.request_context,
+            "turn_context": body.turn_context,
+            "space_context": body.space_context,
         },
     )
     if diagnostics_observer:
@@ -375,6 +381,8 @@ async def collect_codex_reply(
             home_memory=str(external["home_memory"]),
             ob_memory=str(external["ob_memory"]),
             request_context=str(external["request_context"]),
+            turn_context=str(external.get("turn_context") or ""),
+            space_context=str(external.get("space_context") or ""),
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
@@ -395,6 +403,18 @@ async def collect_codex_reply(
             "selection_status": "selected",
             "original_text": capsule,
             "injected_text": capsule,
+        })
+    space_context = str(external.get("space_context") or "").strip()
+    if space_context:
+        context_items.append({
+            "classification": "space_context",
+            "source_type": "sqlite_cross_space",
+            "source_id": None,
+            "title": "Traceable cross-space context",
+            "retrieval_status": "succeeded",
+            "selection_status": "selected",
+            "original_text": space_context,
+            "injected_text": space_context,
         })
     reply = ""
     succeeded = False
@@ -516,6 +536,8 @@ reply_coordinator = ReplyCoordinator(
     reliable_trial_conversation_id=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_CONVERSATION_ID"),
     reliable_trial_message_sha256=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_MESSAGE_SHA256"),
     auto_reconcile=reconcile_reading_auto_comment,
+    space_context=space_continuity.context,
+    present_reply=space_continuity.present_reply,
 )
 
 
@@ -1233,6 +1255,7 @@ def _reading_ai_action(value: str) -> dict[str, object] | None:
 
 
 def _reading_related_context(book_id: str, query: str) -> str:
+    storage.initialize()
     related = reading_library.related(book_id, query)
     if not related:
         return ""
@@ -1273,7 +1296,7 @@ async def reading_discussion(book_id: str):
         source = storage.message_by_id(int(row["reply_to_message_id"])) if row["role"] == "assistant" and row.get("reply_to_message_id") else None
         item["origin"] = ("auto" if source and source.get("sender_id") == "co-reading" else "manual")
         if source and source.get("sender_id") == "co-reading":
-            match = re.search(r"已读进度：(\d+)/", str(source.get("text", "")))
+            match = re.search(r"已读进度：(\d+)/", str(source.get("turn_context") or source.get("text", "")))
             item["reading_position"] = int(match.group(1)) if match else None
             action = _reading_ai_action(str(item["text"]))
             if action:
@@ -1337,13 +1360,11 @@ async def reading_talk(book_id: str, body: ReadingTalk):
     _, excerpt = reading_library.excerpt(book_id, body.position)
     reading_library.note_manual_activity(book_id)
     related = _reading_related_context(book_id, body.text + "\n" + excerpt[-800:])
-    prompt = (
-        _reading_context({**book, "position": body.position}, excerpt)
-        + related + "\n【Sienna 的话】\n" + body.text.strip()
-    )
+    turn_context = _reading_context({**book, "position": body.position}, excerpt) + related
     try:
         message = await reply_coordinator.submit(
-            str(book["conversation_id"]), "sienna", body.agent_id, body.provider_id, prompt, []
+            str(book["conversation_id"]), "sienna", body.agent_id, body.provider_id,
+            body.text.strip(), [], turn_context,
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
@@ -1397,7 +1418,7 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
             if value.strip() != "[SKIP]":
                 dialogue.append("Lucien：" + value[-450:])
         elif row.get("sender_id") == "sienna":
-            dialogue.append("Sienna：" + str(row.get("text") or "").split("\n【Sienna 的话】\n", 1)[-1][-450:])
+            dialogue.append("Sienna：" + str(row.get("text") or "")[-450:])
     prompt = (
         _reading_context({**book, "position": body.position}, excerpt)
         + related
@@ -1416,7 +1437,8 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
     )
     try:
         message = await reply_coordinator.submit(
-            str(book["conversation_id"]), "co-reading", body.agent_id, body.provider_id, prompt, []
+            str(book["conversation_id"]), "co-reading", body.agent_id, body.provider_id,
+            prompt, [],
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
