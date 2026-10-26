@@ -56,6 +56,59 @@ export function readingCheckpointReached(position, lastPosition, distance = 520)
   return position >= 200 && (lastPosition < 0 || Math.abs(position - lastPosition) >= distance);
 }
 
+export function readingSwipeIntent(dx, dy, { fromNotesEdge = false, paged = true } = {}) {
+  if (Math.max(Math.abs(dx), Math.abs(dy)) < 7 || Math.abs(dx) <= Math.abs(dy) * 1.15) return null;
+  if (fromNotesEdge && dx > 0) return "notes";
+  if (!paged) return null;
+  return dx < 0 ? "next" : "previous";
+}
+
+export function recentReadingAnnotations(items, limit = 3) {
+  return [...items].sort((left, right) => {
+    const leftTime = Date.parse(left.updated_at || left.created_at || "") || 0;
+    const rightTime = Date.parse(right.updated_at || right.created_at || "") || 0;
+    return rightTime - leftTime;
+  }).slice(0, limit);
+}
+
+export function readingAnnotationSections(items, toc, length, currentPosition) {
+  const maximum = Math.max(
+    1, Number(length) || 0, Number(currentPosition) || 0,
+    ...items.map(item => Number(item.end_offset) || 0),
+  );
+  const entries = [...(toc || [])]
+    .filter(entry => Number.isFinite(Number(entry.position)) && Number(entry.position) >= 0)
+    .sort((left, right) => Number(left.position) - Number(right.position));
+  let sections;
+  if (entries.length) {
+    sections = entries.map((entry, entryIndex) => ({
+      key: `toc:${entryIndex}:${entry.position}`,
+      title: String(entry.title || "未命名目录项"),
+      start: Number(entry.position),
+      end: Number(entries[entryIndex + 1]?.position ?? maximum),
+      annotations: [],
+    }));
+    if (sections[0].start > 0) {
+      sections.unshift({ key: "toc:before", title: "目录之前", start: 0, end: sections[0].start, annotations: [] });
+    }
+  } else {
+    sections = Array.from({ length: 5 }, (_, sectionIndex) => ({
+      key: `position:${sectionIndex}`,
+      title: `阅读位置 ${sectionIndex * 20}%–${(sectionIndex + 1) * 20}%`,
+      start: Math.floor(maximum * sectionIndex / 5),
+      end: Math.floor(maximum * (sectionIndex + 1) / 5),
+      annotations: [],
+    }));
+  }
+  const sectionAt = position => [...sections].reverse().find(section => Number(position) >= section.start) || sections[0];
+  for (const item of items) sectionAt(item.start_offset).annotations.push(item);
+  const current = sectionAt(currentPosition);
+  return sections.filter(section => section.annotations.length || section === current).map(section => ({
+    ...section,
+    current: section === current,
+  }));
+}
+
 function readerTextRects(paragraph) {
   const nodes = [];
   const walker = document.createTreeWalker(paragraph, NodeFilter.SHOW_TEXT);
@@ -173,6 +226,7 @@ export function createReadingRoom({ api, getRoute }) {
   let books = [];
   let book = null;
   let detailBook = null;
+  let detailAnnotations = [];
   let pages = [];
   let index = 0;
   let entered = false;
@@ -201,7 +255,11 @@ export function createReadingRoom({ api, getRoute }) {
   let readerResizeAnchor = null;
   let readerScrollFrame = null;
   let scrollProgressTimer = null;
-  let readerTouch = null;
+  let readerSwipe = null;
+  let notesDrawerGesture = null;
+  let notesDrawerTimer = null;
+  let suppressReaderClick = false;
+  let suppressNotesDrawerClick = false;
   let layoutReady = false;
   let noteSelection = null;
   let selectedRange = null;
@@ -460,7 +518,7 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function jumpToAnnotation(item) {
-    closeReadingDialog(notesDialog);
+    closeNotesDrawer();
     setPosition(item.start_offset).then(() => {
       requestAnimationFrame(() => {
         const marked = [...page.querySelectorAll(".reading-highlight")]
@@ -477,7 +535,7 @@ export function createReadingRoom({ api, getRoute }) {
 
   function discussAnnotation(item) {
     if (!book?.active) { say("先开启共读，再讨论批注"); return; }
-    if (notesDialog.open) closeReadingDialog(notesDialog);
+    if (notesDialog.open) closeNotesDrawer();
     if (noteDialog.open) closeReadingDialog(noteDialog);
     setTimeout(() => {
       setPanel(true);
@@ -571,6 +629,14 @@ export function createReadingRoom({ api, getRoute }) {
     }));
     el("readingReplyText").value = "";
     if (!noteDialog.open) noteDialog.showModal();
+    const noteContent = el("readingNoteContent");
+    requestAnimationFrame(() => {
+      const latest = replies.lastElementChild;
+      const latestTop = latest
+        ? latest.getBoundingClientRect().top - noteContent.getBoundingClientRect().top + noteContent.scrollTop
+        : 0;
+      noteContent.scrollTop = latest ? Math.max(0, latestTop - noteContent.clientHeight + latest.offsetHeight + 24) : 0;
+    });
   }
 
   async function createAnnotation(note = "") {
@@ -630,36 +696,258 @@ export function createReadingRoom({ api, getRoute }) {
     tocDialog.showModal();
   }
 
-  function showNotes() {
+  function resetNotesDrawerPosition(preserveReady = false) {
+    clearTimeout(notesDrawerTimer);
+    notesDialog.classList.remove("drawer-dragging", "drawer-settling");
+    if (!preserveReady) notesDialog.classList.remove("drawer-ready");
+    notesDialog.style.removeProperty("--drawer-x");
+    notesDialog.style.removeProperty("--drawer-backdrop");
+  }
+
+  function settleNotesDrawer(keepOpen) {
+    if (!notesDialog.open) return;
+    clearTimeout(notesDrawerTimer);
+    notesDialog.classList.remove("drawer-dragging");
+    notesDialog.classList.add("drawer-settling");
+    if (!notesDialog.style.getPropertyValue("--drawer-x")) {
+      notesDialog.style.setProperty("--drawer-x", "0px");
+      notesDialog.style.setProperty("--drawer-backdrop", ".1");
+      void notesDialog.offsetWidth;
+    }
+    notesDialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${-notesDialog.offsetWidth}px`);
+    notesDialog.style.setProperty("--drawer-backdrop", keepOpen ? ".1" : "0");
+    const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 210;
+    notesDrawerTimer = setTimeout(() => {
+      if (!keepOpen && notesDialog.open) notesDialog.close();
+      else {
+        notesDialog.classList.add("drawer-ready");
+        resetNotesDrawerPosition(true);
+      }
+    }, duration);
+  }
+
+  function closeNotesDrawer(animate = true) {
+    if (!notesDialog.open) return;
+    if (animate) settleNotesDrawer(false);
+    else notesDialog.close();
+  }
+
+  function showNotes(items = annotations) {
     const list = el("readingNotesList");
     list.replaceChildren();
-    for (const item of annotations) {
-      const card = document.createElement("div");
-      card.className = "reading-note-card reading-note-card-" + (item.author || "sienna");
-      const author = document.createElement("strong");
-      author.className = "reading-note-card-author";
-      author.textContent = item.author === "lucien" ? "Lucien" : "Sienna";
-      const quote = document.createElement("button");
-      quote.type = "button";
-      quote.textContent = item.quote.slice(0, 110);
-      quote.addEventListener("click", () => {
-        closeReadingDialog(notesDialog);
-        jumpToAnnotation(item);
-      });
-      const note = document.createElement("p");
-      note.textContent = item.note || "已划线";
-      const date = document.createElement("small");
-      date.className = "reading-note-date";
-      date.textContent = `${readingDate(item.created_at, true)} · ${(item.replies || []).length} 条回复`;
-      const view = document.createElement("button");
-      view.type = "button";
-      view.textContent = "查看对话";
-      view.addEventListener("click", () => { closeReadingDialog(notesDialog); setTimeout(() => openNote(item), 220); });
-      card.append(author, quote, date, note, view);
-      list.append(card);
+    const currentPosition = !reader.classList.contains("hidden") && layoutReady
+      ? visibleReadingAnchor().offset : Number(book?.position) || 0;
+    const sections = readingAnnotationSections(items, book?.toc, book?.length, currentPosition);
+    for (const section of sections) {
+      const group = document.createElement("details");
+      group.className = "reading-note-group";
+      group.open = section.current;
+      const heading = document.createElement("summary");
+      const name = document.createElement("span");
+      name.textContent = section.title;
+      const count = document.createElement("small");
+      count.textContent = `${section.annotations.length} 条`;
+      heading.append(name, count);
+      const notes = document.createElement("div");
+      notes.className = "reading-note-group-list";
+      for (const item of section.annotations) {
+        const card = document.createElement("div");
+        card.className = "reading-note-card reading-note-card-" + (item.author || "sienna");
+        const view = document.createElement("button");
+        view.type = "button";
+        view.className = "reading-note-card-main";
+        const meta = document.createElement("span");
+        meta.className = "reading-note-card-meta";
+        meta.textContent = `${item.author === "lucien" ? "Lucien" : "Sienna"} · ${(item.replies || []).length} 条回复`;
+        const quote = document.createElement("q");
+        quote.textContent = item.quote.slice(0, 86);
+        const note = document.createElement("span");
+        note.className = "reading-note-card-preview";
+        note.textContent = item.note || "已划线";
+        view.append(meta, quote, note);
+        view.addEventListener("click", () => {
+          const id = book?.id;
+          const inReader = !reader.classList.contains("hidden") && contentChars.length > 0;
+          closeNotesDrawer();
+          setTimeout(() => {
+            if (!id) return;
+            if (inReader && book?.id === id) openNote(item);
+            else openBook(id, item.start_offset, item.id).catch(error => say(error.message, 6000));
+          }, 220);
+        });
+        const locate = document.createElement("button");
+        locate.type = "button";
+        locate.className = "reading-note-locate";
+        locate.textContent = "定位";
+        locate.setAttribute("aria-label", "定位到批注原文");
+        locate.addEventListener("click", () => {
+          const id = book?.id;
+          const inReader = !reader.classList.contains("hidden") && contentChars.length > 0;
+          closeNotesDrawer();
+          setTimeout(() => {
+            if (!id) return;
+            if (inReader && book?.id === id) jumpToAnnotation(item);
+            else openBook(id, item.start_offset).catch(error => say(error.message, 6000));
+          }, 220);
+        });
+        card.append(view, locate);
+        notes.append(card);
+      }
+      if (!section.annotations.length) {
+        const empty = document.createElement("p");
+        empty.className = "reading-note-group-empty";
+        empty.textContent = items.length ? "当前章节还没有批注。" : "还没有划线或笔记。选中文字就可以开始。";
+        notes.append(empty);
+      }
+      group.append(heading, notes);
+      list.append(group);
     }
-    if (!annotations.length) list.textContent = "还没有划线或笔记。选中文字就可以开始。";
-    if (!notesDialog.open) notesDialog.showModal();
+    if (!notesDialog.open) {
+      resetNotesDrawerPosition();
+      notesDialog.showModal();
+    }
+    requestAnimationFrame(() => list.querySelector(".reading-note-group[open]")?.scrollIntoView({ block: "start" }));
+  }
+
+  function startReaderSwipe(event) {
+    const control = event.target.closest("button,a,input,textarea,mark,[contenteditable='true']");
+    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) ||
+        panelOpen || [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog].some(dialog => dialog.open) ||
+        (control && !control.classList.contains("reading-page-edge")) || window.getSelection()?.toString()) return;
+    const bounds = viewport.getBoundingClientRect();
+    readerSwipe = {
+      pointerId: event.pointerId,
+      captureTarget: event.currentTarget,
+      startX: event.clientX,
+      startY: event.clientY,
+      startTime: event.timeStamp,
+      lastX: event.clientX,
+      lastTime: event.timeStamp,
+      velocity: 0,
+      fromNotesEdge: event.clientX <= bounds.left + bounds.width * .28,
+      active: false,
+      intent: null,
+      progress: 0,
+    };
+  }
+
+  function moveReaderSwipe(event) {
+    const gesture = readerSwipe;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+    if (!gesture.active) {
+      const intent = readingSwipeIntent(dx, dy, {
+        fromNotesEdge: gesture.fromNotesEdge,
+        paged: readingAppearance.mode === "paged",
+      });
+      if (!intent) {
+        if (Math.max(Math.abs(dx), Math.abs(dy)) >= 7) readerSwipe = null;
+        return;
+      }
+      gesture.active = true;
+      gesture.intent = intent;
+      gesture.captureTarget.setPointerCapture(event.pointerId);
+      suppressReaderClick = true;
+      if (intent === "notes") {
+        showNotes();
+        clearTimeout(notesDrawerTimer);
+        notesDialog.classList.remove("drawer-settling");
+        notesDialog.classList.add("drawer-dragging");
+        notesDialog.style.setProperty("--drawer-x", `${-notesDialog.offsetWidth}px`);
+        notesDialog.style.setProperty("--drawer-backdrop", "0");
+      }
+    }
+    event.preventDefault();
+    if (gesture.intent === "notes") {
+      const width = Math.max(1, notesDialog.offsetWidth);
+      gesture.progress = Math.max(0, Math.min(1, dx / width));
+      notesDialog.style.setProperty("--drawer-x", `${(1 - gesture.progress) * -width}px`);
+      notesDialog.style.setProperty("--drawer-backdrop", String(gesture.progress * .1));
+      const elapsed = event.timeStamp - gesture.lastTime;
+      if (elapsed > 0) gesture.velocity = (event.clientX - gesture.lastX) / elapsed;
+      gesture.lastX = event.clientX;
+      gesture.lastTime = event.timeStamp;
+    }
+  }
+
+  function finishReaderSwipe(event, cancelled = false) {
+    const gesture = readerSwipe;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    if (gesture.captureTarget.hasPointerCapture(event.pointerId)) gesture.captureTarget.releasePointerCapture(event.pointerId);
+    readerSwipe = null;
+    if (!gesture.active) return;
+    if (gesture.intent === "notes") {
+      const keepOpen = !cancelled && (gesture.velocity > .45 ||
+        (gesture.velocity >= -.45 && gesture.progress >= .35));
+      settleNotesDrawer(keepOpen);
+    } else if (!cancelled && event.timeStamp - gesture.startTime < 600) {
+      const dx = event.clientX - gesture.startX;
+      if (Math.abs(dx) > 50) movePage(gesture.intent === "next" ? 1 : -1);
+    }
+    setTimeout(() => { suppressReaderClick = false; }, 0);
+  }
+
+  function startNotesDrawerClose(event) {
+    if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) ||
+        event.target.closest("textarea,input,[contenteditable='true']") || window.getSelection()?.toString()) return;
+    const bounds = notesDialog.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) return;
+    notesDrawerGesture = {
+      pointerId: event.pointerId,
+      captureTarget: event.currentTarget,
+      startX: event.clientX,
+      startY: event.clientY,
+      lastX: event.clientX,
+      lastTime: event.timeStamp,
+      velocity: 0,
+      active: false,
+      progress: 1,
+    };
+  }
+
+  function moveNotesDrawerClose(event) {
+    const gesture = notesDrawerGesture;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    const dx = event.clientX - gesture.startX;
+    const dy = event.clientY - gesture.startY;
+    if (!gesture.active) {
+      if (Math.max(Math.abs(dx), Math.abs(dy)) < 7) return;
+      if (Math.abs(dx) <= Math.abs(dy) * 1.15 || dx >= 0) {
+        notesDrawerGesture = null;
+        return;
+      }
+      gesture.active = true;
+      gesture.captureTarget.setPointerCapture(event.pointerId);
+      clearTimeout(notesDrawerTimer);
+      notesDialog.classList.remove("drawer-settling");
+      notesDialog.classList.add("drawer-dragging");
+      notesDialog.style.setProperty("--drawer-x", "0px");
+      notesDialog.style.setProperty("--drawer-backdrop", ".1");
+    }
+    event.preventDefault();
+    const width = Math.max(1, notesDialog.offsetWidth);
+    gesture.progress = Math.max(0, Math.min(1, 1 + dx / width));
+    notesDialog.style.setProperty("--drawer-x", `${(1 - gesture.progress) * -width}px`);
+    notesDialog.style.setProperty("--drawer-backdrop", String(gesture.progress * .1));
+    const elapsed = event.timeStamp - gesture.lastTime;
+    if (elapsed > 0) gesture.velocity = (event.clientX - gesture.lastX) / elapsed;
+    gesture.lastX = event.clientX;
+    gesture.lastTime = event.timeStamp;
+  }
+
+  function finishNotesDrawerClose(event, cancelled = false) {
+    const gesture = notesDrawerGesture;
+    if (!gesture || event.pointerId !== gesture.pointerId) return;
+    if (gesture.captureTarget.hasPointerCapture(event.pointerId)) gesture.captureTarget.releasePointerCapture(event.pointerId);
+    notesDrawerGesture = null;
+    if (!gesture.active) return;
+    suppressNotesDrawerClick = true;
+    const keepOpen = cancelled || gesture.velocity > .45 ||
+      (gesture.velocity >= -.45 && gesture.progress >= .65);
+    settleNotesDrawer(keepOpen);
+    setTimeout(() => { suppressNotesDrawerClick = false; }, 0);
   }
   function endpoint(id = book?.id) { return api + "/app/reading/books/" + encodeURIComponent(id); }
   function readingPosition() { return pages[index]?.end ?? 0; }
@@ -857,6 +1145,7 @@ export function createReadingRoom({ api, getRoute }) {
   async function showDetail(item, sourceCover = null) {
     clearConnection();
     detailBook = item;
+    detailAnnotations = [];
     book = item;
     if (sourceCover) sourceCover.style.viewTransitionName = "reading-book-cover";
     const detailCover = makeCover(item);
@@ -869,6 +1158,7 @@ export function createReadingRoom({ api, getRoute }) {
     el("readingDetailProgress").textContent = percent + "%";
     el("readingDetailChapters").textContent = String((item.toc || []).length);
     el("readingDetailNotes").textContent = "…";
+    el("readingDetailAllNotes").disabled = true;
     const toc = el("readingDetailToc");
     toc.replaceChildren(...(item.toc || []).slice(0, 8).map((entry, tocIndex) => {
       const row = document.createElement("button");
@@ -891,9 +1181,11 @@ export function createReadingRoom({ api, getRoute }) {
     try {
       const result = await request(endpoint(item.id) + "/annotations");
       if (detailBook?.id !== item.id || detail.classList.contains("hidden")) return;
+      detailAnnotations = result.annotations;
       el("readingDetailNotes").textContent = String(result.annotations.length);
+      el("readingDetailAllNotes").disabled = false;
       const recent = el("readingDetailAnnotations");
-      recent.replaceChildren(...result.annotations.slice(-4).reverse().map(note => {
+      recent.replaceChildren(...recentReadingAnnotations(result.annotations).map(note => {
         const row = document.createElement("button");
         row.type = "button";
         row.innerHTML = `<strong>${note.author === "lucien" ? "Lucien" : "Sienna"}</strong><q></q><span></span>`;
@@ -1515,7 +1807,6 @@ export function createReadingRoom({ api, getRoute }) {
     fontDecrease.addEventListener("click", () => setAppearance({ fontSize: Math.max(FONT_MIN, readingAppearance.fontSize - 1) }));
     fontIncrease.addEventListener("click", () => setAppearance({ fontSize: Math.min(FONT_MAX, readingAppearance.fontSize + 1) }));
     el("readingTocButton").addEventListener("click", showToc);
-    el("readingNotesButton").addEventListener("click", showNotes);
     el("readingTocClose").addEventListener("click", () => closeReadingDialog(tocDialog));
     tocDialog.addEventListener("click", event => { if (event.target === tocDialog) closeReadingDialog(tocDialog); });
     tocDialog.addEventListener("touchstart", event => { tocTouchStart = event.touches[0]?.clientX ?? null; }, { passive: true });
@@ -1523,7 +1814,25 @@ export function createReadingRoom({ api, getRoute }) {
       if (tocTouchStart != null && tocTouchStart - (event.changedTouches[0]?.clientX ?? tocTouchStart) > 75) closeReadingDialog(tocDialog);
       tocTouchStart = null;
     }, { passive: true });
-    el("readingNotesClose").addEventListener("click", () => closeReadingDialog(notesDialog));
+    el("readingNotesClose").addEventListener("click", () => closeNotesDrawer());
+    notesDialog.addEventListener("pointerdown", startNotesDrawerClose);
+    notesDialog.addEventListener("pointermove", moveNotesDrawerClose);
+    notesDialog.addEventListener("pointerup", event => finishNotesDrawerClose(event));
+    notesDialog.addEventListener("pointercancel", event => finishNotesDrawerClose(event, true));
+    notesDialog.addEventListener("click", event => {
+      if (suppressNotesDrawerClick) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        suppressNotesDrawerClick = false;
+        return;
+      }
+      const bounds = notesDialog.getBoundingClientRect();
+      const outside = event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom;
+      if (event.target === notesDialog && outside) closeNotesDrawer();
+    }, true);
+    notesDialog.addEventListener("cancel", event => { event.preventDefault(); closeNotesDrawer(); });
+    notesDialog.addEventListener("close", () => resetNotesDrawerPosition());
     el("readingTocForm").addEventListener("submit", async event => {
       event.preventDefault();
       if (!book) return;
@@ -1639,6 +1948,7 @@ export function createReadingRoom({ api, getRoute }) {
     el("readingDetailContinue").addEventListener("click", () => {
       if (detailBook) openBook(detailBook.id).catch(error => say(error.message, 6000));
     });
+    el("readingDetailAllNotes").addEventListener("click", () => showNotes(detailAnnotations));
     el("readingDetailEdit").addEventListener("click", openBookEditor);
     el("readingEditBook").addEventListener("click", openBookEditor);
     el("readingEditCancel").addEventListener("click", () => editDialog.close());
@@ -1704,27 +2014,15 @@ export function createReadingRoom({ api, getRoute }) {
         }, 420);
       });
     }, { passive: true });
-    viewport.addEventListener("touchstart", event => {
-      if (readingAppearance.mode === "scroll" || event.touches.length !== 1) { readerTouch = null; return; }
-      const touch = event.touches[0];
-      readerTouch = { id: touch.identifier, x: touch.clientX, y: touch.clientY, time: Date.now() };
-    }, { passive: true });
-    viewport.addEventListener("touchmove", event => {
-      if (event.touches.length !== 1) readerTouch = null;
-    }, { passive: true });
-    viewport.addEventListener("touchcancel", () => { readerTouch = null; }, { passive: true });
-    viewport.addEventListener("touchend", event => {
-      const start = readerTouch;
-      readerTouch = null;
-      if (!start || readingAppearance.mode === "scroll" || event.touches.length || window.getSelection()?.toString()) return;
-      const touch = [...event.changedTouches].find(item => item.identifier === start.id);
-      if (!touch) return;
-      const dx = touch.clientX - start.x;
-      const dy = touch.clientY - start.y;
-      if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.6 && Date.now() - start.time < 600) {
-        movePage(dx < 0 ? 1 : -1);
-      }
-    }, { passive: true });
+    viewport.addEventListener("pointerdown", startReaderSwipe);
+    viewport.addEventListener("pointermove", moveReaderSwipe);
+    viewport.addEventListener("pointerup", event => finishReaderSwipe(event));
+    viewport.addEventListener("pointercancel", event => finishReaderSwipe(event, true));
+    viewport.addEventListener("click", event => {
+      if (!suppressReaderClick) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
     window.addEventListener("keydown", event => {
       if (readingAppearance.mode === "scroll" || reader.classList.contains("hidden") ||
           event.target.closest?.("input,textarea,[contenteditable=true]") ||
