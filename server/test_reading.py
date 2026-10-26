@@ -1,5 +1,6 @@
 """Co-reading parser, local persistence, opt-in and context-boundary regression tests."""
 import io
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -104,6 +105,9 @@ class ReadingLibraryTest(unittest.TestCase):
         self.assertFalse(self.library.reserve_auto(key, 500, now=400))  # no progress
         self.library.update_position(key, 980)
         self.assertTrue(self.library.reserve_auto(key, 980, now=500))
+        self.library.update_position(key, 450)
+        self.assertTrue(self.library.reserve_auto(key, 450, now=700))
+        self.assertFalse(self.library.reserve_auto(key, 450, now=900))  # same checkpoint
         self.library.set_active(key, False)
         self.library.update_position(key, 1500)
         self.assertFalse(self.library.reserve_auto(key, 1500, now=1000))
@@ -240,6 +244,20 @@ class ReadingLibraryTest(unittest.TestCase):
         self.library.note_manual_activity(book["id"])
         self.assertFalse(self.library.reserve_auto(book["id"], 600))
 
+    def test_annotation_events_bypass_reading_gates_and_dedupe_each_event(self):
+        book = self.library.add("notes.txt", b"A" * 1200)
+        self.library.set_active(book["id"], True)
+        self.library.update_position(book["id"], 600)
+        note = self.library.save_annotation(book["id"], 10, 20, "A" * 10, "先聊这里")
+        self.library.note_manual_activity(book["id"])
+
+        self.assertTrue(self.library.reserve_annotation_event(book["id"], note["id"], "note:event-1"))
+        self.assertFalse(self.library.reserve_annotation_event(book["id"], note["id"], "note:event-1"))
+        reply = self.library.add_reply(book["id"], note["id"], "那这一句呢？")
+        self.assertTrue(self.library.reserve_annotation_event(
+            book["id"], note["id"], "reply:" + str(reply["id"]),
+        ))
+
     def test_deleting_a_book_removes_private_text(self):
         book = self.library.add("temporary.txt", b"private reading passage")
         self.assertEqual(len(self.library.list_books()), 1)
@@ -346,6 +364,106 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("她这样做公平吗？", args[4])
         self.assertIn('{"action":"skip"}', args[4])
         self.assertNotIn("UNREAD_SECRET", args[4])
+
+    async def test_annotation_reply_event_keeps_full_thread_and_materializes_model_reply(self):
+        from server import main
+        from server.main import ReadingTalk
+
+        focused = self.library.save_annotation(
+            self.book["id"], 10, 20, "x" * 10, "Lucien 先前留下的批注", author="lucien",
+        )
+        self.library.add_reply(self.book["id"], focused["id"], "Sienna 的第一句", author="sienna")
+        latest = self.library.add_reply(
+            self.book["id"], focused["id"], "Sienna 最新追问必须被看见", author="sienna",
+        )
+        for index in range(5):
+            start = 100 + index * 20
+            self.library.save_annotation(
+                self.book["id"], start, start + 10, "x" * 10, f"较新的其他批注 {index}",
+            )
+
+        prompts = []
+
+        async def submit(conversation_id, _sender, agent_id, _provider_id, prompt, _attachments):
+            prompts.append(prompt)
+            source = self.storage.save_message(
+                conversation_id, "co-reading", agent_id, "user", prompt, [],
+            )
+            self.storage.save_message(
+                conversation_id, "lucien", agent_id, "assistant",
+                json.dumps({
+                    "action": "reply", "annotation_id": focused["id"],
+                    "text": "Lucien 接住了这次追问",
+                }, ensure_ascii=False),
+                [], reply_to_message_id=source["id"],
+            )
+            return {"id": source["id"]}
+
+        body = ReadingTalk(
+            position=550, annotation_id=focused["id"],
+            annotation_event_id="reply:" + str(latest["id"]),
+            agent_id="codex", provider_id="codex",
+        )
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", side_effect=submit,
+        ) as send, patch.object(main.reply_coordinator, "is_busy", return_value=False):
+            first = await main.reading_auto_comment(self.book["id"], body)
+            duplicate = await main.reading_auto_comment(self.book["id"], body)
+            discussion = await main.reading_discussion(self.book["id"])
+
+        self.assertTrue(first["started"])
+        self.assertEqual(first["trigger"], "annotation_event")
+        self.assertEqual(duplicate, {"started": False, "reason": "duplicate_event"})
+        self.assertEqual(send.await_count, 1)
+        self.assertIn("Lucien 先前留下的批注", prompts[0])
+        self.assertIn("Sienna 的第一句", prompts[0])
+        self.assertIn("Sienna 最新追问必须被看见", prompts[0])
+        notes = self.library.annotations(self.book["id"])
+        thread = next(note for note in notes if note["id"] == focused["id"])["replies"]
+        self.assertEqual([reply["author"] for reply in thread], ["sienna", "sienna", "lucien"])
+        self.assertEqual(thread[-1]["text"], "Lucien 接住了这次追问")
+        reply_message = next(item for item in discussion["messages"] if item.get("origin") == "annotation_reply")
+        self.assertEqual(reply_message["meta"]["reading_annotation_id"], focused["id"])
+
+    async def test_busy_annotation_event_is_not_reserved_before_retry(self):
+        from server import main
+        from server.main import ReadingTalk
+
+        note = self.library.save_annotation(self.book["id"], 20, 30, "x" * 10, "继续说说")
+        body = ReadingTalk(
+            position=550, annotation_id=note["id"], annotation_event_id="annotation:busy",
+        )
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock,
+        ) as submit, patch.object(main.reply_coordinator, "is_busy", side_effect=[True, False]):
+            submit.return_value = {"id": 9}
+            busy = await main.reading_auto_comment(self.book["id"], body)
+            retried = await main.reading_auto_comment(self.book["id"], body)
+
+        self.assertEqual(busy, {"started": False, "reason": "busy"})
+        self.assertTrue(retried["started"])
+        self.assertEqual(submit.await_count, 1)
+
+    async def test_failed_annotation_request_releases_event_for_retry(self):
+        from server import main
+        from server.main import ReadingTalk
+        from server.replies import ReplyError
+
+        note = self.library.save_annotation(self.book["id"], 30, 40, "x" * 10, "别漏掉这次")
+        body = ReadingTalk(
+            position=550, annotation_id=note["id"], annotation_event_id="annotation:retry",
+        )
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock,
+        ) as submit, patch.object(main.reply_coordinator, "is_busy", return_value=False):
+            submit.side_effect = [ReplyError(503, "model unavailable"), {"id": 10}]
+            failed = await main.reading_auto_comment(self.book["id"], body)
+            retried = await main.reading_auto_comment(self.book["id"], body)
+
+        self.assertEqual(failed.status_code, 503)
+        self.assertEqual(json.loads(failed.body), {"error": "model unavailable"})
+        self.assertTrue(retried["started"])
+        self.assertEqual(submit.await_count, 2)
 
     async def test_structured_ai_annotation_is_materialized_once_and_not_shown_as_json(self):
         from server import main

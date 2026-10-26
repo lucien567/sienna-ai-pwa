@@ -387,6 +387,16 @@ class ReadingLibrary:
                     "CREATE UNIQUE INDEX IF NOT EXISTS reading_annotation_replies_source "
                     "ON reading_annotation_replies(source_message_id) WHERE source_message_id IS NOT NULL"
                 )
+                db.execute("""CREATE TABLE IF NOT EXISTS reading_annotation_events (
+                    event_id TEXT PRIMARY KEY, book_id TEXT NOT NULL,
+                    annotation_id TEXT NOT NULL, created_at TEXT NOT NULL,
+                    FOREIGN KEY(book_id) REFERENCES reading_books(id) ON DELETE CASCADE,
+                    FOREIGN KEY(annotation_id) REFERENCES reading_annotations(id) ON DELETE CASCADE
+                )""")
+                db.execute(
+                    "CREATE INDEX IF NOT EXISTS reading_annotation_events_book "
+                    "ON reading_annotation_events(book_id,created_at)"
+                )
             self._initialized = True
 
     @staticmethod
@@ -632,6 +642,7 @@ class ReadingLibrary:
                 "DELETE FROM reading_annotation_replies WHERE annotation_id IN "
                 "(SELECT id FROM reading_annotations WHERE book_id=?)", (book_id,)
             )
+            db.execute("DELETE FROM reading_annotation_events WHERE book_id=?", (book_id,))
             db.execute("DELETE FROM reading_annotations WHERE book_id=?", (book_id,))
             db.execute("DELETE FROM reading_books WHERE id=?", (book_id,))
 
@@ -876,8 +887,39 @@ class ReadingLibrary:
                    SET last_auto_at=?,last_auto_position=?
                    WHERE id=? AND active=1 AND position>=? AND (? - manual_at)>=180
                      AND (? - last_auto_at)>=120
-                     AND (last_auto_position<0 OR ?-last_auto_position>=400)
+                     AND (last_auto_position<0 OR abs(?-last_auto_position)>=400)
                      AND ?>=200""",
                 (current, position, book_id, position, current, current, position, position),
             )
             return cursor.rowcount == 1
+
+    def reserve_annotation_event(
+        self, book_id: str, annotation_id: str, event_id: str,
+    ) -> bool:
+        """Atomically reserve one user-authored annotation event."""
+        self._valid_id(book_id)
+        self._valid_id(annotation_id)
+        value = event_id.strip()
+        if not value or len(value) > 160:
+            raise ReadingError("批注事件编号无效")
+        self.initialize()
+        with self._database() as db:
+            exists = db.execute(
+                "SELECT 1 FROM reading_annotations WHERE id=? AND book_id=?",
+                (annotation_id, book_id),
+            ).fetchone()
+            if exists is None:
+                raise LookupError("批注不存在")
+            cursor = db.execute(
+                "INSERT OR IGNORE INTO reading_annotation_events"
+                "(event_id,book_id,annotation_id,created_at) VALUES (?,?,?,?)",
+                (value, book_id, annotation_id, _now()),
+            )
+        return cursor.rowcount == 1
+
+    def release_annotation_event(self, event_id: str) -> None:
+        if not event_id:
+            return
+        self.initialize()
+        with self._database() as db:
+            db.execute("DELETE FROM reading_annotation_events WHERE event_id=?", (event_id,))

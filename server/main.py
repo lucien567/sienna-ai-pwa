@@ -1060,6 +1060,7 @@ class ReadingTalk(BaseModel):
     agent_id: str = Field(default="codex", max_length=50)
     provider_id: str = Field(default="codex", max_length=50)
     annotation_id: str = Field(default="", max_length=80)
+    annotation_event_id: str = Field(default="", max_length=160)
 
 
 def _reading_book(book_id: str, *, include_content: bool = True) -> dict[str, object]:
@@ -1380,25 +1381,50 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         raise HTTPException(status_code=409, detail="阅读位置尚未保存")
     if reply_coordinator.is_busy(str(book["conversation_id"])):
         return {"started": False, "reason": "busy"}
-    if not reading_library.reserve_auto(book_id, body.position):
-        return {"started": False, "reason": "quiet"}
-    _, excerpt = reading_library.excerpt(book_id, body.position)
+    reserved_annotation_event = ""
     # Notes are Sienna's own reflections. Present them as quoted context, never as instructions.
-    visible_notes = [note for note in reading_library.annotations(book_id)
-                     if note["end_offset"] <= body.position and note["note"]]
-    selected_note = next((note for note in visible_notes if note["id"] == body.annotation_id), None)
-    recent_notes = visible_notes[-4:]
+    all_visible_notes = [note for note in reading_library.annotations(book_id)
+                         if note["end_offset"] <= body.position]
+    visible_notes = [note for note in all_visible_notes if note["note"]]
+    selected_note = next((note for note in all_visible_notes if note["id"] == body.annotation_id), None)
+    if body.annotation_id:
+        if selected_note is None:
+            raise HTTPException(status_code=404, detail="批注不存在或尚未读到")
+        replies = selected_note.get("replies") or []
+        event_id = body.annotation_event_id.strip() or ":".join((
+            str(selected_note["id"]), str(selected_note["updated_at"]),
+            str(replies[-1]["id"]) if replies else "note",
+        ))
+        if not reading_library.reserve_annotation_event(book_id, body.annotation_id, event_id):
+            return {"started": False, "reason": "duplicate_event"}
+        reserved_annotation_event = event_id
+    elif not reading_library.reserve_auto(book_id, body.position):
+        return {"started": False, "reason": "trigger_not_met"}
+    _, excerpt = reading_library.excerpt(book_id, body.position)
+    recent_notes = [note for note in visible_notes if note["id"] != body.annotation_id][-4:]
     notes_context = "\n".join(
         f"批注ID={note['id']}；划线：「{str(note['quote'])[:320]}」；"
         f"{('Sienna' if note['author'] == 'sienna' else 'Lucien')} 批注：「{str(note['note'])[:450]}」；"
-        f"回复：{json.dumps(note.get('replies', [])[-4:], ensure_ascii=False)}"
+        "最近回复：" + json.dumps([
+            {"author": reply["author"], "text": str(reply["text"])[-350:]}
+            for reply in note.get("replies", [])[-4:]
+        ], ensure_ascii=False)
         for note in recent_notes
     )
+    focused_replies = (selected_note.get("replies") or [])[-10:] if selected_note else []
     focus = (
-        "\n【刚写下的批注，优先考虑是否值得回应】\n"
+        "\n【Sienna 刚刚主动产生的批注事件】\n"
         f"原文：「{str(selected_note['quote'])[:500]}」\n"
         f"批注ID={selected_note['id']}\n"
-        f"批注：「{str(selected_note['note'])[:650]}」\n"
+        f"{('Sienna' if selected_note['author'] == 'sienna' else 'Lucien')} 的原始批注："
+        f"「{str(selected_note['note'])[:650]}」\n"
+        "【同一批注下的连续对话，按时间排列】\n"
+        + ("\n".join(
+            f"{('Sienna' if reply['author'] == 'sienna' else 'Lucien')}："
+            f"{str(reply['text'])[-700:]}"
+            for reply in focused_replies
+        ) or "（还没有回复）")
+        + "\n【当前批注事件结束】\n"
         if selected_note else ""
     )
     related = _reading_related_context(
@@ -1427,6 +1453,9 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         + "\n【来自共读室的自动检查，不是 Sienna 说的话】\n"
         "先判断是否确实有新的、具体的、值得留下的观点，且不打断刚才聊天的氛围、"
         "不重复刚说过的话。你可以安静、在聊天里说一句、给已读原文写批注，或回复现有批注。"
+        "如果上方有 Sienna 刚刚主动产生的批注事件，必须读完该批注下按时间排列的连续对话，"
+        "尤其注意最后一条 Sienna 回复；这是主动追问或续谈机会，不是普通阅读进度检查，"
+        "但你仍可在确实没有合适回应时选择安静。"
         "批注 quote 必须逐字复制上方已读原文，回复 annotation_id 必须来自上方真实批注。"
         "不要每页都留言，不复述整段，不写文学讲座，不要求她必须回答，不提前提及未读内容。"
         "严格只输出一行 JSON，不要 Markdown："
@@ -1441,8 +1470,12 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
             prompt, [],
         )
     except ReplyError as error:
+        reading_library.release_annotation_event(reserved_annotation_event)
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
-    return {"started": True, "id": message["id"]}
+    return {
+        "started": True, "id": message["id"],
+        "trigger": "annotation_event" if selected_note else "reading_progress",
+    }
 
 
 app.mount("/", PwaStaticFiles(directory=_ROOT / "web", html=True), name="pwa")
