@@ -1192,49 +1192,124 @@ export function createReadingRoom({ api, getRoute }) {
       }
       const carousel = document.createElement("div");
       carousel.className = "reading-detail-note-carousel";
-      const track = document.createElement("div");
-      track.className = "reading-detail-note-track";
-      for (const note of recentNotes) {
+      const stack = document.createElement("div");
+      stack.className = "reading-detail-note-stack";
+      const flowers = [
+        ["reading-note-babys-breath.png", "满天星"],
+        ["reading-note-lily-of-the-valley.png", "铃兰"],
+        ["reading-note-forget-me-not.png", "勿忘我"],
+      ];
+      const cards = recentNotes.map((note, noteIndex) => {
         const card = document.createElement("button");
         card.type = "button";
         card.className = "reading-detail-note-card";
-        card.innerHTML = '<q></q><span></span><small class="reading-detail-note-signature"></small>';
+        card.innerHTML = '<q></q><span></span><img class="reading-detail-note-flower" alt=""><small class="reading-detail-note-signature"></small>';
         card.querySelector("q").textContent = note.quote.slice(0, 160);
         card.querySelector("span").textContent = note.note || "划线";
+        const flower = card.querySelector("img");
+        flower.src = flowers[noteIndex][0];
+        flower.title = flowers[noteIndex][1];
+        flower.draggable = false;
         card.querySelector("small").textContent = note.author === "lucien" ? "L" : "S";
-        card.addEventListener("click", () => openBook(item.id, note.start_offset, note.id).catch(error => say(error.message, 6000)));
-        track.append(card);
-      }
-      const controls = document.createElement("div");
-      controls.className = "reading-detail-note-controls";
-      const previous = document.createElement("button");
-      previous.type = "button";
-      previous.setAttribute("aria-label", "上一条最近批注");
-      previous.textContent = "‹";
-      const indicator = document.createElement("output");
-      indicator.setAttribute("aria-live", "polite");
-      const next = document.createElement("button");
-      next.type = "button";
-      next.setAttribute("aria-label", "下一条最近批注");
-      next.textContent = "›";
+        stack.append(card);
+        return card;
+      });
       let currentIndex = 0;
-      const updateControls = index => {
-        currentIndex = Math.max(0, Math.min(recentNotes.length - 1, index));
-        previous.disabled = currentIndex === 0;
-        next.disabled = currentIndex === recentNotes.length - 1;
-        indicator.value = `${currentIndex + 1} / ${recentNotes.length}`;
+      let noteGesture = null;
+      let noteFlipping = false;
+      let ignoreNoteClickUntil = 0;
+      const arrangeCards = (step = 1) => {
+        cards.forEach((card, cardIndex) => {
+          const depth = step > 0
+            ? (cardIndex - currentIndex + cards.length) % cards.length
+            : (currentIndex - cardIndex + cards.length) % cards.length;
+          card.dataset.noteDepth = String(depth);
+          card.tabIndex = depth === 0 ? 0 : -1;
+          card.setAttribute("aria-hidden", depth === 0 ? "false" : "true");
+        });
       };
-      const showRecent = index => {
-        updateControls(index);
-        track.scrollTo({ left: track.clientWidth * currentIndex, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      const clearNoteDrag = card => {
+        card.classList.remove("reading-detail-note-dragging");
+        card.style.removeProperty("--note-drag-x");
+        card.style.removeProperty("--note-drag-y");
+        card.style.removeProperty("--note-drag-rotate");
+        card.style.removeProperty("--note-drag-tilt");
       };
-      previous.addEventListener("click", () => showRecent(currentIndex - 1));
-      next.addEventListener("click", () => showRecent(currentIndex + 1));
-      track.addEventListener("scroll", () => updateControls(Math.round(track.scrollLeft / Math.max(1, track.clientWidth))), { passive: true });
-      controls.append(previous, indicator, next);
-      carousel.append(track, controls);
+      cards.forEach((card, cardIndex) => card.addEventListener("click", event => {
+        if (performance.now() < ignoreNoteClickUntil || card.dataset.noteDepth !== "0") {
+          event.preventDefault();
+          event.stopPropagation();
+          return;
+        }
+        const note = recentNotes[cardIndex];
+        openBook(item.id, note.start_offset, note.id).catch(error => say(error.message, 6000));
+      }));
+      stack.addEventListener("pointerdown", event => {
+        const card = event.target.closest(".reading-detail-note-card[data-note-depth='0']");
+        if (!card || cards.length < 2 || noteFlipping || !event.isPrimary ||
+            (event.pointerType === "mouse" && event.button !== 0)) return;
+        noteGesture = {
+          pointerId: event.pointerId, card, startX: event.clientX, startY: event.clientY,
+          lastX: event.clientX, lastTime: event.timeStamp, velocity: 0, horizontal: false, step: 1,
+        };
+      });
+      stack.addEventListener("pointermove", event => {
+        if (!noteGesture || noteGesture.pointerId !== event.pointerId) return;
+        const dx = event.clientX - noteGesture.startX;
+        const dy = event.clientY - noteGesture.startY;
+        if (!noteGesture.horizontal) {
+          if (Math.max(Math.abs(dx), Math.abs(dy)) < 7) return;
+          if (Math.abs(dx) <= Math.abs(dy) * 1.15) {
+            noteGesture = null;
+            return;
+          }
+          noteGesture.horizontal = true;
+          stack.setPointerCapture(event.pointerId);
+          noteGesture.card.classList.add("reading-detail-note-dragging");
+        }
+        event.preventDefault();
+        noteGesture.step = dx < 0 ? 1 : -1;
+        arrangeCards(noteGesture.step);
+        const elapsed = Math.max(1, event.timeStamp - noteGesture.lastTime);
+        noteGesture.velocity = (event.clientX - noteGesture.lastX) / elapsed;
+        noteGesture.lastX = event.clientX;
+        noteGesture.lastTime = event.timeStamp;
+        noteGesture.card.style.setProperty("--note-drag-x", `${dx}px`);
+        noteGesture.card.style.setProperty("--note-drag-y", `${-Math.min(8, Math.abs(dx) * .08)}px`);
+        noteGesture.card.style.setProperty("--note-drag-rotate", `${Math.max(-5, Math.min(5, dx / 24))}deg`);
+        noteGesture.card.style.setProperty("--note-drag-tilt", `${Math.max(-3, Math.min(3, -dx / 40))}deg`);
+      });
+      const finishNoteGesture = (event, cancelled = false) => {
+        if (!noteGesture || noteGesture.pointerId !== event.pointerId) return;
+        const gesture = noteGesture;
+        noteGesture = null;
+        if (stack.hasPointerCapture(event.pointerId)) stack.releasePointerCapture(event.pointerId);
+        if (!gesture.horizontal) return;
+        const dx = event.clientX - gesture.startX;
+        const threshold = Math.min(52, stack.clientWidth * .15);
+        const shouldFlip = !cancelled && (Math.abs(dx) >= threshold ||
+          (Math.abs(dx) > 18 && Math.abs(gesture.velocity) > .35));
+        ignoreNoteClickUntil = performance.now() + 420;
+        clearNoteDrag(gesture.card);
+        if (!shouldFlip) {
+          arrangeCards();
+          return;
+        }
+        noteFlipping = true;
+        gesture.card.classList.add(gesture.step > 0 ? "reading-detail-note-flip-left" : "reading-detail-note-flip-right");
+        const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 240;
+        setTimeout(() => {
+          gesture.card.classList.remove("reading-detail-note-flip-left", "reading-detail-note-flip-right");
+          currentIndex = (currentIndex + gesture.step + cards.length) % cards.length;
+          arrangeCards();
+          noteFlipping = false;
+        }, duration);
+      };
+      stack.addEventListener("pointerup", event => finishNoteGesture(event));
+      stack.addEventListener("pointercancel", event => finishNoteGesture(event, true));
+      carousel.append(stack);
       recent.replaceChildren(carousel);
-      updateControls(0);
+      arrangeCards();
     } catch (error) {
       el("readingDetailAnnotations").textContent = "批注暂时无法读取。";
     }

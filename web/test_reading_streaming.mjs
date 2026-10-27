@@ -211,15 +211,23 @@ test("notes use one grouped drawer and a fixed detail-sheet header", () => {
   assert.match(styles, /\.reading-notes-drawer \.reading-dialog-body \{[^}]*align-content:start;[^}]*grid-auto-rows:max-content;/);
 });
 
-test("book details show the latest annotations as one swipeable note at a time", () => {
+test("book details cycle the latest annotations as a swipeable paper stack", () => {
   const styles = readFileSync(new URL("./app.css", import.meta.url), "utf8");
   const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
   assert.match(source, /const recentNotes = recentReadingAnnotations\(result\.annotations\)/);
   assert.match(source, /card\.querySelector\("small"\)\.textContent = note\.author === "lucien" \? "L" : "S"/);
-  assert.match(source, /indicator\.value = `\$\{currentIndex \+ 1\} \/ \$\{recentNotes\.length\}`/);
+  assert.match(source, /reading-note-babys-breath\.png/);
+  assert.match(source, /reading-note-lily-of-the-valley\.png/);
+  assert.match(source, /reading-note-forget-me-not\.png/);
+  assert.match(source, /stack\.addEventListener\("pointermove"/);
+  assert.match(source, /currentIndex = \(currentIndex \+ gesture\.step \+ cards\.length\) % cards\.length/);
+  assert.match(source, /performance\.now\(\) < ignoreNoteClickUntil/);
+  assert.doesNotMatch(source, /reading-detail-note-controls|indicator\.value/);
   assert.match(source, /openBook\(item\.id, note\.start_offset, note\.id\)/);
-  assert.match(styles, /grid-auto-columns:100%;[^}]*scroll-snap-type:x mandatory/);
-  assert.match(styles, /background:linear-gradient\(145deg,#fffaf0,#f7eedb\)/);
+  assert.match(styles, /background-color:#F5F7F7/);
+  assert.match(styles, /\.reading-detail-note-card\[data-note-depth="1"\]/);
+  assert.match(styles, /\.reading-detail-note-card\.reading-detail-note-flip-left/);
+  assert.match(styles, /mix-blend-mode:multiply/);
 });
 
 test("mobile paging uses the shared pointer decision without waiting for async work", () => {
