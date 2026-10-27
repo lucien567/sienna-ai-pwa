@@ -325,6 +325,11 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1], "sienna")
         self.assertEqual(args[4], "这段你怎么看？")
         self.assertIn("已读原文", args[6])
+        self.assertIn("我正在和 Sienna 一起读书", args[6])
+        self.assertIn("区分真实经历与想象", args[6])
+        self.assertIn("不必每次提到 Sienna", args[6])
+        self.assertIn("可以猜测后续剧情", args[6])
+        self.assertNotIn("不猜测或剧透后续章节", args[6])
         self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_proactive_uses_system_origin_and_does_not_repeat(self):
@@ -362,6 +367,11 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[1], "co-reading")
         self.assertEqual(args[2:4], ("claude", "openai_compatible"))
         self.assertIn("她这样做公平吗？", args[4])
+        self.assertIn("此刻是否有自然想说的话，或者有没有想继续的对话", args[4])
+        self.assertIn("不把每页留言当作目标", args[4])
+        self.assertIn("不强制使用亲昵称呼", args[4])
+        self.assertNotIn("值得留下的观点", args[4])
+        self.assertNotIn("不写文学讲座", args[4])
         self.assertIn('{"action":"skip"}', args[4])
         self.assertNotIn("UNREAD_SECRET", args[4])
 

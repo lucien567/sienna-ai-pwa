@@ -4,7 +4,8 @@ import test from "node:test";
 
 import {
   applyReadingReplyDelta, completeReadingReply, createReadingProgressQueue,
-  pageIndexForReadingOffset, paragraphsForReading, readingCheckpointReached,
+  pageIndexForReadingOffset, paragraphsForReading, readingAnnotationSections,
+  readingCheckpointReached, readingSwipeIntent, recentReadingAnnotations,
 } from "./reading.js";
 
 test("refresh and SSE reconnect preserve independent reply state", () => {
@@ -131,6 +132,45 @@ test("reading checkpoints use bidirectional distance without repeating one posit
   assert.equal(readingCheckpointReached(199, -1), false);
 });
 
+test("annotation sections follow the real toc and current reading chapter", () => {
+  const notes = [
+    { id: "first", start_offset: 120, end_offset: 140 },
+    { id: "third", start_offset: 920, end_offset: 940 },
+  ];
+  const toc = [
+    { title: "第一章", position: 0 },
+    { title: "第二章", position: 400 },
+    { title: "第三章", position: 800 },
+  ];
+  const middle = readingAnnotationSections(notes, toc, 1200, 650);
+  assert.equal(middle.find(section => section.current)?.title, "第二章");
+  assert.deepEqual(middle.find(section => section.title === "第一章").annotations.map(note => note.id), ["first"]);
+  assert.deepEqual(middle.find(section => section.title === "第三章").annotations.map(note => note.id), ["third"]);
+  assert.equal(readingAnnotationSections(notes, toc, 1200, 150).find(section => section.current)?.title, "第一章");
+});
+
+test("books without a toc use honest reading-position ranges", () => {
+  const sections = readingAnnotationSections(
+    [{ id: "late", start_offset: 810, end_offset: 830 }], [], 1000, 430,
+  );
+  assert.equal(sections.find(section => section.current)?.title, "阅读位置 40%–60%");
+  assert.equal(sections.find(section => section.annotations.length)?.title, "阅读位置 80%–100%");
+  assert.equal(sections.some(section => section.title.includes("章")), false);
+});
+
+test("book details select the latest three annotations by update time", () => {
+  const notes = [1, 4, 2, 3].map(value => ({ id: value, updated_at: `2026-10-0${value}T00:00:00Z` }));
+  assert.deepEqual(recentReadingAnnotations(notes).map(note => note.id), [4, 3, 2]);
+});
+
+test("one horizontal gesture belongs to either notes or paging", () => {
+  assert.equal(readingSwipeIntent(70, 8, { fromNotesEdge: true, paged: true }), "notes");
+  assert.equal(readingSwipeIntent(-70, 8, { fromNotesEdge: true, paged: true }), "next");
+  assert.equal(readingSwipeIntent(70, 8, { fromNotesEdge: false, paged: true }), "previous");
+  assert.equal(readingSwipeIntent(20, 45, { fromNotesEdge: true, paged: true }), null);
+  assert.equal(readingSwipeIntent(-70, 8, { fromNotesEdge: false, paged: false }), null);
+});
+
 test("continuous scrolling and annotation events use their dedicated trigger paths", () => {
   const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
   assert.match(source, /scrollProgressTimer = setTimeout\(\(\) => \{\s*saveProgress\(readingPosition\(\)\);\s*scheduleComment\(\);/s);
@@ -153,6 +193,49 @@ test("reader keeps only theme-aware edge paging controls", () => {
   assert.match(styles, /background:color-mix\(in srgb,var\(--reading-paper\) 82%,transparent\)/);
   assert.doesNotMatch(source, /if \(delta > 0\) await saveProgress/);
   assert.match(source, /void saveProgress\(position\)/);
+});
+
+test("notes use one grouped drawer and a fixed detail-sheet header", () => {
+  const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
+  const styles = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.doesNotMatch(html, /id="readingNotesButton"/);
+  assert.match(html, /id="readingDetailAllNotes"/);
+  assert.match(html, /id="readingNoteContent"/);
+  assert.match(source, /recentReadingAnnotations\(result\.annotations\)/);
+  assert.match(source, /readingAnnotationSections\(items, book\?\.toc/);
+  assert.match(source, /latest\.getBoundingClientRect\(\)\.top - noteContent\.getBoundingClientRect\(\)\.top/);
+  assert.match(source, /jumpToAnnotation\(item\)/);
+  assert.match(styles, /\.reading-note-sheet \{ display:flex; flex-direction:column;/);
+  assert.match(styles, /\.reading-note-content \{ min-height:0; overflow-y:auto;/);
+  assert.match(styles, /\.reading-notes-drawer \.reading-dialog-body \{[^}]*align-content:start;[^}]*grid-auto-rows:max-content;/);
+});
+
+test("book details cycle the latest annotations as a swipeable paper stack", () => {
+  const styles = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.match(source, /const recentNotes = recentReadingAnnotations\(result\.annotations\)/);
+  assert.match(source, /card\.querySelector\("small"\)\.textContent = note\.author === "lucien" \? "L" : "S"/);
+  assert.match(source, /reading-note-babys-breath\.png/);
+  assert.match(source, /reading-note-lily-of-the-valley\.png/);
+  assert.match(source, /reading-note-forget-me-not\.png/);
+  assert.match(source, /stack\.addEventListener\("pointermove"/);
+  assert.match(source, /currentIndex = \(currentIndex \+ gesture\.step \+ cards\.length\) % cards\.length/);
+  assert.match(source, /performance\.now\(\) < ignoreNoteClickUntil/);
+  assert.doesNotMatch(source, /reading-detail-note-controls|indicator\.value/);
+  assert.match(source, /openBook\(item\.id, note\.start_offset, note\.id\)/);
+  assert.match(styles, /background-color:#F5F7F7/);
+  assert.match(styles, /\.reading-detail-note-card\[data-note-depth="1"\]/);
+  assert.match(styles, /\.reading-detail-note-card\.reading-detail-note-flip-left/);
+  assert.match(styles, /mix-blend-mode:multiply/);
+});
+
+test("mobile paging uses the shared pointer decision without waiting for async work", () => {
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.match(source, /viewport\.addEventListener\("pointerup", event => finishReaderSwipe\(event\)\)/);
+  assert.doesNotMatch(source, /viewport\.addEventListener\("touchend"/);
+  assert.match(source, /movePage\(gesture\.intent === "next" \? 1 : -1\)/);
+  assert.match(source, /showPage\(\);\s*void saveProgress\(position\);/s);
 });
 
 test("cross-space cards reuse the existing reader and preserve the mounted chat", () => {

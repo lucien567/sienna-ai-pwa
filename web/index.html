@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=75">
+  <link rel="stylesheet" href="app.css?v=78">
 </head>
 <body>
   <section id="login" class="login">
@@ -275,7 +275,7 @@
           <div class="reading-detail-hero"><div id="readingDetailCover"></div><div class="reading-detail-copy"><h2 id="readingDetailTitle"></h2><p id="readingDetailAuthor"></p><span id="readingDetailStatus"></span><button id="readingDetailContinue" type="button">继续阅读</button></div></div>
           <div class="reading-detail-stats"><span><strong id="readingDetailProgress">0%</strong>进度</span><span><strong id="readingDetailChapters">0</strong>章节</span><span><strong id="readingDetailNotes">0</strong>批注</span></div>
           <div class="reading-detail-section"><strong>目录</strong><div id="readingDetailToc" class="reading-detail-toc"></div></div>
-          <div class="reading-detail-section"><strong>最近批注</strong><div id="readingDetailAnnotations" class="reading-detail-annotations"></div></div>
+          <div class="reading-detail-section"><div class="reading-detail-section-head"><strong>最近批注</strong><button id="readingDetailAllNotes" type="button" disabled>查看全部批注</button></div><div id="readingDetailAnnotations" class="reading-detail-annotations"></div></div>
         </div>
       </section>
       <div id="readingReader" class="reading-reader hidden">
@@ -283,7 +283,6 @@
           <button id="readingBackShelf" type="button" class="reading-back-shelf">‹ 返回书架</button>
           <button id="readingEditBook" type="button" class="reading-book-edit">编辑书籍</button>
           <button id="readingTocButton" type="button" class="reading-book-edit">目录</button>
-          <button id="readingNotesButton" type="button" class="reading-book-edit">笔记</button>
           <button id="readingToggle" type="button" class="reading-toggle" role="switch" aria-checked="false" aria-label="开启与 Lucien 共读" disabled><span class="reading-toggle-track"><span class="reading-toggle-knob"></span></span><span class="reading-toggle-label">共读</span></button>
           <button id="readingAppearanceButton" type="button" class="reading-appearance-button" aria-label="阅读设置：纸张颜色和字号" title="阅读设置">Aa</button>
         </div>
@@ -340,8 +339,8 @@
         <p class="reading-appearance-description">仅调整书页；共读对话与小家的外观保持不变。选择会自动保存。</p>
       </dialog>
       <dialog id="readingTocDialog" class="reading-side-dialog reading-toc-drawer"><div class="reading-dialog-head"><strong>本书目录</strong><button id="readingTocClose" type="button">关闭</button></div><div id="readingTocList" class="reading-dialog-body"></div><form id="readingTocForm" class="reading-add-chapter"><input id="readingTocTitle" maxlength="100" placeholder="手动添加当前章节标题" aria-label="章节标题"><button type="submit">添加</button></form></dialog>
-      <dialog id="readingNotesDialog" class="reading-side-dialog reading-notes-drawer"><div class="reading-dialog-head"><strong>双方批注</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
-      <dialog id="readingNoteDialog" class="reading-note-dialog"><div class="reading-note-sheet"><div class="reading-dialog-head"><strong id="readingNoteTitle">写批注</strong><button id="readingNoteCancel" type="button">关闭</button></div><div id="readingNoteAuthor" class="reading-note-author"></div><blockquote id="readingNoteQuote"></blockquote><div id="readingNoteColors" class="reading-note-colors" role="group" aria-label="高亮颜色"><button type="button" data-note-color="blue" aria-label="冰蓝"></button><button type="button" data-note-color="yellow" aria-label="柔黄"></button><button type="button" data-note-color="pink" aria-label="浅粉"></button><button type="button" data-note-color="green" aria-label="青绿"></button></div><form id="readingNoteForm" method="dialog"><textarea id="readingNoteText" rows="4" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteDelete" type="button" class="secondary-button">删除</button><button id="readingNoteSave" type="submit">保存</button></div></form><div id="readingNoteReplies" class="reading-note-replies"></div><form id="readingReplyForm" class="reading-reply-form"><textarea id="readingReplyText" rows="2" maxlength="2000" placeholder="继续回复这条批注……"></textarea><button type="submit">回复</button></form><button id="readingDiscussNote" class="reading-discuss-note" type="button">转入共读聊天</button></div></dialog>
+      <dialog id="readingNotesDialog" class="reading-side-dialog reading-notes-drawer" data-drawer-side="left"><div class="reading-dialog-head"><strong>双方批注</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
+      <dialog id="readingNoteDialog" class="reading-note-dialog"><div class="reading-note-sheet"><div class="reading-dialog-head"><strong id="readingNoteTitle">写批注</strong><button id="readingNoteCancel" type="button">关闭</button></div><div id="readingNoteContent" class="reading-note-content"><div id="readingNoteAuthor" class="reading-note-author"></div><blockquote id="readingNoteQuote"></blockquote><div id="readingNoteColors" class="reading-note-colors" role="group" aria-label="高亮颜色"><button type="button" data-note-color="blue" aria-label="冰蓝"></button><button type="button" data-note-color="yellow" aria-label="柔黄"></button><button type="button" data-note-color="pink" aria-label="浅粉"></button><button type="button" data-note-color="green" aria-label="青绿"></button></div><form id="readingNoteForm" method="dialog"><textarea id="readingNoteText" rows="4" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteDelete" type="button" class="secondary-button">删除</button><button id="readingNoteSave" type="submit">保存</button></div></form><div id="readingNoteReplies" class="reading-note-replies"></div><form id="readingReplyForm" class="reading-reply-form"><textarea id="readingReplyText" rows="2" maxlength="2000" placeholder="继续回复这条批注……"></textarea><button type="submit">回复</button></form><button id="readingDiscussNote" class="reading-discuss-note" type="button">转入共读聊天</button></div></div></dialog>
       <dialog id="readingEditDialog" class="reading-edit-dialog">
         <form id="readingEditForm" method="dialog" class="reading-edit-form">
           <h2>编辑书籍</h2>
@@ -409,6 +408,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=76"></script>
+  <script type="module" src="app.js?v=79"></script>
 </body>
 </html>
