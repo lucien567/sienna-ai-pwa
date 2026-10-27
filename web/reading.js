@@ -1185,16 +1185,56 @@ export function createReadingRoom({ api, getRoute }) {
       el("readingDetailNotes").textContent = String(result.annotations.length);
       el("readingDetailAllNotes").disabled = false;
       const recent = el("readingDetailAnnotations");
-      recent.replaceChildren(...recentReadingAnnotations(result.annotations).map(note => {
-        const row = document.createElement("button");
-        row.type = "button";
-        row.innerHTML = `<strong>${note.author === "lucien" ? "Lucien" : "Sienna"}</strong><q></q><span></span>`;
-        row.querySelector("q").textContent = note.quote.slice(0, 80);
-        row.querySelector("span").textContent = note.note || "划线";
-        row.addEventListener("click", () => openBook(item.id, note.start_offset, note.id).catch(error => say(error.message, 6000)));
-        return row;
-      }));
-      if (!recent.childElementCount) recent.textContent = "还没有页边批注。";
+      const recentNotes = recentReadingAnnotations(result.annotations);
+      if (!recentNotes.length) {
+        recent.textContent = "还没有页边批注。";
+        return;
+      }
+      const carousel = document.createElement("div");
+      carousel.className = "reading-detail-note-carousel";
+      const track = document.createElement("div");
+      track.className = "reading-detail-note-track";
+      for (const note of recentNotes) {
+        const card = document.createElement("button");
+        card.type = "button";
+        card.className = "reading-detail-note-card";
+        card.innerHTML = '<q></q><span></span><small class="reading-detail-note-signature"></small>';
+        card.querySelector("q").textContent = note.quote.slice(0, 160);
+        card.querySelector("span").textContent = note.note || "划线";
+        card.querySelector("small").textContent = note.author === "lucien" ? "L" : "S";
+        card.addEventListener("click", () => openBook(item.id, note.start_offset, note.id).catch(error => say(error.message, 6000)));
+        track.append(card);
+      }
+      const controls = document.createElement("div");
+      controls.className = "reading-detail-note-controls";
+      const previous = document.createElement("button");
+      previous.type = "button";
+      previous.setAttribute("aria-label", "上一条最近批注");
+      previous.textContent = "‹";
+      const indicator = document.createElement("output");
+      indicator.setAttribute("aria-live", "polite");
+      const next = document.createElement("button");
+      next.type = "button";
+      next.setAttribute("aria-label", "下一条最近批注");
+      next.textContent = "›";
+      let currentIndex = 0;
+      const updateControls = index => {
+        currentIndex = Math.max(0, Math.min(recentNotes.length - 1, index));
+        previous.disabled = currentIndex === 0;
+        next.disabled = currentIndex === recentNotes.length - 1;
+        indicator.value = `${currentIndex + 1} / ${recentNotes.length}`;
+      };
+      const showRecent = index => {
+        updateControls(index);
+        track.scrollTo({ left: track.clientWidth * currentIndex, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+      };
+      previous.addEventListener("click", () => showRecent(currentIndex - 1));
+      next.addEventListener("click", () => showRecent(currentIndex + 1));
+      track.addEventListener("scroll", () => updateControls(Math.round(track.scrollLeft / Math.max(1, track.clientWidth))), { passive: true });
+      controls.append(previous, indicator, next);
+      carousel.append(track, controls);
+      recent.replaceChildren(carousel);
+      updateControls(0);
     } catch (error) {
       el("readingDetailAnnotations").textContent = "批注暂时无法读取。";
     }

@@ -1637,11 +1637,19 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .reading-detail-section-head>strong { font-size:.78rem; color:#7892a8; }
 .reading-detail-section-head button { padding:7px 10px; border-radius:10px; background:#e5f0f8; color:#567a98; font-size:.72rem; }
 .reading-detail-toc,.reading-detail-annotations { display:grid; gap:8px; }
-.reading-detail-toc button,.reading-detail-annotations button { display:grid; grid-template-columns:38px 1fr; gap:8px; width:100%; padding:13px 15px; border:1px solid #d6e5f0; border-radius:13px; background:#f8fbfdbd; color:#4d6c87; text-align:left; }
+.reading-detail-toc button { display:grid; grid-template-columns:38px 1fr; gap:8px; width:100%; padding:13px 15px; border:1px solid #d6e5f0; border-radius:13px; background:#f8fbfdbd; color:#4d6c87; text-align:left; }
 .reading-detail-toc button span { color:#9ab0c0; font-size:.7rem; }
-.reading-detail-annotations button { grid-template-columns:70px 1fr; }
-.reading-detail-annotations button q,.reading-detail-annotations button span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.reading-detail-annotations button span { grid-column:2; color:#7b93a7; font-size:.74rem; }
+.reading-detail-note-carousel { min-width:0; }
+.reading-detail-note-track { display:grid; grid-auto-flow:column; grid-auto-columns:100%; overflow-x:auto; scroll-snap-type:x mandatory; scrollbar-width:none; border-radius:18px; }
+.reading-detail-note-track::-webkit-scrollbar { display:none; }
+.reading-detail-note-card { position:relative; min-height:164px; width:100%; display:flex; flex-direction:column; align-items:stretch; gap:12px; scroll-snap-align:start; padding:22px 42px 24px 22px; border:1px solid #d8d5c5; border-radius:18px; background:linear-gradient(145deg,#fffaf0,#f7eedb); color:#536b7b; text-align:left; box-shadow:0 10px 24px #49647b18,inset 0 1px 0 #fff; }
+.reading-detail-note-card q { display:-webkit-box; overflow:hidden; color:#7790a2; font:italic .78rem/1.65 Georgia,"Noto Serif SC",serif; -webkit-box-orient:vertical; -webkit-line-clamp:2; }
+.reading-detail-note-card>span { display:-webkit-box; overflow:hidden; color:#405f76; font:.9rem/1.7 Georgia,"Noto Serif SC",serif; white-space:pre-wrap; -webkit-box-orient:vertical; -webkit-line-clamp:3; }
+.reading-detail-note-signature { position:absolute; right:17px; bottom:14px; display:grid; place-items:center; width:24px; height:24px; border-radius:50%; background:#dceaf3; color:#557a96; font:700 .68rem/1 Georgia,serif; }
+.reading-detail-note-controls { display:flex; align-items:center; justify-content:center; gap:12px; margin-top:10px; color:#718da3; }
+.reading-detail-note-controls button { width:32px; height:32px; padding:0; border:1px solid #cfdfeb; border-radius:50%; background:#e7f0f6; color:#587b96; box-shadow:none; font-size:1.15rem; }
+.reading-detail-note-controls button:disabled { opacity:.34; }
+.reading-detail-note-controls output { min-width:42px; text-align:center; font-size:.72rem; }
 @keyframes reading-surface-in { from { opacity:0; transform:translateX(18px); } to { opacity:1; transform:none; } }
 ::view-transition-old(reading-book-cover),::view-transition-new(reading-book-cover) { animation-duration:.32s; animation-timing-function:cubic-bezier(.2,.75,.25,1); }
 .reading-reader { position:absolute; inset:0; z-index:20; background:var(--reading-frame); }
@@ -1694,7 +1702,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .reading-side-dialog { max-height:var(--reading-visual-height,100dvh); }
 .reading-notes-drawer { position:fixed; inset:0 auto 0 0; margin:0; width:min(88vw,410px); max-width:none; height:100dvh; max-height:var(--reading-visual-height,100dvh); padding:max(16px,env(safe-area-inset-top)) 14px max(14px,env(safe-area-inset-bottom)); border-radius:0 22px 22px 0; background:#edf6fff3; backdrop-filter:blur(24px); box-shadow:15px 0 45px #25497144; touch-action:pan-y; }
 .reading-notes-drawer[open] { display:flex; flex-direction:column; animation:reading-drawer-in .24s cubic-bezier(.2,.75,.25,1); }
-.reading-notes-drawer .reading-dialog-body { flex:1; min-height:0; max-height:none; touch-action:pan-y; }
+.reading-notes-drawer .reading-dialog-body { flex:1; min-height:0; max-height:none; align-content:start; grid-auto-rows:max-content; touch-action:pan-y; }
 .reading-notes-drawer[open].drawer-ready { animation:none; }
 .reading-notes-drawer[open].drawer-dragging,.reading-notes-drawer[open].drawer-settling { animation:none; transform:translateX(var(--drawer-x,0)); will-change:transform; }
 .reading-notes-drawer[open].drawer-dragging { transition:none; }

@@ -208,6 +208,18 @@ test("notes use one grouped drawer and a fixed detail-sheet header", () => {
   assert.match(source, /jumpToAnnotation\(item\)/);
   assert.match(styles, /\.reading-note-sheet \{ display:flex; flex-direction:column;/);
   assert.match(styles, /\.reading-note-content \{ min-height:0; overflow-y:auto;/);
+  assert.match(styles, /\.reading-notes-drawer \.reading-dialog-body \{[^}]*align-content:start;[^}]*grid-auto-rows:max-content;/);
+});
+
+test("book details show the latest annotations as one swipeable note at a time", () => {
+  const styles = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  const source = readFileSync(new URL("./reading.js", import.meta.url), "utf8");
+  assert.match(source, /const recentNotes = recentReadingAnnotations\(result\.annotations\)/);
+  assert.match(source, /card\.querySelector\("small"\)\.textContent = note\.author === "lucien" \? "L" : "S"/);
+  assert.match(source, /indicator\.value = `\$\{currentIndex \+ 1\} \/ \$\{recentNotes\.length\}`/);
+  assert.match(source, /openBook\(item\.id, note\.start_offset, note\.id\)/);
+  assert.match(styles, /grid-auto-columns:100%;[^}]*scroll-snap-type:x mandatory/);
+  assert.match(styles, /background:linear-gradient\(145deg,#fffaf0,#f7eedb\)/);
 });
 
 test("mobile paging uses the shared pointer decision without waiting for async work", () => {
