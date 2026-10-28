@@ -8,6 +8,7 @@ on:
       - "server/space_context.py"
       - "server/main.py"
       - "server/test_reading.py"
+      - "server/test_replies.py"
       - "server/test_space_context.py"
       - "server/test_streaming.py"
       - "server/integrations.py"
@@ -25,6 +26,7 @@ on:
       - "server/space_context.py"
       - "server/main.py"
       - "server/test_reading.py"
+      - "server/test_replies.py"
       - "server/test_space_context.py"
       - "web/**"
 
