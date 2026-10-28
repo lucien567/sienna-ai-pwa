@@ -3,7 +3,6 @@ import hashlib
 import json
 import tempfile
 import threading
-import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1432,7 +1431,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 self.server.calls += 1
                 name = body["params"]["name"]
                 self.server.names.append(name)
-                time.sleep(0.1)
+                self.server.parallel_requests.wait()
                 if name == "breath_search":
                     self.server.query = body["params"]["arguments"]["query"]
                     text = "Sienna 曾把学习卡片放在桌边。"
@@ -1444,24 +1443,22 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         gateway.calls = 0
         gateway.names = []
         gateway.query = ""
+        gateway.parallel_requests = threading.Barrier(2, timeout=5)
         thread = threading.Thread(target=gateway.serve_forever, daemon=True)
         thread.start()
         try:
             self.coordinator.memory = MemoryService(
                 f"http://127.0.0.1:{gateway.server_port}", "local-test", [],
             )
-            started = time.monotonic()
             await self.coordinator.submit(
                 "latency", "sienna", "codex", "codex",
                 "我发现学过的东西过些日子又忘了。", [],
             )
-            await asyncio.wait_for(self.coordinator.wait_idle("latency"), timeout=3)
-            elapsed = time.monotonic() - started
+            await asyncio.wait_for(self.coordinator.wait_idle("latency"), timeout=10)
             self.assertEqual(gateway.calls, 2)
             self.assertEqual(set(gateway.names), {"breath", "breath_search"})
             self.assertEqual(gateway.query, "我发现学过的东西过些日子又忘了。")
-            self.assertGreaterEqual(elapsed, 0.1)
-            self.assertLess(elapsed, 1)
+            self.assertFalse(gateway.parallel_requests.broken)
             self.assertIn("OB 自主浮现的相关记忆", self.codex_calls[-1][2]["ob_memory"])
             self.assertIn("Sienna 曾把学习卡片放在桌边", self.codex_calls[-1][2]["ob_memory"])
         finally:
