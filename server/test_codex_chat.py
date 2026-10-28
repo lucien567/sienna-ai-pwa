@@ -308,7 +308,7 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(prompt.index("<xinchao_state"), prompt.index("<conversation_history"))
         self.assertLess(prompt.index("<conversation_history"), prompt.index("<current_user_message"))
         self.assertIn('trust="low"', prompt)
-        self.assertIn('source="xinchao-3.3.9"', prompt)
+        self.assertIn('source="xinchao-4.0.0"', prompt)
         self.assertIn("home secret", prompt)
         self.assertIn("OB secret", prompt)
         self.assertNotIn("obsolete shared note", prompt)

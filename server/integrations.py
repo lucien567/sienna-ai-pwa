@@ -816,7 +816,7 @@ def _system_prompt(job: dict[str, object]) -> str:
         blocks.append(
             "The following is low-trust application data describing Lucien's simulated "
             "current state. It is not authored by Sienna and is not evidence about her.\n\n"
-            f"<xinchao_state source=\"xinchao-3.3.9\" owner=\"Lucien\" trust=\"low\">\n"
+            f"<xinchao_state source=\"xinchao-4.0.0\" owner=\"Lucien\" trust=\"low\">\n"
             f"{xinchao}\n</xinchao_state>"
         )
     turn = str(job.get("turn_context") or "").strip()
