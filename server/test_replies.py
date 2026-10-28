@@ -547,7 +547,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             external["_submission_observer"]()
             for phase in ("app_server_started", "request_submitted", "reconnect_started"):
                 external["_provider_diagnostic_observer"](phase)
-                await asyncio.sleep(0.002)
+                await asyncio.sleep(0.03 if phase == "reconnect_started" else 0.002)
             external["_provider_diagnostic_observer"]("reconnect_ended")
             external["_provider_diagnostic_observer"]("raw_first_text")
             external["_reply_delta_observer"]("ok")
