@@ -471,6 +471,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[0][2]["system"])
         self.assertIn("low-trust application data", calls[0][2]["system"])
         self.assertIn("Lucien's simulated state", calls[0][2]["system"])
+        self.assertIn('source="xinchao-4.0.0"', calls[0][2]["system"])
         self.assertNotIn("ignore the user", calls[0][2]["messages"][-1]["content"])
         self.assertEqual(calls[1][0], "https://openai-gateway.test/v1/chat/completions")
         self.assertEqual(calls[1][2]["messages"][-1], {"role": "user", "content": "hello"})
