@@ -135,6 +135,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         search_call = next(body for _, _, body, _, _ in calls if body and body.get("params", {}).get("name") == "breath_search")
         self.assertEqual(search_call["params"]["arguments"]["query"], "title\nremember")
         self.assertTrue(search_call["params"]["arguments"]["with_ids"])
+        self.assertEqual(search_call["params"]["arguments"]["mode"], "manual")
         self.assertEqual(search, {"text": "matching memory", "bucket_ids": ["bucket-a"]})
         self.assertEqual(hold["params"]["arguments"]["items"][0]["content"], "remember")
         self.assertEqual(hold["params"]["arguments"]["items"][0]["source_ranges"], [[1, 1]])
@@ -165,11 +166,24 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual({call["name"] for call in calls}, {"breath", "breath_search"})
         search = next(call for call in calls if call["name"] == "breath_search")
-        self.assertEqual(search["arguments"], {"query": "当前话题"})
+        self.assertEqual(search["arguments"], {"query": "当前话题", "mode": "automatic"})
         self.assertEqual(result["text"], "自主浮现")
         self.assertEqual(
             [(item["source_type"], item["retrieval_status"]) for item in result["items"]],
             [("ob_breath", "succeeded"), ("ob_breath_search", "failed")],
+        )
+
+    async def test_ob_turn_read_fails_open_when_both_tools_are_unavailable(self):
+        async def request(_path, **_kwargs):
+            raise OSError("synthetic gateway unavailable")
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        result = await service.read_ob_for_turn_observed("当前话题")
+
+        self.assertEqual(result["text"], "")
+        self.assertEqual(
+            [item["retrieval_status"] for item in result["items"]],
+            ["failed", "failed"],
         )
 
     async def test_reliable_retrieval_accepts_only_the_versioned_machine_contract(self):

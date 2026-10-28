@@ -400,7 +400,7 @@ class MemoryService:
         """Use OB's native surfacing and topical search each turn."""
         results = await asyncio.gather(
             self._tool("breath", {}),
-            self._tool("breath_search", {"query": query}),
+            self._tool("breath_search", {"query": query, "mode": "automatic"}),
             return_exceptions=True,
         )
         blocks = []
