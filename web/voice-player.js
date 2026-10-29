@@ -1,4 +1,4 @@
-import { normalizeAlignment, voiceTextUnits } from "./vendor/nest-voice-captions/caption-core.mjs";
+import { alignRecognizedWords, normalizeAlignment, voiceTextUnits } from "./vendor/nest-voice-captions/caption-core.mjs";
 
 const players = new Map();
 let active = null;
@@ -54,12 +54,10 @@ async function drawWaveform(canvas, url) {
   finally { if (context) await context.close().catch(() => {}); }
 }
 
-function buildPlayer(key, url, initialText) {
+function buildPlayer(url, initialText, inline = false) {
   const root = element("div", "voice-player");
   const controls = element("div", "voice-controls");
-  const play = element("button", "voice-play", "播放");
-  const stop = element("button", "voice-stop", "停止");
-  play.type = stop.type = "button";
+  const track = element("div", "voice-wave-track");
   const canvas = element("canvas", "voice-waveform");
   canvas.width = 180; canvas.height = 28;
   canvas.setAttribute("aria-label", "语音波形");
@@ -67,46 +65,95 @@ function buildPlayer(key, url, initialText) {
   const progress = element("input", "voice-progress");
   progress.type = "range"; progress.min = "0"; progress.max = "1000"; progress.value = "0";
   progress.setAttribute("aria-label", "播放进度");
-  const caption = element("div", "voice-caption");
-  const note = element("small", "voice-note", "点击播放后生成语音");
+  const caption = inline ? null : element("div", "voice-caption");
+  const note = element("small", "voice-note", "");
   note.setAttribute("role", "status");
-  controls.append(play, stop, canvas, time);
-  root.append(controls, progress, caption, note);
+  track.append(canvas, progress);
+  controls.append(track, time);
+  root.append(controls, ...(caption ? [caption] : []), note);
   const audio = new Audio();
   audio.preload = "metadata";
   let cues = null, units = [], result = null, pending = null, wanted = false, ended = false, disposed = false;
+  let spans = [], alignment = null, control = null, controlText = false, boundRoots = [];
   let requestVersion = 0;
 
+  function captionSpan(char, i) {
+    const span = element("span", "voice-unit", char);
+    span.addEventListener("click", () => {
+      const cue = cues?.[i];
+      if (disposed || span.closest("a") || !cue || !Number.isFinite(cue.start) || !/[\p{L}\p{N}]/u.test(char)) return;
+      audio.currentTime = cue.start;
+      ended = false;
+      update();
+    });
+    return span;
+  }
   function setText(text) {
+    if (!caption) return;
     units = voiceTextUnits(text);
-    caption.replaceChildren(...units.map(({ char }, i) => {
-      const span = element("span", "voice-unit", char);
-      span.addEventListener("click", () => {
-        const cue = cues?.[i];
-        if (!cue || !Number.isFinite(cue.start) || !/[\p{L}\p{N}]/u.test(char)) return;
-        audio.currentTime = cue.start;
-        update();
-      });
-      return span;
-    }));
+    spans = units.map(({ char }, i) => captionSpan(char, i));
+    caption.replaceChildren(...spans);
+  }
+  function align() {
+    const text = units.map(unit => unit.char).join("");
+    const measured = alignment && result && normalizeAlignment(result.text, alignment);
+    // Keep Markdown intact; NEST also handles gaps left by speech-only filtering.
+    cues = measured ? normalizeAlignment(text, { characters: measured }) || alignRecognizedWords(text,
+      measured.map(cue => ({ word: cue.text, start: cue.start, end: cue.end, confidence: 1 })), { allowPartial: true }) : null;
+    if (result) note.textContent = cues ? "" : "估算进度";
+  }
+  function bind(button, textRoots, textLabel = false) {
+    control = button;
+    controlText = textLabel;
+    if (inline && textRoots && !textRoots.every((node, i) => node === boundRoots[i])) {
+      boundRoots = textRoots;
+      spans = []; units = [];
+      for (const container of textRoots) {
+        const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT);
+        const nodes = [];
+        while (walker.nextNode()) {
+          if (!walker.currentNode.parentElement.closest("pre, .attachment, .voice-player")) nodes.push(walker.currentNode);
+        }
+        for (const node of nodes) {
+          const replacements = voiceTextUnits(node.textContent).map(unit => {
+            const span = captionSpan(unit.char, spans.length);
+            units.push(unit); spans.push(span);
+            return span;
+          });
+          node.replaceWith(...replacements);
+        }
+      }
+      align();
+    }
+    update();
   }
   function update() {
     const duration = audio.duration;
     const position = audio.currentTime || 0;
-    const spans = caption.children;
     const estimatedCount = duration > 0 ? Math.floor(position / duration * units.length) : 0;
     for (let i = 0; i < spans.length; i++) {
       const cue = cues?.[i];
-      const highlighted = ended || (cues ? Number.isFinite(cue?.start) && position >= cue.start : i < estimatedCount);
+      const highlighted = !ended && (cues ? Number.isFinite(cue?.start) && position >= cue.start : i < estimatedCount);
       spans[i].classList.toggle("heard", highlighted);
-      spans[i].classList.toggle("seekable", !!cue && Number.isFinite(cue.start) && /[\p{L}\p{N}]/u.test(units[i].char));
+      spans[i].classList.toggle("seekable", !spans[i].closest("a") && !!cue && Number.isFinite(cue.start) && /[\p{L}\p{N}]/u.test(units[i].char));
       spans[i].title = spans[i].classList.contains("seekable") ? "点击跳到这里" : "";
     }
     time.textContent = `${timeLabel(position)} / ${timeLabel(duration)}`;
     progress.value = duration > 0 ? String(Math.round(position / duration * 1000)) : "0";
-    play.textContent = wanted && (pending || !audio.paused) ? "暂停" : "播放";
+    progress.disabled = !result || !(duration > 0);
+    track.style.setProperty("--voice-progress", `${Number(progress.value) / 10}%`);
+    if (control) {
+      const label = wanted ? "暂停语音" : ended ? "重新播放语音" : result ? "播放语音" : "播放这条语音";
+      control.setAttribute("aria-label", label);
+      control.setAttribute("aria-pressed", String(wanted));
+      control.setAttribute("aria-busy", String(wanted && !result));
+      control.title = label;
+      control.classList.toggle("is-playing", wanted);
+      if (controlText) control.textContent = wanted ? "暂停" : ended ? "重播" : "试听";
+    }
   }
   setText(initialText);
+  update();
   audio.addEventListener("timeupdate", update);
   audio.addEventListener("loadedmetadata", update);
   audio.addEventListener("pause", update);
@@ -119,24 +166,18 @@ function buildPlayer(key, url, initialText) {
       update();
     }
   });
-  stop.addEventListener("click", () => {
-    wanted = false; requestVersion++; audio.pause();
-    if (result) audio.currentTime = 0;
-    ended = false; update();
-  });
 
   async function load() {
     if (result) return result;
     if (!pending) pending = jsonRequest(url, { method: "POST" }).then(value => {
       result = value;
       audio.src = value.url;
-      setText(value.text);
-      note.textContent = "字幕进度为估算，暂不支持点字跳播。";
+      note.textContent = "估算进度";
       // Neither metadata nor waveform processing delays the audio.
-      jsonRequest(value.alignment_url).then(alignment => {
-        if (disposed || alignment.id !== result?.id || alignment.text !== value.text) return;
-        cues = normalizeAlignment(value.text, alignment);
-        if (cues) note.textContent = "字幕使用服务商时间戳，可点击有时间的文字跳播。";
+      jsonRequest(value.alignment_url).then(metadata => {
+        if (disposed || metadata.id !== result?.id || metadata.text !== value.text) return;
+        alignment = metadata;
+        align();
         update();
       }).catch(() => {});
       drawWaveform(canvas, value.url);
@@ -168,9 +209,8 @@ function buildPlayer(key, url, initialText) {
       update();
     }
   }
-  play.addEventListener("click", toggle);
   const instance = {
-    root, toggle,
+    root, toggle, bind,
     pause() { wanted = false; requestVersion++; audio.pause(); update(); },
     dispose() { disposed = true; wanted = false; requestVersion++; audio.pause(); audio.removeAttribute("src"); audio.load(); root.remove(); },
   };
@@ -183,7 +223,7 @@ export function messageVoicePlayer(messageId, mode, text) {
     for (const [oldKey, player] of players) {
       if (oldKey.startsWith(`${messageId}:${mode}:`)) { player.dispose(); players.delete(oldKey); }
     }
-    players.set(key, buildPlayer(key, `/relay/app/voice/messages/${encodeURIComponent(messageId)}/${mode}`, text));
+    players.set(key, buildPlayer(`/relay/app/voice/messages/${encodeURIComponent(messageId)}/${mode}`, text, mode === "read"));
   }
   return players.get(key);
 }
@@ -203,7 +243,7 @@ export function reconcileMessagePlayers(messageId, text, extraText) {
 
 export function previewVoice(profileId, revision = 0) {
   const key = `preview:${profileId}:${revision}`;
-  if (!players.has(key)) players.set(key, buildPlayer(key, `/relay/app/voice/preview/${encodeURIComponent(profileId)}`, "回来了？我在这里，慢慢说。"));
+  if (!players.has(key)) players.set(key, buildPlayer(`/relay/app/voice/preview/${encodeURIComponent(profileId)}`, "回来了？我在这里，慢慢说。"));
   return players.get(key);
 }
 

@@ -313,6 +313,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
   const tools = document.createElement("div");
   tools.className = "message-tools";
+  let speaker = null;
   if (message.from === "human") {
     tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
@@ -333,8 +334,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
-      const speaker = messageTool("朗读这条回复", SPEAK_ICON, () => {
+      speaker = messageTool("朗读这条回复", SPEAK_ICON, button => {
         const player = messageVoicePlayer(message.id, "read", message.text);
+        player.bind(button, bubbles);
         bubbles[bubbles.length - 1].append(player.root);
         player.toggle();
       });
@@ -375,10 +377,16 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const extraBubble = extraText ? document.createElement("div") : null;
   if (extraBubble) {
     extraBubble.className = "message ai voice-bubble";
-    extraBubble.append(messageVoicePlayer(message.id, "extra", extraText).root);
+    const player = messageVoicePlayer(message.id, "extra", extraText);
+    const button = messageTool("播放这条语音", SPEAK_ICON, () => player.toggle());
+    player.bind(button);
+    extraBubble.append(button, player.root);
   }
   const previousPlayer = existingReadPlayer(message.id, message.text);
-  if (previousPlayer) bubbles[bubbles.length - 1].append(previousPlayer.root);
+  if (previousPlayer && speaker) {
+    previousPlayer.bind(speaker, bubbles);
+    bubbles[bubbles.length - 1].append(previousPlayer.root);
+  }
   content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
   group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();

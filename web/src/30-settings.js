@@ -27,7 +27,7 @@ const SETTINGS_TITLES = {
   memory: "记忆系统",
   personalization: "个性化",
   notifications: "通知",
-  voice: "语音消息",
+  voice: "语音设置",
   advanced: "诊断与高级设置",
 };
 

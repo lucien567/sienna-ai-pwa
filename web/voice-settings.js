@@ -1,4 +1,4 @@
-import { previewVoice } from "./voice-player.js?v=1";
+import { previewVoice } from "./voice-player.js?v=2";
 
 export function createVoiceSettings(root) {
   const form = root.querySelector("#voiceProfileForm");
@@ -19,7 +19,9 @@ export function createVoiceSettings(root) {
   function clear() {
     form.reset();
     field("id").value = "";
-    root.querySelector("#voiceFormTitle").textContent = "添加服务";
+    root.querySelector("#voiceFormTitle").textContent = "添加语音服务";
+    root.querySelector("#voiceCancelEdit").classList.add("hidden");
+    field("key").placeholder = "";
     defaults();
   }
   function defaults() {
@@ -43,7 +45,7 @@ export function createVoiceSettings(root) {
   function render() {
     prefs.elements.enabled.checked = data.enabled;
     prefs.elements.daily_limit.value = data.daily_limit;
-    root.querySelector("#voiceUsage").textContent = `今天已使用 ${data.used_today} 次。失败但可能已计费的请求也计入额度。`;
+    root.querySelector("#voiceUsage").textContent = `今日已用 ${data.used_today} 次`;
     const selectedProvider = field("provider").value;
     field("provider").replaceChildren(...Object.entries(data.presets).map(([id, item]) => {
       const option = document.createElement("option"); option.value = id; option.textContent = item.label; return option;
@@ -51,23 +53,31 @@ export function createVoiceSettings(root) {
     if (selectedProvider) field("provider").value = selectedProvider;
     list.replaceChildren(...data.profiles.map(profile => {
       const card = document.createElement("div"); card.className = "voice-profile";
+      const header = document.createElement("div"); header.className = "voice-profile-head";
       const title = document.createElement("strong");
-      title.textContent = `${profile.name}${data.default_id === profile.id ? " · 默认" : ""}`;
-      const detail = document.createElement("small");
-      detail.textContent = `${data.presets[profile.provider]?.label || profile.provider} · ${profile.model} · ${profile.voice}`;
+      title.textContent = profile.name;
+      header.append(title);
+      if (data.default_id === profile.id) {
+        const badge = document.createElement("span"); badge.className = "voice-default"; badge.textContent = "默认"; header.append(badge);
+      }
+      const model = document.createElement("small"); model.textContent = `模型 · ${profile.model}`;
+      const voice = document.createElement("small"); voice.textContent = `音色 · ${profile.voice}`;
       const actions = document.createElement("div"); actions.className = "voice-settings-actions";
       const previewSlot = document.createElement("div");
+      const preview = button("试听", () => {
+        const player = previewVoice(profile.id, revision);
+        player.bind(preview, undefined, true);
+        previewSlot.append(player.root); return player.toggle();
+      });
       actions.append(
-        button("试听", () => {
-          const player = previewVoice(profile.id, revision);
-          previewSlot.append(player.root); return player.toggle();
-        }),
+        preview,
         button("设为默认", async () => { data = await request({ default_id: profile.id }); render(); status.textContent = "已切换默认语音服务。"; }),
         button("编辑", () => {
           for (const key of ["id", "name", "provider", "url", "model", "voice"]) field(key).value = profile[key];
           field("key").value = "";
           field("key").placeholder = "留空保留已保存的 Key";
-          root.querySelector("#voiceFormTitle").textContent = "编辑服务";
+          root.querySelector("#voiceFormTitle").textContent = "编辑语音服务";
+          root.querySelector("#voiceCancelEdit").classList.remove("hidden");
           form.scrollIntoView({ block: "nearest" });
         }),
         button("删除", async () => {
@@ -75,7 +85,7 @@ export function createVoiceSettings(root) {
           data = await request({ delete_id: profile.id }); revision++; render(); status.textContent = "服务已删除。";
         }),
       );
-      card.append(title, detail, actions, previewSlot);
+      card.append(header, model, voice, actions, previewSlot);
       return card;
     }));
   }
