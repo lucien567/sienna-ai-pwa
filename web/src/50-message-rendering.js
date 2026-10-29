@@ -367,7 +367,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.addEventListener("touchend", clearPress);
     bubble.addEventListener("touchcancel", clearPress);
   }
-  tools.addEventListener("click", () => group.classList.remove("actions-open"));
+  tools.addEventListener("click", event => {
+    if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
+  });
   const content = document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
