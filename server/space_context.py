@@ -168,7 +168,11 @@ class SpaceContinuity:
             if not isinstance(action, dict):
                 continue
             kind = action.get("type")
-            if kind == "reading_invite":
+            if kind == "voice":
+                voice = action.get("text")
+                if isinstance(voice, str) and voice.strip() and len(voice.strip()) <= 300:
+                    actions.append({"type": "voice", "text": voice.strip()})
+            elif kind == "reading_invite":
                 try:
                     book = self.reading.get(str(action.get("book_id") or ""), include_content=False)
                 except (LookupError, ValueError):

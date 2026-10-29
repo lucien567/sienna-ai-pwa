@@ -1160,6 +1160,22 @@ dialog::backdrop {
 .message-group { position:relative; display:flex; flex-direction:row; align-items:flex-start; gap:8px; max-width:min(92%,760px); }
 .message-group.human-group { flex-direction:row-reverse; align-items:flex-start; }
 .message-content { min-width:0; max-width:calc(100% - 42px); display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.voice-player { width:min(100%, 350px); min-width:200px; margin-top:8px; color:#536d80; font-size:.86rem; }
+.voice-bubble .voice-player { margin-top:0; }
+.voice-controls { display:flex; align-items:center; gap:7px; }
+.voice-controls button { border:0; border-radius:12px; padding:6px 10px; background:#dcebf3; color:#385b75; cursor:pointer; }
+.voice-controls button:focus-visible, .voice-progress:focus-visible { outline:2px solid #507da0; outline-offset:2px; }
+.voice-waveform { width:80px; height:28px; flex:1; min-width:35px; }
+.voice-time { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:.74rem; }
+.voice-progress { width:100%; accent-color:#7ba8c3; margin:6px 0; }
+.voice-caption { line-height:1.8; white-space:pre-wrap; color:#9baeb9; overflow-wrap:anywhere; }
+.voice-unit.heard { color:#315f7b; }
+.voice-unit.seekable { cursor:pointer; }
+.voice-note { display:block; margin-top:4px; color:#6d8492; line-height:1.4; }
+.voice-profile { border:1px solid #b9d0dd; border-radius:16px; margin:10px 0; padding:12px; }
+.voice-profile strong, .voice-profile small { display:block; overflow-wrap:anywhere; }
+.voice-profile small { color:#728695; margin-top:4px; }
+.voice-settings-actions { display:flex; flex-wrap:wrap; gap:8px; margin:10px 0; }
 .human-group .message-content { align-items:flex-end; }
 .cross-space-card { width:min(360px,100%); margin-top:5px; border:1px solid rgba(151,185,213,.48); border-radius:18px; background:rgba(247,251,255,.8); color:#40566a; box-shadow:0 10px 28px rgba(71,115,152,.1); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 .reading-invite-card { display:grid; grid-template-columns:58px minmax(0,1fr); gap:11px; padding:12px; }

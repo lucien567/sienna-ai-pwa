@@ -1,32 +1,3 @@
-function refreshVoices() {
-  voices = speechSynthesis.getVoices();
-}
-
-function cleanForSpeech(text) {
-  return text
-    .replace(/```[\s\S]*?```/g, " 代码块 ")
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
-    .replace(/https?:\/\/\S+/g, "链接")
-    .replace(/[`*_~>#|]/g, "")
-    .replace(/^\s*(?:[-+]|\d+[.)])\s+/gm, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
-function speak(text) {
-  if (!("speechSynthesis" in window) || document.hidden) return;
-  const spokenText = cleanForSpeech(text);
-  if (!spokenText) return;
-  speechSynthesis.cancel();
-  const utterance = new SpeechSynthesisUtterance(spokenText);
-  utterance.lang = "zh-CN";
-  utterance.rate = 0.95;
-  const voice = voices.find(item => /^zh(?:-|_)/i.test(item.lang));
-  if (voice) utterance.voice = voice;
-  speechSynthesis.speak(utterance);
-}
-
 function appendAttachment(bubble, attachment, url) {
   const link = document.createElement("a");
   link.className = "attachment";
@@ -362,8 +333,11 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
-      const speaker = messageTool("朗读这条回复", SPEAK_ICON, () => speak(message.text));
-      speaker.disabled = !("speechSynthesis" in window) || !("SpeechSynthesisUtterance" in window);
+      const speaker = messageTool("朗读这条回复", SPEAK_ICON, () => {
+        const player = messageVoicePlayer(message.id, "read", message.text);
+        bubbles[bubbles.length - 1].append(player.root);
+        player.toggle();
+      });
       tools.append(speaker);
       if (sourceMessage) tools.append(messageTool("重新生成", RETRY_ICON, button => retryReply(message.id, "regenerate", button)));
     } else if (replyStatus === "failed") {
@@ -396,7 +370,16 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
     .map(presentationCard).filter(Boolean);
-  content.append(...bubbles, ...presentation, tools);
+  const extraText = message.meta?.presentation?.voice?.text;
+  reconcileMessagePlayers(message.id, message.text, extraText);
+  const extraBubble = extraText ? document.createElement("div") : null;
+  if (extraBubble) {
+    extraBubble.className = "message ai voice-bubble";
+    extraBubble.append(messageVoicePlayer(message.id, "extra", extraText).root);
+  }
+  const previousPlayer = existingReadPlayer(message.id, message.text);
+  if (previousPlayer) bubbles[bubbles.length - 1].append(previousPlayer.root);
+  content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
   group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
   if (message.from !== "human") hideTypingIndicator();
   const existing = messageNodes.get(message.id);

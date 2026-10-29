@@ -27,6 +27,7 @@ const SETTINGS_TITLES = {
   memory: "记忆系统",
   personalization: "个性化",
   notifications: "通知",
+  voice: "语音消息",
   advanced: "诊断与高级设置",
 };
 
@@ -259,6 +260,7 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
+  if (category === "voice") voiceSettings.load();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
   document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));

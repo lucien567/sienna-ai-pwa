@@ -359,10 +359,6 @@ document.addEventListener("visibilitychange", () => {
   else history().then(connectStream).catch(() => status.textContent = "暂时离线");
 });
 
-if ("speechSynthesis" in window) {
-  refreshVoices();
-  speechSynthesis.addEventListener("voiceschanged", refreshVoices);
-}
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 // One-time migration from the old browser-stored relay password.
 const oldSecret = localStorage.getItem(SECRET_KEY);

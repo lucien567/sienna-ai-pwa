@@ -47,6 +47,8 @@ from server.replies import ReplyCoordinator, ReplyError, public_message, recent_
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
+from server.voice import VoiceService, voice_router
+from server.tts_providers import TTSError
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -89,6 +91,13 @@ storage = ChatStorage(
 )
 reading_library = ReadingLibrary(storage.path)
 space_continuity = SpaceContinuity(storage, reading_library)
+voice_service = VoiceService(storage, _ROOT / "backend" / "tts-settings.json")
+app.router.routes.extend(voice_router(voice_service).routes)
+
+
+@app.exception_handler(TTSError)
+async def voice_error(request: Request, error: TTSError):
+    return JSONResponse({"error": str(error)}, status_code=error.status)
 _UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
@@ -538,6 +547,7 @@ reply_coordinator = ReplyCoordinator(
     auto_reconcile=reconcile_reading_auto_comment,
     space_context=space_continuity.context,
     present_reply=space_continuity.present_reply,
+    voice_service=voice_service,
 )
 
 

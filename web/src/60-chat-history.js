@@ -150,7 +150,7 @@ async function loadConversation() {
   const requestedId = conversationId;
   send.disabled = true;
   stream?.close();
-  if ("speechSynthesis" in window) speechSynthesis.cancel();
+  clearVoicePlayers();
   messageNodes.clear();
   messageCache.clear();
   hideTypingIndicator();

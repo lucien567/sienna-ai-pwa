@@ -1,6 +1,10 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=1";
 import { createReadingRoom } from "./reading.js?v=65";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1";
+import { createVoiceSettings } from "./voice-settings.js?v=1";
+
+const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
 const API = "/relay";
 const SENDER_ID = "sienna";
@@ -76,7 +80,6 @@ let agentId = "codex";
 let providerId = "codex";
 let conversationBound = false;
 let selectedFiles = [];
-let voices = [];
 let uploadFeedback;
 let stream;
 let leavingDeleted = false;
