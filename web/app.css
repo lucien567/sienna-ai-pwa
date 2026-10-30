@@ -1160,6 +1160,48 @@ dialog::backdrop {
 .message-group { position:relative; display:flex; flex-direction:row; align-items:flex-start; gap:8px; max-width:min(92%,760px); }
 .message-group.human-group { flex-direction:row-reverse; align-items:flex-start; }
 .message-content { min-width:0; max-width:calc(100% - 42px); display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.voice-player { width:min(100%, 350px); min-width:0; margin-top:6px; color:#536d80; font-size:.82rem; white-space:normal; }
+.voice-bubble .voice-player { margin-top:0; }
+.voice-bubble { display:flex; align-items:flex-start; gap:6px; min-width:min(300px,100%); }
+.voice-bubble > .message-tool { width:28px; min-width:28px; height:30px; }
+.voice-bubble > .voice-player { flex:1; }
+.message-tool.is-playing { color:#407b9c; background:#cce2ef60; }
+.voice-controls { display:flex; align-items:center; gap:10px; }
+.voice-wave-track { position:relative; flex:1; min-width:50px; height:28px; }
+.voice-wave-track::after { content:""; position:absolute; inset:auto 0 0; height:2px; border-radius:2px; background:linear-gradient(to right,#79a9c6 var(--voice-progress,0%),#c5dce966 0); pointer-events:none; }
+.voice-waveform { display:block; width:100%; height:28px; }
+.voice-time { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:.74rem; }
+.voice-progress, .voice-progress:focus { position:absolute; inset:0; appearance:none; -webkit-appearance:none; width:100%; height:28px; margin:0; padding:0; border:0; border-radius:4px; background:transparent; box-shadow:none; cursor:pointer; }
+.voice-progress::-webkit-slider-runnable-track { height:2px; background:transparent; }
+.voice-progress::-moz-range-track { height:2px; background:transparent; }
+.voice-progress::-webkit-slider-thumb { -webkit-appearance:none; width:7px; height:7px; margin-top:-2.5px; border-radius:50%; background:#8db4cc; }
+.voice-progress::-moz-range-thumb { width:7px; height:7px; border:0; border-radius:50%; background:#8db4cc; }
+.voice-progress:disabled { opacity:0; cursor:default; }
+.voice-progress:focus-visible { outline:2px solid #7ca3bc; outline-offset:2px; }
+.voice-caption { line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
+.voice-unit.heard { color:#315f7b; background:#cce4f35c; border-radius:2px; }
+.voice-unit.seekable { cursor:pointer; }
+.voice-note { display:block; margin-top:3px; color:#6d8492; line-height:1.4; font-size:.7rem; }
+.voice-note:empty, #voiceSettingsStatus:empty { display:none; }
+#voiceSettings { align-self:start; display:grid; gap:14px; min-width:0; }
+#voiceSettings form { display:grid; gap:12px; min-width:0; }
+#voiceSettings label { display:grid; gap:6px; min-width:0; font-size:.88rem; }
+#voiceSettings input:not([type="range"]), #voiceSettings select { width:100%; min-width:0; padding:10px 12px; border:1px solid #a9c3d455; border-radius:12px; background:#ffffffb3; color:inherit; }
+#voicePreferences { padding-bottom:14px; border-bottom:1px solid #b9d0dd55; }
+#voicePreferences label { display:flex; align-items:center; justify-content:space-between; }
+#voicePreferences label.privacy-confirm { justify-content:flex-start; gap:10px; font-size:1rem; }
+#voicePreferences input[type="checkbox"] { width:18px; height:18px; margin:0; accent-color:#7ca3bc; }
+#voicePreferences input[type="number"] { width:100px; }
+#voiceProfiles { display:grid; gap:10px; min-width:0; }
+.voice-profile { border:1px solid #b9d0dd70; border-radius:14px; padding:12px; min-width:0; background:#ffffff55; }
+.voice-profile-head { display:flex; align-items:center; gap:8px; }
+.voice-default { flex-shrink:0; border-radius:8px; padding:2px 7px; background:#dcebf3; color:#527a94; font-size:.7rem; }
+.voice-profile strong, .voice-profile small { display:block; overflow-wrap:anywhere; }
+.voice-profile small { color:#728695; margin-top:4px; }
+.voice-settings-actions { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+.voice-settings-actions .secondary-button { min-height:36px; padding:6px 11px; font-size:.82rem; }
+.voice-settings-actions .muted { margin-right:auto; font-size:.78rem; }
+.voice-profile .voice-settings-actions { margin-top:8px; }
 .human-group .message-content { align-items:flex-end; }
 .cross-space-card { width:min(360px,100%); margin-top:5px; border:1px solid rgba(151,185,213,.48); border-radius:18px; background:rgba(247,251,255,.8); color:#40566a; box-shadow:0 10px 28px rgba(71,115,152,.1); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 .reading-invite-card { display:grid; grid-template-columns:58px minmax(0,1fr); gap:11px; padding:12px; }

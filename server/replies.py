@@ -103,7 +103,7 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
         "ts": row["created_at"],
         "from": "human" if role == "user" else "ai",
         "kind": "user" if role == "user" else "reply",
-        "text": row["text"],
+        "text": presentation.get("prose", row["text"]),
         "meta": {
             "conversation_id": row["conversation_id"],
             "sender_id": row["sender_id"],
@@ -133,6 +133,7 @@ class ReplyCoordinator:
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
         space_context: Callable[[str, int, str], str] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
+        voice_service=None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -162,6 +163,7 @@ class ReplyCoordinator:
         self.auto_reconcile = auto_reconcile
         self.space_context = space_context
         self.present_reply = present_reply
+        self.voice_service = voice_service
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
         self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
@@ -740,12 +742,19 @@ class ReplyCoordinator:
             except Exception:
                 _LOG.warning("Cross-space context retrieval failed", exc_info=True)
                 cross_space = ""
+            voice_instruction = ""
+            if self.voice_service and not independent_auto:
+                try:
+                    voice_instruction = self.voice_service.instructions(conversation_id)
+                except Exception:
+                    _LOG.warning("Voice settings unavailable; continuing text reply")
+            request_turn_context = "\n\n".join(part for part in (turn_context, voice_instruction) if part)
             external = {
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
                 "request_context": now,
-                "turn_context": turn_context,
+                "turn_context": request_turn_context,
                 "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
@@ -785,7 +794,7 @@ class ReplyCoordinator:
                         "home_memory": home,
                         "ob_memory": ob,
                         "xinchao_state": now,
-                        "turn_context": turn_context,
+                        "turn_context": request_turn_context,
                         "space_context": external["space_context"],
                         "history": prior,
                         "attachments": attachments,
@@ -818,6 +827,8 @@ class ReplyCoordinator:
             if self.present_reply:
                 try:
                     reply_text, presentation = self.present_reply(reply_text)
+                    if self.voice_service:
+                        reply_text, presentation = self.voice_service.decorate_reply(reply_text, presentation, conversation_id)
                 except Exception:
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
 

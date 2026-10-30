@@ -74,7 +74,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"speechSynthesis\.speak", r"voiceschanged", r"await file\.arrayBuffer\(\)",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"await file\.arrayBuffer\(\)",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
@@ -198,7 +198,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(styles, re.compile(r"#settingsDrawer \.drawer-settings-categories \{[^}]*touch-action:pan-y;"))
         self.assertIn("settingsDrawerCategories.replaceChildren", script)
         self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
-        self.assertEqual(html.count("data-settings-target="), 5)
+        self.assertEqual(html.count("data-settings-target="), 6)
         self.assertIn(".side-drawer", styles)
         self.assertIn("#settingsDrawer", styles)
         self.assertIn("touch-action:pan-y", styles)
@@ -223,11 +223,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=79"', html)
-        self.assertIn('href="app.css?v=78"', html)
-        self.assertIn('"sienna-ai-v82"', worker)
-        self.assertIn('"/app.js?v=79"', worker)
-        self.assertIn('"/app.css?v=78"', worker)
+        self.assertIn('src="app.js?v=81"', html)
+        self.assertIn('href="app.css?v=80"', html)
+        self.assertIn('"sienna-ai-v84"', worker)
+        self.assertIn('"/app.js?v=81"', worker)
+        self.assertIn('"/app.css?v=80"', worker)
         self.assertIn('"/markdown.js?v=1"', worker)
         self.assertIn('"/reading.js?v=65"', worker)
         self.assertIn('"/reading-note-babys-breath.png"', worker)

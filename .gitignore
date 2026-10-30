@@ -2,6 +2,7 @@ backend/relay.db*
 backend/uploads/
 .env
 backend/provider-settings.json*
+backend/tts-settings.json*
 node_modules/
 output/
 .playwright-cli/
