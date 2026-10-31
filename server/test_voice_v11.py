@@ -42,6 +42,9 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(bad["counts"]["invalid"], 1)
         self.assertNotIn("do-not-import", json.dumps(bad))
         with self.assertRaises(TTSError): self.library.modify({"action": "delete", "id": items[0]["id"]})
+        with self.assertRaises(TTSError): self.library.modify({"action": "save", "item": {**items[0], "verification_status": "user_verified"}})
+        updated = self.library.modify({"action": "save", "item": {**items[0], "verification_status": "user_verified", "verified_model": "eleven_v3", "verified_voice_id": "voice-a"}})
+        self.assertEqual(next(t for t in updated if t["id"] == items[0]["id"])["verified_voice_id"], "voice-a")
 
     def test_import_preview_then_restore_preserves_builtin_definition(self):
         original = self.library.read()[0]

@@ -12,7 +12,7 @@ export function createTagLibrary(root, onChange) {
   const mode = select([["merge", "普通合并"], ["restore", "备份恢复"]]);
   const form = el("form"); form.className = "voice-tag-form hidden";
   const fields = {};
-  for (const [name, label] of [["display_name_zh", "中文名称"], ["tag", "原始 Tag"], ["provider", "服务商"], ["models", "适用模型（逗号分隔）"], ["category", "分类"], ["semantic_id", "语义 ID（可选）"], ["verification_status", "验证状态"], ["verified_voice_id", "验证音色 ID（可选）"]]) {
+  for (const [name, label] of [["display_name_zh", "中文名称"], ["tag", "原始 Tag"], ["provider", "服务商"], ["models", "适用模型（逗号分隔）"], ["category", "分类"], ["semantic_id", "语义 ID（可选）"], ["verification_status", "验证状态"], ["verified_model", "验证使用的模型"], ["verified_voice_id", "验证音色 ID"]]) {
     const wrap = el("label", label);
     fields[name] = name === "provider" ? select([["elevenlabs", "ElevenLabs"], ["minimax", "MiniMax"], ["fish", "Fish Audio"], ["cosyvoice", "CosyVoice"], ["moss", "Moss API"], ["openai", "兼容协议"]]) : name === "verification_status" ? select([["untested", "未测试"], ["user_verified", "已验证"], ["user_rejected", "已否定"]]) : el("input");
     wrap.append(fields[name]); form.append(wrap);
@@ -40,13 +40,13 @@ export function createTagLibrary(root, onChange) {
     list.replaceChildren(...visible.map(item => {
       const card = el("div", null, "voice-tag-card");
       const title = el("strong", `${item.display_name_zh} ${item.tag}`);
-      const info = el("small", `${item.provider} · ${item.models.join(", ")} · ${item.category} · ${item.source} · ${item.verification_status}${item.verified_voice_id ? ` · ${item.verified_voice_id}` : ""}`);
+      const info = el("small", `${item.provider} · ${item.models.join(", ")} · ${item.category} · ${item.source} · ${item.verification_status}${item.verified_voice_id ? ` · ${item.verified_model} · ${item.verified_voice_id}` : ""}`);
       const actions = el("div", null, "voice-settings-actions");
       actions.append(button(item.enabled ? "停用" : "启用", async () => { await post({ action: "save", item: { ...item, enabled: !item.enabled } }); await load(); }), button(item.is_builtin ? "验证状态" : "编辑", () => {
         if (!item.is_builtin) return edit(item);
         editing = item;
         for (const name of Object.keys(fields)) fields[name].value = name === "models" ? item.models.join(", ") : item[name] || "";
-        for (const name of Object.keys(fields)) fields[name].disabled = !["verification_status", "verified_voice_id"].includes(name);
+        for (const name of Object.keys(fields)) fields[name].disabled = !["verification_status", "verified_model", "verified_voice_id"].includes(name);
         active.checked = item.enabled; form.classList.remove("hidden"); form.scrollIntoView({ block: "nearest" });
       }));
       if (!item.is_builtin) actions.append(button("删除", async () => { if (window.confirm(`删除 ${item.display_name_zh}？`)) { await post({ action: "delete", id: item.id }); await load(); } }));
@@ -71,7 +71,7 @@ export function createTagLibrary(root, onChange) {
   }));
   form.addEventListener("submit", async event => {
     event.preventDefault();
-    const item = editing?.is_builtin ? { ...editing, enabled: active.checked, verification_status: fields.verification_status.value, verified_voice_id: fields.verified_voice_id.value } : { ...editing, ...Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, name === "models" ? input.value.split(",").map(v => v.trim()).filter(Boolean) : input.value.trim()])), enabled: active.checked, source: "user_custom", verification_status: fields.verification_status.value, is_builtin: false };
+    const item = editing?.is_builtin ? { ...editing, enabled: active.checked, verification_status: fields.verification_status.value, verified_model: fields.verified_model.value, verified_voice_id: fields.verified_voice_id.value } : { ...editing, ...Object.fromEntries(Object.entries(fields).map(([name, input]) => [name, name === "models" ? input.value.split(",").map(v => v.trim()).filter(Boolean) : input.value.trim()])), enabled: active.checked, source: "user_custom", verification_status: fields.verification_status.value, is_builtin: false };
     try { await post({ action: "save", item }); form.classList.add("hidden"); for (const field of Object.values(fields)) field.disabled = false; await load(); status.textContent = "标签已保存。"; } catch (error) { status.textContent = error.message; }
   });
   root.append(filters, tools, form, list, importer, preview, status);

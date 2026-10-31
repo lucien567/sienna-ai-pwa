@@ -8,7 +8,7 @@ from pathlib import Path
 from server.tts_providers import PRESETS, TTSError
 
 BUILTINS = Path(__file__).with_name("voice_tags_builtin.json")
-FIELDS = {"id", "display_name_zh", "tag", "provider", "models", "enabled", "source", "verification_status", "category", "description", "semantic_id", "is_builtin", "is_favorite", "verified_voice_id", "updated_at"}
+FIELDS = {"id", "display_name_zh", "tag", "provider", "models", "enabled", "source", "verification_status", "category", "description", "semantic_id", "is_builtin", "is_favorite", "verified_voice_id", "verified_model", "updated_at"}
 SOURCES = {"official_example", "historical_candidate", "user_custom", "imported", "voice_md"}
 STATUSES = {"untested", "user_verified", "user_rejected"}
 
@@ -33,11 +33,12 @@ class TagLibrary:
         if any(key not in item for key in required): raise ValueError("缺少必填字段")
         for key in ("id", "display_name_zh", "tag", "provider", "source", "verification_status", "category"):
             if not isinstance(item[key], str) or not item[key] or len(item[key]) > 120: raise ValueError("字段格式错误")
-        for key in ("description", "semantic_id", "verified_voice_id", "updated_at"):
+        for key in ("description", "semantic_id", "verified_voice_id", "verified_model", "updated_at"):
             if key in item and (not isinstance(item[key], str) or len(item[key]) > 300): raise ValueError("字段格式错误")
         if any(type(item.get(key, False)) is not bool for key in ("enabled", "is_builtin", "is_favorite")): raise ValueError("开关格式错误")
         if item["provider"] not in PRESETS or item["source"] not in SOURCES or item["verification_status"] not in STATUSES: raise ValueError("服务商、来源或验证状态无效")
         if not isinstance(item["models"], list) or not 1 <= len(item["models"]) <= 20 or any(not isinstance(v, str) or not 1 <= len(v) <= 120 for v in item["models"]): raise ValueError("模型列表无效")
+        if item["verification_status"] != "untested" and (not item.get("verified_voice_id") or item.get("verified_model") not in item["models"]): raise ValueError("请填写验证时使用的模型和音色 ID。")
         if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", item["id"]): raise ValueError("ID 无效")
         if item.get("semantic_id", "") not in {"", "LAUGH", "SIGH", "WHISPER", "THOUGHTFUL", "PLAYFUL", "SERIOUS"}: raise ValueError("语义 ID 无效")
         if not re.fullmatch(r"(?:\[[A-Za-z0-9 ,.!?'-]{1,80}\]|\([A-Za-z0-9 ,.!?'-]{1,80}\))", item["tag"]): raise ValueError("标签格式无效")
@@ -61,7 +62,7 @@ class TagLibrary:
             if not isinstance(incoming, dict): raise TTSError("标签数据无效。")
             old = next((v for v in items if v["id"] == incoming.get("id")), None)
             if old and old.get("is_builtin"):
-                allowed = {"enabled", "verification_status", "verified_voice_id", "is_favorite"}
+                allowed = {"enabled", "verification_status", "verified_voice_id", "verified_model", "is_favorite"}
                 incoming = {**old, **{k: v for k, v in incoming.items() if k in allowed}}
             else:
                 incoming = {**incoming, "id": incoming.get("id") or uuid.uuid4().hex, "is_builtin": False, "source": old["source"] if old else "user_custom"}
@@ -107,10 +108,11 @@ class TagLibrary:
             item = row["item"]; old = by_id.get(item["id"])
             if old and mode == "merge": continue
             if old and old.get("is_builtin"):
-                item = {**old, **{k: item[k] for k in ("enabled", "verification_status", "verified_voice_id", "is_favorite", "category") if k in item}}
+                item = {**old, **{k: item[k] for k in ("enabled", "verification_status", "verified_voice_id", "verified_model", "is_favorite", "category") if k in item}}
             elif mode == "merge":
                 item = {**item, "enabled": False, "verification_status": "untested", "is_builtin": False, "source": "imported"}
                 item.pop("verified_voice_id", None)
+                item.pop("verified_model", None)
             else: item = {**item, "is_builtin": False, "source": item["source"] if item["source"] not in {"official_example", "historical_candidate"} else "imported"}
             by_id[item["id"]] = item
         self.save(list(by_id.values()))

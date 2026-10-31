@@ -27,8 +27,8 @@ without that file the built-in catalog is used. JSON export contains tag data
 only. Import validates and previews changes before confirmation. Merge adds
 unverified disabled custom entries; restore accepts recorded state while keeping
 built-in raw tags intact. Conflicts and invalid entries are skipped explicitly.
-Verification is scoped by the optional voice ID and never implies that other
-voices were tested.
+Verified or rejected results require the specific model and voice ID; they never
+imply that other models or voices were tested.
 
 New cache identities include the message, spoken text, provider, model, voice,
 configuration revision, applicable tags, mode and implementation version.
