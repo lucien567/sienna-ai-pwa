@@ -184,6 +184,9 @@ test("shows actual saved tag status for preview and cached history without guess
     { status: "auto", tags: [{ tag: "[quietly]", offset: 0, excerpt: "你好" }, { tag: "[laughs]", offset: 1, excerpt: "你好" }] },
     { status: "auto", tags: [] },
     { status: "fallback", tags: [] },
+    { status: "fallback_timeout", tags: [] },
+    { status: "fallback_parse", tags: [] },
+    { status: "fallback_service", tags: [] },
     { status: "manual", tags: [{ tag: "[whispers]", offset: 0, excerpt: "你好" }] },
     null,
   ];
@@ -194,7 +197,7 @@ test("shows actual saved tag status for preview and cached history without guess
     assert.equal(info.hidden, true);
     await player.toggle();
     assert.equal(info.hidden, false);
-    assert.match(info.textContent, [ /自动：本次使用 2 处标签/, /导演决定不添加标签/, /导演未成功，已按原文朗读/, /手动：本次使用 1 处标签/, /暂无生成记录/ ][i]);
+    assert.match(info.textContent, [ /自动：本次使用 2 处标签/, /导演决定不添加标签/, /导演未成功，已按原文朗读/, /导演超时，已按原文朗读/, /导演返回格式无效，已按原文朗读/, /导演服务未成功，已按原文朗读/, /手动：本次使用 1 处标签/, /暂无生成记录/ ][i]);
     if (i === 0) assert.match(info.textContent, /\[quietly\].*\[laughs\]/);
     clearVoicePlayers();
   }

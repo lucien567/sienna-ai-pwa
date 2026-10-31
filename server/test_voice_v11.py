@@ -161,13 +161,33 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
             yield Event("text_delta", '[{"id":"invented","offset":0}]')
             yield Event("completed")
         with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
-            self.assertEqual(await select_tags("你好", [tag]), ("fallback", []))
+            self.assertEqual(await select_tags("你好", [tag]), ("fallback_invalid", []))
+        captured = {}
         async def valid_events(*args, **kwargs):
+            captured.update(kwargs)
             yield Event("text_delta", '[{"id":"ok","offset":0}]')
             yield Event("completed")
         with patch("server.voice_director._codex_events", valid_events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
             self.assertEqual(await select_tags("你好", [tag]), ("auto", [{"id": "ok", "offset": 0}]))
+        self.assertEqual(captured["reasoning_effort"], "low")
         self.assertEqual(apply_tags("你好", [{"id": "ok", "offset": 1}], [tag]), "你[whispers] 好")
+
+    async def test_director_records_timeout_parse_and_service_failures(self):
+        tag = {"id": "ok", "tag": "[whispers]", "semantic_id": "WHISPER"}
+        class Event:
+            def __init__(self, kind, text=""): self.kind, self.text = kind, text
+        async def timeout(*args, **kwargs):
+            if False: yield
+            raise TimeoutError
+        async def bad_json(*args, **kwargs):
+            yield Event("text_delta", "not json")
+            yield Event("completed")
+        async def service_error(*args, **kwargs):
+            if False: yield
+            raise RuntimeError("unavailable")
+        for events, status in ((timeout, "fallback_timeout"), (bad_json, "fallback_parse"), (service_error, "fallback_service")):
+            with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+                self.assertEqual(await select_tags("你好", [tag]), (status, []))
 
     async def test_director_accepts_many_tags_at_arbitrary_and_repeated_offsets(self):
         tag = {"id": "ok", "tag": "[whispers]", "semantic_id": "WHISPER"}
@@ -211,7 +231,7 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
 
     async def test_empty_decision_and_failed_director_are_recorded_separately(self):
         self.profile(); self.service.update_settings({"emotion_mode": "auto"})
-        for index, (decision, expected) in enumerate([(("auto", []), "auto"), (("fallback", []), "fallback")]):
+        for index, (decision, expected) in enumerate([(("auto", []), "auto"), (("fallback_timeout", []), "fallback_timeout")]):
             row = self.service.storage.save_message("main", "lucien", "codex", "assistant", f"原文{index}", [])
             synth = AsyncMock(return_value=Speech(b"mp3"))
             with patch("server.voice.select_tags", AsyncMock(return_value=decision)), patch("server.voice.synthesize", synth):

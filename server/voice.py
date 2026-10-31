@@ -300,18 +300,18 @@ class VoiceService:
                             conversation = [{"role": row["role"], "text": row["text"]} for row in rows]
                     direction_status, selected = await select_tags(text, tags, conversation)
                 except Exception:
-                    direction_status, selected = "fallback", []
+                    direction_status, selected = "fallback_service", []
             elif emotion == "manual" and tags:
                 direction_status, selected = "manual", [{"id": tags[0]["id"], "offset": 0}]
             else:
                 direction_status, selected = ("off" if emotion == "off" else "no_eligible_tags"), []
             allowed = {tag["id"]: tag for tag in tags}
-            if direction_status not in {"auto", "manual", "fallback", "off", "no_eligible_tags"} or not isinstance(selected, list) or any(
+            if direction_status not in {"auto", "manual", "fallback", "fallback_timeout", "fallback_parse", "fallback_invalid", "fallback_service", "off", "no_eligible_tags"} or not isinstance(selected, list) or any(
                 not isinstance(item, dict) or set(item) != {"id", "offset"} or not isinstance(item.get("id"), str)
                 or item["id"] not in allowed or type(item.get("offset")) is not int or not 0 <= item["offset"] <= len(text)
                 for item in selected
-            ) or (direction_status in {"fallback", "off", "no_eligible_tags"} and selected):
-                direction_status, selected = "fallback", []
+            ) or (direction_status in {"fallback", "fallback_timeout", "fallback_parse", "fallback_invalid", "fallback_service", "off", "no_eligible_tags"} and selected):
+                direction_status, selected = "fallback_invalid", []
             selected = sorted(selected, key=lambda item: item["offset"])
             spoken = apply_tags(text, selected, tags)
             direction = {"status": direction_status, "tags": [{"tag": allowed[item["id"]]["tag"], "offset": item["offset"],

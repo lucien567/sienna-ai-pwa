@@ -87,6 +87,14 @@ function buildPlayer(url, initialText, inline = false, syncCaption = false) {
     direction.replaceChildren();
     if (!record || !Array.isArray(record.tags)) {
       direction.textContent = "暂无生成记录";
+    } else if (record.status === "fallback_timeout") {
+      direction.textContent = "导演超时，已按原文朗读";
+    } else if (record.status === "fallback_parse") {
+      direction.textContent = "导演返回格式无效，已按原文朗读";
+    } else if (record.status === "fallback_invalid") {
+      direction.textContent = "导演标签校验未通过，已按原文朗读";
+    } else if (record.status === "fallback_service") {
+      direction.textContent = "导演服务未成功，已按原文朗读";
     } else if (record.status === "fallback") {
       direction.textContent = "导演未成功，已按原文朗读";
     } else if (!record.tags.length) {
