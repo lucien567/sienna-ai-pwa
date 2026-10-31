@@ -31,6 +31,8 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(sum(t["source"] == "official_example" for t in items), 108)
         self.assertEqual(sum(t["source"] == "historical_candidate" for t in items), 8)
         self.assertTrue(all(t["verification_status"] == "untested" for t in items))
+        self.assertEqual(next(t for t in items if t["tag"] == "[whispers]")["display_name_zh"], "耳语")
+        self.assertTrue(all("\ufffd" not in t["display_name_zh"] and "\ufffd" not in t["category"] for t in items))
         self.assertFalse(any(t["enabled"] for t in items if t["source"] == "historical_candidate" or t["tag"] in {"[x accent]", "[clapping]", "[explosion]", "[gunshot]"}))
         backup = {"version": 1, "tags": items}
         preview = self.library.preview(backup, "restore")
@@ -45,6 +47,22 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(TTSError): self.library.modify({"action": "save", "item": {**items[0], "verification_status": "user_verified"}})
         updated = self.library.modify({"action": "save", "item": {**items[0], "verification_status": "user_verified", "verified_model": "eleven_v3", "verified_voice_id": "voice-a"}})
         self.assertEqual(next(t for t in updated if t["id"] == items[0]["id"])["verified_voice_id"], "voice-a")
+
+    def test_repair_saved_builtin_labels_without_overwriting_user_state(self):
+        original = self.library.read()
+        saved = [dict(t) for t in original]
+        saved[0].update(display_name_zh="\ufffd\ufffd", category="\ufffd", enabled=True,
+                        verification_status="user_verified", verified_model="eleven_v3", verified_voice_id="voice-a")
+        saved[1].update(display_name_zh="\ufffd", category="自定义分类", enabled=True)
+        self.library.path.write_text(json.dumps(saved, ensure_ascii=False), encoding="utf-8")
+        before = self.library.path.read_bytes()
+        repaired = self.library.read()
+        self.assertEqual(repaired[0]["display_name_zh"], original[0]["display_name_zh"])
+        self.assertEqual(repaired[0]["category"], original[0]["category"])
+        self.assertEqual(repaired[0]["verified_voice_id"], "voice-a")
+        self.assertTrue(repaired[0]["enabled"])
+        self.assertEqual(repaired[1]["category"], "自定义分类")
+        self.assertEqual(self.library.path.read_bytes(), before)
 
     def test_import_preview_then_restore_preserves_builtin_definition(self):
         original = self.library.read()[0]

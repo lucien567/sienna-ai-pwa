@@ -22,6 +22,14 @@ class TagLibrary:
         try:
             items = json.loads(source.read_text(encoding="utf-8"))
             if not isinstance(items, list): raise ValueError()
+            if source != BUILTINS:
+                builtins = {item["id"]: item for item in json.loads(BUILTINS.read_text(encoding="utf-8"))}
+                for item in items:
+                    original = builtins.get(item.get("id")) if isinstance(item, dict) and item.get("is_builtin") else None
+                    if original and item.get("tag") == original["tag"]:
+                        damaged = "\ufffd" in item.get("category", "")
+                        item["display_name_zh"] = original["display_name_zh"]
+                        if damaged: item["category"] = original["category"]
             return items
         except (OSError, ValueError):
             raise TTSError("情绪标签库读取失败。", 503) from None
