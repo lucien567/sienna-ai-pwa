@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { messageVoicePlayer, clearVoicePlayers } from "./voice-player.js";
 
@@ -71,6 +72,7 @@ test("voice is lazy, keeps pause position, collapses after playback and replays 
   assert.equal(posts, 0);
   const first = player.toggle();
   assert.equal(posts, 1);
+  assert.equal(player.root.classList.contains("voice-collapsed"), true);
   await player.toggle(); // Pause while the request is still in flight.
   resolveSynthesis({ ok: true, json: async () => ({ id: "audio1", text: "你好", url: "/audio", alignment_url: "/align" }) });
   await first;
@@ -82,16 +84,25 @@ test("voice is lazy, keeps pause position, collapses after playback and replays 
   assert.equal(posts, 1);
   assert.equal(audioInstances[0].plays, 1);
   audioInstances[0].currentTime = 0.8;
+  audioInstances[0].listeners.timeupdate();
+  assert.equal(descendants(caption).filter(node => node.className === "voice-unit").every(node => node.classList.contains("heard")), true);
   await player.toggle();
   assert.equal(speaker.attributes["aria-pressed"], "false");
   await player.toggle();
   assert.equal(audioInstances[0].currentTime, 0.8);
   audioInstances[0].listeners.ended();
   assert.equal(player.root.classList.contains("voice-collapsed"), true);
+  assert.equal(player.root.classList.contains("voice-ended"), true);
   await player.toggle();
   assert.equal(audioInstances[0].currentTime, 0);
   assert.equal(posts, 1);
   clearVoicePlayers();
+});
+
+test("extra voice hides its empty player until audio exists", () => {
+  const css = readFileSync(new URL("./app.css", import.meta.url), "utf8");
+  assert.match(css, /\.voice-bubble \{[^}]*width:fit-content;[^}]*min-width:0;/);
+  assert.match(css, /\.voice-extra\.voice-collapsed \.voice-controls, \.voice-extra\.voice-collapsed \.voice-caption \{ display:none; \}/);
 });
 
 test("cached playback shows cached status without changing original text", async () => {

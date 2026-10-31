@@ -1,3 +1,5 @@
+import { normalizeAlignment, voiceTextUnits } from "./vendor/nest-voice-captions/caption-core.mjs";
+
 const players = new Map();
 let active = null;
 
@@ -56,7 +58,7 @@ async function drawWaveform(url) {
   finally { if (context) await context.close().catch(() => {}); }
 }
 
-function buildPlayer(url, initialText, inline = false) {
+function buildPlayer(url, initialText, inline = false, syncCaption = false) {
   const root = element("div", inline ? "voice-player voice-inline" : "voice-player voice-extra");
   const controls = element("div", "voice-controls");
   const track = element("div", "voice-wave-track");
@@ -77,6 +79,7 @@ function buildPlayer(url, initialText, inline = false) {
   const audio = new Audio();
   audio.preload = "metadata";
   let result = null, pending = null, wanted = false, ended = false, disposed = false, samples = null;
+  let alignment = null, cues = null, units = [], spans = [];
   let control = null, controlText = false;
   let requestVersion = 0, generation = 0;
 
@@ -103,6 +106,18 @@ function buildPlayer(url, initialText, inline = false) {
     }
   }
 
+  function setCaption(text) {
+    if (!caption) return;
+    if (!syncCaption) { caption.textContent = text; return; }
+    units = voiceTextUnits(text);
+    spans = units.map(({ char }) => element("span", "voice-unit", char));
+    caption.replaceChildren(...spans);
+  }
+
+  function alignCaption() {
+    cues = caption && result && alignment ? normalizeAlignment(result.text, alignment) : null;
+  }
+
   function bind(button, textRoots, textLabel = false) {
     control = button;
     controlText = textLabel;
@@ -111,8 +126,14 @@ function buildPlayer(url, initialText, inline = false) {
   function update() {
     const duration = audio.duration;
     const position = audio.currentTime || 0;
-    root.classList.toggle("voice-collapsed", ended || (!wanted && !result));
+    root.classList.toggle("voice-collapsed", inline ? ended || (!wanted && !result) : ended || !result);
+    root.classList.toggle("voice-ended", ended);
     direction.hidden = !result;
+    const estimatedCount = duration > 0 ? Math.floor(position / duration * units.length) : 0;
+    for (let i = 0; i < spans.length; i++) {
+      const cue = cues?.[i];
+      spans[i].classList.toggle("heard", !ended && position > 0 && (cues ? Number.isFinite(cue?.start) && position >= cue.start : i < estimatedCount));
+    }
     time.textContent = ended ? timeLabel(duration) : `${timeLabel(position)} / ${timeLabel(duration)}`;
     progress.value = duration > 0 ? String(Math.round(position / duration * 1000)) : "0";
     progress.disabled = !result || !(duration > 0);
@@ -127,7 +148,7 @@ function buildPlayer(url, initialText, inline = false) {
       if (controlText) control.textContent = wanted ? "暂停" : ended ? "重播" : "试听";
     }
   }
-  if (caption) caption.textContent = initialText;
+  setCaption(initialText);
   update();
   audio.addEventListener("timeupdate", update);
   audio.addEventListener("loadedmetadata", update);
@@ -158,6 +179,14 @@ function buildPlayer(url, initialText, inline = false) {
       showDirection(value.direction);
       audio.src = value.url;
       note.textContent = value.legacy ? "历史缓存（旧配置）" : value.cached ? "已缓存" : value.credits_actual != null ? `本次 ${value.credits_actual} credits` : "本次费用未提供";
+      if (syncCaption && value.alignment_url) {
+        jsonRequest(value.alignment_url).then(metadata => {
+          if (disposed || snapshot !== generation || metadata.id !== result?.id || metadata.text !== value.text) return;
+          alignment = metadata;
+          alignCaption();
+          update();
+        }).catch(() => {});
+      }
       drawWaveform(value.url).then(data => { if (!disposed && snapshot === generation && data) { samples = data; update(); } });
       return value;
       }).finally(() => { if (pending === attempt) pending = null; });
@@ -193,7 +222,7 @@ function buildPlayer(url, initialText, inline = false) {
   const instance = {
     root, toggle, bind,
     pause() { wanted = false; requestVersion++; audio.pause(); update(); },
-    invalidate() { wanted = false; requestVersion++; generation++; pending = null; result = null; samples = null; ended = false; audio.pause(); audio.removeAttribute("src"); audio.load(); note.textContent = ""; direction.replaceChildren(); update(); },
+    invalidate() { wanted = false; requestVersion++; generation++; pending = null; result = null; samples = null; alignment = null; cues = null; ended = false; audio.pause(); audio.removeAttribute("src"); audio.load(); note.textContent = ""; direction.replaceChildren(); update(); },
     dispose() { disposed = true; wanted = false; requestVersion++; audio.pause(); audio.removeAttribute("src"); audio.load(); root.remove(); },
   };
   return instance;
@@ -205,7 +234,7 @@ export function messageVoicePlayer(messageId, mode, text) {
     for (const [oldKey, player] of players) {
       if (oldKey.startsWith(`${messageId}:${mode}:`)) { player.dispose(); players.delete(oldKey); }
     }
-    players.set(key, buildPlayer(`/relay/app/voice/messages/${encodeURIComponent(messageId)}/${mode}`, text, mode === "read"));
+    players.set(key, buildPlayer(`/relay/app/voice/messages/${encodeURIComponent(messageId)}/${mode}`, text, mode === "read", mode === "extra"));
   }
   return players.get(key);
 }

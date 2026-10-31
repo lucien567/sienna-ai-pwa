@@ -1162,14 +1162,17 @@ dialog::backdrop {
 .message-content { min-width:0; max-width:calc(100% - 42px); display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
 .voice-player { width:min(100%, 350px); min-width:0; margin-top:6px; color:#536d80; font-size:.82rem; white-space:normal; }
 .voice-bubble .voice-player { margin-top:0; }
-.voice-bubble { display:flex; align-items:flex-start; gap:6px; min-width:min(300px,100%); }
+.voice-bubble { display:flex; align-items:flex-start; gap:6px; width:fit-content; min-width:0; max-width:100%; }
 .voice-bubble > .message-tool { width:28px; min-width:28px; height:30px; }
 .voice-bubble > .voice-player { flex:1; }
+.voice-bubble:has(> .voice-extra:not(.voice-collapsed)) { min-width:min(300px,100%); }
+.voice-bubble > .voice-extra.voice-collapsed { flex:0 1 auto; width:auto; }
 .message-tool.is-playing { color:#407b9c; background:#cce2ef60; }
 .voice-controls { display:flex; align-items:center; gap:10px; }
 .voice-wave-track { position:relative; flex:1; min-width:50px; height:28px; }
 .voice-inline.voice-collapsed .voice-controls { display:none; }
-.voice-extra.voice-collapsed .voice-wave-track { display:none; }
+.voice-extra.voice-collapsed .voice-controls, .voice-extra.voice-collapsed .voice-caption { display:none; }
+.voice-extra.voice-ended .voice-note, .voice-extra.voice-ended .voice-direction { display:none; }
 .voice-waveform { display:block; width:100%; height:28px; }
 .voice-time { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:.74rem; }
 .voice-progress, .voice-progress:focus { position:absolute; inset:0; appearance:none; -webkit-appearance:none; width:100%; height:28px; margin:0; padding:0; border:0; border-radius:4px; background:transparent; box-shadow:none; cursor:pointer; }
@@ -1180,6 +1183,8 @@ dialog::backdrop {
 .voice-progress:disabled { opacity:0; cursor:default; }
 .voice-progress:focus-visible { outline:2px solid #7ca3bc; outline-offset:2px; }
 .voice-caption { line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
+.voice-caption .voice-unit { border-radius:3px; transition:color .12s ease,background-color .12s ease; }
+.voice-caption .voice-unit.heard { color:#356f94; background:#dcecf5; }
 .voice-note { display:block; margin-top:3px; color:#6d8492; line-height:1.4; font-size:.7rem; }
 .voice-note:empty, #voiceSettingsStatus:empty { display:none; }
 .voice-direction { margin-top:3px; color:#6d8492; font-size:.72rem; line-height:1.5; }
