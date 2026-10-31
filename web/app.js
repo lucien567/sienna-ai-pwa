@@ -2,7 +2,7 @@ import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPi
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=1";
 import { createReadingRoom } from "./reading.js?v=65";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3";
-import { createVoiceSettings } from "./voice-settings.js?v=3";
+import { createVoiceSettings } from "./voice-settings.js?v=4";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
