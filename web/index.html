@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=80">
+  <link rel="stylesheet" href="app.css?v=81">
 </head>
 <body>
   <section id="login" class="login">
@@ -126,6 +126,14 @@
             <label>音色 ID<input name="voice" maxlength="300" required></label>
             <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存</button><button id="voiceCancelEdit" class="secondary-button hidden" type="button">取消编辑</button></div>
           </form>
+          <h2>语音表现</h2>
+          <p class="muted" id="voiceEmotionHint"></p>
+          <form id="voiceEmotionForm">
+            <label>情绪标签<select name="emotion_mode"><option value="off">关闭</option><option value="auto">自动</option><option value="manual">手动</option></select></label>
+            <label id="voiceManualRow">手动标签<select name="emotion_tag"></select></label>
+            <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存语音表现</button></div>
+          </form>
+          <details id="voiceTagLibrary"><summary>情绪标签库</summary><div id="voiceTags"></div></details>
           <p id="voiceSettingsStatus" class="muted" role="status"></p>
           <h2>已添加的语音服务</h2>
           <div id="voiceProfiles"></div>
@@ -430,6 +438,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=81"></script>
+  <script type="module" src="app.js?v=82"></script>
 </body>
 </html>

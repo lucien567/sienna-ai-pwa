@@ -13,7 +13,9 @@ from pathlib import Path
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.tts_providers import PRESETS, TTSError, synthesize, validate_url
+from server.tts_providers import PRESETS, TTSError, elevenlabs_usage, synthesize, validate_url
+from server.voice_tags import TagLibrary
+from server.voice_director import apply_tags, select_tags
 
 
 VOICE_INSTRUCTIONS = """Sienna has enabled optional extra voice messages. When this conversation
@@ -25,6 +27,11 @@ the trailing <home-actions>[...]</home-actions> array, alongside any other home
 actions. This creates a silent voice bubble; audio is synthesized only if Sienna
 clicks it. Do not claim that she heard or played it. This does not change memory,
 tool, or confirmation rules. If no extra sentence is appropriate, omit it."""
+
+
+class LegacyCacheChoice(TTSError):
+    def __init__(self):
+        super().__init__("历史音频的合成配置无法确认，请选择播放旧音频或按当前配置重新生成。", 409)
 
 
 def speech_text(text: str) -> str:
@@ -40,6 +47,7 @@ class VoiceService:
     def __init__(self, storage, settings_path: Path):
         self.storage = storage
         self.settings_path = settings_path
+        self.tags = TagLibrary(settings_path.with_name("voice-tags.json"))
         self._settings_lock = threading.Lock()
         self._generation_lock = asyncio.Lock()
         self._tasks = {}
@@ -72,7 +80,14 @@ class VoiceService:
                 CREATE TABLE IF NOT EXISTS voice_daily_usage (
                     day TEXT PRIMARY KEY, attempts INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS voice_cache_keys (
+                    cache_key TEXT PRIMARY KEY,
+                    audio_id TEXT NOT NULL REFERENCES voice_audio(id) ON DELETE CASCADE
+                );
             """)
+            columns = {row[1] for row in db.execute("PRAGMA table_info(voice_audio)")}
+            if "credits" not in columns:
+                db.execute("ALTER TABLE voice_audio ADD COLUMN credits REAL")
         self._initialized = True
 
     @staticmethod
@@ -101,6 +116,12 @@ class VoiceService:
                 if type(limit) is not int or not 0 <= limit <= 1000:
                     raise TTSError("每日上限应为 0–1000 的整数。")
                 config["daily_limit"] = limit
+            if "emotion_mode" in body:
+                if not isinstance(body["emotion_mode"], str) or body["emotion_mode"] not in {"off", "auto", "manual"}: raise TTSError("情绪标签模式无效。")
+                config["emotion_mode"] = body["emotion_mode"]
+            if "emotion_tag" in body:
+                if not isinstance(body["emotion_tag"], str) or len(body["emotion_tag"]) > 100: raise TTSError("情绪标签无效。")
+                config["emotion_tag"] = body["emotion_tag"]
             if "profile" in body:
                 incoming = body["profile"]
                 if not isinstance(incoming, dict):
@@ -119,7 +140,8 @@ class VoiceService:
                 validate_url(profile["url"], profile["provider"])
                 if profile["provider"] == "elevenlabs" and "{voice_id}" not in profile["url"]:
                     raise TTSError("ElevenLabs 地址需保留 {voice_id}，并使用 with-timestamps 接口。")
-                profile["revision"] = uuid.uuid4().hex
+                unchanged = old and all(profile[k] == old.get(k) for k in ("provider", "url", "model", "voice", "key"))
+                profile["revision"] = old.get("revision", "") if unchanged else uuid.uuid4().hex
                 config["profiles"] = [p for p in config["profiles"] if p["id"] != profile_id] + [profile]
                 if not config["default_id"]:
                     config["default_id"] = profile_id
@@ -175,44 +197,75 @@ class VoiceService:
 
     def _cached(self, audio_id, include_audio=False):
         self._initialize()
-        fields = "*" if include_audio else "id, message_id, mode, text, profile_id, alignment"
+        fields = "*" if include_audio else "id, message_id, mode, text, profile_id, alignment, credits, created_at"
         with self.storage._database() as db:
             row = db.execute(f"SELECT {fields} FROM voice_audio WHERE id = ?", (audio_id,)).fetchone()
         return dict(row) if row else None
 
     @staticmethod
-    def _public(row):
+    def _public(row, cached=False):
         return {"id": row["id"], "text": row["text"], "url": f"/relay/app/voice/audio/{row['id']}",
-                "alignment_url": f"/relay/app/voice/audio/{row['id']}/alignment"}
+                "alignment_url": f"/relay/app/voice/audio/{row['id']}/alignment", "cached": cached,
+                "credits_actual": row.get("credits") if not cached else None}
 
-    async def generate(self, message_id=None, mode="read", profile_id=None):
+    def _cache_lookup(self, key):
+        self._initialize()
+        with self.storage._database() as db:
+            row = db.execute("SELECT audio_id FROM voice_cache_keys WHERE cache_key = ?", (key,)).fetchone()
+        return self._cached(row[0]) if row else None
+
+    async def generate(self, message_id=None, mode="read", profile_id=None, legacy_choice=""):
         text = "回来了？我在这里，慢慢说。" if mode == "preview" else self._message_text(message_id, mode)
         config = self._settings()
         profile = next((p for p in config["profiles"] if p["id"] == (profile_id or config["default_id"])), None)
-        identity = f"{message_id}:{mode}:{text}"
-        if mode == "preview":
-            identity += f":{profile_id}:{profile.get('revision', '') if profile else ''}"
-        audio_id = hashlib.sha256(identity.encode()).hexdigest()
-        cached = self._cached(audio_id)
-        if cached:
-            return self._public(cached)
+        legacy_id = hashlib.sha256(f"{message_id}:{mode}:{text}".encode()).hexdigest()
         if not profile:
+            self._initialize()
+            with self.storage._database() as db:
+                row = db.execute("SELECT id FROM voice_audio WHERE message_id = ? AND mode = ? AND text = ? ORDER BY created_at DESC, rowid DESC LIMIT 1", (message_id, mode, text)).fetchone()
+            if row: return self._public(self._cached(row[0]), cached=True)
+            legacy = self._cached(legacy_id) if mode != "preview" else None
+            if legacy: return self._public(legacy, cached=True)
             raise TTSError("请先在设置 → 语音消息中配置默认 TTS 服务。")
-        if audio_id not in self._tasks:
-            task = asyncio.create_task(self._generate(audio_id, message_id, mode, text, dict(profile)))
-            self._tasks[audio_id] = task
+        emotion = config.get("emotion_mode", "off") if profile["provider"] == "elevenlabs" and profile["model"] == "eleven_v3" else "off"
+        try:
+            tags = [t for t in self.tags.read() if t.get("enabled") and t.get("provider") == profile["provider"] and profile["model"] in t.get("models", [])] if emotion != "off" else []
+        except TTSError:
+            tags = []
+        if emotion == "manual": tags = [t for t in tags if t["id"] == config.get("emotion_tag")]
+        signature = {"message": message_id, "mode": mode, "text": text, "profile": {k: profile.get(k, "") for k in ("id", "revision", "provider", "url", "model", "voice")}, "emotion": emotion,
+                     "tags": sorted((t["id"], t["tag"], t.get("semantic_id", "")) for t in tags), "version": 1}
+        cache_key = hashlib.sha256(json.dumps(signature, ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        cached = self._cache_lookup(cache_key)
+        if cached:
+            return self._public(cached, cached=True)
+        # A legacy clip is reusable only if its profile was not edited since creation.
+        legacy = self._cached(legacy_id) if mode != "preview" else None
+        if legacy:
+            created = datetime.strptime(legacy["created_at"], "%Y-%m-%d %H:%M:%S").replace(tzinfo=timezone.utc).timestamp()
+            if emotion == "off" and legacy["profile_id"] == profile["id"] and self.settings_path.exists() and self.settings_path.stat().st_mtime < created:
+                with self.storage._database() as db:
+                    db.execute("INSERT OR IGNORE INTO voice_cache_keys VALUES (?, ?)", (cache_key, legacy_id))
+                return self._public(legacy, cached=True)
+            if legacy_choice == "old":
+                return {**self._public(legacy, cached=True), "legacy": True}
+            if legacy_choice != "new":
+                raise LegacyCacheChoice()
+        if cache_key not in self._tasks:
+            task = asyncio.create_task(self._generate(cache_key, message_id, mode, text, dict(profile), emotion, tags))
+            self._tasks[cache_key] = task
             def finished(done):
-                self._tasks.pop(audio_id, None)
+                self._tasks.pop(cache_key, None)
                 if not done.cancelled():
                     done.exception()  # Retrieve even if the browser disconnected.
             task.add_done_callback(finished)
-        return await asyncio.shield(self._tasks[audio_id])
+        return await asyncio.shield(self._tasks[cache_key])
 
-    async def _generate(self, audio_id, message_id, mode, text, profile):
+    async def _generate(self, cache_key, message_id, mode, text, profile, emotion, tags):
         async with self._generation_lock:
-            cached = self._cached(audio_id)
+            cached = self._cache_lookup(cache_key)
             if cached:
-                return self._public(cached)
+                return self._public(cached, cached=True)
             config = self._settings()
             if mode != "preview" and self._message_text(message_id, mode) != text:
                 raise TTSError("消息已变化，请重新打开语音。", 409)
@@ -224,14 +277,21 @@ class VoiceService:
                     if (row[0] if row else 0) >= config["daily_limit"]:
                         raise TTSError("今天的主动语音生成额度已用完；已有音频仍可播放。", 429)
                     db.execute("INSERT INTO voice_daily_usage VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET attempts = attempts + 1", (self._day(),))
-            result = await synthesize(profile, text)
+            selected = await select_tags(text, tags) if emotion == "auto" else ([{"id": tags[0]["id"], "offset": 0}] if emotion == "manual" and tags else [])
+            spoken = apply_tags(text, selected, tags)
+            result = await synthesize(profile, spoken)
+            audio_id = hashlib.sha256((cache_key + '\n' + spoken).encode()).hexdigest()
+            if selected:
+                # Tagged provider alignment refers to the request, not the original caption.
+                result.characters = []
             if mode != "preview" and self._message_text(message_id, mode) != text:
                 raise TTSError("合成期间消息已变化，请重新打开语音。", 409)
             alignment = json.dumps({"characters": result.characters, "source": result.source}, ensure_ascii=False)
             with self.storage._database() as db:
-                db.execute("INSERT INTO voice_audio (id, message_id, mode, text, profile_id, audio, alignment) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                           (audio_id, message_id, mode, text, profile["id"], result.audio, alignment))
-            return self._public({"id": audio_id, "text": text})
+                db.execute("INSERT INTO voice_audio (id, message_id, mode, text, profile_id, audio, alignment, credits) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                           (audio_id, message_id, mode, text, profile["id"], result.audio, alignment, result.credits))
+                db.execute("INSERT INTO voice_cache_keys VALUES (?, ?)", (cache_key, audio_id))
+            return self._public({"id": audio_id, "text": text, "credits": result.credits})
 
     def audio(self, audio_id, include_audio=True):
         row = self._cached(audio_id, include_audio=include_audio)
@@ -258,14 +318,42 @@ def voice_router(service: VoiceService):
         return service.update_settings(body)
 
     @router.post("/messages/{message_id}/{mode}")
-    async def generate(message_id: int, mode: str):
+    async def generate(message_id: int, mode: str, legacy_choice: str = ""):
         if mode not in {"read", "extra"}:
             raise TTSError("未知语音类型。")
-        return await service.generate(message_id, mode)
+        if legacy_choice not in {"", "old", "new"}: raise TTSError("未知历史音频选择。")
+        try:
+            return await service.generate(message_id, mode, legacy_choice=legacy_choice)
+        except LegacyCacheChoice as exc:
+            return JSONResponse({"error": str(exc), "legacy_available": True}, status_code=409)
 
     @router.post("/preview/{profile_id}")
     async def preview(profile_id: str):
         return await service.generate(mode="preview", profile_id=profile_id)
+
+    @router.get("/usage/{profile_id}")
+    async def usage(profile_id: str):
+        config = service._settings()
+        profile = next((p for p in config["profiles"] if p["id"] == profile_id), None)
+        if not profile or profile["provider"] != "elevenlabs": raise TTSError("仅支持查询 ElevenLabs 额度。", 404)
+        return await asyncio.to_thread(elevenlabs_usage, profile["key"])
+
+    @router.get("/tags")
+    async def tags():
+        return {"version": 1, "tags": service.tags.read()}
+
+    @router.post("/tags")
+    async def change_tags(request: Request):
+        data = bytearray()
+        async for chunk in request.stream():
+            data.extend(chunk)
+            if len(data) > 524288: raise TTSError("标签文件超过 512 KB。")
+        try: body = json.loads(data)
+        except ValueError: raise TTSError("标签 JSON 格式无效。") from None
+        if not isinstance(body, dict): raise TTSError("标签请求格式无效。")
+        if body.get("action") == "preview": return service.tags.preview(body.get("payload"), body.get("mode"))
+        if body.get("action") == "import": return service.tags.apply_import(body.get("payload"), body.get("mode"), body.get("token"))
+        return {"tags": service.tags.modify(body)}
 
     @router.get("/audio/{audio_id}/alignment")
     async def alignment(audio_id: str):

@@ -53,7 +53,7 @@ globalThis.NodeFilter = { SHOW_TEXT: 4 };
 globalThis.window = {};
 globalThis.Audio = FakeAudio;
 
-test("voice is lazy; stopping a pending synthesis prevents autoplay; replay reuses audio and real timing", async () => {
+test("voice is lazy, keeps pause position, collapses after playback and replays without another synthesis", async () => {
   let resolveSynthesis;
   let posts = 0;
   const pending = new Promise(resolve => { resolveSynthesis = resolve; });
@@ -77,38 +77,37 @@ test("voice is lazy; stopping a pending synthesis prevents autoplay; replay reus
   await new Promise(resolve => setTimeout(resolve, 0));
   assert.equal(audioInstances[0].plays, 0);
   const caption = find(player.root, "voice-caption");
-  assert.equal(caption.children[0].classList.contains("seekable"), true);
+  assert.equal(caption.textContent, "你好");
   await player.toggle();
   assert.equal(posts, 1);
   assert.equal(audioInstances[0].plays, 1);
-  caption.children[1].click();
-  assert.equal(find(player.root, "voice-progress").value, "400");
+  audioInstances[0].currentTime = 0.8;
   await player.toggle();
   assert.equal(speaker.attributes["aria-pressed"], "false");
   await player.toggle();
   assert.equal(audioInstances[0].currentTime, 0.8);
   audioInstances[0].listeners.ended();
-  assert.equal(caption.children[0].classList.contains("heard"), false);
+  assert.equal(player.root.classList.contains("voice-collapsed"), true);
   await player.toggle();
   assert.equal(audioInstances[0].currentTime, 0);
   assert.equal(posts, 1);
   clearVoicePlayers();
 });
 
-test("missing timestamps do not enable text seeking", async () => {
+test("cached playback shows cached status without changing original text", async () => {
   globalThis.fetch = async (_url, options) => options?.method === "POST"
-    ? { ok: true, json: async () => ({ id: "audio2", text: "你好", url: "/audio", alignment_url: "/align" }) }
+    ? { ok: true, json: async () => ({ id: "audio2", text: "你好", url: "/audio", cached: true }) }
     : { ok: true, json: async () => ({ id: "audio2", text: "你好", characters: [] }) };
   const player = messageVoicePlayer(2, "extra", "你好");
   await player.toggle();
   await new Promise(resolve => setTimeout(resolve, 0));
   const caption = find(player.root, "voice-caption");
-  assert.equal(caption.children[0].classList.contains("seekable"), false);
-  assert.match(find(player.root, "voice-note").textContent, /估算/);
+  assert.equal(caption.textContent, "你好");
+  assert.match(find(player.root, "voice-note").textContent, /已缓存/);
   clearVoicePlayers();
 });
 
-test("reading highlights the original Markdown nodes once and keeps timing across a message rerender", async () => {
+test("reading leaves Markdown unchanged and keeps position across a message rerender", async () => {
   let posts = 0;
   globalThis.fetch = async (_url, options) => {
     if (options?.method === "POST") posts++;
@@ -130,15 +129,41 @@ test("reading highlights the original Markdown nodes once and keeps timing acros
   assert.equal(find(player.root, "voice-caption"), undefined);
   await player.toggle();
   await new Promise(resolve => setTimeout(resolve, 0));
-  original.bubble.children[1].click();
   const audio = audioInstances.at(-1);
+  audio.currentTime = 0.7;
   assert.equal(audio.currentTime, 0.7);
-  assert.equal(original.bold.children[0].classList.contains("heard"), true);
+  assert.equal(original.bold.children.length, 0);
   const refreshed = message();
   player.bind(new FakeElement("button"), [refreshed.bubble]);
   assert.equal(refreshed.bubble.textContent, "你好code");
-  assert.equal(refreshed.bold.children[0].classList.contains("heard"), true);
+  assert.equal(refreshed.bold.children.length, 0);
   assert.equal(posts, 1);
   assert.equal(audio.currentTime, 0.7);
   clearVoicePlayers();
+});
+
+test("waveform colors follow playback and collapse only after ending", async () => {
+  const colors = [];
+  const originalCreate = document.createElement;
+  document.createElement = tag => {
+    const node = originalCreate(tag);
+    if (tag === "canvas") node.getContext = () => ({ clearRect() {}, set fillStyle(value) { colors.push(value); }, fillRect() {} });
+    return node;
+  };
+  window.AudioContext = class { async decodeAudioData() { return { getChannelData() { return new Float32Array(600).fill(0.5); } }; } async close() {} };
+  globalThis.fetch = async (_url, options) => options?.method === "POST"
+    ? { ok: true, json: async () => ({ id: "audio4", text: "你好", url: "/audio", cached: true }) }
+    : { ok: true, arrayBuffer: async () => new ArrayBuffer(4) };
+  const player = messageVoicePlayer(4, "extra", "你好");
+  assert.equal(player.root.classList.contains("voice-collapsed"), true);
+  await player.toggle();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  const audio = audioInstances.at(-1);
+  audio.currentTime = 1; audio.listeners.timeupdate();
+  assert.ok(colors.includes("#477d9f") && colors.includes("#b7cbd7"));
+  await player.toggle();
+  assert.equal(player.root.classList.contains("voice-collapsed"), false);
+  audio.listeners.ended();
+  assert.equal(player.root.classList.contains("voice-collapsed"), true);
+  clearVoicePlayers(); delete window.AudioContext; document.createElement = originalCreate;
 });
