@@ -31,7 +31,7 @@ tool, or confirmation rules. If no extra sentence is appropriate, omit it."""
 
 class LegacyCacheChoice(TTSError):
     def __init__(self):
-        super().__init__("历史音频的合成配置无法确认，请选择播放旧音频或按当前配置重新生成。", 409)
+        super().__init__("已有历史音频，请选择播放已有音频或按当前配置重新生成。", 409)
 
 
 def speech_text(text: str) -> str:
@@ -88,6 +88,8 @@ class VoiceService:
             columns = {row[1] for row in db.execute("PRAGMA table_info(voice_audio)")}
             if "credits" not in columns:
                 db.execute("ALTER TABLE voice_audio ADD COLUMN credits REAL")
+            if "direction" not in columns:
+                db.execute("ALTER TABLE voice_audio ADD COLUMN direction TEXT")
         self._initialized = True
 
     @staticmethod
@@ -197,16 +199,20 @@ class VoiceService:
 
     def _cached(self, audio_id, include_audio=False):
         self._initialize()
-        fields = "*" if include_audio else "id, message_id, mode, text, profile_id, alignment, credits, created_at"
+        fields = "*" if include_audio else "id, message_id, mode, text, profile_id, alignment, credits, direction, created_at"
         with self.storage._database() as db:
             row = db.execute(f"SELECT {fields} FROM voice_audio WHERE id = ?", (audio_id,)).fetchone()
         return dict(row) if row else None
 
     @staticmethod
     def _public(row, cached=False):
+        try:
+            direction = json.loads(row.get("direction") or "null")
+        except (TypeError, ValueError):
+            direction = None
         return {"id": row["id"], "text": row["text"], "url": f"/relay/app/voice/audio/{row['id']}",
                 "alignment_url": f"/relay/app/voice/audio/{row['id']}/alignment", "cached": cached,
-                "credits_actual": row.get("credits") if not cached else None}
+                "credits_actual": row.get("credits") if not cached else None, "direction": direction}
 
     def _cache_lookup(self, key):
         self._initialize()
@@ -251,6 +257,12 @@ class VoiceService:
                 return {**self._public(legacy, cached=True), "legacy": True}
             if legacy_choice != "new":
                 raise LegacyCacheChoice()
+        elif mode != "preview":
+            with self.storage._database() as db:
+                previous = db.execute("SELECT id FROM voice_audio WHERE message_id = ? AND mode = ? AND text = ? ORDER BY rowid DESC LIMIT 1", (message_id, mode, text)).fetchone()
+            if previous:
+                if legacy_choice == "old": return {**self._public(self._cached(previous[0]), cached=True), "legacy": True}
+                if legacy_choice != "new": raise LegacyCacheChoice()
         if cache_key not in self._tasks:
             task = asyncio.create_task(self._generate(cache_key, message_id, mode, text, dict(profile), emotion, tags))
             self._tasks[cache_key] = task
@@ -277,8 +289,33 @@ class VoiceService:
                     if (row[0] if row else 0) >= config["daily_limit"]:
                         raise TTSError("今天的主动语音生成额度已用完；已有音频仍可播放。", 429)
                     db.execute("INSERT INTO voice_daily_usage VALUES (?, 1) ON CONFLICT(day) DO UPDATE SET attempts = attempts + 1", (self._day(),))
-            selected = await select_tags(text, tags) if emotion == "auto" else ([{"id": tags[0]["id"], "offset": 0}] if emotion == "manual" and tags else [])
+            if emotion == "auto":
+                conversation = []
+                try:
+                    if message_id is not None:
+                        current = self.storage.message_by_id(message_id)
+                        if current:
+                            with self.storage._database() as db:
+                                rows = db.execute("SELECT role, text FROM messages WHERE conversation_id = ? AND id <= ? AND (role = 'user' OR reply_status = 'succeeded') ORDER BY id", (current["conversation_id"], message_id)).fetchall()
+                            conversation = [{"role": row["role"], "text": row["text"]} for row in rows]
+                    direction_status, selected = await select_tags(text, tags, conversation)
+                except Exception:
+                    direction_status, selected = "fallback", []
+            elif emotion == "manual" and tags:
+                direction_status, selected = "manual", [{"id": tags[0]["id"], "offset": 0}]
+            else:
+                direction_status, selected = ("off" if emotion == "off" else "no_eligible_tags"), []
+            allowed = {tag["id"]: tag for tag in tags}
+            if direction_status not in {"auto", "manual", "fallback", "off", "no_eligible_tags"} or not isinstance(selected, list) or any(
+                not isinstance(item, dict) or set(item) != {"id", "offset"} or not isinstance(item.get("id"), str)
+                or item["id"] not in allowed or type(item.get("offset")) is not int or not 0 <= item["offset"] <= len(text)
+                for item in selected
+            ) or (direction_status in {"fallback", "off", "no_eligible_tags"} and selected):
+                direction_status, selected = "fallback", []
+            selected = sorted(selected, key=lambda item: item["offset"])
             spoken = apply_tags(text, selected, tags)
+            direction = {"status": direction_status, "tags": [{"tag": allowed[item["id"]]["tag"], "offset": item["offset"],
+                         "excerpt": text[max(0, item["offset"] - 16):min(len(text), item["offset"] + 24)]} for item in selected]}
             result = await synthesize(profile, spoken)
             audio_id = hashlib.sha256((cache_key + '\n' + spoken).encode()).hexdigest()
             if selected:
@@ -288,10 +325,10 @@ class VoiceService:
                 raise TTSError("合成期间消息已变化，请重新打开语音。", 409)
             alignment = json.dumps({"characters": result.characters, "source": result.source}, ensure_ascii=False)
             with self.storage._database() as db:
-                db.execute("INSERT INTO voice_audio (id, message_id, mode, text, profile_id, audio, alignment, credits) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                           (audio_id, message_id, mode, text, profile["id"], result.audio, alignment, result.credits))
+                db.execute("INSERT INTO voice_audio (id, message_id, mode, text, profile_id, audio, alignment, credits, direction) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                           (audio_id, message_id, mode, text, profile["id"], result.audio, alignment, result.credits, json.dumps(direction, ensure_ascii=False)))
                 db.execute("INSERT INTO voice_cache_keys VALUES (?, ?)", (cache_key, audio_id))
-            return self._public({"id": audio_id, "text": text, "credits": result.credits})
+            return self._public({"id": audio_id, "text": text, "credits": result.credits, "direction": json.dumps(direction, ensure_ascii=False)})
 
     def audio(self, audio_id, include_audio=True):
         row = self._cached(audio_id, include_audio=include_audio)

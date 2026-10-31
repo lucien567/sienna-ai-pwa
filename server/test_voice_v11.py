@@ -101,12 +101,16 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(again["cached"])
             self.assertEqual(first["id"], again["id"])
             self.service.update_settings({"profile": {**profile, "key": "", "voice": "voice-b"}})
-            second = await self.service.generate(row["id"], "read")
+            with self.assertRaises(LegacyCacheChoice): await self.service.generate(row["id"], "read")
+            self.assertEqual((await self.service.generate(row["id"], "read", legacy_choice="old"))["id"], first["id"])
+            second = await self.service.generate(row["id"], "read", legacy_choice="new")
             self.assertNotEqual(first["id"], second["id"])
             tag = next(t for t in self.service.tags.read() if t["tag"] == "[whispers]")
             self.service.update_settings({"emotion_mode": "manual", "emotion_tag": tag["id"]})
-            third = await self.service.generate(row["id"], "read")
+            third = await self.service.generate(row["id"], "read", legacy_choice="new")
             self.assertNotEqual(second["id"], third["id"])
+            self.assertEqual(third["direction"]["status"], "manual")
+            self.assertEqual(third["direction"]["tags"][0]["tag"], "[whispers]")
             self.assertEqual(synth.await_args_list[-1].args[1], "[whispers] 你好")
             self.assertEqual(self.service.storage.message_by_id(row["id"])["text"], "你好")
             self.assertEqual(json.loads(self.service.audio(third["id"])["alignment"])["characters"], [])
@@ -122,7 +126,7 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         self.profile()
         self.service.update_settings({"emotion_mode": "auto"})
         row = self.service.storage.save_message("main", "lucien", "codex", "assistant", "你好", [])
-        director = AsyncMock(return_value=[])
+        director = AsyncMock(return_value=("auto", []))
         with patch("server.voice.select_tags", director), patch("server.voice.synthesize", AsyncMock(return_value=Speech(b"mp3"))):
             await self.service.generate(row["id"], "read")
         candidates = director.await_args.args[1]
@@ -142,6 +146,7 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(LegacyCacheChoice): await self.service.generate(row["id"], "read")
             old = await self.service.generate(row["id"], "read", legacy_choice="old")
             self.assertTrue(old["legacy"])
+            self.assertIsNone(old["direction"])
             synth.assert_not_awaited()
             new = await self.service.generate(row["id"], "read", legacy_choice="new")
             self.assertNotEqual(old["id"], new["id"])
@@ -156,13 +161,73 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
             yield Event("text_delta", '[{"id":"invented","offset":0}]')
             yield Event("completed")
         with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
-            self.assertEqual(await select_tags("你好", [tag]), [])
+            self.assertEqual(await select_tags("你好", [tag]), ("fallback", []))
         async def valid_events(*args, **kwargs):
             yield Event("text_delta", '[{"id":"ok","offset":0}]')
             yield Event("completed")
         with patch("server.voice_director._codex_events", valid_events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
-            self.assertEqual(await select_tags("你好", [tag]), [{"id": "ok", "offset": 0}])
+            self.assertEqual(await select_tags("你好", [tag]), ("auto", [{"id": "ok", "offset": 0}]))
         self.assertEqual(apply_tags("你好", [{"id": "ok", "offset": 1}], [tag]), "你[whispers] 好")
+
+    async def test_director_accepts_many_tags_at_arbitrary_and_repeated_offsets(self):
+        tag = {"id": "ok", "tag": "[whispers]", "semantic_id": "WHISPER"}
+        choices = [{"id": "ok", "offset": n} for n in (1, 1, 2, 3, 4)]
+        class Event:
+            def __init__(self, kind, text=""): self.kind, self.text = kind, text
+        async def events(*args, **kwargs):
+            yield Event("text_delta", json.dumps(choices))
+            yield Event("completed")
+        with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+            self.assertEqual(await select_tags("你好啊朋友", [tag], [{"role": "user", "text": "前文"}]), ("auto", choices))
+        self.assertEqual(apply_tags("你好", choices[:2], [tag]), "你[whispers] [whispers] 好")
+
+    async def test_actual_direction_is_saved_with_audio_and_full_prior_conversation(self):
+        self.profile(); self.service.update_settings({"emotion_mode": "auto"})
+        storage = self.service.storage
+        storage.save_message("main", "sienna", "codex", "user", "前文", [])
+        storage.save_message("main", "lucien", "codex", "assistant", "先前的回答", [])
+        row = storage.save_message("main", "lucien", "codex", "assistant", "你好啊朋友", [])
+        storage.save_message("main", "sienna", "codex", "user", "后来的消息", [])
+        ids = [t["id"] for t in self.service.tags.read() if t["enabled"] and t["provider"] == "elevenlabs"]
+        selections = [{"id": ids[i % len(ids)], "offset": n} for i, n in enumerate((4, 1, 1, 3, 2))]
+        director = AsyncMock(return_value=("auto", selections))
+        synth = AsyncMock(return_value=Speech(b"mp3"))
+        with patch("server.voice.select_tags", director), patch("server.voice.synthesize", synth):
+            result = await self.service.generate(row["id"], "read")
+            self.assertEqual(result["direction"]["status"], "auto")
+            self.assertEqual(len(result["direction"]["tags"]), 5)
+            passed = director.await_args.args[2]
+            self.assertEqual([r["text"] for r in passed], ["前文", "先前的回答", "你好啊朋友"])
+            allowed = {t["id"]: t for t in director.await_args.args[1]}
+            expected = apply_tags("你好啊朋友", selections, list(allowed.values()))
+            self.assertEqual(synth.await_args.args[1], expected)
+            ordered = sorted(selections, key=lambda x: x["offset"])
+            self.assertEqual([x["tag"] for x in result["direction"]["tags"]], [allowed[x["id"]]["tag"] for x in ordered])
+            self.assertEqual(storage.message_by_id(row["id"])["text"], "你好啊朋友")
+            cached = await self.service.generate(row["id"], "read")
+            self.assertTrue(cached["cached"])
+            self.assertEqual(cached["direction"], result["direction"])
+            synth.assert_awaited_once()
+
+    async def test_empty_decision_and_failed_director_are_recorded_separately(self):
+        self.profile(); self.service.update_settings({"emotion_mode": "auto"})
+        for index, (decision, expected) in enumerate([(("auto", []), "auto"), (("fallback", []), "fallback")]):
+            row = self.service.storage.save_message("main", "lucien", "codex", "assistant", f"原文{index}", [])
+            synth = AsyncMock(return_value=Speech(b"mp3"))
+            with patch("server.voice.select_tags", AsyncMock(return_value=decision)), patch("server.voice.synthesize", synth):
+                result = await self.service.generate(row["id"], "read")
+            self.assertEqual(result["direction"], {"status": expected, "tags": []})
+            self.assertEqual(synth.await_args.args[1], f"原文{index}")
+
+    def test_existing_audio_schema_gains_nullable_direction_without_changing_audio(self):
+        storage = ChatStorage(self.root / "old.db"); storage.initialize()
+        with storage._database() as db:
+            db.execute("CREATE TABLE voice_audio (id TEXT PRIMARY KEY, message_id INTEGER, mode TEXT, text TEXT, profile_id TEXT, audio BLOB, alignment TEXT, credits REAL, created_at TEXT)")
+            db.execute("INSERT INTO voice_audio VALUES ('old', NULL, 'preview', 'hello', 'p', ?, '{}', NULL, '2026-01-01 00:00:00')", (b"old-audio",))
+        service = VoiceService(storage, self.root / "old-settings.json")
+        record = service.audio("old")
+        self.assertEqual(record["audio"], b"old-audio")
+        self.assertIsNone(service._public(record, cached=True)["direction"])
 
 
 if __name__ == "__main__": unittest.main()

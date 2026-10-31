@@ -69,15 +69,39 @@ function buildPlayer(url, initialText, inline = false) {
   progress.setAttribute("aria-label", "播放进度");
   const caption = inline ? null : element("div", "voice-caption");
   const note = element("small", "voice-note", "");
+  const direction = element("div", "voice-direction");
   note.setAttribute("role", "status");
   track.append(canvas, progress);
   controls.append(track, time);
-  root.append(controls, ...(caption ? [caption] : []), note);
+  root.append(controls, ...(caption ? [caption] : []), note, direction);
   const audio = new Audio();
   audio.preload = "metadata";
   let result = null, pending = null, wanted = false, ended = false, disposed = false, samples = null;
   let control = null, controlText = false;
   let requestVersion = 0, generation = 0;
+
+  function showDirection(record) {
+    direction.replaceChildren();
+    if (!record || !Array.isArray(record.tags)) {
+      direction.textContent = "暂无生成记录";
+    } else if (record.status === "fallback") {
+      direction.textContent = "导演未成功，已按原文朗读";
+    } else if (!record.tags.length) {
+      direction.textContent = record.status === "auto" ? "导演决定不添加标签" : "本次未添加标签";
+    } else {
+      const details = element("details", "voice-direction-details");
+      const summary = element("summary", "", `${record.status === "manual" ? "手动" : "自动"}：本次使用 ${record.tags.length} 处标签`);
+      details.append(summary);
+      for (const item of record.tags) {
+        const line = element("div", "voice-direction-item");
+        const excerpt = element("span", "", item.excerpt || "（原文末尾）");
+        const tag = element("code", "", item.tag);
+        line.append(excerpt, tag);
+        details.append(line);
+      }
+      direction.append(details);
+    }
+  }
 
   function bind(button, textRoots, textLabel = false) {
     control = button;
@@ -88,6 +112,7 @@ function buildPlayer(url, initialText, inline = false) {
     const duration = audio.duration;
     const position = audio.currentTime || 0;
     root.classList.toggle("voice-collapsed", ended || (!wanted && !result));
+    direction.hidden = !result;
     time.textContent = ended ? timeLabel(duration) : `${timeLabel(position)} / ${timeLabel(duration)}`;
     progress.value = duration > 0 ? String(Math.round(position / duration * 1000)) : "0";
     progress.disabled = !result || !(duration > 0);
@@ -124,12 +149,13 @@ function buildPlayer(url, initialText, inline = false) {
       const attempt = jsonRequest(url, { method: "POST" }).catch(async error => {
         if (!error.legacyAvailable) throw error;
         if (snapshot !== generation || disposed || !wanted) return null;
-        if (window.confirm("找到历史缓存，但无法确认音色配置。播放旧音频吗？")) return jsonRequest(`${url}?legacy_choice=old`, { method: "POST" });
+        if (window.confirm("找到历史缓存。播放已有音频吗？选择取消可按当前设置重新生成。")) return jsonRequest(`${url}?legacy_choice=old`, { method: "POST" });
         if (window.confirm("按当前设置重新生成可能消耗额度，继续吗？")) return jsonRequest(`${url}?legacy_choice=new`, { method: "POST" });
         throw new Error("已取消生成。");
       }).then(value => {
       if (!value || snapshot !== generation || disposed) return null;
       result = value;
+      showDirection(value.direction);
       audio.src = value.url;
       note.textContent = value.legacy ? "历史缓存（旧配置）" : value.cached ? "已缓存" : value.credits_actual != null ? `本次 ${value.credits_actual} credits` : "本次费用未提供";
       drawWaveform(value.url).then(data => { if (!disposed && snapshot === generation && data) { samples = data; update(); } });
@@ -167,7 +193,7 @@ function buildPlayer(url, initialText, inline = false) {
   const instance = {
     root, toggle, bind,
     pause() { wanted = false; requestVersion++; audio.pause(); update(); },
-    invalidate() { wanted = false; requestVersion++; generation++; pending = null; result = null; samples = null; ended = false; audio.pause(); audio.removeAttribute("src"); audio.load(); note.textContent = ""; update(); },
+    invalidate() { wanted = false; requestVersion++; generation++; pending = null; result = null; samples = null; ended = false; audio.pause(); audio.removeAttribute("src"); audio.load(); note.textContent = ""; direction.replaceChildren(); update(); },
     dispose() { disposed = true; wanted = false; requestVersion++; audio.pause(); audio.removeAttribute("src"); audio.load(); root.remove(); },
   };
   return instance;

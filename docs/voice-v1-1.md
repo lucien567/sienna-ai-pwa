@@ -13,14 +13,22 @@ when present; absent headers are shown as unknown. Cached playback shows
 “已缓存” and does not call the provider again.
 
 Emotion mode defaults to off. Automatic direction is a separate, time-limited
-Codex CLI task, supplied with the speech text and enabled semantic IDs only; it
-never changes chat instructions or memory. Its output is validated against the
-current provider, model, enabled tags and original-text boundaries. Invalid or
-unavailable direction falls back to plain speech. Manual mode chooses one
-enabled tag. Only ElevenLabs `eleven_v3` currently receives tags. The provider
-may occasionally read a tag aloud; the voice and tags need real-world testing.
-Tagged provider timestamps are withheld rather than mapped to the original
-text incorrectly.
+Codex CLI task, supplied with the conversation through the selected reply, the
+speech text, and the enabled tags applicable to the current provider and model.
+It never changes chat instructions or memory. The model chooses whether, where
+and how many tags to apply; its output is validated against the allowed IDs and
+original-text offsets. Invalid or unavailable direction falls back to plain
+speech. Manual mode continues to use one selected tag. Only ElevenLabs
+`eleven_v3` currently receives tags. The provider may occasionally read a tag
+aloud; the voice and tags need real-world testing. Tagged provider timestamps
+are withheld rather than mapped to the original text incorrectly.
+
+Successful synthesis stores the exact applied tags, their offsets and the
+direction outcome with the audio. Cached playback shows that saved record; old
+clips without metadata display “暂无生成记录”. Changing tag labels or categories
+does not change a cache key. When other settings no longer match an existing
+clip, the listener can play the previous cached audio or explicitly choose a
+new synthesis.
 
 The tag library is stored separately in ignored `backend/voice-tags.json`;
 without that file the built-in catalog is used. JSON export contains tag data

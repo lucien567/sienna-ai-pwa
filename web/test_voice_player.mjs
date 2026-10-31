@@ -167,3 +167,24 @@ test("waveform colors follow playback and collapse only after ending", async () 
   assert.equal(player.root.classList.contains("voice-collapsed"), true);
   clearVoicePlayers(); delete window.AudioContext; document.createElement = originalCreate;
 });
+
+test("shows actual saved tag status for preview and cached history without guessing", async () => {
+  const records = [
+    { status: "auto", tags: [{ tag: "[quietly]", offset: 0, excerpt: "你好" }, { tag: "[laughs]", offset: 1, excerpt: "你好" }] },
+    { status: "auto", tags: [] },
+    { status: "fallback", tags: [] },
+    { status: "manual", tags: [{ tag: "[whispers]", offset: 0, excerpt: "你好" }] },
+    null,
+  ];
+  for (let i = 0; i < records.length; i++) {
+    globalThis.fetch = async () => ({ ok: true, json: async () => ({ id: `record${i}`, text: "你好", url: "/audio", cached: true, direction: records[i] }) });
+    const player = messageVoicePlayer(20 + i, "extra", "你好");
+    const info = find(player.root, "voice-direction");
+    assert.equal(info.hidden, true);
+    await player.toggle();
+    assert.equal(info.hidden, false);
+    assert.match(info.textContent, [ /自动：本次使用 2 处标签/, /导演决定不添加标签/, /导演未成功，已按原文朗读/, /手动：本次使用 1 处标签/, /暂无生成记录/ ][i]);
+    if (i === 0) assert.match(info.textContent, /\[quietly\].*\[laughs\]/);
+    clearVoicePlayers();
+  }
+});

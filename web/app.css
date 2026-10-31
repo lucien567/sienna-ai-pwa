@@ -1168,7 +1168,7 @@ dialog::backdrop {
 .message-tool.is-playing { color:#407b9c; background:#cce2ef60; }
 .voice-controls { display:flex; align-items:center; gap:10px; }
 .voice-wave-track { position:relative; flex:1; min-width:50px; height:28px; }
-.voice-inline.voice-collapsed { display:none; }
+.voice-inline.voice-collapsed .voice-controls { display:none; }
 .voice-extra.voice-collapsed .voice-wave-track { display:none; }
 .voice-waveform { display:block; width:100%; height:28px; }
 .voice-time { white-space:nowrap; font-variant-numeric:tabular-nums; font-size:.74rem; }
@@ -1182,6 +1182,11 @@ dialog::backdrop {
 .voice-caption { line-height:1.7; white-space:pre-wrap; overflow-wrap:anywhere; }
 .voice-note { display:block; margin-top:3px; color:#6d8492; line-height:1.4; font-size:.7rem; }
 .voice-note:empty, #voiceSettingsStatus:empty { display:none; }
+.voice-direction { margin-top:3px; color:#6d8492; font-size:.72rem; line-height:1.5; }
+.voice-direction[hidden] { display:none; }
+.voice-direction summary { cursor:pointer; color:#587e98; }
+.voice-direction-item { display:flex; flex-wrap:wrap; gap:6px; margin-top:3px; overflow-wrap:anywhere; }
+.voice-direction-item code { color:#426d88; }
 #voiceSettings { align-self:start; display:grid; gap:14px; min-width:0; }
 #voiceSettings form { display:grid; gap:12px; min-width:0; }
 #voiceSettings label { display:grid; gap:6px; min-width:0; font-size:.88rem; }
