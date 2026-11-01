@@ -904,8 +904,8 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.services.calls[:9]], [
-            "settings", "update_chat_settings", "update_settings", "update_writer_settings", "list_models",
+        self.assertEqual([name for name, _ in self.services.calls[:8]], [
+            "settings", "update_chat_settings", "update_settings", "list_models",
             "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 
