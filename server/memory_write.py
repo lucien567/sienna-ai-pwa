@@ -951,7 +951,49 @@ class MemoryWriteCoordinator:
                     "请选择要写入的原始对话范围。",
                 )
 
-            source_content, source_ids = _upstream_source_document(messages)
+            try:
+                source_content, source_ids = _upstream_source_document(messages)
+            except MemoryPlanError as error:
+                if mode == "autonomous":
+                    self._observe_attempt(
+                        task_key,
+                        attempt_number,
+                        "skipped",
+                        decision="skip",
+                        reason=str(error),
+                        completed=True,
+                    )
+                    attempt_finished = True
+                    self.storage.finish_memory_write_task(
+                        task_key,
+                        "completed",
+                        "skipped",
+                        error=str(error),
+                    )
+                    return MemoryWriteResult("skipped", str(error))
+                plan = {
+                    "backend": "xinchao_grow",
+                    "range_hint": range_hint,
+                    "reason": str(error),
+                }
+                self._observe_attempt(
+                    task_key,
+                    attempt_number,
+                    "needs_confirmation",
+                    decision="needs_confirmation",
+                    reason=str(error),
+                    plan=plan,
+                    completed=True,
+                )
+                attempt_finished = True
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "completed",
+                    "needs_confirmation",
+                    plan=plan,
+                )
+                return MemoryWriteResult("needs_confirmation", str(error))
+
             plan = {
                 "backend": "xinchao_grow",
                 "source_message_ids": source_ids,
