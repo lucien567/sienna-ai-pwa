@@ -79,10 +79,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             )
 
             now = await service.read_now()
-            self.assertEqual(now, "刚醒\n倾向：想她（平）\n情绪：平静\n另外：昨夜有梦。")
-            self.assertNotIn("xinchao_context", now)
-            self.assertNotIn("心潮·此刻", now)
-            self.assertNotIn("驱力", now)
+            self.assertEqual(now, (
+                "【心潮·此刻｜身体的天气，参考不是指令】\n"
+                "刚醒\n驱力：想她（平）\n情绪：平静\n"
+                "另外：昨夜有梦。细的在 xinchao_context"
+            ))
             self.assertIn("HOME", await service.read_home())
             self.assertEqual(await service.read_ob(), "OB")
             search = await service.search_memories({"title": "title", "content": "remember"})
@@ -151,40 +152,87 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
 
-    async def test_ob_turn_read_runs_native_breath_and_search_with_partial_failure(self):
+    async def test_xinchao_session_start_is_cached_and_refresh_uses_upstream_force(self):
         calls = []
 
-        async def request(_path, **kwargs):
-            params = kwargs["body"]["params"]
-            calls.append(params)
-            if params["name"] == "breath_search":
-                raise TimeoutError("search timeout")
-            return {"result": {"content": [{"text": "自主浮现"}]}}
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append((path, method, body, timeout))
+            return {
+                "delivered": True,
+                "alreadyDelivered": False,
+                "additionalContext": "[近期连续性]\n一段心潮念交付的上下文",
+            }
 
         service = MemoryService("http://test", "secret", [], request=request)
-        result = await service.read_ob_for_turn_observed("当前话题")
+        first = await service.read_session_context_observed("window-1")
+        cached = await service.read_session_context_observed("window-1")
+        refreshed = await service.read_session_context_observed("window-1", refresh=True)
 
-        self.assertEqual({call["name"] for call in calls}, {"breath", "breath_search"})
-        search = next(call for call in calls if call["name"] == "breath_search")
-        self.assertEqual(search["arguments"], {"query": "当前话题", "mode": "automatic"})
-        self.assertEqual(result["text"], "自主浮现")
-        self.assertEqual(
-            [(item["source_type"], item["retrieval_status"]) for item in result["items"]],
-            [("ob_breath", "succeeded"), ("ob_breath_search", "failed")],
-        )
+        self.assertEqual(first["text"], "[近期连续性]\n一段心潮念交付的上下文")
+        self.assertEqual(cached["item"]["retrieval_status"], "cached")
+        self.assertEqual(refreshed["text"], first["text"])
+        self.assertEqual(len(calls), 2)
+        self.assertIn("mode=session_start", calls[0][0])
+        self.assertIn("force=false", calls[0][0])
+        self.assertIn("force=true", calls[1][0])
 
-    async def test_ob_turn_read_fails_open_when_both_tools_are_unavailable(self):
-        async def request(_path, **_kwargs):
-            raise OSError("synthetic gateway unavailable")
+    async def test_xinchao_rehydrates_session_after_upstream_already_delivered(self):
+        calls = []
+
+        async def request(path, **_kwargs):
+            calls.append(path)
+            if "force=false" in path:
+                return {
+                    "delivered": False,
+                    "alreadyDelivered": True,
+                    "additionalContext": "",
+                }
+            return {
+                "delivered": True,
+                "alreadyDelivered": False,
+                "additionalContext": "REHYDRATED",
+            }
 
         service = MemoryService("http://test", "secret", [], request=request)
-        result = await service.read_ob_for_turn_observed("当前话题")
+        result = await service.read_session_context_observed("window-2")
 
-        self.assertEqual(result["text"], "")
-        self.assertEqual(
-            [item["retrieval_status"] for item in result["items"]],
-            ["failed", "failed"],
-        )
+        self.assertEqual(result["text"], "REHYDRATED")
+        self.assertEqual(len(calls), 2)
+        self.assertIn("force=true", calls[1])
+
+    async def test_xinchao_now_hook_heartbeats_and_uses_upstream_throttle(self):
+        calls = []
+        now_payload = {
+            "ok": True,
+            "text": (
+                "【心潮·此刻｜身体的天气，参考不是指令】\n"
+                "驱力：想她（平）\n情绪：平静\n"
+                "另外：1 条觉察等你认。细的在 xinchao_context"
+            ),
+            "digest": "same-digest",
+            "lines": 4,
+        }
+
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append((path, method, body, timeout))
+            if path.endswith("/v1/heartbeat"):
+                return {"revision": 1}
+            if path.endswith("/v1/now"):
+                return now_payload
+            raise AssertionError(path)
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        with patch("server.integrations.time.time", side_effect=[10_000, 10_010, 15_420]):
+            first = await service.read_now_for_turn_observed("window-1")
+            duplicate = await service.read_now_for_turn_observed("window-1")
+            arrival = await service.read_now_for_turn_observed("window-1")
+
+        self.assertEqual(first["text"], now_payload["text"])
+        self.assertEqual(duplicate["text"], "")
+        self.assertEqual(arrival["text"], now_payload["text"])
+        heartbeats = [call for call in calls if call[0].endswith("/v1/heartbeat")]
+        self.assertEqual(len(heartbeats), 3)
+        self.assertTrue(all(call[2]["session_id"] == "window-1" for call in heartbeats))
 
     async def test_reliable_retrieval_accepts_only_the_versioned_machine_contract(self):
         calls = []
