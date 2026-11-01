@@ -640,23 +640,17 @@ class ReplyCoordinator:
                     "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
                 )
             )
-            async with asyncio.TaskGroup() as tasks:
-                session_task = tasks.create_task(
-                    self._xinchao_session_input(
-                        xinchao_session_id,
-                        refresh=refresh_xinchao_session,
-                    )
-                )
-                home_task = tasks.create_task(self._memory_input("home"))
-            session_result = session_task.result()
+            session_result = await self._xinchao_session_input(
+                xinchao_session_id,
+                refresh=refresh_xinchao_session,
+            )
             phase_times["prefetch_done"] = time.monotonic()
             delivery_mode = "xinchao_native"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
                 )
-            home_result = home_task.result()
-            home = str(home_result["text"])
+            home = ""
             ob = ""
             xinchao = "\n\n".join(
                 part for part in (
@@ -670,7 +664,6 @@ class ReplyCoordinator:
                     injection_event_id,
                     delivery_mode,
                     [
-                        *home_result["items"],
                         session_result["item"],
                         now_result["item"],
                     ],
