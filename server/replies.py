@@ -660,11 +660,20 @@ class ReplyCoordinator:
                 if part
             )
             if self.memory_observability:
+                session_item = dict(session_result["item"])
+                if provider_id == "claude_code_cli" and thread_id:
+                    # Claude resume keeps the session-start envelope in the
+                    # provider-owned window. It is available to the model but
+                    # is not resent by this request.
+                    session_item["selection_status"] = "not_selected"
+                    session_item["title"] = (
+                        "心潮念 xinchao_context(session_start)（Claude resume，本轮未重发）"
+                    )
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
                     [
-                        session_result["item"],
+                        session_item,
                         now_result["item"],
                     ],
                 )
