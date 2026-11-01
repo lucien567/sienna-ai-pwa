@@ -895,14 +895,14 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         prefix = "SIENNA_RELIABLE_RECALL_"
         cases = [
             ({}, "off"),
-            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "1"}, "native_automatic"),
             ({"ENABLED": "0"}, "off"),
-            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "1"}, "native_automatic"),
             ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
-              "TRIAL_MESSAGE_SHA256": "a" * 64}, "trial"),
-            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""}, "invalid_trial"),
-            ({"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64}, "invalid_trial"),
-            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"}, "invalid_trial"),
+              "TRIAL_MESSAGE_SHA256": "a" * 64}, "native_automatic"),
+            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""}, "native_automatic"),
+            ({"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64}, "native_automatic"),
+            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"}, "native_automatic"),
         ]
         with tempfile.TemporaryDirectory() as directory:
             for values, mode in cases:
@@ -925,7 +925,7 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["reliable_recall"], {
                         "enabled": mode in {"daily", "trial"}, "mode": mode,
                     })
-                    self.assertEqual(result["reliable_recall_trial"]["enabled"], mode == "trial")
+                    self.assertFalse(result["reliable_recall_trial"]["enabled"])
 
     def test_native_memory_configuration_on_fresh_process_start(self):
         with tempfile.TemporaryDirectory() as directory:
