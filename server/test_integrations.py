@@ -209,6 +209,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "delivered": True,
                 "alreadyDelivered": False,
                 "additionalContext": "[近期连续性]\n一段心潮念交付的上下文",
+                "digest": "context-digest",
+                "sections": [
+                    {"id": "dynamic_state", "source": "xinchao", "content": "情绪：平静"},
+                    {"id": "recent_continuity", "source": "ombre-brain", "content": "OB 近期连续性"},
+                ],
             }
 
         service = MemoryService("http://test", "secret", [], request=request)
@@ -218,6 +223,14 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(first["text"], "[近期连续性]\n一段心潮念交付的上下文")
         self.assertEqual(cached["item"]["retrieval_status"], "cached")
+        self.assertTrue(first["ombre_included"])
+        self.assertTrue(cached["ombre_included"])
+        self.assertEqual(
+            [item["source_id"] for item in first["sections"]],
+            ["dynamic_state", "recent_continuity"],
+        )
+        self.assertEqual(first["sections"][1]["injected_text"], "OB 近期连续性")
+        self.assertEqual(first["sections"][1]["source_version"], "context-digest")
         self.assertEqual(refreshed["text"], first["text"])
         self.assertEqual(len(calls), 2)
         self.assertIn("mode=session_start", calls[0][0])
@@ -281,6 +294,46 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         heartbeats = [call for call in calls if call[0].endswith("/v1/heartbeat")]
         self.assertEqual(len(heartbeats), 3)
         self.assertTrue(all(call[2]["session_id"] == "window-1" for call in heartbeats))
+
+    async def test_xinchao_self_event_returns_structured_upstream_receipt(self):
+        calls = []
+
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append((path, method, body))
+            return {
+                "result": {
+                    "content": [{"type": "text", "text": "心潮窗口事件已接收"}],
+                    "structuredContent": {
+                        "revision": 9,
+                        "consciousness": "awake",
+                        "duplicate": False,
+                        "interaction": {
+                            "type": "reflection",
+                            "applied": True,
+                            "reasonCode": "applied",
+                            "affectedDrives": ["curiosity"],
+                        },
+                        "settledHours": 0.1,
+                    },
+                },
+            }
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        result = await service.record_self({
+            "event_id": "reading-event-123",
+            "session_id": "reading-window",
+            "interaction_type": "reflection",
+        })
+
+        self.assertEqual(result["revision"], 9)
+        self.assertEqual(result["interaction"]["type"], "reflection")
+        self.assertTrue(result["interaction"]["applied"])
+        self.assertTrue(calls[0][0].endswith("/mcp"))
+        self.assertEqual(calls[0][2]["params"]["name"], "xinchao_event")
+        self.assertEqual(
+            calls[0][2]["params"]["arguments"]["interaction_type"],
+            "reflection",
+        )
 
     async def test_reliable_retrieval_accepts_only_the_versioned_machine_contract(self):
         calls = []
