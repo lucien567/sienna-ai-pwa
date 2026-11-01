@@ -300,11 +300,25 @@ const SOURCE_LABELS = {
   ob_breath_reliable: "Ombre Brain 上下文检索",
   shared_file: "共享长期记忆",
   xinchao_v1_now: "心潮 /v1/now",
+  xinchao_context_session: "心潮 /v1/context",
+  xinchao_context_section: "心潮 context section",
   sqlite_context_capsule: "SQLite · Context capsule",
+  sqlite_cross_space: "SQLite · 跨空间上下文",
 };
 
 function memoryLabel(value) {
   return MEMORY_LABELS[value] || value || "未记录";
+}
+
+function memoryClassification(value) {
+  return {
+    long_term_memory: "长期记忆",
+    xinchao_context: "心潮上下文信封",
+    xinchao_section: "心潮上下文 section",
+    xinchao_now: "心潮此刻状态",
+    context_capsule: "Context capsule",
+    space_context: "跨空间上下文",
+  }[value] || value || "未记录";
 }
 
 function setMemoryTab(tab, load = true) {
@@ -470,6 +484,11 @@ function renderMemoryInjectionDetail(record) {
   const items = Array.isArray(record.items) ? record.items : [];
   const conclusion = memoryElement("section", "memory-detail-section memory-conclusion");
   const count = record.actual_injected_count;
+  const selectedItems = items.filter(item => item.selection_status === "selected");
+  const deliveredItems = items.filter(item => item.injection_status === "provider_returned");
+  const continuity = items.find(item =>
+    item.classification === "xinchao_section" && item.source_id === "recent_continuity"
+  );
   const conclusionText = record.retrieval_status === "not_requested"
     ? "本轮没有请求长期记忆检索。"
     : count === null
@@ -484,8 +503,11 @@ function renderMemoryInjectionDetail(record) {
       ["检索", memoryLabel(record.retrieval_status)],
       ["请求", memoryLabel(record.request_status)],
       ["Provider 返回", memoryLabel(record.provider_status)],
+      ["选入上下文来源", selectedItems.length],
+      ["随成功请求送达的来源", deliveredItems.length],
+      ["心潮信封包含 OB 近期连续性", continuity ? "是" : "否"],
     ]),
-    memoryElement("p", "memory-evidence-note", "这些记录只能说明应用的检索、筛选与请求提交过程，不能证明模型实际采用了某条记忆。"),
+    memoryElement("p", "memory-evidence-note", "“Provider 已成功返回”表示该来源已进入本轮发送上下文并完成一次成功请求；它不能证明模型内部实际采用或重视了这段内容。"),
   );
   if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
@@ -503,6 +525,40 @@ function renderMemoryInjectionDetail(record) {
     sources.append(row);
   }
   memoryDetailBody.append(sources);
+
+  const settlement = record.xinchao_settlement;
+  if (settlement && typeof settlement === "object") {
+    const interaction = settlement.interaction && typeof settlement.interaction === "object"
+      ? settlement.interaction : {};
+    const classified = settlement.classified && typeof settlement.classified === "object"
+      ? settlement.classified : {};
+    const affected = Array.isArray(interaction.affectedDrives)
+      ? interaction.affectedDrives.map(item =>
+          typeof item === "string" ? item : JSON.stringify(item)
+        ).join(" · ")
+      : "";
+    const post = memoryElement("section", "memory-detail-section");
+    post.append(
+      memoryElement("h3", "", "回复后 · 心潮结算"),
+      memoryFacts([
+        ["结算时间", formatMemoryTime(record.xinchao_settled_at)],
+        ["互动类型", interaction.type || classified.type || "未形成类型"],
+        ["是否应用", interaction.applied === true ? "是" : interaction.applied === false ? "否" : "未记录"],
+        ["原因", interaction.reasonCode],
+        ["影响驱力", affected],
+        ["分类 tone", classified.tone],
+        ["revision", settlement.revision],
+        ["意识状态", settlement.consciousness],
+        ["结算经过小时", settlement.settledHours],
+        ["重复事件", settlement.duplicate === true ? "是" : settlement.duplicate === false ? "否" : "未记录"],
+      ]),
+      memoryElement("p", "memory-evidence-note", "这里展示的是心潮念上游对本轮真实事件的返回结果；Home 只保存并展示，不重新解释或改写它。"),
+      memoryTechnicalSection([
+        ["原始心潮回执", JSON.stringify(settlement, null, 2)],
+      ]),
+    );
+    memoryDetailBody.append(post);
+  }
 
   const technical = memoryTechnicalSection([
     ["回复时间", formatMemoryTime(record.created_at)],
@@ -529,7 +585,7 @@ function renderMemoryInjectionDetail(record) {
     const original = item.original_text || "";
     const injected = item.injected_text || "";
     details.append(summaryRow, memoryFacts([
-        ["分类", item.classification === "long_term_memory" ? "长期记忆" : item.classification === "xinchao_now" ? "心潮状态" : "上下文 capsule"],
+        ["分类", memoryClassification(item.classification)],
         ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
         ["来源 ID", item.source_id || "来源未提供唯一 ID"],
         ["来源版本 / 指纹", item.source_version],
