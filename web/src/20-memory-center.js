@@ -243,7 +243,7 @@ function renderMemoryInjectionDetail(record) {
     item.classification === "xinchao_section" && item.source_id === "recent_continuity"
   );
   const conclusionText = record.retrieval_status === "not_requested"
-    ? "本轮没有请求长期记忆检索。"
+    ? "Home 本轮没有单独发起长期记忆检索；心潮念是否带入 OB 近期连续性请看下方 context sections。"
     : count === null
       ? "本轮是否把记忆加入发送上下文，现有记录无法确认。"
       : count === 0
