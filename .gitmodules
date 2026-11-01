@@ -1,0 +1,3 @@
+[submodule "vendor/xinchao-nian"]
+	path = vendor/xinchao-nian
+	url = https://github.com/lucien567/xinchao-nian.git
