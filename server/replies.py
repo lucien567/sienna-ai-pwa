@@ -803,7 +803,12 @@ class ReplyCoordinator:
                         "personalization": external["personalization"],
                         "home_memory": "" if use_projection else home,
                         "ob_memory": "" if use_projection else ob,
-                        "xinchao_state": "" if use_projection else xinchao,
+                        "xinchao_state": (
+                            "" if use_projection
+                            else str(now_result["text"])
+                            if provider_id == "claude_code_cli" and thread_id
+                            else xinchao
+                        ),
                         "turn_context": "" if use_projection else request_turn_context,
                         "space_context": "" if use_projection else external["space_context"],
                         "history": [] if use_projection else prior,
