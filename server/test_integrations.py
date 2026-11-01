@@ -487,13 +487,14 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Lucien's simulated state", calls[2][0][system_index])
         self.assertIn("RELIABLE_TEST_BUCKET", calls[2][0][system_index])
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[2][0][system_index])
-        from server.integrations import COMPANION_INSTRUCTIONS
+        from server.integrations import COMPANION_INSTRUCTIONS, PERSONA_CORE
         systems = [calls[0][2]["system"], calls[1][2]["messages"][0]["content"], calls[2][0][system_index],
                    calls[3][2]["system"], calls[4][2]["messages"][0]["content"]]
         resumed_args = calls[5][0]
         self.assertIn("--resume", resumed_args)
         systems.append(resumed_args[resumed_args.index("--append-system-prompt") + 1])
         for system in systems:
+            self.assertIn(PERSONA_CORE, system)
             self.assertIn(COMPANION_INSTRUCTIONS, system)
         for system in systems[3:]:
             self.assertNotIn("RELIABLE_TEST_BUCKET", system)
