@@ -117,6 +117,19 @@ async function retryReply(messageId, mode, button) {
   }
 }
 
+function regenerateReply(message, sourceMessage, button) {
+  const hasLaterMessage = [...messageCache.keys()].some(id => Number(id) > Number(message.id));
+  if (!hasLaterMessage) return retryReply(message.id, "regenerate", button);
+  button.disabled = true;
+  return resendHistoricalMessage(sourceMessage).then(started => {
+    if (!started) button.disabled = false;
+  }).catch(error => {
+    button.disabled = false;
+    status.textContent = "重新生成未开始";
+    showMemoryToast(error.message, true, 2600);
+  });
+}
+
 async function resendHistoricalMessage(message, text = message?.text || "") {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
@@ -341,7 +354,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         player.toggle();
       });
       tools.append(speaker);
-      if (sourceMessage) tools.append(messageTool("重新生成", RETRY_ICON, button => retryReply(message.id, "regenerate", button)));
+      if (sourceMessage) tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
     } else if (replyStatus === "failed") {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
