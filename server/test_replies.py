@@ -237,6 +237,50 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "claude_stream_enabled": False,
         })
 
+    async def test_compatible_providers_use_the_shared_projected_prompt(self):
+        async def context_prompt(_conversation_id, message_id, external):
+            external["_projection_observer"]({"projection_mode": "plain"})
+            return f"PROJECTED:{message_id}"
+
+        coordinator = ReplyCoordinator(
+            self.storage, self.attachments, self.events, self.memory, self.executor,
+            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            context_prompt=context_prompt,
+        )
+        for provider in ("openai_compatible", "anthropic_compatible"):
+            await coordinator.submit(provider, "sienna", "claude", provider, "原始问题", [])
+            await coordinator.wait_idle(provider)
+            job = self.executor.jobs[-1]
+            self.assertTrue(job["text"].startswith("PROJECTED:"))
+            self.assertEqual(job["history"], [])
+            self.assertFalse(job["include_memory"])
+            self.assertEqual(job["home_memory"], "")
+            self.assertEqual(job["ob_memory"], "")
+
+    async def test_claude_resume_restarts_only_at_projection_rotation(self):
+        modes = iter(("plain", "plain", "incremental"))
+
+        async def context_prompt(_conversation_id, message_id, external):
+            external["_projection_observer"]({"projection_mode": next(modes)})
+            return f"PROJECTED:{message_id}"
+
+        coordinator = ReplyCoordinator(
+            self.storage, self.attachments, self.events, self.memory, self.executor,
+            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            context_prompt=context_prompt,
+        )
+        for text in ("第一轮", "第二轮", "第三轮"):
+            await coordinator.submit("claude-projection", "sienna", "claude", "claude_code_cli", text, [])
+            await coordinator.wait_idle("claude-projection")
+
+        first, second, third = self.executor.jobs[-3:]
+        self.assertEqual(first["thread_id"], "")
+        self.assertTrue(first["text"].startswith("PROJECTED:"))
+        self.assertEqual(second["thread_id"], "claude_code_cli:thread")
+        self.assertEqual(second["text"], "第二轮")
+        self.assertEqual(third["thread_id"], "")
+        self.assertTrue(third["text"].startswith("PROJECTED:"))
+
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
         await anext(stream)
