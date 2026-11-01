@@ -919,8 +919,7 @@ class MemoryService:
                     "gateway_content",
                     outcome_uncertain=True,
                 )
-            return {}
-            if structured else ""
+            return {} if structured else ""
         if structured:
             value = response.get("structuredContent")
             return dict(value) if isinstance(value, dict) else {}
