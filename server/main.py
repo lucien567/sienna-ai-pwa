@@ -898,6 +898,18 @@ async def get_reply_diagnostics():
     return {"items": recent_reply_diagnostics()}
 
 
+def _memory_writer_public_settings() -> dict[str, object]:
+    return {
+        "mode": "xinchao_native",
+        "provider_id": "xinchao",
+        "profile_id": "",
+        "model": "OB grow",
+        "confirm_external_evidence": False,
+        "legacy_default": False,
+        "backend": "xinchao_upstream_grow",
+    }
+
+
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
@@ -911,7 +923,7 @@ async def get_settings():
         return {
             "claude": await local_executor.settings(),
             "chat_model": chat_model,
-            "memory_writer": local_executor.writer_settings(codex_route()["model"]),
+            "memory_writer": _memory_writer_public_settings(),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
             "codex_model_capabilities": capabilities,
@@ -969,15 +981,14 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
 
 
 @app.put("/relay/app/settings/memory-writer")
-async def update_memory_writer_settings(body: MemoryWriterSettingsUpdate):
-    try:
-        return {
-            "memory_writer": local_executor.update_writer_settings(
-                body.model_dump(), codex_route()["model"],
-            )
-        }
-    except ProviderError as error:
-        return JSONResponse({"error": str(error)}, status_code=400)
+async def update_memory_writer_settings(_body: MemoryWriterSettingsUpdate):
+    return JSONResponse(
+        {
+            "error": "memory writer is managed by Xinchao upstream grow",
+            "memory_writer": _memory_writer_public_settings(),
+        },
+        status_code=409,
+    )
 
 
 @app.post("/relay/app/settings/memory-writer/retry", status_code=202)
