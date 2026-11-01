@@ -317,6 +317,7 @@ class ReplyCoordinator:
         )
         reading_turn = conversation_id.startswith("reading-")
         co_reading_turn = reading_turn and sender_id == "co-reading"
+        independent_co_reading = co_reading_turn and not _reading_event_text(turn_context)
         memory_eligible = True
         if self.memory_writer:
             self.memory_writer.note_activity(conversation_id, int(row["id"]))
@@ -336,7 +337,7 @@ class ReplyCoordinator:
             self._latest_manual[conversation_id] = int(row["id"])
         self._enqueue(
             conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
-            independent_auto=co_reading_turn,
+            independent_auto=independent_co_reading,
             turn_context=turn_context,
             memory_eligible=memory_eligible,
         )
@@ -533,6 +534,7 @@ class ReplyCoordinator:
             independent_auto=(
                 conversation_id.startswith("reading-")
                 and source.get("sender_id") == "co-reading"
+                and not _reading_event_text(str(source.get("turn_context") or ""))
             ),
             memory_eligible=not bridge_turn,
             bridge_turn=bridge_turn,
