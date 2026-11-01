@@ -3,6 +3,7 @@ backend/uploads/
 .env
 backend/provider-settings.json*
 backend/tts-settings.json*
+backend/voice-tags.json*
 node_modules/
 output/
 .playwright-cli/

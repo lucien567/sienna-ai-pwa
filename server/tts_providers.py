@@ -37,6 +37,7 @@ class Speech:
     audio: bytes
     characters: list[dict] = field(default_factory=list)
     source: str = "estimated"
+    credits: float | None = None
 
 
 def validate_url(url: str, provider: str) -> str:
@@ -55,7 +56,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None  # Do not forward API credentials to a redirect target.
 
 
-def _request(url: str, headers: dict, body: dict) -> tuple[bytes, str]:
+def _request(url: str, headers: dict, body: dict) -> tuple[bytes, str, str | None]:
     request = Request(url, data=json.dumps(body, ensure_ascii=False).encode(),
                       headers={"Content-Type": "application/json", **headers}, method="POST")
     try:
@@ -63,11 +64,27 @@ def _request(url: str, headers: dict, body: dict) -> tuple[bytes, str]:
             data = response.read(MAX_AUDIO * 3 + 1)
             if len(data) > MAX_AUDIO * 3:
                 raise TTSError("服务返回的音频过大。", 502)
-            return data, response.headers.get_content_type()
+            return data, response.headers.get_content_type(), response.headers.get("character-cost")
     except HTTPError as exc:
         raise TTSError(f"语音服务返回 HTTP {exc.code}；请检查地址、Key、模型、音色和余额。", 502) from None
     except (URLError, TimeoutError, OSError):
         raise TTSError("语音服务连接失败或超时；未自动重试，请检查配置后重试。", 502) from None
+
+
+def elevenlabs_usage(key: str) -> dict:
+    request = Request("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key})
+    try:
+        with build_opener(_NoRedirect()).open(request, timeout=15) as response:
+            payload = json.loads(response.read(262145))
+        used, limit = payload["character_count"], payload["character_limit"]
+        if type(used) is not int or type(limit) is not int or used < 0 or limit < 0: raise ValueError()
+        reset = payload.get("next_character_count_reset_unix")
+        return {"used": used, "limit": limit, "remaining": max(0, limit - used), "reset": reset if type(reset) is int else None}
+    except HTTPError as exc:
+        if exc.code in (401, 403): raise TTSError("无法读取额度，请检查 Key 是否具有账户订阅信息读取权限。", 403) from None
+        raise TTSError(f"额度查询失败（HTTP {exc.code}）。", 502) from None
+    except (URLError, TimeoutError, OSError, ValueError, KeyError):
+        raise TTSError("额度查询失败，请稍后重试。", 502) from None
 
 
 def _http_speech(profile: dict, text: str) -> Speech:
@@ -91,7 +108,7 @@ def _http_speech(profile: dict, text: str) -> Speech:
         body["voice_id" if provider == "moss" else "voice"] = voice
         if provider == "moss":
             body["delivery_method"] = "audio"
-    data, content_type = _request(url, headers, body)
+    data, content_type, cost = _request(url, headers, body)
     if provider == "elevenlabs":
         result = json.loads(data)
         alignment = result.get("alignment") or result.get("normalized_alignment") or {}
@@ -101,7 +118,12 @@ def _http_speech(profile: dict, text: str) -> Speech:
                                        alignment.get("character_start_times_seconds", []),
                                        alignment.get("character_end_times_seconds", []))
         ]
-        return Speech(base64.b64decode(result["audio_base64"], validate=True), characters, "elevenlabs")
+        try:
+            credits = float(cost) if cost is not None else None
+            if credits is not None and not 0 <= credits < 100000000: credits = None
+        except (TypeError, ValueError):
+            credits = None
+        return Speech(base64.b64decode(result["audio_base64"], validate=True), characters, "elevenlabs", credits)
     if provider == "minimax":
         result = json.loads(data)
         if result.get("base_resp", {}).get("status_code") != 0:

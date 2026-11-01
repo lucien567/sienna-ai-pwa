@@ -1,11 +1,29 @@
-import { previewVoice } from "./voice-player.js?v=2";
+import { previewVoice, invalidateVoicePlayers } from "./voice-player.js?v=6";
+import { createTagLibrary } from "./voice-tags.js?v=2";
 
 export function createVoiceSettings(root) {
   const form = root.querySelector("#voiceProfileForm");
   const prefs = root.querySelector("#voicePreferences");
   const list = root.querySelector("#voiceProfiles");
   const status = root.querySelector("#voiceSettingsStatus");
+  const emotion = root.querySelector("#voiceEmotionForm");
+  let tags = [];
   let data = null, revision = 0;
+  const signature = items => JSON.stringify(items.filter(t => t.enabled).map(t => [t.id, t.tag, t.provider, t.models, t.semantic_id]).sort());
+  const library = createTagLibrary(root.querySelector("#voiceTags"), value => { if (tags.length && signature(tags) !== signature(value)) { revision++; invalidateVoicePlayers(); } tags = value; renderEmotion(); });
+
+  function renderEmotion() {
+    if (!data) return;
+    const current = data.profiles.find(p => p.id === data.default_id);
+    const supported = current?.provider === "elevenlabs" && current?.model === "eleven_v3";
+    emotion.elements.emotion_mode.value = data.emotion_mode || "off";
+    emotion.elements.emotion_mode.disabled = !supported;
+    const choices = tags.filter(t => t.enabled && t.provider === current?.provider && t.models.includes(current?.model));
+    emotion.elements.emotion_tag.replaceChildren(...choices.map(t => { const o = document.createElement("option"); o.value = t.id; o.textContent = `${t.display_name_zh} ${t.tag}`; return o; }));
+    emotion.elements.emotion_tag.value = data.emotion_tag || choices[0]?.id || "";
+    root.querySelector("#voiceManualRow").classList.toggle("hidden", !supported || emotion.elements.emotion_mode.value !== "manual");
+    root.querySelector("#voiceEmotionHint").textContent = supported ? "" : "当前服务或模型不支持情绪标签，按原文朗读。";
+  }
 
   async function request(body) {
     const response = await fetch("/relay/app/voice/settings", body ? {
@@ -51,6 +69,7 @@ export function createVoiceSettings(root) {
       const option = document.createElement("option"); option.value = id; option.textContent = item.label; return option;
     }));
     if (selectedProvider) field("provider").value = selectedProvider;
+    renderEmotion();
     list.replaceChildren(...data.profiles.map(profile => {
       const card = document.createElement("div"); card.className = "voice-profile";
       const header = document.createElement("div"); header.className = "voice-profile-head";
@@ -64,6 +83,7 @@ export function createVoiceSettings(root) {
       const voice = document.createElement("small"); voice.textContent = `音色 · ${profile.voice}`;
       const actions = document.createElement("div"); actions.className = "voice-settings-actions";
       const previewSlot = document.createElement("div");
+      const usage = document.createElement("small");
       const preview = button("试听", () => {
         const player = previewVoice(profile.id, revision);
         player.bind(preview, undefined, true);
@@ -71,7 +91,7 @@ export function createVoiceSettings(root) {
       });
       actions.append(
         preview,
-        button("设为默认", async () => { data = await request({ default_id: profile.id }); render(); status.textContent = "已切换默认语音服务。"; }),
+        button("设为默认", async () => { data = await request({ default_id: profile.id }); invalidateVoicePlayers(); render(); status.textContent = "已切换默认语音服务。"; }),
         button("编辑", () => {
           for (const key of ["id", "name", "provider", "url", "model", "voice"]) field(key).value = profile[key];
           field("key").value = "";
@@ -82,10 +102,16 @@ export function createVoiceSettings(root) {
         }),
         button("删除", async () => {
           if (!window.confirm(`删除语音服务“${profile.name}”？已生成的音频仍保留。`)) return;
-          data = await request({ delete_id: profile.id }); revision++; render(); status.textContent = "服务已删除。";
+          data = await request({ delete_id: profile.id }); revision++; invalidateVoicePlayers(); render(); status.textContent = "服务已删除。";
         }),
       );
-      card.append(header, model, voice, actions, previewSlot);
+      if (profile.provider === "elevenlabs" && data.default_id === profile.id) actions.append(button("刷新额度", async () => {
+        const response = await fetch(`/relay/app/voice/usage/${encodeURIComponent(profile.id)}`);
+        const result = await response.json(); if (!response.ok) throw new Error(result.error || "额度查询失败");
+        const reset = result.reset ? new Date(result.reset * 1000).toLocaleString("zh-CN") : "未提供";
+        usage.textContent = `本期上限 ${result.limit} · 已用 ${result.used} · 剩余 ${result.remaining} · 重置 ${reset}`;
+      }));
+      card.append(header, model, voice, actions, usage, previewSlot);
       return card;
     }));
   }
@@ -94,6 +120,7 @@ export function createVoiceSettings(root) {
       data = await request(); render();
       if (!field("id").value && !field("url").value) defaults();
       status.textContent = "";
+      try { await library.load(); } catch (error) { status.textContent = error.message; }
     } catch (error) { status.textContent = error.message; }
   }
   prefs.addEventListener("submit", async event => {
@@ -103,13 +130,21 @@ export function createVoiceSettings(root) {
       render(); status.textContent = "语音偏好已保存。";
     } catch (error) { status.textContent = error.message; }
   });
+  emotion.elements.emotion_mode.addEventListener("change", () => {
+    root.querySelector("#voiceManualRow").classList.toggle("hidden", emotion.elements.emotion_mode.value !== "manual");
+  });
+  emotion.addEventListener("submit", async event => {
+    event.preventDefault();
+    try { data = await request({ emotion_mode: emotion.elements.emotion_mode.value, emotion_tag: emotion.elements.emotion_tag.value }); revision++; invalidateVoicePlayers(); render(); status.textContent = "语音表现已保存。"; }
+    catch (error) { status.textContent = error.message; }
+  });
   field("provider").addEventListener("change", defaults);
   root.querySelector("#voiceCancelEdit").addEventListener("click", clear);
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const profile = Object.fromEntries(new FormData(form));
     try {
-      data = await request({ profile }); revision++; render(); clear(); status.textContent = "语音服务已保存。";
+      data = await request({ profile }); revision++; invalidateVoicePlayers(); render(); clear(); status.textContent = "语音服务已保存。";
     } catch (error) { status.textContent = error.message; }
   });
   return { load };

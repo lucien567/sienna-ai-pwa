@@ -107,16 +107,17 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
                 captured.append((url, headers, body))
                 if provider == "elevenlabs":
                     return json.dumps({"audio_base64": "bXAz", "alignment": {"characters": ["你"],
-                        "character_start_times_seconds": [0.1], "character_end_times_seconds": [0.3]}}).encode(), "application/json"
+                        "character_start_times_seconds": [0.1], "character_end_times_seconds": [0.3]}}).encode(), "application/json", "0.5"
                 if provider == "minimax":
-                    return json.dumps({"data": {"audio": "6d7033"}, "base_resp": {"status_code": 0}}).encode(), "application/json"
-                return b"mp3", "audio/mpeg"
+                    return json.dumps({"data": {"audio": "6d7033"}, "base_resp": {"status_code": 0}}).encode(), "application/json", None
+                return b"mp3", "audio/mpeg", None
             with self.subTest(provider=provider), patch("server.tts_providers._request", request):
                 result = _http_speech(profile, "你")
                 self.assertEqual(result.audio, b"mp3")
                 if provider == "moss": self.assertEqual(captured[0][2]["voice_id"], "test-voice")
                 if provider == "fish": self.assertEqual(captured[0][1]["model"], "test-model")
                 if provider == "elevenlabs": self.assertEqual(result.characters[0]["start"], 0.1)
+                if provider == "elevenlabs": self.assertEqual(result.credits, 0.5)
 
     async def test_cosyvoice_handshake_audio_and_real_word_times(self):
         class FakeSocket:
