@@ -121,6 +121,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('vision_enabled', script)
         self.assertIn('messageTool("编辑"', script)
         self.assertIn('messageTool("重新生成"', script)
+        self.assertIn('regenerateReply(message, sourceMessage, button)', script)
         self.assertIn('messageTool("朗读这条回复"', script)
         self.assertIn('messageTool("复制回复"', script)
         self.assertIn('/app/messages/${messageId}/retry', script)

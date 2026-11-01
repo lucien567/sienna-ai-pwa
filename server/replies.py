@@ -386,6 +386,10 @@ class ReplyCoordinator:
             raise ReplyError(409, "reply is not failed")
         if mode == "regenerate" and status != "succeeded":
             raise ReplyError(409, "reply is not ready to regenerate")
+        if mode == "regenerate" and self.storage.later_message_count(
+            conversation_id, assistant_message_id,
+        ):
+            raise ReplyError(409, "older reply requires history resend")
 
         source_id = assistant.get("reply_to_message_id")
         source = self.storage.message_by_id(int(source_id)) if source_id else None

@@ -752,6 +752,31 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in current], [row["id"] for row in original])
         self.assertEqual(len(self.codex_calls), 2)
 
+    async def test_older_assistant_regenerate_requires_history_resend(self):
+        first = await self.coordinator.submit(
+            "regenerate-old", "sienna", "codex", "codex", "第一问", [],
+        )
+        await self.coordinator.wait_idle("regenerate-old")
+        await self.coordinator.submit(
+            "regenerate-old", "sienna", "codex", "codex", "第二问", [],
+        )
+        await self.coordinator.wait_idle("regenerate-old")
+        rows = self.storage.history("regenerate-old", 0, 10)
+
+        with self.assertRaisesRegex(ReplyError, "older reply requires history resend"):
+            await self.coordinator.retry(int(rows[1]["id"]), "regenerate")
+
+        preview = self.coordinator.history_resend_preview("regenerate-old", int(first["id"]))
+        resent = await self.coordinator.resend_history_message(
+            "regenerate-old", int(first["id"]), "第一问",
+            expected_later_count=int(preview["later_message_count"]),
+        )
+        await self.coordinator.wait_idle("regenerate-old")
+
+        current = self.storage.history("regenerate-old", 0, 10)
+        self.assertEqual([row["text"] for row in current], ["第一问", "CODEX:ok"])
+        self.assertNotEqual(resent["id"], first["id"])
+
     async def test_successful_failure_retry_keeps_memory_writer_boundaries(self):
         attempts = 0
 
