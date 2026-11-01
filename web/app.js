@@ -2559,42 +2559,44 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
   const wasFollowing = followLatest;
   const previous = messageCache.get(message.id);
-  const sourceMessage = message.from === "human"
+  const isHuman = message.from === "human";
+  const isBridge = message.from === "bridge";
+  const sourceMessage = isHuman || isBridge
     ? null
     : messageCache.get(message.meta?.reply_to_message_id || previous?.message?.meta?.reply_to_message_id)?.message
       || lastHumanMessage;
-  if (message.from !== "human" && !message.meta?.reply_to_message_id && sourceMessage?.id) {
+  if (message.from === "ai" && !message.meta?.reply_to_message_id && sourceMessage?.id) {
     message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
   }
   messageCache.set(message.id, { message });
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = message.from === "human"
+  const paragraphs = isHuman || isBridge
     ? [message.text || ""]
     : splitMarkdownBubbles(message.text);
   if (!paragraphs.length) paragraphs.push("");
   const bubbles = paragraphs.map(paragraph => {
     const bubble = document.createElement("div");
-    bubble.className = `message ${message.from === "human" ? "human" : "ai"}`;
+    bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     renderMarkdown(bubble, paragraph);
     return bubble;
   });
-  if (message.from === "human" && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
+  if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
   for (const attachment of message.meta?.attachments || []) {
     appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
   const group = document.createElement("div");
-  group.className = `message-group ${message.from === "human" ? "human-group" : "ai-reply"}`;
+  group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
   const tools = document.createElement("div");
   tools.className = "message-tools";
   let speaker = null;
-  if (message.from === "human") {
+  if (isHuman) {
     tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
     tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
     tools.append(messageTool("重发", RETRY_ICON, button => {
@@ -2607,6 +2609,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         showMemoryToast(error.message, true, 2600);
       });
     }));
+  } else if (isBridge) {
+    tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
@@ -2670,8 +2674,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
   content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
-  group.append(messageAvatar(message.from === "human" ? "sienna" : "lucien"), content);
-  if (message.from !== "human") hideTypingIndicator();
+  if (isBridge) group.append(content);
+  else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  if (message.from === "ai") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
   if (existing) existing.replaceWith(group);
