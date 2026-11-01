@@ -200,19 +200,25 @@ class MemoryWriteCoordinator:
         self._suppressed_through: dict[str, int] = {}
         self._latest_activity: dict[str, int] = {}
         self.policy_path = policy_path or Path(__file__).parent / "prompts" / "memory_write_policy.md"
-        try:
-            self.policy = self.policy_path.read_text(encoding="utf-8").strip()
-            if not self.policy:
-                raise ValueError("empty policy")
-            self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
-            self.native_policy_version = hashlib.sha256(
-                (self.policy_version + ":native-grow-v1").encode("utf-8")
-            ).hexdigest()
-        except (OSError, ValueError):
-            _LOG.exception("Memory Write policy is unavailable")
+        if self.upstream_native:
+            # The upstream path does not run Home's legacy planner/policy at all.
             self.policy = ""
             self.policy_version = ""
             self.native_policy_version = ""
+        else:
+            try:
+                self.policy = self.policy_path.read_text(encoding="utf-8").strip()
+                if not self.policy:
+                    raise ValueError("empty policy")
+                self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
+                self.native_policy_version = hashlib.sha256(
+                    (self.policy_version + ":native-grow-v1").encode("utf-8")
+                ).hexdigest()
+            except (OSError, ValueError):
+                _LOG.exception("Memory Write policy is unavailable")
+                self.policy = ""
+                self.policy_version = ""
+                self.native_policy_version = ""
 
     @staticmethod
     def intent(text: str) -> str:
