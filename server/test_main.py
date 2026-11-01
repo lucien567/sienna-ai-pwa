@@ -123,6 +123,18 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
         )
 
 
+    def test_launcher_uses_vendored_upstream_bridge_in_webhook_mode(self):
+        script = (WEB_ROOT.parent / "start-xinchao-bridge.ps1").read_text(encoding="utf-8")
+        example = (WEB_ROOT.parent / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("vendor\\xinchao-nian\\bridge", script)
+        self.assertIn("XINCHAO_BRIDGE_INJECTOR_MODE = 'webhook'", script)
+        self.assertIn("XINCHAO_BRIDGE_ACCEPT_SELF_SIGNALS = 'true'", script)
+        self.assertIn("/xinchao/wake", script)
+        self.assertIn("XINCHAO_BRIDGE_MACHINE_TOKEN", example)
+        self.assertIn("XINCHAO_BRIDGE_WEBHOOK_TOKEN", example)
+        self.assertIn("BRIDGE_SELF_SIGNALS=true", example)
+
+
 class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_pwa_files_are_public_with_expected_types_and_cache_headers(self):
         cases = {
