@@ -62,15 +62,23 @@ def parse_bridge_envelope(
     if payload.get("protocol") != PROTOCOL:
         raise ValueError("unsupported protocol")
 
-    delivery_id = str(payload.get("deliveryId") or "").strip()
+    delivery_value = payload.get("deliveryId")
+    reason_value = payload.get("reason")
+    message_value = payload.get("message")
+    if not isinstance(delivery_value, str) or not isinstance(reason_value, str):
+        raise ValueError("invalid envelope")
+    if not isinstance(message_value, str):
+        raise ValueError("invalid message")
+
+    delivery_id = delivery_value.strip()
     if not _DELIVERY_ID.fullmatch(delivery_id) or delivery_id != delivery_header:
         raise ValueError("envelope mismatch")
 
-    reason = str(payload.get("reason") or "").strip()
+    reason = reason_value.strip()
     if reason not in ALLOWED_REASONS:
         raise ValueError("unsupported reason")
 
-    message = str(payload.get("message") or "").strip()
+    message = message_value.strip()
     if not message or len(message) > 4096:
         raise ValueError("invalid message")
 
