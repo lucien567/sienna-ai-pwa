@@ -744,6 +744,14 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await asyncio.sleep(0)
         self.assertEqual(len(self.storage.history("main", 0, 10)), 2)
 
+        assistant_id = int(self.storage.history("main", 0, 10)[1]["id"])
+        await self.coordinator.retry(assistant_id, "regenerate")
+        await self.coordinator.wait_idle("main")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(now_calls, [])
+        self.assertEqual(self.memory.interactions, [])
+        self.assertEqual(self.memory_writer.calls, [])
+
     async def test_provider_failure_returns_a_safe_actionable_error(self):
         async def fail(_job):
             raise ProviderError("model endpoint returned HTTP 401")
