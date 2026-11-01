@@ -177,15 +177,25 @@ class ReplyCoordinator:
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending or conversation_id in self._auto_pending
 
+    def _native_ob_recall_active(self) -> bool:
+        return callable(getattr(self.memory, "read_ob_for_turn_observed", None))
+
     def reliable_trial_status(self) -> dict[str, bool | int]:
         return {
-            "enabled": bool(self.reliable_recall_enabled and self._trial_conversation_id and self._trial_hashes),
+            "enabled": bool(
+                self.reliable_recall_enabled
+                and not self._native_ob_recall_active()
+                and self._trial_conversation_id
+                and self._trial_hashes
+            ),
             "gateway_requests": self._trial_gateway_requests,
         }
 
     def reliable_recall_status(self) -> dict[str, bool | str]:
         if not self.reliable_recall_enabled:
             mode = "off"
+        elif self._native_ob_recall_active():
+            mode = "native_automatic"
         elif self._trial_hashes is None:
             mode = "daily"
         else:
