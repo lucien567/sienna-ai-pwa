@@ -161,7 +161,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertRegex(script, pattern)
         self.assertIn("Lucien 模型通道", html)
-        self.assertIn("记忆整理模型", html)
+        self.assertIn("记忆写入", html)
         self.assertIn('id="memoryWriterMode"', html)
         self.assertIn('id="memoryWriterConsentCheck"', html)
         self.assertIn('id="memoryWriterModelSelect"', html)
@@ -878,7 +878,12 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         writer = await self.request("PUT", "/relay/app/settings/memory-writer", {
             "mode": "dedicated", "provider_id": "codex", "model": "codex-model",
         }, headers)
-        self.assertEqual(writer.json()["memory_writer"]["provider_id"], "codex")
+        self.assertEqual(writer.status_code, 409)
+        self.assertEqual(writer.json()["memory_writer"]["mode"], "xinchao_native")
+        self.assertEqual(
+            writer.json()["memory_writer"]["backend"],
+            "xinchao_upstream_grow",
+        )
         retry = await self.request(
             "POST", "/relay/app/settings/memory-writer/retry", {}, headers,
         )
