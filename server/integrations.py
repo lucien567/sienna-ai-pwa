@@ -322,7 +322,7 @@ class MemoryService:
         self.token = token
         self.home_files = home_files
         self.request = request
-        self._xinchao_session_contexts: dict[str, str] = {}
+        self._xinchao_session_contexts: dict[str, dict[str, object]] = {}
         self._xinchao_now_gate: dict[str, dict[str, object]] = {}
 
     @property
@@ -350,8 +350,9 @@ class MemoryService:
             self._xinchao_session_contexts.pop(key, None)
         cached = self._xinchao_session_contexts.get(key)
         if cached:
+            text = str(cached.get("text") or "")
             return {
-                "text": cached,
+                "text": text,
                 "item": {
                     "classification": "xinchao_context",
                     "source_type": "xinchao_context_session",
@@ -359,9 +360,11 @@ class MemoryService:
                     "title": "心潮念 xinchao_context(session_start)",
                     "retrieval_status": "cached",
                     "selection_status": "selected",
-                    "original_text": cached,
-                    "injected_text": cached,
+                    "original_text": text,
+                    "injected_text": text,
                 },
+                "sections": list(cached.get("sections") or []),
+                "ombre_included": bool(cached.get("ombre_included")),
             }
 
         async def fetch(force: bool) -> dict[str, object]:
@@ -389,8 +392,35 @@ class MemoryService:
                 str(result.get("additionalContext") or "")
                 if result.get("delivered") else ""
             )
+        sections: list[dict[str, object]] = []
+        for section in result.get("sections") or []:
+            if not isinstance(section, dict):
+                continue
+            content = str(section.get("content") or "").strip()
+            section_id = str(section.get("id") or "").strip()
+            if not content or not section_id:
+                continue
+            sections.append({
+                "classification": "xinchao_section",
+                "source_type": "xinchao_context_section",
+                "source_id": section_id,
+                "title": f"心潮念 section · {section_id}",
+                "retrieval_status": "succeeded",
+                "selection_status": "selected",
+                "original_text": content,
+                "injected_text": content,
+                "source_version": str(result.get("digest") or ""),
+            })
+        ombre_included = any(
+            str(item.get("source_id") or "") == "recent_continuity"
+            for item in sections
+        )
         if text:
-            self._xinchao_session_contexts[key] = text
+            self._xinchao_session_contexts[key] = {
+                "text": text,
+                "sections": sections,
+                "ombre_included": ombre_included,
+            }
         return {
             "text": text,
             "item": {
@@ -402,7 +432,10 @@ class MemoryService:
                 "selection_status": "selected" if text else "not_selected",
                 "original_text": text,
                 "injected_text": text,
+                "source_version": str(result.get("digest") or ""),
             },
+            "sections": sections,
+            "ombre_included": ombre_included,
         }
 
     async def read_now_for_turn_observed(self, session_id: str) -> dict[str, object]:
@@ -764,8 +797,8 @@ class MemoryService:
             raise ValueError("unsupported I promotion operation")
         return await self._tool(name, arguments)
 
-    async def record(self, event: dict[str, object]) -> None:
-        await self.request(
+    async def record(self, event: dict[str, object]) -> dict[str, object]:
+        return await self.request(
             f"{self.base_url}/v1/conversation-event",
             method="POST",
             headers=self.headers,
@@ -779,18 +812,27 @@ class MemoryService:
             },
         )
 
-    async def record_self(self, event: dict[str, object]) -> None:
+    async def record_self(self, event: dict[str, object]) -> dict[str, object]:
         """Report one completed Lucien self-action through Xinchao's native MCP contract."""
-        await self._tool(
+        result = await self._tool(
             "xinchao_event",
             {
                 "event_id": event["event_id"],
                 "session_id": event["session_id"],
                 "interaction_type": event["interaction_type"],
             },
+            structured=True,
         )
+        return result if isinstance(result, dict) else {}
 
-    async def _tool(self, name: str, arguments: dict[str, object], *, timeout: float = 30) -> str:
+    async def _tool(
+        self,
+        name: str,
+        arguments: dict[str, object],
+        *,
+        timeout: float = 30,
+        structured: bool = False,
+    ) -> str | dict[str, object]:
         write_tool = name in {"diary_write", "grow", "hold", "sienna_i_candidate", "sienna_i_promote"}
         try:
             result = await self.request(
@@ -877,7 +919,11 @@ class MemoryService:
                     "gateway_content",
                     outcome_uncertain=True,
                 )
-            return ""
+            return {}
+            if structured else ""
+        if structured:
+            value = response.get("structuredContent")
+            return dict(value) if isinstance(value, dict) else {}
         return "\n".join(
             str(item.get("text"))
             for item in content
