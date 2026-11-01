@@ -781,6 +781,11 @@ class ReplyCoordinator:
             )
             if self.memory_observability:
                 session_item = dict(session_result["item"])
+                section_items = [
+                    dict(item)
+                    for item in session_result.get("sections") or []
+                    if isinstance(item, dict)
+                ]
                 if provider_id == "claude_code_cli" and thread_id:
                     # Claude resume keeps the session-start envelope in the
                     # provider-owned window. It is available to the model but
@@ -789,11 +794,14 @@ class ReplyCoordinator:
                     session_item["title"] = (
                         "心潮念 xinchao_context(session_start)（Claude resume，本轮未重发）"
                     )
+                    for item in section_items:
+                        item["selection_status"] = "not_selected"
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
                     [
                         session_item,
+                        *section_items,
                         now_result["item"],
                     ],
                 )
@@ -1069,10 +1077,11 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Web Push notification failed", exc_info=True)
             try:
+                xinchao_settlement: dict[str, object] | None = None
                 if source_sender_id == "co-reading" and effective_memory_eligible:
                     visible_reply = str(reading_outcome.get("text") or "").strip()
                     if reading_event_text and visible_reply:
-                        await self.memory.record(
+                        xinchao_settlement = await self.memory.record(
                             {
                                 "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
                                 "session_id": f"sienna-pwa:lucien:{conversation_id}",
@@ -1086,7 +1095,7 @@ class ReplyCoordinator:
                             reading_outcome.get("interaction_type") or ""
                         ).strip()
                         if interaction_type in _XINCHAO_SELF_INTERACTIONS:
-                            await self.memory.record_self(
+                            xinchao_settlement = await self.memory.record_self(
                                 {
                                     "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
                                     "session_id": f"sienna-pwa:lucien:{conversation_id}",
@@ -1094,7 +1103,7 @@ class ReplyCoordinator:
                                 }
                             )
                 elif memory_eligible:
-                    await self.memory.record(
+                    xinchao_settlement = await self.memory.record(
                         {
                             "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
                             "session_id": f"sienna-pwa:lucien:{conversation_id}",
@@ -1102,6 +1111,10 @@ class ReplyCoordinator:
                             "assistant_text": reply_text,
                             "agent_id": agent_id,
                         }
+                    )
+                if self.memory_observability and isinstance(xinchao_settlement, dict):
+                    self.memory_observability.save_xinchao_settlement(
+                        injection_event_id, xinchao_settlement,
                     )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
