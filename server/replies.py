@@ -625,8 +625,21 @@ class ReplyCoordinator:
                 part for part in (turn_context[:1400], text) if part
             ).strip()
             xinchao_session_id = f"sienna-pwa:lucien:{conversation_id}"[:120]
-            refresh_xinchao_session = not bool(conversation.get("memory_loaded"))
+            refresh_xinchao_session = (
+                not bool(conversation.get("memory_loaded"))
+                and reply_message_id is None
+            )
 
+            # Xinchao's realtime hook treats the user's arrival as the first
+            # event of the turn. Let heartbeat + /v1/now settle before taking
+            # the session-start envelope so both views observe the same state.
+            now_result = (
+                await self._xinchao_turn_input(xinchao_session_id)
+                if not independent_auto
+                else self._empty_xinchao_item(
+                    "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
+                )
+            )
             async with asyncio.TaskGroup() as tasks:
                 session_task = tasks.create_task(
                     self._xinchao_session_input(
@@ -634,16 +647,8 @@ class ReplyCoordinator:
                         refresh=refresh_xinchao_session,
                     )
                 )
-                now_task = (
-                    tasks.create_task(self._xinchao_turn_input(xinchao_session_id))
-                    if not independent_auto else None
-                )
                 home_task = tasks.create_task(self._memory_input("home"))
             session_result = session_task.result()
-            now_result = (
-                now_task.result() if now_task is not None
-                else self._empty_xinchao_item("xinchao_now", "xinchao_v1_now", "心潮念 /v1/now")
-            )
             phase_times["prefetch_done"] = time.monotonic()
             delivery_mode = "xinchao_native"
             if self.memory_observability:
