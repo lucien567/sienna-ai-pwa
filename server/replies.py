@@ -177,30 +177,17 @@ class ReplyCoordinator:
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending or conversation_id in self._auto_pending
 
-    def _native_ob_recall_active(self) -> bool:
-        return callable(getattr(self.memory, "read_ob_for_turn_observed", None))
-
     def reliable_trial_status(self) -> dict[str, bool | int]:
         return {
-            "enabled": bool(
-                self.reliable_recall_enabled
-                and not self._native_ob_recall_active()
-                and self._trial_conversation_id
-                and self._trial_hashes
-            ),
+            "enabled": False,
             "gateway_requests": self._trial_gateway_requests,
         }
 
     def reliable_recall_status(self) -> dict[str, bool | str]:
-        if not self.reliable_recall_enabled:
-            mode = "off"
-        elif self._native_ob_recall_active():
-            mode = "native_automatic"
-        elif self._trial_hashes is None:
-            mode = "daily"
-        else:
-            mode = "trial" if self._trial_hashes else "invalid_trial"
-        return {"enabled": mode in {"daily", "trial"}, "mode": mode}
+        # Chat-side recall is owned by the unmodified Xinchao-Nian runtime.
+        # The older Home reliable-recall implementation remains available only
+        # to legacy tests/tools and is not part of the reply path.
+        return {"enabled": False, "mode": "xinchao_native"}
 
     def _reliable_enabled_for(self, conversation_id: str, text: str) -> bool:
         if not self.reliable_recall_enabled:
@@ -633,61 +620,53 @@ class ReplyCoordinator:
             conversation = self.storage.get_conversation(conversation_id) or {}
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
-            # OB owns recall decisions; Home calls its native tools on every turn.
-            include_memory = True
-            ob_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
-
-            async def safe_ob_input() -> dict[str, object]:
-                observed = getattr(self.memory, "read_ob_for_turn_observed", None)
-                if observed is None:
-                    # Keep compatibility with memory adapters that predate native per-turn retrieval.
-                    try:
-                        query = self._reliable_query(
-                            conversation_id, message_id, text, attachments, reply_message_id,
-                        )
-                        reliable = await self._reliable_ob_input(conversation_id, query)
-                    except asyncio.CancelledError:
-                        raise
-                    except Exception:
-                        _LOG.warning(
-                            "reliable_recall status=failed gateway_request=unknown "
-                            "embedding_outbound=unknown injected=0"
-                        )
-                        reliable = None
-                    if reliable is None and self._reliable_enabled_for(conversation_id, text):
-                        return {"text": "", "items": [self._reliable_item("not_requested")]}
-                    return reliable or await self._memory_input("ob")
-                try:
-                    return await observed(ob_query)
-                except asyncio.CancelledError:
-                    raise
-                except Exception:
-                    _LOG.warning("OB native turn retrieval failed", exc_info=True)
-                    return await self._memory_input("ob")
+            include_memory = False
+            context_query = "\n".join(
+                part for part in (turn_context[:1400], text) if part
+            ).strip()
+            xinchao_session_id = f"sienna-pwa:lucien:{conversation_id}"[:120]
+            refresh_xinchao_session = not bool(conversation.get("memory_loaded"))
 
             async with asyncio.TaskGroup() as tasks:
-                ob_task = tasks.create_task(safe_ob_input())
-                now_task = tasks.create_task(self._xinchao_input())
+                session_task = tasks.create_task(
+                    self._xinchao_session_input(
+                        xinchao_session_id,
+                        refresh=refresh_xinchao_session,
+                    )
+                )
+                now_task = (
+                    tasks.create_task(self._xinchao_turn_input(xinchao_session_id))
+                    if not independent_auto else None
+                )
                 home_task = tasks.create_task(self._memory_input("home"))
-            ob_result = ob_task.result()
-            now_result = now_task.result()
+            session_result = session_task.result()
+            now_result = (
+                now_task.result() if now_task is not None
+                else self._empty_xinchao_item("xinchao_now", "xinchao_v1_now", "心潮念 /v1/now")
+            )
             phase_times["prefetch_done"] = time.monotonic()
-            delivery_mode = "explicit_blocks"
+            delivery_mode = "xinchao_native"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
                 )
-            now = str(now_result["text"])
             home_result = home_task.result()
             home = str(home_result["text"])
-            ob = str(ob_result["text"])
+            ob = ""
+            xinchao = "\n\n".join(
+                part for part in (
+                    str(session_result["text"]).strip(),
+                    str(now_result["text"]).strip(),
+                )
+                if part
+            )
             if self.memory_observability:
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
                     [
                         *home_result["items"],
-                        *ob_result["items"],
+                        session_result["item"],
                         now_result["item"],
                     ],
                 )
@@ -752,7 +731,7 @@ class ReplyCoordinator:
 
             try:
                 cross_space = (
-                    self.space_context(conversation_id, message_id, ob_query)
+                    self.space_context(conversation_id, message_id, context_query)
                     if self.space_context else ""
                 )
             except Exception:
@@ -769,7 +748,7 @@ class ReplyCoordinator:
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
-                "request_context": now,
+                "request_context": xinchao,
                 "turn_context": request_turn_context,
                 "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
@@ -826,7 +805,7 @@ class ReplyCoordinator:
                         "personalization": external["personalization"],
                         "home_memory": "" if use_projection else home,
                         "ob_memory": "" if use_projection else ob,
-                        "xinchao_state": "" if use_projection else now,
+                        "xinchao_state": "" if use_projection else xinchao,
                         "turn_context": "" if use_projection else request_turn_context,
                         "space_context": "" if use_projection else external["space_context"],
                         "history": [] if use_projection else prior,
@@ -1461,36 +1440,74 @@ class ReplyCoordinator:
             "selection_status": "selected" if item else "not_selected",
         }
 
-    async def _xinchao_input(self) -> dict[str, object]:
+    @staticmethod
+    def _empty_xinchao_item(
+        classification: str,
+        source_type: str,
+        title: str,
+    ) -> dict[str, object]:
+        return {
+            "text": "",
+            "item": {
+                "classification": classification,
+                "source_type": source_type,
+                "source_id": None,
+                "title": title,
+                "retrieval_status": "not_requested",
+                "selection_status": "not_selected",
+            },
+        }
+
+    async def _xinchao_session_input(
+        self,
+        session_id: str,
+        *,
+        refresh: bool,
+    ) -> dict[str, object]:
+        observed = getattr(self.memory, "read_session_context_observed", None)
+        if observed is None:
+            return self._empty_xinchao_item(
+                "xinchao_context",
+                "xinchao_context_session",
+                "心潮念 xinchao_context(session_start)",
+            )
         try:
-            text = str(await self.memory.read_now() or "")
-            return {
-                "text": text,
-                "item": {
-                    "classification": "xinchao_now",
-                    "source_type": "xinchao_v1_now",
-                    "source_id": None,
-                    "title": "心潮 /v1/now",
-                    "retrieval_status": "succeeded" if text else "empty",
-                    "selection_status": "selected" if text else "not_selected",
-                    "original_text": text,
-                    "injected_text": text,
-                },
-            }
+            return await observed(session_id, refresh=refresh)
+        except asyncio.CancelledError:
+            raise
         except Exception as error:
-            _LOG.warning("Memory read failed: read_now", exc_info=True)
-            return {
-                "text": "",
-                "item": {
-                    "classification": "xinchao_now",
-                    "source_type": "xinchao_v1_now",
-                    "source_id": None,
-                    "title": "心潮 /v1/now",
-                    "retrieval_status": "failed",
-                    "selection_status": "not_selected",
-                    "last_error": safe_error(error)[:300],
-                },
-            }
+            _LOG.warning("Xinchao session context failed", exc_info=True)
+            result = self._empty_xinchao_item(
+                "xinchao_context",
+                "xinchao_context_session",
+                "心潮念 xinchao_context(session_start)",
+            )
+            result["item"]["retrieval_status"] = "failed"
+            result["item"]["last_error"] = safe_error(error)[:300]
+            return result
+
+    async def _xinchao_turn_input(self, session_id: str) -> dict[str, object]:
+        observed = getattr(self.memory, "read_now_for_turn_observed", None)
+        if observed is None:
+            return self._empty_xinchao_item(
+                "xinchao_now",
+                "xinchao_v1_now",
+                "心潮念 /v1/now",
+            )
+        try:
+            return await observed(session_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            _LOG.warning("Xinchao turn context failed", exc_info=True)
+            result = self._empty_xinchao_item(
+                "xinchao_now",
+                "xinchao_v1_now",
+                "心潮念 /v1/now",
+            )
+            result["item"]["retrieval_status"] = "failed"
+            result["item"]["last_error"] = safe_error(error)[:300]
+            return result
 
     @classmethod
     def _not_requested_memory(cls, source: str) -> dict[str, object]:
