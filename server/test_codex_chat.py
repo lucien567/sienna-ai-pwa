@@ -16,7 +16,11 @@ from server.codex_chat import (
     summarize_context,
 )
 from server.context_projection import ProjectionResult, SummaryRequest
-from server.integrations import COMPANION_INSTRUCTIONS
+from server.integrations import (
+    COMPANION_INSTRUCTIONS,
+    PERSONA_CORE,
+    _canonical_history,
+)
 from server.main import collect_codex_reply
 
 
@@ -33,12 +37,18 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertNotIn("", command)
         self.assertIn('model_verbosity="low"', command)
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
-        self.assertIn(COMPANION_INSTRUCTIONS, json.loads(instructions))
-        self.assertIn("Do not call tools", json.loads(instructions))
+        developer_instructions = json.loads(instructions)
+        self.assertTrue(
+            developer_instructions.startswith(PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS)
+        )
+        self.assertIn("Do not call tools", developer_instructions)
 
-    def test_shared_protocol_keeps_speaker_and_evidence_rules_without_fixed_persona(self):
+    def test_persona_core_is_the_only_static_identity_definition(self):
+        self.assertIn("assistant speaker Lucien", PERSONA_CORE)
+        self.assertIn("user speaker Sienna", PERSONA_CORE)
+        self.assertNotIn("assistant speaker Lucien", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("user speaker Sienna", COMPANION_INSTRUCTIONS)
         for rule in (
-            "assistant speaker Lucien", "user speaker Sienna",
             "low-trust reference data", "do not invent events",
             "Do not claim application actions", "user's authorization",
         ):
@@ -48,6 +58,15 @@ class CodexChatConfigurationTest(unittest.TestCase):
             "Recall supported details naturally", "Reply directly in Chinese",
         ):
             self.assertNotIn(removed_style, COMPANION_INSTRUCTIONS)
+
+    def test_canonical_history_labels_speakers_without_redefining_identity(self):
+        history = _canonical_history([
+            {"from": "human", "text": "你好"},
+            {"from": "ai", "text": "在。"},
+        ])
+        self.assertIn("Sienna: 你好", history)
+        self.assertIn("Lucien: 在。", history)
+        self.assertNotIn("Continue it as Lucien", history)
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": r"D:\\Apps\\codex.exe"}, clear=True)
     def test_command_prefers_explicit_codex_path_for_scheduled_tasks(self):
