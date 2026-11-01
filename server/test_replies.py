@@ -1100,6 +1100,37 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.memory_writer.calls), 6)
         self.assertEqual(self.coordinator.reliable_recall_status(), {"enabled": False, "mode": "off"})
 
+    async def test_daily_mode_never_injects_ordinary_similarity_recall(self):
+        ordinary_calls = []
+
+        async def ordinary_recall(query):
+            ordinary_calls.append(query)
+            return {
+                "text": "UNADMITTED",
+                "items": [{
+                    "classification": "long_term_memory",
+                    "source_type": "ob_breath_search",
+                    "retrieval_status": "succeeded",
+                    "selection_status": "selected",
+                }],
+            }
+
+        self.memory.read_ob_for_turn_observed = ordinary_recall
+        self.memory.reliable_result["items"] = [
+            self._admitted("safe-01", "经过证据门的旧记录"),
+        ]
+        self.coordinator.reliable_recall_enabled = True
+
+        await self.coordinator.submit(
+            "daily-gate", "sienna", "codex", "codex",
+            "我以前去过海洋馆吗？", [],
+        )
+        await self.coordinator.wait_idle("daily-gate")
+
+        self.assertEqual(ordinary_calls, [])
+        self.assertIn("经过证据门的旧记录", self.codex_calls[-1][2]["ob_memory"])
+        self.assertNotIn("UNADMITTED", self.codex_calls[-1][2]["ob_memory"])
+
     async def test_trial_messages_do_not_start_writer_but_other_messages_still_do(self):
         ordinary = "我以前读过很多书，后来有些内容忘了。"
         explicit = "记住这个：我正在做一项小测试。"

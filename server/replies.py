@@ -622,9 +622,7 @@ class ReplyCoordinator:
             ob_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
 
             async def safe_ob_input() -> dict[str, object]:
-                observed = getattr(self.memory, "read_ob_for_turn_observed", None)
-                if observed is None:
-                    # Keep compatibility with memory adapters that predate native per-turn retrieval.
+                if self._reliable_enabled_for(conversation_id, text):
                     try:
                         query = self._reliable_query(
                             conversation_id, message_id, text, attachments, reply_message_id,
@@ -638,9 +636,14 @@ class ReplyCoordinator:
                             "embedding_outbound=unknown injected=0"
                         )
                         reliable = None
-                    if reliable is None and self._reliable_enabled_for(conversation_id, text):
-                        return {"text": "", "items": [self._reliable_item("not_requested")]}
-                    return reliable or await self._memory_input("ob")
+                    return reliable or {
+                        "text": "",
+                        "items": [self._reliable_item("not_requested")],
+                    }
+                observed = getattr(self.memory, "read_ob_for_turn_observed", None)
+                if observed is None:
+                    # Keep compatibility with memory adapters that predate native per-turn retrieval.
+                    return await self._memory_input("ob")
                 try:
                     return await observed(ob_query)
                 except asyncio.CancelledError:
