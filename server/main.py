@@ -3,6 +3,7 @@
 import asyncio
 import os
 import gzip
+import hmac
 import json
 import re
 from pathlib import Path
@@ -49,6 +50,7 @@ from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
 from server.tts_providers import TTSError
+from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +112,10 @@ memory_service = MemoryService(
     os.environ.get("DYNAMIC_MIND_TOKEN", ""),
     [],  # Keep the four original Markdown files on disk; no routine full-text injection.
 )
+_XINCHAO_BRIDGE_WEBHOOK_TOKEN = os.environ.get("XINCHAO_BRIDGE_WEBHOOK_TOKEN", "").strip()
+_XINCHAO_BRIDGE_CONVERSATION_ID = (
+    os.environ.get("XINCHAO_BRIDGE_CONVERSATION_ID", "main").strip() or "main"
+)[:100]
 local_executor = LocalExecutor(
     storage,
     _ROOT / "backend" / "provider-settings.json",
@@ -572,6 +578,49 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
             "X-Accel-Buffering": "no",
         },
     )
+
+
+@app.post("/xinchao/wake")
+async def xinchao_bridge_wake(request: Request):
+    """Strict-ACK webhook adapter for the vendored upstream Runtime Bridge."""
+    if len(_XINCHAO_BRIDGE_WEBHOOK_TOKEN) < 24:
+        return JSONResponse({"error": "bridge adapter not configured"}, status_code=503)
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if (
+        not separator
+        or scheme.casefold() != "bearer"
+        or not hmac.compare_digest(token, _XINCHAO_BRIDGE_WEBHOOK_TOKEN)
+    ):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    raw = await request.body()
+    if len(raw) > 16_384:
+        return JSONResponse({"error": "too large"}, status_code=413)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        envelope = parse_bridge_envelope(
+            payload,
+            protocol_header=request.headers.get("x-xinchao-protocol", ""),
+            delivery_header=request.headers.get("x-xinchao-delivery-id", ""),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+    try:
+        _message, _duplicate = await reply_coordinator.submit_bridge(
+            _XINCHAO_BRIDGE_CONVERSATION_ID,
+            envelope.delivery_id,
+            envelope.reason,
+            envelope.rendered_text,
+            envelope.sender_id,
+        )
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
+    except Exception:
+        return JSONResponse({"error": "bridge delivery was not accepted"}, status_code=503)
+
+    return {"accepted": True, "deliveryId": envelope.delivery_id}
 
 
 @app.post("/relay/app/send", status_code=202)
