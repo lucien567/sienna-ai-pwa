@@ -67,6 +67,12 @@ class SpaceContinuityTest(unittest.TestCase):
         self.assertIn("我当时也特别生气", context)
         self.assertNotIn("UNREAD_ENDING", context)
 
+    def test_bookshelf_alone_does_not_emit_cross_space_context(self):
+        self.reading.add("书架里的一本书.txt", "只是书架状态。".encode())
+        current = self.storage.save_message("main", "sienna", "codex", "user", "今天天气不错。", [])
+        context = self.continuity.context("main", int(current["id"]), str(current["text"]))
+        self.assertEqual(context, "")
+
     def test_model_actions_are_optional_validated_metadata(self):
         book = self.reading.add("窄门.txt", "真实原文。".encode())
         source = self.storage.save_message("main", "sienna", "codex", "user", "真实说过的话", [])
