@@ -34,6 +34,10 @@ if (-not $webhookToken -or $webhookToken.Length -lt 24) {
   throw 'XINCHAO_BRIDGE_WEBHOOK_TOKEN must contain at least 24 characters.'
 }
 
+if ($machineToken -eq $webhookToken) {
+  throw 'Bridge machine token and webhook token must be different.'
+}
+
 $xinchaoUrl = [Environment]::GetEnvironmentVariable('XINCHAO_URL', 'Process')
 if (-not $xinchaoUrl) { $xinchaoUrl = 'http://127.0.0.1:18110' }
 $relayPort = if ($env:RELAY_PORT) { $env:RELAY_PORT } else { '8787' }
