@@ -344,7 +344,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('"status": "written"', written_frame)
         self.assertEqual(len(self.codex_calls), 1)
         external = self.codex_calls[0][2]
-        self.assertEqual(external["home_memory"], "HOME")
+        self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertNotIn("shared_memory", external)
         self.assertEqual(external["request_context"], "SESSION\n\nNOW")
@@ -682,7 +682,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["agent_id"], "claude")
         self.assertEqual(job["provider_id"], "anthropic_compatible")
         self.assertEqual(job["include_memory"], False)
-        self.assertEqual(job["home_memory"], "HOME")
+        self.assertEqual(job["home_memory"], "")
         self.assertEqual(job["ob_memory"], "")
         self.assertNotIn("shared_memory", job)
         self.assertEqual(job["text"], "你好")
