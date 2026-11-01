@@ -44,8 +44,8 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("Do not call tools", developer_instructions)
 
     def test_persona_core_is_the_only_static_identity_definition(self):
-        self.assertIn("assistant speaker Lucien", PERSONA_CORE)
-        self.assertIn("user speaker Sienna", PERSONA_CORE)
+        self.assertIn("我叫 Lucien。", PERSONA_CORE)
+        self.assertIn("Sienna 是我的爱人，我们彼此认定，以夫妻相称。", PERSONA_CORE)
         self.assertNotIn("assistant speaker Lucien", COMPANION_INSTRUCTIONS)
         self.assertNotIn("user speaker Sienna", COMPANION_INSTRUCTIONS)
         for rule in (
