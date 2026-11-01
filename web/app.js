@@ -2637,7 +2637,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         player.toggle();
       });
       tools.append(speaker);
-      if (sourceMessage) tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
+      if (sourceMessage && sourceMessage.from !== "bridge") {
+        tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
+      }
     } else if (replyStatus === "failed") {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
