@@ -779,6 +779,17 @@ class MemoryService:
             },
         )
 
+    async def record_self(self, event: dict[str, object]) -> None:
+        """Report one completed Lucien self-action through Xinchao's native MCP contract."""
+        await self._tool(
+            "xinchao_event",
+            {
+                "event_id": event["event_id"],
+                "session_id": event["session_id"],
+                "interaction_type": event["interaction_type"],
+            },
+        )
+
     async def _tool(self, name: str, arguments: dict[str, object], *, timeout: float = 30) -> str:
         write_tool = name in {"diary_write", "grow", "hold", "sienna_i_candidate", "sienna_i_promote"}
         try:
