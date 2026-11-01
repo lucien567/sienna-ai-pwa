@@ -659,6 +659,35 @@ class MemoryService:
             "policy_version": evidence.get("policy_version") or "",
         }
 
+    async def grow_upstream(
+        self,
+        source_content: str,
+        *,
+        auto: bool,
+        source: str,
+    ) -> dict[str, object]:
+        """Write through Xinchao's proxied upstream OB grow contract."""
+        raw = await self._tool(
+            "grow",
+            {
+                "content": source_content,
+                "auto": auto,
+                "source": source,
+            },
+            timeout=90,
+        )
+        if not raw.strip():
+            raise MemoryDeliveryError(
+                "invalid_receipt",
+                "gateway_tool_result",
+                outcome_uncertain=True,
+            )
+        return {
+            "tool": "grow",
+            "success": True,
+            "summary": raw.strip()[:4000],
+        }
+
     async def grow_raw_source(self, source_content: str) -> dict[str, object]:
         """Let OB digest canonical source; accept only its verified machine receipt."""
         raw = await self._tool(
