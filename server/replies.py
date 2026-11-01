@@ -358,6 +358,8 @@ class ReplyCoordinator:
             or source["conversation_id"] != conversation_id
         ):
             raise ReplyError(404, "source user message not found")
+        if str(source.get("sender_id") or "").startswith("xinchao-bridge-"):
+            raise ReplyError(409, "bridge messages cannot be history-resent")
         return {
             "later_message_count": self.storage.later_message_count(conversation_id, user_message_id),
             "text": str(source["text"]),
@@ -471,6 +473,7 @@ class ReplyCoordinator:
         )
         message = public_message(retrying)
         self.events.publish_message(conversation_id, message)
+        bridge_turn = str(source.get("sender_id") or "").startswith("xinchao-bridge-")
         self._enqueue(
             conversation_id,
             agent_id,
@@ -480,7 +483,11 @@ class ReplyCoordinator:
             resolved,
             assistant_message_id,
             turn_context=str(source.get("turn_context") or ""),
-            memory_eligible=(not conversation_id.startswith("reading-") or source.get("sender_id") == "sienna"),
+            memory_eligible=(
+                not bridge_turn
+                and (not conversation_id.startswith("reading-") or source.get("sender_id") == "sienna")
+            ),
+            bridge_turn=bridge_turn,
         )
         return message
 
