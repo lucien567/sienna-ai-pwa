@@ -1036,6 +1036,9 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                 "backend": "xinchao_upstream_grow",
             })
 
+
+
+class FakeCoordinator:
     def __init__(self):
         self.calls = []
         self.any_busy = True
