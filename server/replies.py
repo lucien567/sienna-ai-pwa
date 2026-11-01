@@ -98,11 +98,13 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
     if not isinstance(presentation, dict):
         presentation = {}
     role = str(row["role"])
+    sender_id = str(row.get("sender_id") or "")
+    bridge_turn = role == "user" and sender_id.startswith("xinchao-bridge-")
     return {
         "id": row["id"],
         "ts": row["created_at"],
-        "from": "human" if role == "user" else "ai",
-        "kind": "user" if role == "user" else "reply",
+        "from": "bridge" if bridge_turn else ("human" if role == "user" else "ai"),
+        "kind": "bridge" if bridge_turn else ("user" if role == "user" else "reply"),
         "text": presentation.get("prose", row["text"]),
         "meta": {
             "conversation_id": row["conversation_id"],
@@ -158,6 +160,7 @@ class ReplyCoordinator:
             self._trial_hashes = frozenset(hashes) if valid and len(set(hashes)) == len(hashes) else frozenset()
         self._trial_gateway_requests = 0
         self._pending: dict[str, asyncio.Task[None]] = {}
+        self._bridge_lock = asyncio.Lock()
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
@@ -291,6 +294,57 @@ class ReplyCoordinator:
             memory_eligible=memory_eligible,
         )
         return message
+
+    async def submit_bridge(
+        self,
+        conversation_id: str,
+        delivery_id: str,
+        reason: str,
+        text: str,
+        sender_id: str,
+    ) -> tuple[dict[str, object], bool]:
+        """Accept one upstream Runtime Bridge turn without impersonating Sienna."""
+        conversation_id = conversation_id.strip() or "main"
+        if len(conversation_id) > 100 or not text.strip():
+            raise ReplyError(400, "invalid bridge delivery")
+        async with self._bridge_lock:
+            conversation = self.storage.get_conversation(conversation_id)
+            if conversation is None:
+                agent_id = "codex"
+                provider_id = "codex"
+                self.storage.bind_conversation(conversation_id, agent_id, provider_id)
+            else:
+                provider_id = str(conversation["provider_id"])
+                agent_id = str(conversation["agent_id"])
+            if provider_id != "codex" and provider_id not in await self.executor.available_providers():
+                raise ReplyError(503, "bridge target provider is not configured")
+
+            row, duplicate, status = self.storage.reserve_xinchao_bridge_delivery(
+                delivery_id,
+                reason,
+                conversation_id,
+                agent_id,
+                text,
+                sender_id,
+            )
+            message = public_message(row)
+            if status == "accepted":
+                return message, True
+
+            if not duplicate:
+                self.events.publish_message(conversation_id, message)
+            self._enqueue(
+                conversation_id,
+                agent_id,
+                provider_id,
+                text,
+                int(row["id"]),
+                [],
+                memory_eligible=False,
+                bridge_turn=True,
+            )
+            self.storage.accept_xinchao_bridge_delivery(delivery_id)
+            return message, duplicate
 
     def history_resend_preview(
         self,
@@ -492,6 +546,7 @@ class ReplyCoordinator:
         independent_auto: bool = False,
         turn_context: str = "",
         memory_eligible: bool = True,
+        bridge_turn: bool = False,
     ) -> None:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
@@ -521,6 +576,7 @@ class ReplyCoordinator:
                 independent_auto=independent_auto,
                 turn_context=turn_context,
                 memory_eligible=memory_eligible,
+                bridge_turn=bridge_turn,
             )
 
         task = asyncio.create_task(run())
@@ -547,6 +603,7 @@ class ReplyCoordinator:
         independent_auto: bool = False,
         turn_context: str = "",
         memory_eligible: bool = True,
+        bridge_turn: bool = False,
     ) -> None:
         reply_started = time.monotonic()
         phase_times: dict[str, float] = {}
@@ -635,7 +692,7 @@ class ReplyCoordinator:
             # the session-start envelope so both views observe the same state.
             now_result = (
                 await self._xinchao_turn_input(xinchao_session_id)
-                if not independent_auto
+                if not independent_auto and not bridge_turn
                 else self._empty_xinchao_item(
                     "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
                 )
