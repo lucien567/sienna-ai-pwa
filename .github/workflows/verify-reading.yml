@@ -14,6 +14,8 @@ on:
       - "server/integrations.py"
       - "server/codex_chat.py"
       - "server/codex_app_server.py"
+      - "server/context_projection.py"
+      - "server/test_context_projection.py"
       - "web/**"
       - "scripts/build_web_app.py"
       - "requirements.txt"
@@ -24,6 +26,8 @@ on:
       - "server/reading.py"
       - "server/replies.py"
       - "server/space_context.py"
+      - "server/context_projection.py"
+      - "server/test_context_projection.py"
       - "server/main.py"
       - "server/test_reading.py"
       - "server/test_replies.py"
@@ -59,7 +63,7 @@ jobs:
       - name: Run co-reading tests
         run: python -m unittest server.test_reading server.test_space_context server.test_replies server.test_streaming server.test_main.ReplyRouteTest -v
       - name: Run memory source and provider protocol regression tests
-        run: python -m unittest server.test_integrations server.test_codex_chat server.test_memory_observability -v
+        run: python -m unittest server.test_context_projection server.test_integrations server.test_codex_chat server.test_memory_observability -v
       - name: Run personalization and settings regression tests
         run: >-
           python -m unittest

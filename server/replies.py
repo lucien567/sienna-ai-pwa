@@ -130,6 +130,7 @@ class ReplyCoordinator:
         reliable_recall_enabled: bool = False,
         reliable_trial_conversation_id: str | None = None,
         reliable_trial_message_sha256: str | None = None,
+        context_prompt: Callable[[str, int, dict[str, object]], Awaitable[str]] | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
         space_context: Callable[[str, int, str], str] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
@@ -167,6 +168,7 @@ class ReplyCoordinator:
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
         self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
+        self.context_prompt = context_prompt
 
     @property
     def any_busy(self) -> bool:
@@ -765,6 +767,13 @@ class ReplyCoordinator:
                 "_chat_settings_snapshot": chat_settings_snapshot or {},
             }
 
+            projected_input = ""
+            if self.context_prompt is not None:
+                projected_input = await self.context_prompt(
+                    conversation_id, message_id, external,
+                )
+                external["_projected_input"] = projected_input
+
             prior, vision_attachments = self._history_with_vision(
                 conversation_id, message_id, text, attachments,
             )
@@ -781,23 +790,33 @@ class ReplyCoordinator:
                 )
                 next_thread_id = ""
             else:
+                projection_mode = str(projection_diagnostics.get("projection_mode") or "plain")
+                reset_claude = bool(
+                    projected_input
+                    and provider_id == "claude_code_cli"
+                    and (not thread_id or projection_mode in {"incremental", "rebuild"})
+                )
+                use_projection = bool(
+                    projected_input
+                    and (provider_id != "claude_code_cli" or reset_claude)
+                )
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
                         "current_message_id": message_id,
                         "agent_id": agent_id,
                         "provider_id": provider_id,
-                        "text": text,
-                        "thread_id": thread_id,
-                        "include_memory": include_memory,
+                        "text": projected_input if use_projection else text,
+                        "thread_id": "" if reset_claude else thread_id,
+                        "include_memory": include_memory and not use_projection,
                         "personalization": external["personalization"],
-                        "home_memory": home,
-                        "ob_memory": ob,
-                        "xinchao_state": now,
-                        "turn_context": request_turn_context,
-                        "space_context": external["space_context"],
-                        "history": prior,
-                        "attachments": attachments,
+                        "home_memory": "" if use_projection else home,
+                        "ob_memory": "" if use_projection else ob,
+                        "xinchao_state": "" if use_projection else now,
+                        "turn_context": "" if use_projection else request_turn_context,
+                        "space_context": "" if use_projection else external["space_context"],
+                        "history": [] if use_projection else prior,
+                        "attachments": vision_attachments if use_projection else attachments,
                         "_context_prepared_observer": context_prepared,
                         "_submission_observer": submission_attempted,
                         "_reply_delta_observer": reply_delta,

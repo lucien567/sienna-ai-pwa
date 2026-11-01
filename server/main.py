@@ -383,19 +383,9 @@ async def collect_codex_reply(
     external: dict[str, object],
     attachments: list[dict[str, object]],
 ) -> dict[str, object]:
-    prompt = await prepare_chat_prompt(
-        ChatRequest(
-            conversation_id=conversation_id,
-            current_message_id=message_id,
-            home_memory=str(external["home_memory"]),
-            ob_memory=str(external["ob_memory"]),
-            request_context=str(external["request_context"]),
-            turn_context=str(external.get("turn_context") or ""),
-            space_context=str(external.get("space_context") or ""),
-        ),
-        external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
-        persist_state=not bool(external.get("_auto_draft")),
-    )
+    prompt = str(external.get("_projected_input") or "")
+    if not prompt:
+        prompt = await prepare_provider_prompt(conversation_id, message_id, external)
     start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
     end_marker = "\n</context_capsule>"
     start = prompt.find(start_marker)
@@ -478,6 +468,26 @@ async def collect_codex_reply(
     }}
 
 
+async def prepare_provider_prompt(
+    conversation_id: str,
+    message_id: int,
+    external: dict[str, object],
+) -> str:
+    return await prepare_chat_prompt(
+        ChatRequest(
+            conversation_id=conversation_id,
+            current_message_id=message_id,
+            home_memory=str(external["home_memory"]),
+            ob_memory=str(external["ob_memory"]),
+            request_context=str(external["request_context"]),
+            turn_context=str(external.get("turn_context") or ""),
+            space_context=str(external.get("space_context") or ""),
+        ),
+        external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
+        persist_state=not bool(external.get("_auto_draft")),
+    )
+
+
 async def reconcile_reading_auto_comment(
     draft: str, dialogue: list[dict[str, str]],
 ) -> str | None:
@@ -544,6 +554,7 @@ reply_coordinator = ReplyCoordinator(
     reliable_recall_enabled=os.environ.get("SIENNA_RELIABLE_RECALL_ENABLED", "").lower() in {"1", "true", "yes"},
     reliable_trial_conversation_id=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_CONVERSATION_ID"),
     reliable_trial_message_sha256=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_MESSAGE_SHA256"),
+    context_prompt=prepare_provider_prompt,
     auto_reconcile=reconcile_reading_auto_comment,
     space_context=space_continuity.context,
     present_reply=space_continuity.present_reply,
