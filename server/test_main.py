@@ -894,9 +894,9 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         prefix = "SIENNA_RELIABLE_RECALL_"
         cases = [
             ({}, "off"),
-            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "1"}, "evidence_on_demand"),
             ({"ENABLED": "0"}, "off"),
-            ({"ENABLED": "1"}, "daily"),
+            ({"ENABLED": "1"}, "evidence_on_demand"),
             ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
               "TRIAL_MESSAGE_SHA256": "a" * 64}, "trial"),
             ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""}, "invalid_trial"),
@@ -922,7 +922,7 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(process.returncode, 0, process.stderr)
                     result = json.loads(process.stdout)
                     self.assertEqual(result["reliable_recall"], {
-                        "enabled": mode in {"daily", "trial"}, "mode": mode,
+                        "enabled": mode in {"evidence_on_demand", "trial"}, "mode": mode,
                     })
                     self.assertEqual(result["reliable_recall_trial"]["enabled"], mode == "trial")
 

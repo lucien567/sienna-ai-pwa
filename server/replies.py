@@ -63,6 +63,14 @@ _RECALL_SENSITIVE = re.compile(r"(?i)api[_ -]?key|token|password|bearer\s+\S+|sk
 _RECALL_TASK = re.compile(r"^(?:请|麻烦|帮我|给我|你能|你帮我|可以帮我|检查|修改|写|翻译|运行|打开|搜索|查一下|看看)")
 _RECALL_TOPIC = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念|忘|记不住")
 _RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念")
+_RELIABLE_EVIDENCE_QUERY = re.compile(
+    r"(?:有没有|是否|是不是|到底|明确).{0,24}"
+    r"(?:说(?:过|的)?|聊(?:过|的)?|写(?:过|的)?|提(?:过|的)?|决定(?:过|的)?|约定(?:过|的)?|同意(?:过|的)?|原话)"
+    r"|(?:说(?:过|的)?|聊(?:过|的)?|写(?:过|的)?|提(?:过|的)?|决定(?:过|的)?|约定(?:过|的)?|同意(?:过|的)?|原话)"
+    r".{0,24}(?:有没有|是否|是不是|到底|明确)"
+    r"|(?:以前|之前|当时|过去|上次).{0,24}"
+    r"(?:说过|聊过|写过|提过|决定|约定|同意).{0,16}(?:吗|么|什么|哪(?:个|句|项)?)"
+)
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _RELIABLE_WAIT_SECONDS = 11  # The observed successful gateway call took about 8.5s.
@@ -185,10 +193,10 @@ class ReplyCoordinator:
         if not self.reliable_recall_enabled:
             mode = "off"
         elif self._trial_hashes is None:
-            mode = "daily"
+            mode = "evidence_on_demand"
         else:
             mode = "trial" if self._trial_hashes else "invalid_trial"
-        return {"enabled": mode in {"daily", "trial"}, "mode": mode}
+        return {"enabled": mode in {"evidence_on_demand", "trial"}, "mode": mode}
 
     def _reliable_enabled_for(self, conversation_id: str, text: str) -> bool:
         if not self.reliable_recall_enabled:
@@ -203,6 +211,11 @@ class ReplyCoordinator:
 
     def _trial_message(self, conversation_id: str, text: str) -> bool:
         return self._trial_hashes is not None and self._reliable_enabled_for(conversation_id, text)
+
+    def _reliable_requested_for(self, conversation_id: str, text: str) -> bool:
+        if not self._reliable_enabled_for(conversation_id, text):
+            return False
+        return self._trial_hashes is not None or bool(_RELIABLE_EVIDENCE_QUERY.search(text))
 
     async def submit(
         self,
@@ -622,7 +635,7 @@ class ReplyCoordinator:
             ob_query = "\n".join(part for part in (turn_context[:1400], text) if part).strip()
 
             async def safe_ob_input() -> dict[str, object]:
-                if self._reliable_enabled_for(conversation_id, text):
+                if self._reliable_requested_for(conversation_id, text):
                     try:
                         query = self._reliable_query(
                             conversation_id, message_id, text, attachments, reply_message_id,
