@@ -1142,7 +1142,10 @@ class MemoryWriteCoordinator:
         if saved is None:
             raise MemoryPlanError("memory write task not found")
         route = self._retry_route(saved)
-        if not self.route_approved(route):
+        if (
+            route.get("provider_id") != "xinchao_native"
+            and not self.route_approved(route)
+        ):
             raise MemoryPlanError("memory write task route is not approved")
 
         intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
@@ -1249,11 +1252,14 @@ class MemoryWriteCoordinator:
         *,
         allow_policy_change: bool = False,
     ) -> dict[str, object]:
-        expected_version = (
-            self.native_policy_version
-            if saved["mode"] == "autonomous" and self.native_grow_enabled
-            else self.policy_version
-        )
+        if str(saved.get("policy_version") or "") == self.upstream_policy_version:
+            expected_version = self.upstream_policy_version
+        else:
+            expected_version = (
+                self.native_policy_version
+                if saved["mode"] == "autonomous" and self.native_grow_enabled
+                else self.policy_version
+            )
         if not allow_policy_change and str(saved["policy_version"]) != expected_version:
             raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
         try:
@@ -1271,7 +1277,7 @@ class MemoryWriteCoordinator:
                 route = self._retry_route(saved)
             except MemoryPlanError:
                 continue
-            if self.route_approved(route):
+            if route.get("provider_id") == "xinchao_native" or self.route_approved(route):
                 retryable.append(saved)
         return retryable
 
