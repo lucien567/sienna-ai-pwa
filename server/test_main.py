@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
@@ -39,6 +39,88 @@ from server.test_auth import asgi_request
 
 PUBLIC_SECRET = "public-route-test-secret"
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
+
+
+class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
+    async def test_webhook_requires_its_own_token_and_returns_strict_matching_ack(self):
+        token = "w" * 24
+        envelope = {
+            "protocol": "xinchao-runtime-wake/1",
+            "deliveryId": "delivery-abcdef123456",
+            "reason": "self_signal",
+            "message": "有件事浮上来了。",
+        }
+        body = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
+            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
+        }
+        submit = AsyncMock(return_value=({"id": 1}, False))
+        with (
+            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
+            patch("server.main._XINCHAO_BRIDGE_CONVERSATION_ID", "main"),
+            patch("server.main.reply_coordinator.submit_bridge", submit),
+        ):
+            unauthorized = await asgi_request(app, "POST", "/xinchao/wake", body=body)
+            mismatch = await asgi_request(
+                app, "POST", "/xinchao/wake",
+                headers={**headers, "X-Xinchao-Delivery-Id": "delivery-other123"},
+                body=body,
+            )
+            accepted = await asgi_request(
+                app, "POST", "/xinchao/wake", headers=headers, body=body,
+            )
+
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(mismatch.status_code, 400)
+        self.assertEqual(
+            accepted.json(),
+            {"accepted": True, "deliveryId": envelope["deliveryId"]},
+        )
+        submit.assert_awaited_once_with(
+            "main",
+            envelope["deliveryId"],
+            "self_signal",
+            "【心潮】有件事浮上来了。",
+            "xinchao-bridge-self-signal",
+        )
+
+    async def test_webhook_renders_cabin_delivery_with_upstream_source_label(self):
+        token = "z" * 24
+        envelope = {
+            "protocol": "xinchao-runtime-wake/1",
+            "deliveryId": "delivery-cabin123456",
+            "reason": "user_note",
+            "message": "  记得看一下窗边的信。  ",
+        }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
+            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
+        }
+        submit = AsyncMock(return_value=({"id": 2}, False))
+        with (
+            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
+            patch("server.main.reply_coordinator.submit_bridge", submit),
+        ):
+            response = await asgi_request(
+                app, "POST", "/xinchao/wake",
+                headers=headers,
+                body=json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        args = submit.await_args.args
+        self.assertEqual(args[2], "user_note")
+        self.assertEqual(args[4], "xinchao-bridge-cabin")
+        self.assertEqual(
+            args[3],
+            "【小屋桥·留话】记得看一下窗边的信。"
+            "（小屋桥递的，心里有数就行，不用特意回。）",
+        )
 
 
 class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
