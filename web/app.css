@@ -1866,3 +1866,24 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .markdown-code-toolbar button { width:auto; min-width:44px; min-height:30px; padding:4px 8px; border:0; border-radius:8px; background:transparent; box-shadow:none; color:#d9e7f1; font-size:.7rem; }
 .markdown-code-block pre { max-width:100%; margin:0; padding:12px 13px; overflow:auto; white-space:pre; -webkit-overflow-scrolling:touch; }
 .markdown-code-block pre code { padding:0; background:transparent; color:inherit; font: .82rem/1.55 ui-monospace,SFMono-Regular,Consolas,monospace; }
+
+
+/* Runtime Bridge turns are inbound context, not Sienna or Lucien chat bubbles. */
+.message.bridge {
+  align-self: center;
+  border: 1px solid rgba(92, 118, 137, .18);
+  border-radius: 14px;
+  background: rgba(236, 242, 246, .78);
+  color: #5f7080;
+  box-shadow: none;
+  font-size: .9rem;
+}
+.message-group.bridge-group {
+  align-self: center;
+  align-items: center;
+  max-width: min(88%, 640px);
+}
+.message-group.bridge-group .message-tools {
+  align-self: center;
+  justify-content: center;
+}

@@ -69,6 +69,18 @@ class ChatStorage:
                     );
                     CREATE INDEX IF NOT EXISTS messages_conversation_id_id
                       ON messages (conversation_id, id);
+                    CREATE TABLE IF NOT EXISTS xinchao_bridge_deliveries (
+                      delivery_id TEXT PRIMARY KEY,
+                      reason TEXT NOT NULL,
+                      conversation_id TEXT NOT NULL,
+                      message_id INTEGER NOT NULL,
+                      status TEXT NOT NULL,
+                      created_at TEXT NOT NULL,
+                      accepted_at TEXT,
+                      FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE
+                    );
+                    CREATE INDEX IF NOT EXISTS xinchao_bridge_deliveries_conversation_id
+                      ON xinchao_bridge_deliveries (conversation_id, created_at DESC);
                     CREATE TABLE IF NOT EXISTS conversations (
                       id TEXT PRIMARY KEY,
                       codex_thread_id TEXT NOT NULL,
@@ -1239,6 +1251,84 @@ class ChatStorage:
             )
             row = db.execute("SELECT * FROM messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return dict(row)
+
+    def reserve_xinchao_bridge_delivery(
+        self,
+        delivery_id: str,
+        reason: str,
+        conversation_id: str,
+        agent_id: str,
+        text: str,
+        sender_id: str,
+    ) -> tuple[dict[str, object], bool, str]:
+        """Atomically persist one upstream bridge delivery and its inbound turn."""
+        self.initialize()
+        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            existing = db.execute(
+                """
+                SELECT delivery_id, reason, conversation_id, message_id, status
+                FROM xinchao_bridge_deliveries
+                WHERE delivery_id = ?
+                """,
+                (delivery_id,),
+            ).fetchone()
+            if existing is not None:
+                message = db.execute(
+                    "SELECT * FROM messages WHERE id = ?",
+                    (int(existing["message_id"]),),
+                ).fetchone()
+                if message is None:
+                    raise RuntimeError("bridge delivery message is missing")
+                return dict(message), True, str(existing["status"])
+
+            cursor = db.execute(
+                """
+                INSERT INTO messages
+                  (conversation_id, sender_id, agent_id, role, text, attachments,
+                   reply_to_message_id, reply_status, turn_context, presentation, created_at)
+                VALUES (?, ?, ?, 'user', ?, '[]', NULL, 'succeeded', '', '{}', ?)
+                """,
+                (conversation_id, sender_id, agent_id, text, created_at),
+            )
+            message_id = int(cursor.lastrowid)
+            db.execute(
+                """
+                INSERT INTO xinchao_bridge_deliveries
+                  (delivery_id, reason, conversation_id, message_id, status, created_at)
+                VALUES (?, ?, ?, ?, 'stored', ?)
+                """,
+                (delivery_id, reason, conversation_id, message_id, created_at),
+            )
+            message = db.execute(
+                "SELECT * FROM messages WHERE id = ?",
+                (message_id,),
+            ).fetchone()
+        if message is None:
+            raise RuntimeError("bridge delivery message was not persisted")
+        return dict(message), False, "stored"
+
+    def accept_xinchao_bridge_delivery(self, delivery_id: str) -> None:
+        self.initialize()
+        accepted_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute(
+                """
+                UPDATE xinchao_bridge_deliveries
+                SET status = 'accepted', accepted_at = COALESCE(accepted_at, ?)
+                WHERE delivery_id = ?
+                """,
+                (accepted_at, delivery_id),
+            )
+
+    def xinchao_bridge_delivery(self, delivery_id: str) -> dict[str, object] | None:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT * FROM xinchao_bridge_deliveries WHERE delivery_id = ?",
+                (delivery_id,),
+            ).fetchone()
+        return dict(row) if row else None
 
     def update_reply(
         self,

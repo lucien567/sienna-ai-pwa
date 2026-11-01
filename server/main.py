@@ -3,6 +3,7 @@
 import asyncio
 import os
 import gzip
+import hmac
 import json
 import re
 from pathlib import Path
@@ -49,6 +50,7 @@ from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
 from server.tts_providers import TTSError
+from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -110,6 +112,10 @@ memory_service = MemoryService(
     os.environ.get("DYNAMIC_MIND_TOKEN", ""),
     [],  # Keep the four original Markdown files on disk; no routine full-text injection.
 )
+_XINCHAO_BRIDGE_WEBHOOK_TOKEN = os.environ.get("XINCHAO_BRIDGE_WEBHOOK_TOKEN", "").strip()
+_XINCHAO_BRIDGE_CONVERSATION_ID = (
+    os.environ.get("XINCHAO_BRIDGE_CONVERSATION_ID", "main").strip() or "main"
+)[:100]
 local_executor = LocalExecutor(
     storage,
     _ROOT / "backend" / "provider-settings.json",
@@ -168,7 +174,8 @@ memory_write_coordinator = MemoryWriteCoordinator(
     generate_routed_memory_plan,
     select_memory_writer_route,
     local_executor.writer_route_is_approved,
-    native_grow_enabled=os.environ.get("SIENNA_NATIVE_GROW_ENABLED", "0") == "1",
+    native_grow_enabled=False,
+    upstream_native=True,
     personality_review_dir=_PERSONALITY_REVIEW_DIR,
 )
 memory_observability = MemoryObservability(storage)
@@ -187,8 +194,8 @@ async def relay_health() -> dict[str, object]:
         "reliable_recall": reply_coordinator.reliable_recall_status(),
         "reliable_recall_trial": reply_coordinator.reliable_trial_status(),
         "native_memory": {
-            "enabled": memory_write_coordinator.native_grow_enabled,
-            "backend": "ob_grow" if memory_write_coordinator.native_grow_enabled else "diary_write",
+            "enabled": memory_write_coordinator.upstream_native,
+            "backend": "xinchao_upstream_grow",
         },
     }
 
@@ -574,6 +581,49 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
     )
 
 
+@app.post("/xinchao/wake")
+async def xinchao_bridge_wake(request: Request):
+    """Strict-ACK webhook adapter for the vendored upstream Runtime Bridge."""
+    if len(_XINCHAO_BRIDGE_WEBHOOK_TOKEN) < 24:
+        return JSONResponse({"error": "bridge adapter not configured"}, status_code=503)
+    authorization = request.headers.get("authorization", "")
+    scheme, separator, token = authorization.partition(" ")
+    if (
+        not separator
+        or scheme.casefold() != "bearer"
+        or not hmac.compare_digest(token, _XINCHAO_BRIDGE_WEBHOOK_TOKEN)
+    ):
+        return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+    raw = await request.body()
+    if len(raw) > 16_384:
+        return JSONResponse({"error": "too large"}, status_code=413)
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+        envelope = parse_bridge_envelope(
+            payload,
+            protocol_header=request.headers.get("x-xinchao-protocol", ""),
+            delivery_header=request.headers.get("x-xinchao-delivery-id", ""),
+        )
+    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+    try:
+        _message, _duplicate = await reply_coordinator.submit_bridge(
+            _XINCHAO_BRIDGE_CONVERSATION_ID,
+            envelope.delivery_id,
+            envelope.reason,
+            envelope.rendered_text,
+            envelope.sender_id,
+        )
+    except ReplyError as error:
+        return JSONResponse({"error": str(error)}, status_code=error.status_code)
+    except Exception:
+        return JSONResponse({"error": "bridge delivery was not accepted"}, status_code=503)
+
+    return {"accepted": True, "deliveryId": envelope.delivery_id}
+
+
 @app.post("/relay/app/send", status_code=202)
 async def send_reply(body: ReplySend):
     try:
@@ -848,6 +898,18 @@ async def get_reply_diagnostics():
     return {"items": recent_reply_diagnostics()}
 
 
+def _memory_writer_public_settings() -> dict[str, object]:
+    return {
+        "mode": "xinchao_native",
+        "provider_id": "xinchao",
+        "profile_id": "",
+        "model": "OB grow",
+        "confirm_external_evidence": False,
+        "legacy_default": False,
+        "backend": "xinchao_upstream_grow",
+    }
+
+
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
@@ -861,7 +923,7 @@ async def get_settings():
         return {
             "claude": await local_executor.settings(),
             "chat_model": chat_model,
-            "memory_writer": local_executor.writer_settings(codex_route()["model"]),
+            "memory_writer": _memory_writer_public_settings(),
             "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
             "codex_model_capabilities": capabilities,
@@ -919,15 +981,14 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
 
 
 @app.put("/relay/app/settings/memory-writer")
-async def update_memory_writer_settings(body: MemoryWriterSettingsUpdate):
-    try:
-        return {
-            "memory_writer": local_executor.update_writer_settings(
-                body.model_dump(), codex_route()["model"],
-            )
-        }
-    except ProviderError as error:
-        return JSONResponse({"error": str(error)}, status_code=400)
+async def update_memory_writer_settings(_body: MemoryWriterSettingsUpdate):
+    return JSONResponse(
+        {
+            "error": "memory writer is managed by Xinchao upstream grow",
+            "memory_writer": _memory_writer_public_settings(),
+        },
+        status_code=409,
+    )
 
 
 @app.post("/relay/app/settings/memory-writer/retry", status_code=202)

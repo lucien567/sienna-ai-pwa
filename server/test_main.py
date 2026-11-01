@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
 
@@ -39,6 +39,100 @@ from server.test_auth import asgi_request
 
 PUBLIC_SECRET = "public-route-test-secret"
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
+
+
+class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
+    async def test_webhook_requires_its_own_token_and_returns_strict_matching_ack(self):
+        token = "w" * 24
+        envelope = {
+            "protocol": "xinchao-runtime-wake/1",
+            "deliveryId": "delivery-abcdef123456",
+            "reason": "self_signal",
+            "message": "有件事浮上来了。",
+        }
+        body = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
+            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
+        }
+        submit = AsyncMock(return_value=({"id": 1}, False))
+        with (
+            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
+            patch("server.main._XINCHAO_BRIDGE_CONVERSATION_ID", "main"),
+            patch("server.main.reply_coordinator.submit_bridge", submit),
+        ):
+            unauthorized = await asgi_request(app, "POST", "/xinchao/wake", body=body)
+            mismatch = await asgi_request(
+                app, "POST", "/xinchao/wake",
+                headers={**headers, "X-Xinchao-Delivery-Id": "delivery-other123"},
+                body=body,
+            )
+            accepted = await asgi_request(
+                app, "POST", "/xinchao/wake", headers=headers, body=body,
+            )
+
+        self.assertEqual(unauthorized.status_code, 401)
+        self.assertEqual(mismatch.status_code, 400)
+        self.assertEqual(
+            accepted.json(),
+            {"accepted": True, "deliveryId": envelope["deliveryId"]},
+        )
+        submit.assert_awaited_once_with(
+            "main",
+            envelope["deliveryId"],
+            "self_signal",
+            "【心潮】有件事浮上来了。",
+            "xinchao-bridge-self-signal",
+        )
+
+    async def test_webhook_renders_cabin_delivery_with_upstream_source_label(self):
+        token = "z" * 24
+        envelope = {
+            "protocol": "xinchao-runtime-wake/1",
+            "deliveryId": "delivery-cabin123456",
+            "reason": "user_note",
+            "message": "  记得看一下窗边的信。  ",
+        }
+        headers = {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
+            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
+        }
+        submit = AsyncMock(return_value=({"id": 2}, False))
+        with (
+            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
+            patch("server.main.reply_coordinator.submit_bridge", submit),
+        ):
+            response = await asgi_request(
+                app, "POST", "/xinchao/wake",
+                headers=headers,
+                body=json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
+            )
+
+        self.assertEqual(response.status_code, 200)
+        args = submit.await_args.args
+        self.assertEqual(args[2], "user_note")
+        self.assertEqual(args[4], "xinchao-bridge-cabin")
+        self.assertEqual(
+            args[3],
+            "【小屋桥·留话】记得看一下窗边的信。"
+            "（小屋桥递的，心里有数就行，不用特意回。）",
+        )
+
+
+    def test_launcher_uses_vendored_upstream_bridge_in_webhook_mode(self):
+        script = (WEB_ROOT.parent / "start-xinchao-bridge.ps1").read_text(encoding="utf-8")
+        example = (WEB_ROOT.parent / ".env.example").read_text(encoding="utf-8")
+        self.assertIn("vendor\\xinchao-nian\\bridge", script)
+        self.assertIn("XINCHAO_BRIDGE_INJECTOR_MODE = 'webhook'", script)
+        self.assertIn("XINCHAO_BRIDGE_ACCEPT_SELF_SIGNALS = 'true'", script)
+        self.assertIn("/xinchao/wake", script)
+        self.assertIn("XINCHAO_BRIDGE_MACHINE_TOKEN", example)
+        self.assertIn("XINCHAO_BRIDGE_WEBHOOK_TOKEN", example)
+        self.assertIn("BRIDGE_SELF_SIGNALS=true", example)
 
 
 class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
@@ -79,7 +173,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertRegex(script, pattern)
         self.assertIn("Lucien 模型通道", html)
-        self.assertIn("记忆整理模型", html)
+        self.assertIn("记忆写入", html)
         self.assertIn('id="memoryWriterMode"', html)
         self.assertIn('id="memoryWriterConsentCheck"', html)
         self.assertIn('id="memoryWriterModelSelect"', html)
@@ -796,7 +890,12 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         writer = await self.request("PUT", "/relay/app/settings/memory-writer", {
             "mode": "dedicated", "provider_id": "codex", "model": "codex-model",
         }, headers)
-        self.assertEqual(writer.json()["memory_writer"]["provider_id"], "codex")
+        self.assertEqual(writer.status_code, 409)
+        self.assertEqual(writer.json()["memory_writer"]["mode"], "xinchao_native")
+        self.assertEqual(
+            writer.json()["memory_writer"]["backend"],
+            "xinchao_upstream_grow",
+        )
         retry = await self.request(
             "POST", "/relay/app/settings/memory-writer/retry", {}, headers,
         )
@@ -817,8 +916,8 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.services.calls[:9]], [
-            "settings", "update_chat_settings", "update_settings", "update_writer_settings", "list_models",
+        self.assertEqual([name for name, _ in self.services.calls[:8]], [
+            "settings", "update_chat_settings", "update_settings", "list_models",
             "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 
@@ -873,7 +972,7 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                 await relay_health(),
                 {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2},
                  "reliable_recall": {"enabled": True, "mode": "trial"},
-                 "native_memory": {"enabled": False, "backend": "diary_write"}},
+                 "native_memory": {"enabled": True, "backend": "xinchao_upstream_grow"}},
             )
 
     def test_start_script_ignores_inherited_xinchao_url(self):
@@ -926,12 +1025,13 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                     })
                     self.assertFalse(result["reliable_recall_trial"]["enabled"])
 
-    def test_native_memory_configuration_on_fresh_process_start(self):
+    def test_memory_backend_is_upstream_on_fresh_process_start(self):
         with tempfile.TemporaryDirectory() as directory:
             env = {k: v for k, v in os.environ.items() if k != "SIENNA_NATIVE_GROW_ENABLED"}
-            env.update(SIENNA_NATIVE_GROW_ENABLED="1",
-                       SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
-                       SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"))
+            env.update(
+                SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
+                SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"),
+            )
             process = subprocess.run(
                 [sys.executable, "-B", "-c",
                  "import asyncio,json; from unittest.mock import patch; "
@@ -942,9 +1042,12 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                 cwd=WEB_ROOT.parent, env=env, capture_output=True, text=True, timeout=15,
             )
             self.assertEqual(process.returncode, 0, process.stderr)
-            self.assertEqual(json.loads(process.stdout)["native_memory"], {
-                "enabled": True, "backend": "ob_grow",
+            result = json.loads(process.stdout)
+            self.assertEqual(result["native_memory"], {
+                "enabled": True,
+                "backend": "xinchao_upstream_grow",
             })
+
 
 
 class FakeCoordinator:

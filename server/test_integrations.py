@@ -6,7 +6,7 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
 
-from server.integrations import LocalExecutor, MemoryService, ProviderError, request_json
+from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
 from server.memory_write import MemoryDeliveryError
 from server.storage import ChatStorage
 
@@ -36,6 +36,54 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result, {"ok": True})
         self.assertTrue(seen[0][0].isascii())
         self.assertEqual(json.loads(seen[0][0].decode("ascii")), body)
+
+    def test_canonical_provider_history_does_not_label_bridge_as_sienna(self):
+        text = _canonical_history([
+            {
+                "from": "bridge",
+                "text": "【心潮】有件事浮上来了。",
+                "meta": {"sender_id": "xinchao-bridge-self-signal"},
+            },
+            {
+                "from": "ai",
+                "text": "我知道了。",
+                "meta": {"sender_id": "lucien"},
+            },
+        ])
+        self.assertIn("Xinchao bridge: 【心潮】有件事浮上来了。", text)
+        self.assertIn("Lucien: 我知道了。", text)
+        self.assertNotIn("Sienna: 【心潮】", text)
+
+    async def test_upstream_grow_uses_xinchao_gateway_contract_without_home_receipt_schema(self):
+        calls = []
+
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append((path, method, body, timeout))
+            return {
+                "result": {
+                    "content": [{"type": "text", "text": "2条|新1合1 batch:g_test"}],
+                    "isError": False,
+                }
+            }
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        receipt = await service.grow_upstream(
+            "Sienna: 一句话\n\nLucien: 一句话",
+            auto=True,
+            source="sienna-home-autonomous",
+        )
+
+        self.assertEqual(receipt["tool"], "grow")
+        self.assertTrue(receipt["success"])
+        payload = calls[0][2]
+        self.assertEqual(payload["params"]["name"], "grow")
+        self.assertEqual(payload["params"]["arguments"], {
+            "content": "Sienna: 一句话\n\nLucien: 一句话",
+            "auto": True,
+            "source": "sienna-home-autonomous",
+        })
+        self.assertNotIn("machine_receipt", payload["params"]["arguments"])
+        self.assertNotIn("verified_source", payload["params"]["arguments"])
 
     async def test_memory_service_uses_existing_xinchao_and_ob_contracts(self):
         calls = []

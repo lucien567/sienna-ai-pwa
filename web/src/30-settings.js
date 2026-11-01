@@ -523,9 +523,11 @@ function showMemoryWriterProviderFields(useSavedSelection = false) {
 
 function showMemoryWriterSettings() {
   const mode = memoryWriterSettings.mode || "dedicated";
+  const upstream = mode === "xinchao_native";
   const modeSelect = document.querySelector("#memoryWriterMode");
   const providerSelect = document.querySelector("#memoryWriterProvider");
   modeSelect.value = mode;
+  modeSelect.disabled = upstream;
   providerSelect.replaceChildren(...ROUTES.map(([id, label]) => {
     const option = document.createElement("option");
     option.value = id;
@@ -533,12 +535,18 @@ function showMemoryWriterSettings() {
     return option;
   }));
   providerSelect.value = memoryWriterSettings.provider_id || "codex";
-  document.querySelector("#memoryWriterDedicated").classList.toggle("hidden", mode !== "dedicated");
-  showMemoryWriterProviderFields(true);
+  document.querySelector("#memoryWriterDedicated").classList.toggle(
+    "hidden", upstream || mode !== "dedicated",
+  );
+  document.querySelector("#memoryWriterConsent").classList.add("hidden");
+  document.querySelector("#saveMemoryWriter").classList.toggle("hidden", upstream);
+  if (!upstream) showMemoryWriterProviderFields(true);
   showMemoryWriterRetryCount();
-  document.querySelector("#memoryWriterMessage").textContent = memoryWriterSettings.legacy_default
-    ? "当前沿用原有 Codex Writer；保存后才会切换。"
-    : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
+  document.querySelector("#memoryWriterMessage").textContent = upstream
+    ? "当前由心潮念 / Ombre Brain upstream grow 负责拆分、门卫、合并与去重；Home 不再运行第二套记忆整理模型。"
+    : memoryWriterSettings.legacy_default
+      ? "当前沿用原有 Codex Writer；保存后才会切换。"
+      : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
 }
 
 function showMemoryWriterRetryCount() {
@@ -1142,6 +1150,10 @@ document.querySelector("#memoryWriterForm").addEventListener("submit", async eve
   const button = document.querySelector("#saveMemoryWriter");
   const message = document.querySelector("#memoryWriterMessage");
   const mode = document.querySelector("#memoryWriterMode").value;
+  if (mode === "xinchao_native") {
+    message.textContent = "记忆写入后端由心潮念管理，无需选择整理模型。";
+    return;
+  }
   let targetProvider = document.querySelector("#memoryWriterProvider").value;
   let profileId = document.querySelector("#memoryWriterProfile").value;
   let model = currentMemoryWriterModel();

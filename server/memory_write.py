@@ -173,6 +173,7 @@ class MemoryWriteCoordinator:
         autonomous_delay_seconds: float = 25.0,
         autonomous_enabled: bool = True,
         native_grow_enabled: bool = False,
+        upstream_native: bool = False,
         personality_review_dir: Path | None = None,
     ) -> None:
         self.storage = storage
@@ -187,6 +188,10 @@ class MemoryWriteCoordinator:
         self.autonomous_delay_seconds = autonomous_delay_seconds
         self.autonomous_enabled = autonomous_enabled
         self.native_grow_enabled = native_grow_enabled
+        self.upstream_native = upstream_native
+        self.upstream_policy_version = hashlib.sha256(
+            b"xinchao-upstream-grow-v1"
+        ).hexdigest()
         self.personality_review_dir = (
             personality_review_dir
             or Path(__file__).resolve().parents[1] / "output" / "personality-reviews"
@@ -195,19 +200,25 @@ class MemoryWriteCoordinator:
         self._suppressed_through: dict[str, int] = {}
         self._latest_activity: dict[str, int] = {}
         self.policy_path = policy_path or Path(__file__).parent / "prompts" / "memory_write_policy.md"
-        try:
-            self.policy = self.policy_path.read_text(encoding="utf-8").strip()
-            if not self.policy:
-                raise ValueError("empty policy")
-            self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
-            self.native_policy_version = hashlib.sha256(
-                (self.policy_version + ":native-grow-v1").encode("utf-8")
-            ).hexdigest()
-        except (OSError, ValueError):
-            _LOG.exception("Memory Write policy is unavailable")
+        if self.upstream_native:
+            # The upstream path does not run Home's legacy planner/policy at all.
             self.policy = ""
             self.policy_version = ""
             self.native_policy_version = ""
+        else:
+            try:
+                self.policy = self.policy_path.read_text(encoding="utf-8").strip()
+                if not self.policy:
+                    raise ValueError("empty policy")
+                self.policy_version = hashlib.sha256(self.policy.encode("utf-8")).hexdigest()
+                self.native_policy_version = hashlib.sha256(
+                    (self.policy_version + ":native-grow-v1").encode("utf-8")
+                ).hexdigest()
+            except (OSError, ValueError):
+                _LOG.exception("Memory Write policy is unavailable")
+                self.policy = ""
+                self.policy_version = ""
+                self.native_policy_version = ""
 
     @staticmethod
     def intent(text: str) -> str:
@@ -283,6 +294,17 @@ class MemoryWriteCoordinator:
         _confirmation: bool = False,
     ) -> MemoryWriteResult:
         mode = "autonomous" if intent == "autonomous" else "explicit"
+        if self.upstream_native:
+            return await self._observe_upstream_native(
+                conversation_id,
+                user_message_id,
+                assistant_message_id,
+                intent,
+                _retry=_retry,
+                _task_key=_task_key,
+                _evidence_range=_evidence_range,
+                _confirmation=_confirmation,
+            )
         if intent == "suppress":
             return MemoryWriteResult("suppressed")
         if intent not in {"remember", "autonomous"}:
@@ -792,6 +814,296 @@ class MemoryWriteCoordinator:
             if mode == "explicit":
                 self.finish(conversation_id, user_message_id)
 
+    async def _observe_upstream_native(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        intent: str,
+        *,
+        _retry: bool,
+        _task_key: str,
+        _evidence_range: tuple[int, int] | None,
+        _confirmation: bool,
+    ) -> MemoryWriteResult:
+        """Keep Home's authorization/evidence boundary; delegate memory decisions to OB."""
+        mode = "autonomous" if intent == "autonomous" else "explicit"
+        if intent == "suppress":
+            return MemoryWriteResult("suppressed")
+        if intent not in {"remember", "autonomous"}:
+            return MemoryWriteResult("skipped")
+        if mode == "autonomous" and not self.autonomous_enabled:
+            return MemoryWriteResult("skipped")
+
+        task_key = _task_key or _memory_task_key(
+            conversation_id,
+            user_message_id,
+            assistant_message_id,
+            mode,
+            self.upstream_policy_version,
+        )
+        route = {
+            "provider_id": "xinchao_native",
+            "profile_id": "",
+            "model": "upstream-grow",
+            "destination_fingerprint": "",
+        }
+        created = self.storage.create_memory_write_task(
+            task_key,
+            conversation_id,
+            user_message_id,
+            assistant_message_id,
+            mode,
+            self.upstream_policy_version,
+            route,
+        )
+        if not created and not _retry:
+            return _saved_task_result(self.storage.get_memory_write_task(task_key), mode)
+        if mode == "explicit":
+            self.begin(conversation_id, user_message_id)
+
+        attempt_number = None
+        attempt_finished = False
+        try:
+            delay = (
+                self.autonomous_delay_seconds
+                if mode == "autonomous"
+                else self.debounce_seconds
+            )
+            if delay and not _retry:
+                await asyncio.sleep(delay)
+            if self.is_suppressed(conversation_id, user_message_id):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "suppressed",
+                )
+                return MemoryWriteResult("suppressed")
+            if mode == "autonomous" and not self.is_current_activity(
+                conversation_id, user_message_id,
+            ):
+                self.storage.finish_memory_write_task(
+                    task_key, "cancelled", "skipped",
+                )
+                return MemoryWriteResult("skipped")
+            if not self.storage.claim_memory_write_task(
+                task_key,
+                retry=_retry,
+                confirmation=_confirmation,
+                policy_version=self.upstream_policy_version if _confirmation else "",
+            ):
+                return _saved_task_result(
+                    self.storage.get_memory_write_task(task_key), mode,
+                )
+
+            attempt_number = self._begin_observation_attempt(task_key)
+            boundary = self.storage.messages_by_ids(
+                conversation_id,
+                [user_message_id, assistant_message_id],
+            )
+            boundary_by_id = {int(item["id"]): item for item in boundary}
+            trigger = boundary_by_id.get(user_message_id)
+            assistant = boundary_by_id.get(assistant_message_id)
+            if trigger is None or trigger.get("role") != "user":
+                raise MemoryPlanError("trigger user message is missing")
+            if assistant is None or assistant.get("role") != "assistant":
+                raise MemoryPlanError("assistant reply is missing")
+
+            range_hint = _range_hint(str(trigger.get("text") or ""))
+            if _evidence_range is not None:
+                messages = self._selected_evidence_messages(
+                    conversation_id,
+                    user_message_id,
+                    assistant_message_id,
+                    *_evidence_range,
+                )
+            elif mode == "autonomous" or range_hint == "current":
+                messages = [trigger, assistant]
+            elif range_hint in {"today", "yesterday"}:
+                messages = self._day_messages(
+                    conversation_id,
+                    assistant_message_id,
+                    str(trigger["created_at"]),
+                    range_hint,
+                )
+            elif range_hint in {"recent", "segment"}:
+                messages = self.storage.messages_through(
+                    conversation_id,
+                    assistant_message_id,
+                    limit=16,
+                )
+            else:
+                plan = {
+                    "backend": "xinchao_grow",
+                    "range_hint": range_hint,
+                    "reason": "explicit evidence range is ambiguous",
+                }
+                self._observe_attempt(
+                    task_key,
+                    attempt_number,
+                    "needs_confirmation",
+                    decision="needs_confirmation",
+                    reason="explicit evidence range is ambiguous",
+                    plan=plan,
+                    completed=True,
+                )
+                attempt_finished = True
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "completed",
+                    "needs_confirmation",
+                    plan=plan,
+                )
+                return MemoryWriteResult(
+                    "needs_confirmation",
+                    "请选择要写入的原始对话范围。",
+                )
+
+            try:
+                source_content, source_ids = _upstream_source_document(messages)
+            except MemoryPlanError as error:
+                if mode == "autonomous":
+                    self._observe_attempt(
+                        task_key,
+                        attempt_number,
+                        "skipped",
+                        decision="skip",
+                        reason=str(error),
+                        completed=True,
+                    )
+                    attempt_finished = True
+                    self.storage.finish_memory_write_task(
+                        task_key,
+                        "completed",
+                        "skipped",
+                        error=str(error),
+                    )
+                    return MemoryWriteResult("skipped", str(error))
+                plan = {
+                    "backend": "xinchao_grow",
+                    "range_hint": range_hint,
+                    "reason": str(error),
+                }
+                self._observe_attempt(
+                    task_key,
+                    attempt_number,
+                    "needs_confirmation",
+                    decision="needs_confirmation",
+                    reason=str(error),
+                    plan=plan,
+                    completed=True,
+                )
+                attempt_finished = True
+                self.storage.finish_memory_write_task(
+                    task_key,
+                    "completed",
+                    "needs_confirmation",
+                    plan=plan,
+                )
+                return MemoryWriteResult("needs_confirmation", str(error))
+
+            plan = {
+                "backend": "xinchao_grow",
+                "source_message_ids": source_ids,
+                "auto": mode == "autonomous",
+                "source": (
+                    "sienna-home-autonomous"
+                    if mode == "autonomous"
+                    else "sienna-home-explicit"
+                ),
+                **(
+                    {
+                        "user_selected_range": {
+                            "start_message_id": _evidence_range[0],
+                            "end_message_id": _evidence_range[1],
+                        }
+                    }
+                    if _evidence_range is not None else {}
+                ),
+            }
+            self.storage.finish_memory_write_task(task_key, "running", plan=plan)
+            self._observe_attempt(
+                task_key,
+                attempt_number,
+                "running",
+                evidence_message_ids=source_ids,
+                plan=plan,
+            )
+
+            try:
+                receipt = await self.memory.grow_upstream(
+                    source_content,
+                    auto=mode == "autonomous",
+                    source=str(plan["source"]),
+                )
+            except Exception as error:
+                delivery_error = _classified_delivery_error(error)
+                if delivery_error.outcome_uncertain:
+                    self.storage.finish_memory_write_task(
+                        task_key,
+                        "completed",
+                        "result_uncertain",
+                        plan=plan,
+                        error=str(delivery_error),
+                    )
+                    outcome = "result_uncertain"
+                else:
+                    self.storage.finish_memory_write_task(
+                        task_key,
+                        "failed",
+                        "write_failed",
+                        plan=plan,
+                        error=str(delivery_error),
+                    )
+                    outcome = "write_failed"
+                self._observe_attempt(
+                    task_key,
+                    attempt_number,
+                    delivery_error.attempt_status,
+                    decision="remember",
+                    plan=plan,
+                    error=str(delivery_error),
+                    completed=True,
+                )
+                attempt_finished = True
+                return MemoryWriteResult(outcome, str(delivery_error))
+
+            self.storage.finish_memory_write_task(
+                task_key,
+                "completed",
+                "written",
+                plan=plan,
+                job_keys=[],
+            )
+            self._observe_attempt(
+                task_key,
+                attempt_number,
+                "written",
+                decision="remember",
+                plan=plan,
+                ob_tool="grow",
+                receipt=receipt,
+                completed=True,
+            )
+            attempt_finished = True
+            return MemoryWriteResult("written", receipt=receipt)
+        except Exception as error:
+            if not attempt_finished:
+                self._observe_attempt(
+                    task_key,
+                    attempt_number,
+                    "failed",
+                    error=str(error),
+                    completed=True,
+                )
+            saved = self.storage.get_memory_write_task(task_key)
+            if saved and saved.get("status") == "running":
+                self.storage.finish_memory_write_task(
+                    task_key, "failed", error=str(error),
+                )
+            raise
+        finally:
+            if mode == "explicit":
+                self.finish(conversation_id, user_message_id)
+
     async def _deliver_native_source(
         self,
         task_key: str,
@@ -878,7 +1190,10 @@ class MemoryWriteCoordinator:
         if saved is None:
             raise MemoryPlanError("memory write task not found")
         route = self._retry_route(saved)
-        if not self.route_approved(route):
+        if (
+            route.get("provider_id") != "xinchao_native"
+            and not self.route_approved(route)
+        ):
             raise MemoryPlanError("memory write task route is not approved")
 
         intent = "autonomous" if saved["mode"] == "autonomous" else "remember"
@@ -985,11 +1300,14 @@ class MemoryWriteCoordinator:
         *,
         allow_policy_change: bool = False,
     ) -> dict[str, object]:
-        expected_version = (
-            self.native_policy_version
-            if saved["mode"] == "autonomous" and self.native_grow_enabled
-            else self.policy_version
-        )
+        if str(saved.get("policy_version") or "") == self.upstream_policy_version:
+            expected_version = self.upstream_policy_version
+        else:
+            expected_version = (
+                self.native_policy_version
+                if saved["mode"] == "autonomous" and self.native_grow_enabled
+                else self.policy_version
+            )
         if not allow_policy_change and str(saved["policy_version"]) != expected_version:
             raise MemoryPlanError("memory write policy changed; task cannot be retried safely")
         try:
@@ -1007,7 +1325,7 @@ class MemoryWriteCoordinator:
                 route = self._retry_route(saved)
             except MemoryPlanError:
                 continue
-            if self.route_approved(route):
+            if route.get("provider_id") == "xinchao_native" or self.route_approved(route):
                 retryable.append(saved)
         return retryable
 
@@ -1030,6 +1348,48 @@ class MemoryWriteCoordinator:
             end.isoformat().replace("+00:00", "Z"),
             assistant_message_id,
         )
+
+
+def _upstream_source_document(
+    messages: list[dict[str, object]],
+) -> tuple[str, list[int]]:
+    """Render verified local evidence as a clean transcript for upstream grow."""
+    lines: list[str] = []
+    ids: list[int] = []
+    roles: set[str] = set()
+    bridge_message_ids = {
+        int(message["id"])
+        for message in messages
+        if str(message.get("sender_id") or "").startswith("xinchao-bridge-")
+    }
+    for message in messages:
+        text = _memory_text(message).strip()
+        if not text:
+            continue
+        role = str(message.get("role") or "")
+        if role not in {"user", "assistant"}:
+            continue
+        sender_id = str(message.get("sender_id") or "")
+        if role == "user" and sender_id.startswith("xinchao-bridge-"):
+            continue
+        reply_to = message.get("reply_to_message_id")
+        if role == "assistant" and isinstance(reply_to, int) and reply_to in bridge_message_ids:
+            continue
+        message_id = int(message["id"])
+        if message_id in ids:
+            continue
+        ids.append(message_id)
+        roles.add(role)
+        speaker = "Sienna" if role == "user" else "Lucien"
+        lines.append(f"{speaker}: {text}")
+    if roles != {"user", "assistant"}:
+        raise MemoryPlanError("memory evidence needs both sides of the conversation")
+    source = "\n\n".join(lines).strip()
+    if not source:
+        raise MemoryPlanError("memory evidence is empty")
+    if len(source.encode("utf-8")) > 100_000:
+        raise MemoryPlanError("memory evidence is too large; choose a narrower range")
+    return source, ids
 
 
 def _memory_task_key(

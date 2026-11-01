@@ -659,6 +659,35 @@ class MemoryService:
             "policy_version": evidence.get("policy_version") or "",
         }
 
+    async def grow_upstream(
+        self,
+        source_content: str,
+        *,
+        auto: bool,
+        source: str,
+    ) -> dict[str, object]:
+        """Write through Xinchao's proxied upstream OB grow contract."""
+        raw = await self._tool(
+            "grow",
+            {
+                "content": source_content,
+                "auto": auto,
+                "source": source,
+            },
+            timeout=90,
+        )
+        if not raw.strip():
+            raise MemoryDeliveryError(
+                "invalid_receipt",
+                "gateway_tool_result",
+                outcome_uncertain=True,
+            )
+        return {
+            "tool": "grow",
+            "success": True,
+            "summary": raw.strip()[:4000],
+        }
+
     async def grow_raw_source(self, source_content: str) -> dict[str, object]:
         """Let OB digest canonical source; accept only its verified machine receipt."""
         raw = await self._tool(
@@ -1002,17 +1031,27 @@ def _history(messages: object) -> list[dict[str, object]]:
         if not str(item["text"]).strip() and not _images(item.get("attachments")):
             continue
         role = "assistant" if item.get("from") == "ai" else "user"
+        meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
         result.append({
             "role": role,
             "content": str(item["text"]),
+            "sender_id": str(meta.get("sender_id") or ""),
             "attachments": (item.get("attachments") or []) if role == "user" else [],
         })
     return result
 
 
 def _canonical_history(messages: object) -> str:
+    def speaker(item: dict[str, object]) -> str:
+        if item["role"] == "assistant":
+            return "Lucien"
+        sender_id = str(item.get("sender_id") or "")
+        if sender_id.startswith("xinchao-bridge-"):
+            return "Xinchao bridge"
+        return "Sienna"
+
     lines = [
-        f"{'Lucien' if item['role'] == 'assistant' else 'Sienna'}: {item['content']}"
+        f"{speaker(item)}: {item['content']}"
         for item in _history(messages)
     ]
     if not lines:

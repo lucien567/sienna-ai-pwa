@@ -693,6 +693,65 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("request_context", job)
         self.assertEqual(self.codex_calls, [])
 
+    async def test_runtime_bridge_turn_is_idempotent_and_not_treated_as_sienna(self):
+        now_calls = []
+
+        async def read_now_for_turn(session_id):
+            now_calls.append(session_id)
+            return {
+                "text": "NOW",
+                "item": {
+                    "classification": "xinchao_now",
+                    "source_type": "xinchao_v1_now",
+                    "source_id": session_id,
+                    "title": "心潮念 /v1/now",
+                    "retrieval_status": "succeeded",
+                    "selection_status": "selected",
+                },
+            }
+
+        self.memory.read_now_for_turn_observed = read_now_for_turn
+        message, duplicate = await self.coordinator.submit_bridge(
+            "main",
+            "delivery-123456",
+            "self_signal",
+            "【心潮】有件事浮上来了。",
+            "xinchao-bridge-self-signal",
+        )
+        self.assertFalse(duplicate)
+        self.assertEqual(message["from"], "bridge")
+        self.assertEqual(message["kind"], "bridge")
+        await self.coordinator.wait_idle("main")
+        await self.coordinator.wait_memory_idle()
+
+        self.assertEqual(now_calls, [])
+        self.assertEqual(self.memory.interactions, [])
+        self.assertEqual(self.memory_writer.calls, [])
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
+        self.assertEqual(rows[0]["sender_id"], "xinchao-bridge-self-signal")
+        self.assertEqual(self.codex_calls[-1][2]["request_context"], "SESSION")
+
+        repeated, duplicate = await self.coordinator.submit_bridge(
+            "main",
+            "delivery-123456",
+            "self_signal",
+            "【心潮】有件事浮上来了。",
+            "xinchao-bridge-self-signal",
+        )
+        self.assertTrue(duplicate)
+        self.assertEqual(repeated["id"], message["id"])
+        await asyncio.sleep(0)
+        self.assertEqual(len(self.storage.history("main", 0, 10)), 2)
+
+        assistant_id = int(self.storage.history("main", 0, 10)[1]["id"])
+        await self.coordinator.retry(assistant_id, "regenerate")
+        await self.coordinator.wait_idle("main")
+        await self.coordinator.wait_memory_idle()
+        self.assertEqual(now_calls, [])
+        self.assertEqual(self.memory.interactions, [])
+        self.assertEqual(self.memory_writer.calls, [])
+
     async def test_provider_failure_returns_a_safe_actionable_error(self):
         async def fail(_job):
             raise ProviderError("model endpoint returned HTTP 401")
