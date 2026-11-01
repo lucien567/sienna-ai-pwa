@@ -312,10 +312,13 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         first, second, third = self.executor.jobs[-3:]
         self.assertEqual(first["thread_id"], "")
         self.assertTrue(first["text"].startswith("PROJECTED:"))
+        self.assertEqual(first["xinchao_state"], "")
         self.assertEqual(second["thread_id"], "claude_code_cli:thread")
         self.assertEqual(second["text"], "第二轮")
+        self.assertEqual(second["xinchao_state"], "NOW")
         self.assertEqual(third["thread_id"], "")
         self.assertTrue(third["text"].startswith("PROJECTED:"))
+        self.assertEqual(third["xinchao_state"], "")
 
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
