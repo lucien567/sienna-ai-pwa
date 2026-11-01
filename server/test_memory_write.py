@@ -18,6 +18,7 @@ class FakeMemory:
         self.calls = []
         self.search_calls = []
         self.search_result = {"text": "", "bucket_ids": []}
+        self.upstream_calls = []
 
     async def search_memories(self, memory):
         self.search_calls.append(memory)
@@ -30,6 +31,14 @@ class FakeMemory:
     async def grow_memories(self, memories, evidence):
         self.calls.append((memories, evidence))
         return {"tool": "grow", "success": True, "bucket_ids": ["bucket-1", "bucket-2"]}
+
+    async def grow_upstream(self, source_content, *, auto, source):
+        self.upstream_calls.append({
+            "content": source_content,
+            "auto": auto,
+            "source": source,
+        })
+        return {"tool": "grow", "success": True, "summary": "2条|新2合0"}
 
 
 class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
@@ -104,6 +113,73 @@ class MemoryWriteTest(unittest.IsolatedAsyncioTestCase):
         for field, value in (("content", "exact case"), ("meaning", "新的情感细节"),
                              ("quotes", [{"message_id": 2, "text": "新增原话"}])):
             self.assertNotEqual(key, _idempotency_key("main", [1, 2], "policy", dict(memory, **{field: value}), "original evidence"))
+
+    async def test_upstream_writer_keeps_home_authorization_but_skips_home_planner_and_search(self):
+        user = self.storage.save_message(
+            "main", "sienna", "codex", "user",
+            "请记住这个：止止的名字真正是因为爱。", [],
+        )
+        assistant = self.storage.save_message(
+            "main", "lucien", "codex", "assistant",
+            "我知道，这个意义不能被技术玩笑替代。", [],
+            reply_to_message_id=user["id"],
+        )
+        writer_calls = []
+
+        async def writer(*args):
+            writer_calls.append(args)
+            raise AssertionError("legacy planner must not run")
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            writer,
+            debounce_seconds=0,
+            upstream_native=True,
+        )
+        result = await coordinator.observe_turn(
+            "main", user["id"], assistant["id"], "remember",
+        )
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(writer_calls, [])
+        self.assertEqual(self.memory.search_calls, [])
+        self.assertEqual(len(self.memory.upstream_calls), 1)
+        call = self.memory.upstream_calls[0]
+        self.assertFalse(call["auto"])
+        self.assertEqual(call["source"], "sienna-home-explicit")
+        self.assertIn("Sienna: 请记住这个：止止的名字真正是因为爱。", call["content"])
+        self.assertIn("Lucien: 我知道，这个意义不能被技术玩笑替代。", call["content"])
+
+    async def test_upstream_autonomous_writer_delegates_admission_to_ob(self):
+        user = self.storage.save_message(
+            "main", "sienna", "codex", "user", "今天窗外一直下雨。", [],
+        )
+        assistant = self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "嗯，屋里倒显得更安静了。", [],
+            reply_to_message_id=user["id"],
+        )
+
+        coordinator = MemoryWriteCoordinator(
+            self.storage,
+            self.memory,
+            lambda *_: None,
+            debounce_seconds=0,
+            autonomous_delay_seconds=0,
+            upstream_native=True,
+        )
+        coordinator.note_activity("main", int(user["id"]))
+        result = await coordinator.observe_turn(
+            "main", user["id"], assistant["id"], "autonomous",
+        )
+
+        self.assertEqual(result.status, "written")
+        self.assertEqual(self.memory.search_calls, [])
+        call = self.memory.upstream_calls[0]
+        self.assertTrue(call["auto"])
+        self.assertEqual(call["source"], "sienna-home-autonomous")
+        self.assertIn("Sienna: 今天窗外一直下雨。", call["content"])
+        self.assertIn("Lucien: 嗯，屋里倒显得更安静了。", call["content"])
 
     async def test_valid_plan_writes_only_canonical_evidence(self):
         async def writer(_policy, _evidence, _route):
