@@ -1309,6 +1309,11 @@ def _upstream_source_document(
     lines: list[str] = []
     ids: list[int] = []
     roles: set[str] = set()
+    bridge_message_ids = {
+        int(message["id"])
+        for message in messages
+        if str(message.get("sender_id") or "").startswith("xinchao-bridge-")
+    }
     for message in messages:
         text = _memory_text(message).strip()
         if not text:
@@ -1318,6 +1323,9 @@ def _upstream_source_document(
             continue
         sender_id = str(message.get("sender_id") or "")
         if role == "user" and sender_id.startswith("xinchao-bridge-"):
+            continue
+        reply_to = message.get("reply_to_message_id")
+        if role == "assistant" and isinstance(reply_to, int) and reply_to in bridge_message_ids:
             continue
         message_id = int(message["id"])
         if message_id in ids:
