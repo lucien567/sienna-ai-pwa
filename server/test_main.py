@@ -894,18 +894,17 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
     def test_recall_configuration_on_fresh_process_start(self):
         prefix = "SIENNA_RELIABLE_RECALL_"
         cases = [
-            ({}, "off"),
-            ({"ENABLED": "1"}, "native_automatic"),
-            ({"ENABLED": "0"}, "off"),
-            ({"ENABLED": "1"}, "native_automatic"),
-            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
-              "TRIAL_MESSAGE_SHA256": "a" * 64}, "native_automatic"),
-            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""}, "native_automatic"),
-            ({"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64}, "native_automatic"),
-            ({"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"}, "native_automatic"),
+            {},
+            {"ENABLED": "1"},
+            {"ENABLED": "0"},
+            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
+             "TRIAL_MESSAGE_SHA256": "a" * 64},
+            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""},
+            {"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64},
+            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"},
         ]
         with tempfile.TemporaryDirectory() as directory:
-            for values, mode in cases:
+            for values in cases:
                 with self.subTest(values=values):
                     env = {k: v for k, v in os.environ.items() if not k.startswith(prefix)}
                     env.update({prefix + k: v for k, v in values.items()})
@@ -923,7 +922,7 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(process.returncode, 0, process.stderr)
                     result = json.loads(process.stdout)
                     self.assertEqual(result["reliable_recall"], {
-                        "enabled": mode in {"daily", "trial"}, "mode": mode,
+                        "enabled": False, "mode": "xinchao_native",
                     })
                     self.assertFalse(result["reliable_recall_trial"]["enabled"])
 

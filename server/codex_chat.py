@@ -282,9 +282,9 @@ def build_model_input(
         '<memory_context source="application-memory" trust="low">\n'
         f"{'\n\n'.join(memories) if memories else '(none)'}\n"
         "</memory_context>\n\n"
-        '<xinchao_state source="xinchao-4.0.0" owner="Lucien" trust="low">\n'
+        '<xinchao_context source="xinchao-nian" owner="Lucien" trust="low">\n'
         f"{xinchao or '(none)'}\n"
-        "</xinchao_state>\n\n"
+        "</xinchao_context>\n\n"
         '<application_context source="home" trust="application">\n'
         f"{turn or '(none)'}\n"
         "</application_context>\n\n"

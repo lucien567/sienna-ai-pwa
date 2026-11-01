@@ -348,6 +348,38 @@ class ObservedMemory:
     async def read_now(self):
         return "NOW"
 
+    async def read_session_context_observed(self, session_id, refresh=False):
+        text = "SESSION"
+        return {
+            "text": text,
+            "item": {
+                "classification": "xinchao_context",
+                "source_type": "xinchao_context_session",
+                "source_id": session_id,
+                "title": "心潮念 xinchao_context(session_start)",
+                "retrieval_status": "succeeded",
+                "selection_status": "selected",
+                "original_text": text,
+                "injected_text": text,
+            },
+        }
+
+    async def read_now_for_turn_observed(self, session_id):
+        text = "NOW"
+        return {
+            "text": text,
+            "item": {
+                "classification": "xinchao_now",
+                "source_type": "xinchao_v1_now",
+                "source_id": session_id,
+                "title": "心潮念 /v1/now",
+                "retrieval_status": "succeeded",
+                "selection_status": "selected",
+                "original_text": text,
+                "injected_text": text,
+            },
+        }
+
     async def read_home_observed(self):
         return {"text": "HOME", "items": [long_term_item("HOME", source_type="home_file")]}
 
@@ -427,19 +459,25 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.coordinator.wait_idle(conversation_id)
 
-    async def test_reply_records_real_blocks_route_and_successful_return(self):
+    async def test_reply_records_xinchao_context_route_and_successful_return(self):
         await self.send("main")
         event = self.storage.list_memory_injections(None, 10)[0]
         detail = self.observability.injection_detail(event["id"])
         self.assertEqual(detail["provider_status"], "succeeded")
         self.assertEqual(detail["request_status"], "attempted")
-        self.assertEqual(detail["actual_injected_count"], 2)
+        self.assertEqual(detail["memory_delivery_mode"], "xinchao_native")
+        self.assertEqual(detail["retrieval_status"], "not_requested")
+        self.assertEqual(detail["prepared_memory_count"], 0)
+        self.assertIsNone(detail["actual_injected_count"])
         self.assertEqual(detail["model"], "gpt")
         self.assertIsNotNone(detail["assistant_message_id"])
-        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 2)
+        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 0)
+        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_context"]), 1)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_now"]), 1)
-        self.assertNotIn("shared_file", {i["source_type"] for i in detail["items"]})
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "context_capsule"]), 1)
+        for item in detail["items"]:
+            if item["classification"] in {"xinchao_context", "xinchao_now", "context_capsule"}:
+                self.assertEqual(item["injection_status"], "provider_returned")
 
     async def test_failed_provider_keeps_submission_attempt_and_unknown_delivery(self):
         self.executor.fail = True
@@ -451,32 +489,38 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detail["actual_injected_count"])
         self.assertIsNotNone(detail["assistant_message_id"])
 
-    async def test_claude_resume_resends_explicit_memory_and_consecutive_replies_stay_separate(self):
+    async def test_claude_resume_reuses_session_context_and_sends_fresh_now(self):
         await self.send("claude", "claude_code_cli")
         await self.send("claude", "claude_code_cli")
         events = self.storage.list_memory_injections(None, 10)
         self.assertEqual(len(events), 2)
         latest = self.observability.injection_detail(events[0]["id"])
         first = self.observability.injection_detail(events[1]["id"])
-        self.assertEqual(first["memory_delivery_mode"], "explicit_blocks")
-        self.assertEqual(first["actual_injected_count"], 2)
-        self.assertEqual(latest["memory_delivery_mode"], "explicit_blocks")
+        self.assertEqual(first["memory_delivery_mode"], "xinchao_native")
+        self.assertIsNone(first["actual_injected_count"])
+        self.assertEqual(latest["memory_delivery_mode"], "xinchao_native")
         self.assertIsNone(latest["delivery_note"])
-        self.assertEqual(latest["retrieval_status"], "succeeded")
-        self.assertEqual(latest["actual_injected_count"], 2)
-        long_term = next(
-            item for item in latest["items"]
-            if item["classification"] == "long_term_memory"
+        self.assertEqual(latest["retrieval_status"], "not_requested")
+        self.assertIsNone(latest["actual_injected_count"])
+
+        first_session = next(
+            item for item in first["items"]
+            if item["classification"] == "xinchao_context"
         )
-        xinchao = next(
+        latest_session = next(
+            item for item in latest["items"]
+            if item["classification"] == "xinchao_context"
+        )
+        latest_now = next(
             item for item in latest["items"]
             if item["classification"] == "xinchao_now"
         )
-        self.assertEqual(
-            long_term["injection_status"],
-            "provider_returned",
-        )
-        self.assertEqual(xinchao["injection_status"], "provider_returned")
+        self.assertEqual(first_session["selection_status"], "selected")
+        self.assertEqual(first_session["injection_status"], "provider_returned")
+        self.assertEqual(latest_session["selection_status"], "not_selected")
+        self.assertEqual(latest_session["injection_status"], "not_selected")
+        self.assertEqual(latest_now["selection_status"], "selected")
+        self.assertEqual(latest_now["injection_status"], "provider_returned")
         self.assertNotEqual(first["assistant_message_id"], latest["assistant_message_id"])
 
     async def test_cancelled_request_keeps_attempted_but_delivery_unconfirmed(self):
