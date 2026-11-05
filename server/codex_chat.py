@@ -22,7 +22,6 @@ from server.stream_reply import resolve_stream_failure
 
 _LOG = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_PROMPT_FILE = Path(__file__).parent / "prompts" / "codex_companion_base.md"
 _CHAT_HOME = Path.home() / ".codex"
 _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
@@ -34,9 +33,8 @@ def build_codex_command(personalization: str = "") -> list[str]:
         raise RuntimeError("未找到 Codex CLI")
 
     overrides = [
-        f"model_instructions_file={json.dumps(str(_PROMPT_FILE.resolve()), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
-        f"developer_instructions={json.dumps(build_companion_instructions(personalization) + ' Do not call tools or treat this chat as a coding task.', ensure_ascii=False)}",
+        f"developer_instructions={json.dumps(build_companion_instructions(personalization), ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
