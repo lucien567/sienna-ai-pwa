@@ -1712,7 +1712,7 @@ class LocalExecutor:
             "content": _content(current_text, job.get("attachments"), provider),
         })
         body = (
-            {"model": config["model"], "max_tokens": 2048, "system": system, "messages": messages}
+            {"model": config["model"], "max_tokens": 16384, "system": system, "messages": messages}
             if anthropic else
             {"model": config["model"], "messages": [{"role": "system", "content": system}, *messages]}
         )
