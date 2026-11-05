@@ -36,7 +36,6 @@ def build_codex_command(personalization: str = "") -> list[str]:
     overrides = [
         f"model_instructions_file={json.dumps(str(_PROMPT_FILE.resolve()), ensure_ascii=False)}",
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
-        'model_verbosity="low"',
         f"developer_instructions={json.dumps(build_companion_instructions(personalization) + ' Do not call tools or treat this chat as a coding task.', ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
