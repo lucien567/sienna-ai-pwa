@@ -1022,7 +1022,7 @@ def _with_xinchao_context(text: str, value: object) -> str:
     if not xinchao:
         return text
     return (
-        '<xinchao_context source="xinchao-nian" owner="Lucien" trust="low">\n'
+        '<xinchao_context source="xinchao-nian" owner="Lucien">\n'
         f"{xinchao}\n"
         "</xinchao_context>\n\n"
         f"{text}"
