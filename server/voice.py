@@ -18,15 +18,13 @@ from server.voice_tags import TagLibrary
 from server.voice_director import apply_tags, select_tags
 
 
-VOICE_INSTRUCTIONS = """Sienna has enabled optional extra voice messages. When this conversation
-naturally calls for it, you may add ONE short, independent spoken sentence (at most
-300 characters) alongside your normal written reply. Do not repeat or summarize
-the written reply, and do not add voice on a schedule or on every turn. Write the
-normal reply first. Add {"type":"voice","text":"the extra spoken sentence"} to
-the trailing <home-actions>[...]</home-actions> array, alongside any other home
-actions. This creates a silent voice bubble; audio is synthesized only if Sienna
-clicks it. Do not claim that she heard or played it. This does not change memory,
-tool, or confirmation rules. If no extra sentence is appropriate, omit it."""
+VOICE_INSTRUCTIONS = """Optional extra voice actions are available in this conversation.
+If a voice action is included, append exactly one {"type":"voice","text":"..."} to
+the trailing <home-actions>[...]</home-actions> array. The voice text must be no
+more than 300 characters and should not simply duplicate the normal written reply.
+Audio is synthesized only after Sienna clicks the voice bubble, so do not state or
+imply that she has already heard or played it. If no voice action is included, omit
+it entirely."""
 
 
 class LegacyCacheChoice(TTSError):
