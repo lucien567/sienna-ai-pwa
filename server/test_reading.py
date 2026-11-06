@@ -326,9 +326,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[4], "这段你怎么看？")
         self.assertIn("已读原文", args[6])
         self.assertIn("我正在和 Sienna 一起读书", args[6])
-        self.assertIn("区分真实经历与想象", args[6])
-        self.assertIn("不必每次提到 Sienna", args[6])
-        self.assertIn("可以猜测后续剧情", args[6])
+        self.assertIn("只以当前已读内容和真实可用上下文为基础", args[6])
+        self.assertIn("可以自然猜测后续", args[6])
+        self.assertIn("不要把推测或未读剧情说成已知事实", args[6])
         self.assertNotIn("不猜测或剧透后续章节", args[6])
         self.assertNotIn("UNREAD_SECRET", args[6])
 
