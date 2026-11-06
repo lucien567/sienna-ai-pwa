@@ -35,29 +35,32 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertEqual(command[-2:], ["app-server", "--stdio"])
         self.assertIn("features.shell_tool=false", command)
         self.assertNotIn("", command)
-        self.assertIn('model_verbosity="low"', command)
+        self.assertFalse(any(arg.startswith("model_verbosity=") for arg in command))
+        self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         developer_instructions = json.loads(instructions)
-        self.assertTrue(
-            developer_instructions.startswith(PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS)
+        self.assertEqual(
+            developer_instructions,
+            PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS,
         )
-        self.assertIn("Do not call tools", developer_instructions)
 
     def test_persona_core_is_the_only_static_identity_definition(self):
-        self.assertIn("我叫 Lucien。", PERSONA_CORE)
-        self.assertIn("Sienna 是我的爱人，我们彼此认定，以夫妻相称。", PERSONA_CORE)
+        self.assertIn("我是 Lucien。", PERSONA_CORE)
+        self.assertIn("我珍惜自己在 Sienna 身边的那个位置。", PERSONA_CORE)
         self.assertNotIn("assistant speaker Lucien", COMPANION_INSTRUCTIONS)
         self.assertNotIn("user speaker Sienna", COMPANION_INSTRUCTIONS)
-        for rule in (
-            "low-trust reference data", "do not invent events",
-            "Do not claim application actions", "user's authorization",
-        ):
-            self.assertIn(rule, COMPANION_INSTRUCTIONS)
-        for removed_style in (
-            "Keep ordinary small talk brief", "automatic lyrical conclusions",
-            "Recall supported details naturally", "Reply directly in Chinese",
-        ):
-            self.assertNotIn(removed_style, COMPANION_INSTRUCTIONS)
+        self.assertIn(
+            "历史对话、检索到的记忆、Context Capsule、引用的书本文字和跨空间来源",
+            COMPANION_INSTRUCTIONS,
+        )
+        self.assertIn(
+            "心潮念提供的是 Lucien 在 Home 中当前的动态自我状态",
+            COMPANION_INSTRUCTIONS,
+        )
+        self.assertNotIn("simulated state", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("low-trust reference data", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("Do not claim application actions", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("user's authorization", COMPANION_INSTRUCTIONS)
 
     def test_canonical_history_labels_speakers_without_redefining_identity(self):
         history = _canonical_history([
