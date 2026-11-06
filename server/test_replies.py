@@ -1262,6 +1262,35 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         }
 
     async def test_xinchao_context_replaces_home_chat_recall(self):
+        original = self.memory.read_session_context_observed
+
+        async def observed_with_sections(session_id, refresh=False):
+            result = await original(session_id, refresh=refresh)
+            result["sections"] = [
+                {
+                    "classification": "xinchao_section",
+                    "source_type": "xinchao_context_section",
+                    "source_id": "dynamic_state",
+                    "title": "dynamic_state",
+                    "retrieval_status": "succeeded",
+                    "selection_status": "selected",
+                    "original_text": "DYNAMIC",
+                    "injected_text": "DYNAMIC",
+                },
+                {
+                    "classification": "xinchao_section",
+                    "source_type": "xinchao_context_section",
+                    "source_id": "recent_continuity",
+                    "title": "recent_continuity",
+                    "retrieval_status": "succeeded",
+                    "selection_status": "selected",
+                    "original_text": "CONTINUITY",
+                    "injected_text": "CONTINUITY",
+                },
+            ]
+            return result
+
+        self.memory.read_session_context_observed = observed_with_sections
         await self.coordinator.submit(
             "xinchao-runtime", "sienna", "codex", "codex", "还记得吗？", [],
         )
@@ -1271,6 +1300,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["ob_memory"], "")
         self.assertEqual(external["xinchao_session"]["text"], "SESSION")
         self.assertEqual(external["xinchao_now"]["text"], "NOW")
+        self.assertNotIn("DYNAMIC", external["xinchao_session"]["text"])
+        self.assertNotIn("CONTINUITY", external["xinchao_session"]["text"])
         self.assertEqual(
             self.coordinator.reliable_recall_status(),
             {"enabled": False, "mode": "xinchao_native"},
