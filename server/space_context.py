@@ -134,7 +134,7 @@ class SpaceContinuity:
                     "position": book["position"],
                     "length": book["length"],
                 })
-        if not bridge and not related_messages and not reading_sources and not books:
+        if not bridge and not related_messages and not reading_sources:
             return ""
         payload = {
             "current_space": "reading" if conversation_id.startswith("reading-") else "chat",

@@ -65,6 +65,8 @@ _RECALL_TOPIC = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起
 _RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念")
 _SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
+_READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
+_XINCHAO_SELF_INTERACTIONS = {"sharing", "reflection", "discovery", "task_progress"}
 _RELIABLE_WAIT_SECONDS = 11  # The observed successful gateway call took about 8.5s.
 _RELIABLE_MAX_ITEMS = 4
 _RELIABLE_CONTEXT_CHARS = 8_000  # Same worst-case body budget as the former two 4k items.
@@ -118,6 +120,44 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
     }
 
 
+def _reading_event_text(turn_context: str) -> str:
+    if _READING_EVENT_MARKER not in turn_context:
+        return ""
+    return turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
+
+
+def _projection_context_items(prompt: str, space_context: str) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
+    end_marker = "\n</context_capsule>"
+    start = prompt.find(start_marker)
+    end = prompt.find(end_marker, start + len(start_marker)) if start >= 0 else -1
+    if start >= 0 and end >= 0:
+        capsule = prompt[start + len(start_marker):end]
+        items.append({
+            "classification": "context_capsule",
+            "source_type": "sqlite_context_capsule",
+            "source_id": None,
+            "title": "SQLite Context Projector capsule",
+            "retrieval_status": "empty" if capsule == "(none)" else "succeeded",
+            "selection_status": "selected",
+            "original_text": capsule,
+            "injected_text": capsule,
+        })
+    if space_context.strip():
+        items.append({
+            "classification": "space_context",
+            "source_type": "sqlite_cross_space",
+            "source_id": None,
+            "title": "Traceable cross-space context",
+            "retrieval_status": "succeeded",
+            "selection_status": "selected",
+            "original_text": space_context,
+            "injected_text": space_context,
+        })
+    return items
+
+
 class ReplyCoordinator:
     def __init__(
         self,
@@ -136,6 +176,7 @@ class ReplyCoordinator:
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
         space_context: Callable[[str, int, str], str] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
+        settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
     ) -> None:
         self.storage = storage
@@ -167,6 +208,7 @@ class ReplyCoordinator:
         self.auto_reconcile = auto_reconcile
         self.space_context = space_context
         self.present_reply = present_reply
+        self.settle_reading_action = settle_reading_action
         self.voice_service = voice_service
         self._memory_tasks: set[asyncio.Task[None]] = set()
         self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
@@ -274,10 +316,16 @@ class ReplyCoordinator:
             turn_context=turn_context,
         )
         reading_turn = conversation_id.startswith("reading-")
-        memory_eligible = not reading_turn or sender_id == "sienna"
-        if self.memory_writer and memory_eligible:
+        co_reading_turn = reading_turn and sender_id == "co-reading"
+        independent_co_reading = co_reading_turn and not _reading_event_text(turn_context)
+        memory_eligible = True
+        if self.memory_writer:
             self.memory_writer.note_activity(conversation_id, int(row["id"]))
-        memory_intent = self.memory_writer.intent(text) if self.memory_writer and memory_eligible else ""
+        memory_intent = (
+            self.memory_writer.intent(text)
+            if self.memory_writer and sender_id == "sienna"
+            else ""
+        )
         if not self._trial_message(conversation_id, text):
             if memory_intent == "remember":
                 self.memory_writer.begin(conversation_id, int(row["id"]))
@@ -289,7 +337,7 @@ class ReplyCoordinator:
             self._latest_manual[conversation_id] = int(row["id"])
         self._enqueue(
             conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
-            independent_auto=(reading_turn and sender_id == "co-reading" and provider_id == "codex"),
+            independent_auto=independent_co_reading,
             turn_context=turn_context,
             memory_eligible=memory_eligible,
         )
@@ -483,10 +531,12 @@ class ReplyCoordinator:
             resolved,
             assistant_message_id,
             turn_context=str(source.get("turn_context") or ""),
-            memory_eligible=(
-                not bridge_turn
-                and (not conversation_id.startswith("reading-") or source.get("sender_id") == "sienna")
+            independent_auto=(
+                conversation_id.startswith("reading-")
+                and source.get("sender_id") == "co-reading"
+                and not _reading_event_text(str(source.get("turn_context") or ""))
             ),
+            memory_eligible=not bridge_turn,
             bridge_turn=bridge_turn,
         )
         return message
@@ -682,6 +732,12 @@ class ReplyCoordinator:
         phase_times["reply_started"] = reply_started
         try:
             conversation = self.storage.get_conversation(conversation_id) or {}
+            source_message = self.storage.message_by_id(message_id) or {}
+            source_sender_id = str(source_message.get("sender_id") or "")
+            reading_event_text = _reading_event_text(
+                str(source_message.get("turn_context") or turn_context)
+            )
+            user_arrival = source_sender_id == "sienna" or bool(reading_event_text)
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             include_memory = False
@@ -699,7 +755,7 @@ class ReplyCoordinator:
             # the session-start envelope so both views observe the same state.
             now_result = (
                 await self._xinchao_turn_input(xinchao_session_id)
-                if not independent_auto and not bridge_turn
+                if user_arrival and not bridge_turn
                 else self._empty_xinchao_item(
                     "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
                 )
@@ -725,6 +781,11 @@ class ReplyCoordinator:
             )
             if self.memory_observability:
                 session_item = dict(session_result["item"])
+                section_items = [
+                    dict(item)
+                    for item in session_result.get("sections") or []
+                    if isinstance(item, dict)
+                ]
                 if provider_id == "claude_code_cli" and thread_id:
                     # Claude resume keeps the session-start envelope in the
                     # provider-owned window. It is available to the model but
@@ -733,11 +794,14 @@ class ReplyCoordinator:
                     session_item["title"] = (
                         "心潮念 xinchao_context(session_start)（Claude resume，本轮未重发）"
                     )
+                    for item in section_items:
+                        item["selection_status"] = "not_selected"
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
                     [
                         session_item,
+                        *section_items,
                         now_result["item"],
                     ],
                 )
@@ -771,7 +835,11 @@ class ReplyCoordinator:
                     reconnect_seconds += now - reconnect_started_at
                     reconnect_started_at = None
 
-            memory_intent = self.memory_writer.intent(text) if self.memory_writer and memory_eligible else ""
+            memory_intent = (
+                self.memory_writer.intent(text)
+                if self.memory_writer and memory_eligible and source_sender_id == "sienna"
+                else ""
+            )
             chat_options = self.executor.chat_settings("") if hasattr(self.executor, "chat_settings") else {}
             stream_enabled = (
                 chat_options.get("stream_enabled") is True
@@ -864,6 +932,12 @@ class ReplyCoordinator:
                     projected_input
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
+                if use_projection:
+                    context_prepared(
+                        _projection_context_items(
+                            projected_input, str(external["space_context"]),
+                        )
+                    )
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
@@ -953,6 +1027,26 @@ class ReplyCoordinator:
                     presentation=presentation,
                 )
             assistant = public_message(assistant_row)
+            reading_outcome: dict[str, object] = {}
+            if source_sender_id == "co-reading" and self.settle_reading_action:
+                try:
+                    reading_outcome = self.settle_reading_action(
+                        conversation_id,
+                        message_id,
+                        int(assistant_row["id"]),
+                        reply_text,
+                    )
+                except Exception:
+                    _LOG.warning("Co-reading action settlement failed", exc_info=True)
+                    reading_outcome = {"memory_eligible": False}
+            effective_memory_eligible = (
+                memory_eligible
+                and (
+                    reading_outcome.get("memory_eligible") is True
+                    if source_sender_id == "co-reading"
+                    else True
+                )
+            )
             if self.memory_observability:
                 self.memory_observability.finish(
                     injection_event_id,
@@ -983,16 +1077,45 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Web Push notification failed", exc_info=True)
             try:
-                if memory_eligible:
-                    await self.memory.record(
-                    {
-                        "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
-                        "session_id": f"sienna-pwa:lucien:{conversation_id}",
-                        "user_text": text,
-                        "assistant_text": reply_text,
-                        "agent_id": agent_id,
-                    }
-                )
+                xinchao_settlement: dict[str, object] | None = None
+                if source_sender_id == "co-reading" and effective_memory_eligible:
+                    visible_reply = str(reading_outcome.get("text") or "").strip()
+                    if reading_event_text and visible_reply:
+                        xinchao_settlement = await self.memory.record(
+                            {
+                                "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
+                                "session_id": f"sienna-pwa:lucien:{conversation_id}",
+                                "user_text": reading_event_text,
+                                "assistant_text": visible_reply,
+                                "agent_id": agent_id,
+                            }
+                        )
+                    else:
+                        interaction_type = str(
+                            reading_outcome.get("interaction_type") or ""
+                        ).strip()
+                        if interaction_type in _XINCHAO_SELF_INTERACTIONS:
+                            xinchao_settlement = await self.memory.record_self(
+                                {
+                                    "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
+                                    "session_id": f"sienna-pwa:lucien:{conversation_id}",
+                                    "interaction_type": interaction_type,
+                                }
+                            )
+                elif memory_eligible:
+                    xinchao_settlement = await self.memory.record(
+                        {
+                            "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
+                            "session_id": f"sienna-pwa:lucien:{conversation_id}",
+                            "user_text": text,
+                            "assistant_text": reply_text,
+                            "agent_id": agent_id,
+                        }
+                    )
+                if self.memory_observability and isinstance(xinchao_settlement, dict):
+                    self.memory_observability.save_xinchao_settlement(
+                        injection_event_id, xinchao_settlement,
+                    )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
             if memory_intent == "remember" and not self._trial_message(conversation_id, text):
@@ -1021,7 +1144,7 @@ class ReplyCoordinator:
                 not memory_intent
                 and self.memory_writer
                 and self.memory_writer.autonomous_enabled
-                and memory_eligible
+                and effective_memory_eligible
                 and not self._trial_message(conversation_id, text)
             ):
                 self._start_memory_write(

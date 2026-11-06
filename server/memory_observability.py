@@ -119,6 +119,18 @@ class MemoryObservability:
     def submission_attempted(self, event_id: int | None) -> None:
         self._call(event_id, self.storage.mark_memory_submission_attempted)
 
+    def save_xinchao_settlement(
+        self,
+        event_id: int | None,
+        result: dict[str, object] | None,
+    ) -> None:
+        if event_id is None or not isinstance(result, dict) or not result:
+            return
+        try:
+            self.storage.save_memory_injection_settlement(event_id, result)
+        except Exception:
+            _LOG.warning("Xinchao settlement observation failed", exc_info=True)
+
     def finish(
         self,
         event_id: int | None,
@@ -177,6 +189,10 @@ class MemoryObservability:
             "prepared_at": row["prepared_at"],
             "submission_attempted_at": row["submission_attempted_at"],
             "completed_at": row["completed_at"],
+            "xinchao_settled_at": row.get("xinchao_settled_at"),
+            "xinchao_settlement": self._json(
+                row.get("xinchao_settlement_json"), None,
+            ),
             "error": safe_error(row["last_error"] or ""),
             "items": [
                 self._injection_item(item, row)

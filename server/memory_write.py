@@ -1382,7 +1382,13 @@ def _upstream_source_document(
         roles.add(role)
         speaker = "Sienna" if role == "user" else "Lucien"
         lines.append(f"{speaker}: {text}")
-    if roles != {"user", "assistant"}:
+    reading_evidence = any(
+        str(message.get("conversation_id") or "").startswith("reading-")
+        for message in messages
+    )
+    if roles != {"user", "assistant"} and not (
+        reading_evidence and roles == {"assistant"}
+    ):
         raise MemoryPlanError("memory evidence needs both sides of the conversation")
     source = "\n\n".join(lines).strip()
     if not source:
@@ -1504,7 +1510,9 @@ def _evidence(
 
 def _memory_text(message: dict[str, object]) -> str:
     if message.get("sender_id") == "co-reading":
-        return ""
+        turn_context = str(message.get("turn_context") or "")
+        marker = "【共读真实 Sienna 事件】\n"
+        return turn_context.split(marker, 1)[1].strip() if marker in turn_context else ""
     text = str(message.get("text") or "")
     if str(message.get("conversation_id") or "").startswith("reading-"):
         if message.get("role") == "user":

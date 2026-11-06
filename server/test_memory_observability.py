@@ -362,6 +362,17 @@ class ObservedMemory:
                 "original_text": text,
                 "injected_text": text,
             },
+            "sections": [{
+                "classification": "xinchao_section",
+                "source_type": "xinchao_context_section",
+                "source_id": "recent_continuity",
+                "title": "心潮念 section · recent_continuity",
+                "retrieval_status": "succeeded",
+                "selection_status": "selected",
+                "original_text": "OB 近期连续性",
+                "injected_text": "OB 近期连续性",
+            }],
+            "ombre_included": True,
         }
 
     async def read_now_for_turn_observed(self, session_id):
@@ -387,7 +398,18 @@ class ObservedMemory:
         return {"text": self.ob[:6_000], "items": [long_term_item(self.ob)]}
 
     async def record(self, _event):
-        return None
+        return {
+            "revision": 42,
+            "consciousness": "awake",
+            "duplicate": False,
+            "interaction": {
+                "type": "companionship",
+                "applied": True,
+                "reasonCode": "applied",
+                "affectedDrives": ["closeness"],
+            },
+            "settledHours": 0.25,
+        }
 
 
 class ObservedExecutor:
@@ -474,7 +496,14 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 0)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_context"]), 1)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_now"]), 1)
+        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_section"]), 1)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "context_capsule"]), 1)
+        continuity = next(i for i in detail["items"] if i["classification"] == "xinchao_section")
+        self.assertEqual(continuity["source_id"], "recent_continuity")
+        self.assertEqual(continuity["injection_status"], "provider_returned")
+        self.assertEqual(detail["xinchao_settlement"]["revision"], 42)
+        self.assertEqual(detail["xinchao_settlement"]["interaction"]["type"], "companionship")
+        self.assertIsNotNone(detail["xinchao_settled_at"])
         for item in detail["items"]:
             if item["classification"] in {"xinchao_context", "xinchao_now", "context_capsule"}:
                 self.assertEqual(item["injection_status"], "provider_returned")

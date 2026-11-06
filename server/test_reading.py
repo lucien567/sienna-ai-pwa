@@ -326,9 +326,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[4], "这段你怎么看？")
         self.assertIn("已读原文", args[6])
         self.assertIn("我正在和 Sienna 一起读书", args[6])
-        self.assertIn("区分真实经历与想象", args[6])
-        self.assertIn("不必每次提到 Sienna", args[6])
-        self.assertIn("可以猜测后续剧情", args[6])
+        self.assertIn("只以当前已读内容和真实可用上下文为基础", args[6])
+        self.assertIn("可以自然猜测后续", args[6])
+        self.assertIn("不要把推测或未读剧情说成已知事实", args[6])
         self.assertNotIn("不猜测或剧透后续章节", args[6])
         self.assertNotIn("UNREAD_SECRET", args[6])
 
@@ -373,6 +373,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("值得留下的观点", args[4])
         self.assertNotIn("不写文学讲座", args[4])
         self.assertIn('{"action":"skip"}', args[4])
+        self.assertIn("interaction_type", args[4])
+        self.assertIn("【共读真实 Sienna 事件】", args[6])
+        self.assertIn("她这样做公平吗？", args[6])
         self.assertNotIn("UNREAD_SECRET", args[4])
 
     async def test_annotation_reply_event_keeps_full_thread_and_materializes_model_reply(self):
@@ -394,18 +397,25 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
 
         prompts = []
 
-        async def submit(conversation_id, _sender, agent_id, _provider_id, prompt, _attachments):
+        async def submit(
+            conversation_id, _sender, agent_id, _provider_id, prompt, _attachments,
+            turn_context="",
+        ):
             prompts.append(prompt)
             source = self.storage.save_message(
                 conversation_id, "co-reading", agent_id, "user", prompt, [],
+                turn_context=turn_context,
             )
-            self.storage.save_message(
+            assistant = self.storage.save_message(
                 conversation_id, "lucien", agent_id, "assistant",
                 json.dumps({
                     "action": "reply", "annotation_id": focused["id"],
                     "text": "Lucien 接住了这次追问",
                 }, ensure_ascii=False),
                 [], reply_to_message_id=source["id"],
+            )
+            main.settle_reading_action(
+                conversation_id, int(source["id"]), int(assistant["id"]), str(assistant["text"]),
             )
             return {"id": source["id"]}
 
@@ -428,6 +438,8 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Lucien 先前留下的批注", prompts[0])
         self.assertIn("Sienna 的第一句", prompts[0])
         self.assertIn("Sienna 最新追问必须被看见", prompts[0])
+        self.assertIn("【共读真实 Sienna 事件】", send.await_args.args[6])
+        self.assertIn("Sienna 最新追问必须被看见", send.await_args.args[6])
         notes = self.library.annotations(self.book["id"])
         thread = next(note for note in notes if note["id"] == focused["id"])["replies"]
         self.assertEqual([reply["author"] for reply in thread], ["sienna", "sienna", "lucien"])
@@ -482,15 +494,23 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             "reading-" + self.book["id"], "co-reading", "codex", "user",
             f"已读进度：500/{self.book['length']}", [],
         )
-        self.storage.save_message(
+        assistant = self.storage.save_message(
             "reading-" + self.book["id"], "lucien", "codex", "assistant",
-            '{"action":"annotate","quote":"xxxxxxxx","text":"我想把这句留在这里。","color":"green"}',
+            '{"action":"annotate","quote":"xxxxxxxx","text":"我想把这句留在这里。","color":"green","interaction_type":"reflection"}',
             [], reply_to_message_id=source["id"],
         )
         with patch.object(main, "reading_library", self.library):
+            outcome = main.settle_reading_action(
+                "reading-" + self.book["id"], int(source["id"]), int(assistant["id"]),
+                str(assistant["text"]),
+            )
+            notes_before_read = self.library.annotations(self.book["id"])
             first = await main.reading_discussion(self.book["id"])
             second = await main.reading_discussion(self.book["id"])
         notes = self.library.annotations(self.book["id"])
+        self.assertEqual(outcome["interaction_type"], "reflection")
+        self.assertTrue(outcome["memory_eligible"])
+        self.assertEqual(len(notes_before_read), 1)
         self.assertEqual(len(notes), 1)
         self.assertEqual((notes[0]["author"], notes[0]["color"]), ("lucien", "green"))
         ai = next(item for item in first["messages"] if item["from"] == "ai")

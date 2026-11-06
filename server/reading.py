@@ -713,6 +713,33 @@ class ReadingLibrary:
             )
         return None
 
+    def materialized_ai_action(
+        self, book_id: str, source_message_id: int,
+    ) -> dict[str, object] | None:
+        """Read back an already-persisted AI annotation/reply without mutating state."""
+        self._valid_id(book_id)
+        self.initialize()
+        with self._database() as db:
+            annotation = db.execute(
+                "SELECT id FROM reading_annotations WHERE book_id=? AND source_message_id=?",
+                (book_id, source_message_id),
+            ).fetchone()
+            if annotation:
+                return {"kind": "annotation", "id": str(annotation["id"])}
+            reply = db.execute(
+                "SELECT r.id,r.annotation_id FROM reading_annotation_replies r "
+                "JOIN reading_annotations a ON a.id=r.annotation_id "
+                "WHERE a.book_id=? AND r.source_message_id=?",
+                (book_id, source_message_id),
+            ).fetchone()
+            if reply:
+                return {
+                    "kind": "reply",
+                    "id": str(reply["id"]),
+                    "annotation_id": str(reply["annotation_id"]),
+                }
+        return None
+
     def related(self, current_book_id: str | None, query: str, *, limit: int = 6) -> list[dict[str, object]]:
         """Retrieve traceable cross-book evidence from this SQLite file only."""
         if current_book_id:

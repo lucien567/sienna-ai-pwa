@@ -182,6 +182,8 @@ class ChatStorage:
                       prepared_memory_count INTEGER NOT NULL DEFAULT 0,
                       actual_injected_count INTEGER,
                       excluded_count INTEGER,
+                      xinchao_settlement_json TEXT,
+                      xinchao_settled_at TEXT,
                       last_error TEXT,
                       created_at TEXT NOT NULL,
                       prepared_at TEXT,
@@ -800,6 +802,24 @@ class ChatStorage:
                 (now, now, event_id),
             )
 
+    def save_memory_injection_settlement(
+        self,
+        event_id: int,
+        result: dict[str, object],
+    ) -> None:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+        with self._database() as db:
+            db.execute(
+                """
+                UPDATE memory_injection_events
+                SET xinchao_settlement_json = ?, xinchao_settled_at = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (payload, now, now, event_id),
+            )
+
     def finish_memory_injection(
         self,
         event_id: int,
@@ -1063,6 +1083,9 @@ class ChatStorage:
     def _add_missing_columns(db: sqlite3.Connection) -> None:
         message_columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
         conversation_columns = {row[1] for row in db.execute("PRAGMA table_info(conversations)")}
+        injection_columns = {
+            row[1] for row in db.execute("PRAGMA table_info(memory_injection_events)")
+        }
         added_reply_status = "reply_status" not in message_columns
         for name, definition in {
             "attachments": "TEXT NOT NULL DEFAULT '[]'",
@@ -1085,6 +1108,14 @@ class ChatStorage:
                   )
                 """
             )
+        for name, definition in {
+            "xinchao_settlement_json": "TEXT",
+            "xinchao_settled_at": "TEXT",
+        }.items():
+            if name not in injection_columns:
+                db.execute(
+                    f"ALTER TABLE memory_injection_events ADD COLUMN {name} {definition}"
+                )
         for name, definition in {
             "memory_loaded": "INTEGER NOT NULL DEFAULT 0",
             "agent_id": "TEXT NOT NULL DEFAULT 'codex'",
