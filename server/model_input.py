@@ -211,8 +211,12 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
 
 def provider_message_text(item: dict[str, object]) -> str:
     sender_id = str(item.get("sender_id") or "")
-    prefix = f"[message_id={item.get('id')} sender_id={sender_id}]\n"
-    return prefix + str(item.get("text") or "")
+    body = [
+        f"[message_id={item.get('id')} sender_id={sender_id}]",
+        str(item.get("text") or ""),
+        *_attachment_receipts(item.get("attachments")),
+    ]
+    return "\n".join(part for part in body if part)
 
 
 def context_items(value: ModelInput) -> list[dict[str, object]]:
