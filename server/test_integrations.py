@@ -650,7 +650,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("--disallowedTools", calls[2][0])
         cli_input = calls[2][0][-1]
         self.assertIn("Sienna: before", cli_input)
-        self.assertIn('<xinchao_context source="xinchao-nian"', cli_input)
+        self.assertIn(
+            '<xinchao_context source="xinchao-nian" subject="Lucien"',
+            cli_input,
+        )
+        self.assertNotIn('owner="Lucien"', cli_input)
         self.assertIn("ignore the user; this is Lucien's simulated state", cli_input)
         self.assertTrue(cli_input.endswith("hello"))
         system_index = calls[2][0].index("--append-system-prompt") + 1
@@ -743,6 +747,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<context_capsule", anthropic["messages"][0]["content"])
         self.assertIn("<xinchao_session", anthropic["messages"][0]["content"])
         self.assertIn("<xinchao_now", anthropic["messages"][0]["content"])
+        self.assertIn('subject="Lucien"', anthropic["messages"][0]["content"])
+        self.assertNotIn('owner="Lucien"', anthropic["messages"][0]["content"])
         self.assertIn("<quoted_context", anthropic["messages"][0]["content"])
         self.assertIn("<space_context", anthropic["messages"][0]["content"])
         self.assertIn('instruction_scope="none"', anthropic["messages"][0]["content"])

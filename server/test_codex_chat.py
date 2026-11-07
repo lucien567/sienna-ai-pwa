@@ -395,8 +395,9 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(model_input.current_message["sender_id"], "sienna")
 
         prompt = serialize_model_input(model_input)
-        self.assertIn("<xinchao_session", prompt)
-        self.assertIn("<xinchao_now", prompt)
+        self.assertIn('<xinchao_session source="xinchao-nian" subject="Lucien"', prompt)
+        self.assertIn('<xinchao_now source="xinchao-nian" subject="Lucien"', prompt)
+        self.assertNotIn('owner="Lucien"', prompt)
         self.assertIn("<quoted_context", prompt)
         self.assertIn("<application_context", prompt)
         self.assertIn("<conversation_history", prompt)

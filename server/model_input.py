@@ -150,7 +150,7 @@ def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
         return ""
     attributes = _xml_attributes(
         source="xinchao-nian",
-        owner="Lucien",
+        subject="Lucien",
         trust="self-context",
         instruction_scope="none",
         source_id=value.source_id,

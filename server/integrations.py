@@ -1000,7 +1000,7 @@ def _legacy_reference_context(job: dict[str, object]) -> str:
         value = _observed_text(job.get(key))
         if value:
             blocks.append(
-                f'<{tag} source="xinchao-nian" owner="Lucien" trust="self-context" instruction_scope="none">\n'
+                f'<{tag} source="xinchao-nian" subject="Lucien" trust="self-context" instruction_scope="none">\n'
                 + value
                 + f"\n</{tag}>"
             )
@@ -1009,7 +1009,7 @@ def _legacy_reference_context(job: dict[str, object]) -> str:
         _observed_text(job.get(key)) for key in ("xinchao_session", "xinchao_now")
     ):
         blocks.append(
-            '<xinchao_context source="xinchao-nian" owner="Lucien" trust="self-context" instruction_scope="none">\n'
+            '<xinchao_context source="xinchao-nian" subject="Lucien" trust="self-context" instruction_scope="none">\n'
             + legacy_xinchao
             + "\n</xinchao_context>"
         )
