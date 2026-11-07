@@ -217,7 +217,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
             return candidate(1)
 
         cabin_result = await project_context(cabin_messages, None, summarize_cabin)
-        self.assertEqual(cabin_result.capsule, capsule(1))
+        self.assertEqual(cabin_result.capsule, capsule(1, "needed state"))
 
         self_messages = history()
         self_messages[0]["sender_id"] = "xinchao-bridge-self-signal"
