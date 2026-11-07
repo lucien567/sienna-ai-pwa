@@ -11,6 +11,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from server.xinchao_bridge import is_user_originated_sender
+
 
 _LOG = logging.getLogger(__name__)
 _ALLOWED_KINDS = {"active", "open", "decision", "correction"}
@@ -104,7 +106,10 @@ def _valid_capsule(
             for source in sources
         ):
             return None
-        if not any(source and source.get("role") == "user" for source in sources):
+        if not any(
+            source and is_user_originated_sender(source.get("sender_id"))
+            for source in sources
+        ):
             return None
     return value
 
