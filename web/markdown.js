@@ -21,14 +21,19 @@ export function splitMarkdownBubbles(value) {
   const parts = [];
   let current = [];
   let fenced = false;
+  let blankLines = 0;
   for (const line of lines) {
     if (/^\s*```/.test(line)) fenced = !fenced;
     if (!fenced && !line.trim()) {
-      if (current.length) parts.push(current.join("\n").trim());
-      current = [];
-    } else {
-      current.push(line);
+      blankLines += 1;
+      continue;
     }
+    if (blankLines >= 2 && current.length) {
+      parts.push(current.join("\n").trim());
+      current = [];
+    } else if (blankLines && current.length) current.push("");
+    blankLines = 0;
+    current.push(line);
   }
   if (current.length) parts.push(current.join("\n").trim());
   return parts.length ? parts : [""];

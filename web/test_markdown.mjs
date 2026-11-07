@@ -36,10 +36,11 @@ test("markdown links allow normal navigation and reject script URLs", () => {
   assert.equal(safeMarkdownHref("data:text/html,bad"), "");
 });
 
-test("bubble splitting keeps blank lines inside fenced code", () => {
+test("bubble splitting requires an explicit extra blank line and keeps fenced code intact", () => {
+  assert.deepEqual(splitMarkdownBubbles("一句话。\n\n同一气泡里换段。\n\n\n下一句。"), [
+    "一句话。\n\n同一气泡里换段。", "下一句。",
+  ]);
   assert.deepEqual(splitMarkdownBubbles("第一段\n\n```js\na();\n\nb();\n```\n\n第二段"), [
-    "第一段",
-    "```js\na();\n\nb();\n```",
-    "第二段",
+    "第一段\n\n```js\na();\n\nb();\n```\n\n第二段",
   ]);
 });
