@@ -971,7 +971,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["request_context"], "")
+        self.assertEqual(external["xinchao_session"]["text"], "")
+        self.assertEqual(external["xinchao_now"]["text"], "")
 
     async def test_later_do_not_remember_cancels_queued_memory(self):
         release = asyncio.Event()
@@ -1183,7 +1184,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         external = self.codex_calls[-1][2]
         self.assertEqual(external["ob_memory"], "")
-        self.assertEqual(external["request_context"], "SESSION\n\nNOW")
+        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(external["xinchao_now"]["text"], "NOW")
         self.assertEqual(
             self.coordinator.reliable_recall_status(),
             {"enabled": False, "mode": "xinchao_native"},
