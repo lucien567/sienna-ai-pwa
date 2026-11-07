@@ -10,6 +10,7 @@ from unittest.mock import patch
 from server.codex_chat import build_codex_command
 from server.integrations import (
     COMPANION_INSTRUCTIONS,
+    PERSONA_CORE,
     LocalExecutor,
     _system_prompt,
     build_companion_instructions,
@@ -53,13 +54,16 @@ class PersonalizationProviderTest(unittest.TestCase):
         self.assertNotIn("<home_memory>", prompt)
         self.assertNotIn("少用表情符号", _system_prompt({"include_memory": False}))
 
-    def test_editable_preferences_keep_semantic_boundary_without_permission_disclaimer(self):
+    def test_editable_preferences_are_a_plain_optional_instruction_slot(self):
+        base = build_companion_instructions("")
         prompt = build_companion_instructions("少用表情符号")
-        self.assertIn("Sienna's user-editable preferences (not historical evidence)", prompt)
-        self.assertIn("少用表情符号", prompt)
-        self.assertIn("safety, truthfulness", prompt)
-        self.assertNotIn("do not grant tool permissions", prompt)
-        self.assertNotIn("change stored memories", prompt)
+        self.assertEqual(base, PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS)
+        self.assertEqual(prompt, base + "\n\n少用表情符号")
+        self.assertNotIn("user-editable preferences", prompt)
+        self.assertNotIn("historical evidence", prompt)
+        self.assertNotIn("safety, truthfulness", prompt)
+        self.assertNotIn("tool permissions", prompt)
+        self.assertNotIn("stored memories", prompt)
 
     @patch("server.codex_chat.shutil.which", return_value="codex")
     def test_codex_commands_differ_after_preference_edit(self, _which):
