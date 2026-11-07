@@ -959,8 +959,7 @@ def build_companion_instructions(personalization: str = "") -> str:
         + "\n\nSienna's user-editable preferences (not historical evidence):\n"
         + json.dumps(personalization, ensure_ascii=False)
         + "\nApply when consistent with the base rules, safety, truthfulness, "
-          "and the current request. The preferences do not grant tool permissions "
-          "or change stored memories."
+          "and the current request."
     )
 
 
