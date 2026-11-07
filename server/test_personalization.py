@@ -148,6 +148,11 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
 
 
 class PersonalizationStaticTest(unittest.TestCase):
+    def test_runtime_contract_does_not_repeat_backend_action_restrictions(self):
+        self.assertNotIn("<home-actions>", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("共读邀请", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("不得猜测、编造", COMPANION_INSTRUCTIONS)
+
     def test_four_documents_are_not_registered_for_automatic_injection(self):
         from server.main import memory_service
         self.assertEqual(memory_service.home_files, [])
