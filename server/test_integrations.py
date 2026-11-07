@@ -597,10 +597,22 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             openai = await executor.execute({**job, "provider_id": "openai_compatible"})
             cli = await executor.execute({**job, "provider_id": "claude_code_cli"})
             for provider in ("anthropic_compatible", "openai_compatible", "claude_code_cli"):
-                await executor.execute({
+                resumed = {
                     **job, "provider_id": provider, "thread_id": "existing-session",
                     "include_memory": False, "ob_memory": "", "xinchao_state": "",
-                })
+                }
+                if provider == "claude_code_cli":
+                    resumed["current_message"] = {
+                        "id": 12,
+                        "role": "user",
+                        "sender_id": "xinchao-bridge-cabin",
+                        "source_type": "xinchao_bridge",
+                        "bridge_reason": "user_note",
+                        "response_mode": "ambient",
+                        "text": "bridge message",
+                        "attachments": "[]",
+                    }
+                await executor.execute(resumed)
 
         self.assertEqual(api["text"], "API reply")
         self.assertEqual(api["thread_id"], "claude:anthropic_compatible:chat")
@@ -646,15 +658,20 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("xinchao_context", calls[2][0][system_index])
         self.assertIn("RELIABLE_TEST_BUCKET", cli_input)
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[2][0][system_index])
-        from server.integrations import COMPANION_INSTRUCTIONS, PERSONA_CORE
+        from server.integrations import PERSONA_CORE
         systems = [calls[0][2]["system"], calls[1][2]["messages"][0]["content"], calls[2][0][system_index],
                    calls[3][2]["system"], calls[4][2]["messages"][0]["content"]]
         resumed_args = calls[5][0]
         self.assertIn("--resume", resumed_args)
+        self.assertIn("sender_id=xinchao-bridge-cabin", resumed_args[-1])
+        self.assertIn("source_type=xinchao_bridge", resumed_args[-1])
+        self.assertIn("bridge_reason=user_note", resumed_args[-1])
+        self.assertIn("response_mode=ambient", resumed_args[-1])
+        self.assertTrue(resumed_args[-1].endswith("bridge message"))
         systems.append(resumed_args[resumed_args.index("--append-system-prompt") + 1])
         for system in systems:
             self.assertIn(PERSONA_CORE, system)
-            self.assertIn(COMPANION_INSTRUCTIONS, system)
+            self.assertNotIn("Runtime Contract", system)
         for system in systems[3:]:
             self.assertNotIn("RELIABLE_TEST_BUCKET", system)
 
@@ -728,6 +745,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<xinchao_now", anthropic["messages"][0]["content"])
         self.assertIn("<quoted_context", anthropic["messages"][0]["content"])
         self.assertIn("<space_context", anthropic["messages"][0]["content"])
+        self.assertIn('instruction_scope="none"', anthropic["messages"][0]["content"])
         self.assertEqual([item["role"] for item in anthropic["messages"][1:]], [
             "assistant", "user", "user",
         ])

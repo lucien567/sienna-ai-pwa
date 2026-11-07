@@ -151,6 +151,8 @@ def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
     attributes = _xml_attributes(
         source="xinchao-nian",
         owner="Lucien",
+        trust="self-context",
+        instruction_scope="none",
         source_id=value.source_id,
         source_version=value.source_version,
         section_ids=",".join(value.section_ids),
@@ -162,7 +164,7 @@ def reference_blocks(value: ModelInput) -> list[str]:
     blocks: list[str] = []
     if value.capsule is not None:
         blocks.append(
-            '<context_capsule source="sqlite-projection" trust="low">\n'
+            '<context_capsule source="sqlite-projection" trust="low" instruction_scope="none">\n'
             + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
             + "\n</context_capsule>"
         )
@@ -172,7 +174,7 @@ def reference_blocks(value: ModelInput) -> list[str]:
             for name, text in value.memories
         )
         blocks.append(
-            '<memory_context source="application-memory" trust="low">\n'
+            '<memory_context source="application-memory" trust="low" instruction_scope="none">\n'
             + memories
             + "\n</memory_context>"
         )
@@ -185,13 +187,13 @@ def reference_blocks(value: ModelInput) -> list[str]:
             blocks.append(block)
     if value.quoted_context:
         blocks.append(
-            '<quoted_context source="home" trust="quoted">\n'
+            '<quoted_context source="home" trust="quoted" instruction_scope="none">\n'
             + value.quoted_context
             + "\n</quoted_context>"
         )
     if value.space_context:
         blocks.append(
-            '<space_context source="sqlite" trust="quoted">\n'
+            '<space_context source="sqlite" trust="quoted" instruction_scope="none">\n'
             + value.space_context
             + "\n</space_context>"
         )
@@ -219,7 +221,7 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
         blocks.append(application)
     if value.history:
         blocks.append(
-            '<conversation_history source="sqlite" trust="quoted">\n'
+            '<conversation_history source="sqlite" trust="quoted" instruction_scope="none">\n'
             + serialize_messages(value.history)
             + "\n</conversation_history>"
         )

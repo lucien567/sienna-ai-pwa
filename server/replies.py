@@ -972,6 +972,13 @@ class ReplyCoordinator:
                         "provider_id": provider_id,
                         "text": text,
                         "model_input": projected_input if use_projection else None,
+                        "current_message": (
+                            projected_input.current_message
+                            if provider_id == "claude_code_cli"
+                            and thread_id
+                            and projected_input is not None
+                            else None
+                        ),
                         "thread_id": "" if reset_claude else thread_id,
                         "include_memory": include_memory and not use_projection,
                         "personalization": external["personalization"],

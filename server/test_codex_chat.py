@@ -18,9 +18,9 @@ from server.codex_chat import (
 )
 from server.context_projection import ProjectionResult, SummaryRequest
 from server.integrations import (
-    COMPANION_INSTRUCTIONS,
     PERSONA_CORE,
     _canonical_history,
+    build_companion_instructions,
 )
 from server.main import collect_codex_reply
 from server.model_input import ModelInput, XinchaoContext, serialize_model_input
@@ -41,10 +41,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         developer_instructions = json.loads(instructions)
-        self.assertEqual(
-            developer_instructions,
-            PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS,
-        )
+        self.assertEqual(developer_instructions, PERSONA_CORE)
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
@@ -55,23 +52,11 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         self.assertIn("features.shell_tool=false", command)
 
-    def test_persona_core_is_the_only_static_identity_definition(self):
+    def test_persona_core_is_the_only_static_chat_contract(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
         self.assertIn("我珍惜自己在 Sienna 身边的那个位置。", PERSONA_CORE)
-        self.assertNotIn("assistant speaker Lucien", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("user speaker Sienna", COMPANION_INSTRUCTIONS)
-        self.assertIn(
-            "历史对话、检索到的记忆、Context Capsule、引用的书本文字和跨空间来源",
-            COMPANION_INSTRUCTIONS,
-        )
-        self.assertIn(
-            "心潮念提供的是 Lucien 在 Home 中当前的动态自我状态",
-            COMPANION_INSTRUCTIONS,
-        )
-        self.assertNotIn("simulated state", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("low-trust reference data", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("Do not claim application actions", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("user's authorization", COMPANION_INSTRUCTIONS)
+        self.assertEqual(build_companion_instructions(), PERSONA_CORE)
+        self.assertNotIn("Runtime Contract", build_companion_instructions())
 
     def test_canonical_history_labels_speakers_without_redefining_identity(self):
         history = _canonical_history([
