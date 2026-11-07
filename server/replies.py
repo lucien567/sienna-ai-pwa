@@ -19,6 +19,7 @@ from server.space_context import ActionStreamFilter
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.storage import ChatStorage
+from server.xinchao_bridge import bridge_display_text
 
 
 _LOG = logging.getLogger(__name__)
@@ -348,6 +349,12 @@ class ReplyCoordinator:
             if provider_id != "codex" and provider_id not in await self.executor.available_providers():
                 raise ReplyError(503, "bridge target provider is not configured")
 
+            presentation = {
+                "prose": bridge_display_text(reason, text),
+                "source_type": "xinchao_bridge",
+                "bridge_reason": reason,
+                **({"response_mode": "ambient"} if reason != "self_signal" else {}),
+            }
             row, duplicate, status = self.storage.reserve_xinchao_bridge_delivery(
                 delivery_id,
                 reason,
@@ -355,6 +362,7 @@ class ReplyCoordinator:
                 agent_id,
                 text,
                 sender_id,
+                presentation,
             )
             message = public_message(row)
             if status == "accepted":
