@@ -939,7 +939,7 @@ class MemoryService:
 
 def build_companion_instructions(personalization: str = "") -> str:
     """Build the persona plus the current editable preference slot."""
-    blocks = [PERSONA_CORE]
+    blocks = [PERSONA_CORE, "聊天回复里，普通空行只表示同一气泡内换段。只有你自然地想另发一条、让下一句话独立出现时，才在两段之间留两个空白行（三个连续换行符）。不需要固定气泡数量，也不要为了分气泡拆开尚未说完的话。"]
     if personalization:
         blocks.append(personalization)
     return "\n\n".join(blocks)
