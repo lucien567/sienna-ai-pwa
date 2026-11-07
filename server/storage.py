@@ -1291,6 +1291,7 @@ class ChatStorage:
         agent_id: str,
         text: str,
         sender_id: str,
+        presentation: dict[str, object] | None = None,
     ) -> tuple[dict[str, object], bool, str]:
         """Atomically persist one upstream bridge delivery and its inbound turn."""
         self.initialize()
@@ -1318,9 +1319,16 @@ class ChatStorage:
                 INSERT INTO messages
                   (conversation_id, sender_id, agent_id, role, text, attachments,
                    reply_to_message_id, reply_status, turn_context, presentation, created_at)
-                VALUES (?, ?, ?, 'user', ?, '[]', NULL, 'succeeded', '', '{}', ?)
+                VALUES (?, ?, ?, 'user', ?, '[]', NULL, 'succeeded', '', ?, ?)
                 """,
-                (conversation_id, sender_id, agent_id, text, created_at),
+                (
+                    conversation_id,
+                    sender_id,
+                    agent_id,
+                    text,
+                    json.dumps(presentation or {}, ensure_ascii=False),
+                    created_at,
+                ),
             )
             message_id = int(cursor.lastrowid)
             db.execute(
@@ -1629,9 +1637,13 @@ class ChatStorage:
                 raise ValueError("current message must be user-authored")
             rows = db.execute(
                 """
-                SELECT * FROM messages
-                WHERE conversation_id = ? AND id <= ?
-                ORDER BY id ASC
+                SELECT messages.*,
+                       xinchao_bridge_deliveries.reason AS bridge_reason
+                FROM messages
+                LEFT JOIN xinchao_bridge_deliveries
+                  ON xinchao_bridge_deliveries.message_id = messages.id
+                WHERE messages.conversation_id = ? AND messages.id <= ?
+                ORDER BY messages.id ASC
                 """,
                 (conversation_id, through_message_id),
             ).fetchall()
