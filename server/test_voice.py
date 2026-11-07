@@ -18,7 +18,7 @@ from server.storage import ChatStorage
 from server.test_auth import asgi_request
 from server.test_replies import FakeExecutor, FakeMemory, FakeMemoryWriter
 from server.tts_providers import Speech, TTSError, _cosyvoice, _http_speech
-from server.voice import VoiceService, voice_router
+from server.voice import VOICE_INSTRUCTIONS, VoiceService, voice_router
 
 
 class VoiceTest(unittest.IsolatedAsyncioTestCase):
@@ -33,6 +33,13 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_voice_prompt_only_keeps_protocol_and_click_semantics(self):
+        self.assertIn('"type":"voice"', VOICE_INSTRUCTIONS)
+        self.assertIn("clicks the voice bubble", VOICE_INSTRUCTIONS)
+        self.assertNotIn("300", VOICE_INSTRUCTIONS)
+        self.assertNotIn("duplicate", VOICE_INSTRUCTIONS)
+        self.assertNotIn("exactly one", VOICE_INSTRUCTIONS)
 
     def configure(self, limit=1):
         settings = self.service.update_settings({"profile": self.profile, "enabled": True, "daily_limit": limit})
