@@ -36,6 +36,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertEqual(command[0], r"C:\\Codex\\codex.exe")
         self.assertEqual(command[-2:], ["app-server", "--stdio"])
         self.assertIn("features.shell_tool=false", command)
+        self.assertIn("project_doc_max_bytes=0", command)
         self.assertNotIn("", command)
         self.assertFalse(any(arg.startswith("model_verbosity=") for arg in command))
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
@@ -52,6 +53,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         command = build_context_summary_command()
 
         self.assertFalse(any(arg.startswith("developer_instructions=") for arg in command))
+        self.assertNotIn("project_doc_max_bytes=0", command)
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         self.assertIn("features.shell_tool=false", command)
 

@@ -36,6 +36,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(build_companion_instructions(personalization), ensure_ascii=False)}",
+        "project_doc_max_bytes=0",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
