@@ -335,10 +335,11 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
     async def test_cross_book_retrieval_context_is_evidence_only(self):
         from server import main
 
-        other = self.library.add("other.txt", b"选择留下的另一条路" * 20)
+        other_text = "选择留下的另一条路" * 20
+        other = self.library.add("other.txt", other_text.encode("utf-8"))
         self.library.update_position(other["id"], 120)
         self.library.save_annotation(
-            other["id"], 0, 6, "选择留下", "这句和现在的话题有关",
+            other["id"], 0, 4, "选择留下", "这句和现在的话题有关",
         )
         with patch.object(main, "reading_library", self.library):
             context = main._reading_related_context(self.book["id"], "选择留下")
