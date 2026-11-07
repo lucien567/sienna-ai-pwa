@@ -760,12 +760,13 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "main",
             "delivery-123456",
             "self_signal",
-            "【心潮】有件事浮上来了。",
+            "有件事浮上来了。",
             "xinchao-bridge-self-signal",
         )
         self.assertFalse(duplicate)
         self.assertEqual(message["from"], "bridge")
         self.assertEqual(message["kind"], "bridge")
+        self.assertEqual(message["text"], "【心潮】有件事浮上来了。")
         await self.coordinator.wait_idle("main")
         await self.coordinator.wait_memory_idle()
 
@@ -775,6 +776,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         rows = self.storage.history("main", 0, 10)
         self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["sender_id"], "xinchao-bridge-self-signal")
+        self.assertEqual(rows[0]["text"], "有件事浮上来了。")
+        projected, _ = self.storage.load_projection_inputs("main", int(rows[0]["id"]))
+        self.assertEqual(projected[0]["bridge_reason"], "self_signal")
         self.assertEqual(self.codex_calls[-1][2]["xinchao_session"]["text"], "SESSION")
         self.assertEqual(self.codex_calls[-1][2]["xinchao_now"]["text"], "")
 
@@ -797,6 +801,29 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(now_calls, [])
         self.assertEqual(self.memory.interactions, [])
         self.assertEqual(self.memory_writer.calls, [])
+
+    async def test_bridge_user_note_keeps_model_content_raw_and_ui_label_in_presentation(self):
+        message, duplicate = await self.coordinator.submit_bridge(
+            "bridge-note",
+            "delivery-note123456",
+            "user_note",
+            "记得看一下窗边的信。",
+            "xinchao-bridge-cabin",
+        )
+        self.assertFalse(duplicate)
+        self.assertEqual(message["text"], "【小屋桥·留话】记得看一下窗边的信。")
+        self.assertEqual(message["meta"]["presentation"]["source_type"], "xinchao_bridge")
+        self.assertEqual(message["meta"]["presentation"]["bridge_reason"], "user_note")
+        self.assertEqual(message["meta"]["presentation"]["response_mode"], "ambient")
+        await self.coordinator.wait_idle("bridge-note")
+
+        rows = self.storage.history("bridge-note", 0, 10)
+        self.assertEqual(rows[0]["text"], "记得看一下窗边的信。")
+        self.assertNotIn("不用特意回", rows[0]["text"])
+        projected, _ = self.storage.load_projection_inputs(
+            "bridge-note", int(rows[0]["id"]),
+        )
+        self.assertEqual(projected[0]["bridge_reason"], "user_note")
 
     async def test_provider_failure_returns_a_safe_actionable_error(self):
         async def fail(_job):
