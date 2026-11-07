@@ -290,6 +290,7 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("12 items", prompt)
         self.assertIn("1,500", prompt)
         self.assertIn("2,000", prompt)
+        self.assertIn("user-originated", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
     def test_final_input_separates_capsule_memory_state_history_and_current_user(self):
