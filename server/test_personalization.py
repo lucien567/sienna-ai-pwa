@@ -9,7 +9,6 @@ from unittest.mock import patch
 
 from server.codex_chat import build_codex_command
 from server.integrations import (
-    COMPANION_INSTRUCTIONS,
     PERSONA_CORE,
     LocalExecutor,
     _system_prompt,
@@ -49,7 +48,8 @@ class PersonalizationProviderTest(unittest.TestCase):
             "personalization": "少用表情符号",
             "xinchao_state": "",
         })
-        self.assertIn(COMPANION_INSTRUCTIONS, prompt)
+        self.assertIn(PERSONA_CORE, prompt)
+        self.assertNotIn("Runtime Contract", prompt)
         self.assertIn("少用表情符号", prompt)
         self.assertNotIn("<home_memory>", prompt)
         self.assertNotIn("少用表情符号", _system_prompt({"include_memory": False}))
@@ -57,7 +57,7 @@ class PersonalizationProviderTest(unittest.TestCase):
     def test_editable_preferences_are_a_plain_optional_instruction_slot(self):
         base = build_companion_instructions("")
         prompt = build_companion_instructions("少用表情符号")
-        self.assertEqual(base, PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS)
+        self.assertEqual(base, PERSONA_CORE)
         self.assertEqual(prompt, base + "\n\n少用表情符号")
         self.assertNotIn("user-editable preferences", prompt)
         self.assertNotIn("historical evidence", prompt)
@@ -165,10 +165,8 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
 
 
 class PersonalizationStaticTest(unittest.TestCase):
-    def test_runtime_contract_does_not_repeat_backend_action_restrictions(self):
-        self.assertNotIn("<home-actions>", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("共读邀请", COMPANION_INSTRUCTIONS)
-        self.assertNotIn("不得猜测、编造", COMPANION_INSTRUCTIONS)
+    def test_runtime_contract_is_not_in_the_static_prompt(self):
+        self.assertNotIn("Runtime Contract", build_companion_instructions())
 
     def test_four_documents_are_not_registered_for_automatic_injection(self):
         from server.main import memory_service
