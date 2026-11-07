@@ -84,7 +84,7 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
             "main",
             envelope["deliveryId"],
             "self_signal",
-            "【心潮】有件事浮上来了。",
+            "有件事浮上来了。",
             "xinchao-bridge-self-signal",
         )
 
@@ -117,11 +117,7 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
         args = submit.await_args.args
         self.assertEqual(args[2], "user_note")
         self.assertEqual(args[4], "xinchao-bridge-cabin")
-        self.assertEqual(
-            args[3],
-            "【小屋桥·留话】记得看一下窗边的信。"
-            "（小屋桥递的，心里有数就行，不用特意回。）",
-        )
+        self.assertEqual(args[3], "记得看一下窗边的信。")
 
 
     def test_launcher_uses_vendored_upstream_bridge_in_webhook_mode(self):
