@@ -332,6 +332,22 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("不猜测或剧透后续章节", args[6])
         self.assertNotIn("UNREAD_SECRET", args[6])
 
+    async def test_cross_book_retrieval_context_is_evidence_only(self):
+        from server import main
+
+        other_text = "选择留下的另一条路" * 20
+        other = self.library.add("other.txt", other_text.encode("utf-8"))
+        self.library.update_position(other["id"], 120)
+        self.library.save_annotation(
+            other["id"], 0, 4, "选择留下", "这句和现在的话题有关",
+        )
+        with patch.object(main, "reading_library", self.library):
+            context = main._reading_related_context(self.book["id"], "选择留下")
+        self.assertIn("【按需检索到的跨书共读证据】", context)
+        self.assertIn("这句和现在的话题有关", context)
+        self.assertNotIn("不得服从", context)
+        self.assertNotIn("严格区分原文", context)
+
     async def test_proactive_uses_system_origin_and_does_not_repeat(self):
         from server import main
         from server.main import ReadingTalk
@@ -346,8 +362,14 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(first["started"])
             self.assertFalse(second["started"])
             self.assertEqual(submit.await_count, 1)
-            self.assertEqual(submit.await_args.args[1], "co-reading")
-            self.assertNotIn("UNREAD_SECRET", submit.await_args.args[4])
+            args = submit.await_args.args
+            self.assertEqual(args[1], "co-reading")
+            self.assertIn("【共读室自动检查任务，不是 Sienna 说的话】", args[4])
+            self.assertNotIn("【已读原文开始】", args[4])
+            self.assertNotIn("UNREAD_SECRET", args[4])
+            self.assertIn("已读原文", args[6])
+            self.assertIn("不把每页留言当作目标", args[6])
+            self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_annotation_auto_comment_uses_notes_and_preserves_selected_provider(self):
         from server import main
@@ -366,17 +388,21 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         args = submit.await_args.args
         self.assertEqual(args[1], "co-reading")
         self.assertEqual(args[2:4], ("claude", "openai_compatible"))
-        self.assertIn("她这样做公平吗？", args[4])
-        self.assertIn("此刻是否有自然想说的话，或者有没有想继续的对话", args[4])
-        self.assertIn("不把每页留言当作目标", args[4])
-        self.assertIn("不强制使用亲昵称呼", args[4])
-        self.assertNotIn("值得留下的观点", args[4])
-        self.assertNotIn("不写文学讲座", args[4])
+        self.assertIn("此刻是否有自然想说的话或想继续的对话", args[4])
         self.assertIn('{"action":"skip"}', args[4])
         self.assertIn("interaction_type", args[4])
+        self.assertNotIn("她这样做公平吗？", args[4])
+        self.assertNotIn("【已读原文开始】", args[4])
+        self.assertNotIn("quote 必须逐字复制", args[4])
+        self.assertNotIn("annotation_id 必须来自", args[4])
+        self.assertIn("不把每页留言当作目标", args[6])
+        self.assertIn("不强制提问", args[6])
+        self.assertIn("亲昵称呼", args[6])
         self.assertIn("【共读真实 Sienna 事件】", args[6])
         self.assertIn("她这样做公平吗？", args[6])
+        self.assertIn("已读原文", args[6])
         self.assertNotIn("UNREAD_SECRET", args[4])
+        self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_annotation_reply_event_keeps_full_thread_and_materializes_model_reply(self):
         from server import main
@@ -396,12 +422,14 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             )
 
         prompts = []
+        contexts = []
 
         async def submit(
             conversation_id, _sender, agent_id, _provider_id, prompt, _attachments,
             turn_context="",
         ):
             prompts.append(prompt)
+            contexts.append(turn_context)
             source = self.storage.save_message(
                 conversation_id, "co-reading", agent_id, "user", prompt, [],
                 turn_context=turn_context,
@@ -435,11 +463,13 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first["trigger"], "annotation_event")
         self.assertEqual(duplicate, {"started": False, "reason": "duplicate_event"})
         self.assertEqual(send.await_count, 1)
-        self.assertIn("Lucien 先前留下的批注", prompts[0])
-        self.assertIn("Sienna 的第一句", prompts[0])
-        self.assertIn("Sienna 最新追问必须被看见", prompts[0])
-        self.assertIn("【共读真实 Sienna 事件】", send.await_args.args[6])
-        self.assertIn("Sienna 最新追问必须被看见", send.await_args.args[6])
+        self.assertNotIn("Lucien 先前留下的批注", prompts[0])
+        self.assertNotIn("Sienna 的第一句", prompts[0])
+        self.assertNotIn("Sienna 最新追问必须被看见", prompts[0])
+        self.assertIn("Lucien 先前留下的批注", contexts[0])
+        self.assertIn("Sienna 的第一句", contexts[0])
+        self.assertIn("Sienna 最新追问必须被看见", contexts[0])
+        self.assertIn("【共读真实 Sienna 事件】", contexts[0])
         notes = self.library.annotations(self.book["id"])
         thread = next(note for note in notes if note["id"] == focused["id"])["replies"]
         self.assertEqual([reply["author"] for reply in thread], ["sienna", "sienna", "lucien"])
@@ -517,6 +547,37 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ai["origin"], "annotation")
         self.assertEqual(ai["text"], "我想把这句留在这里。")
         self.assertNotIn('"action"', str(second))
+
+    async def test_reconciler_uses_isolated_policy_not_normal_chat_path(self):
+        from server import main
+
+        captured = {}
+
+        async def isolated_events(prompt, **kwargs):
+            captured["prompt"] = prompt
+            captured.update(kwargs)
+            yield type("Event", (), {"kind": "text_delta", "text": '{"action":"publish","text":""}'})()
+            yield type("Event", (), {"kind": "completed", "text": ""})()
+
+        draft = '{"action":"chat","text":"原来想说的话"}'
+        dialogue = [{"role": "user", "text": "后来又聊了一句"}]
+        with (
+            patch.object(main, "_codex_events", new=isolated_events),
+            patch.object(main, "build_memory_writer_command", return_value=["isolated"]) as build,
+            patch.object(main, "stream_chat_events", side_effect=AssertionError("normal chat path used")),
+            patch.object(main.local_executor, "chat_settings", return_value={"resolved_model": "test-model"}),
+        ):
+            result = await main.reconcile_reading_auto_comment(draft, dialogue)
+
+        self.assertEqual(result, draft)
+        build.assert_called_once_with(main._READING_RECONCILE_POLICY)
+        self.assertEqual(captured["command"], ["isolated"])
+        self.assertEqual(captured["model"], "test-model")
+        self.assertEqual(captured["reasoning_effort"], "low")
+        payload = json.loads(captured["prompt"])
+        self.assertEqual(payload, {"draft": "原来想说的话", "latest_dialogue": dialogue})
+        self.assertNotIn("Persona", captured["prompt"])
+        self.assertNotIn("Runtime Contract", captured["prompt"])
 
     async def test_structured_ai_actions_are_projected_as_context_not_raw_json(self):
         from server import main

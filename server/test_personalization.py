@@ -8,7 +8,14 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.codex_chat import build_codex_command
-from server.integrations import COMPANION_INSTRUCTIONS, LocalExecutor, _system_prompt
+from server.integrations import (
+    COMPANION_INSTRUCTIONS,
+    PERSONA_CORE,
+    LocalExecutor,
+    _system_prompt,
+    build_companion_instructions,
+)
+from server.model_input import ModelInput, serialize_model_input
 from server.storage import ChatStorage
 
 
@@ -46,6 +53,17 @@ class PersonalizationProviderTest(unittest.TestCase):
         self.assertIn("少用表情符号", prompt)
         self.assertNotIn("<home_memory>", prompt)
         self.assertNotIn("少用表情符号", _system_prompt({"include_memory": False}))
+
+    def test_editable_preferences_are_a_plain_optional_instruction_slot(self):
+        base = build_companion_instructions("")
+        prompt = build_companion_instructions("少用表情符号")
+        self.assertEqual(base, PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS)
+        self.assertEqual(prompt, base + "\n\n少用表情符号")
+        self.assertNotIn("user-editable preferences", prompt)
+        self.assertNotIn("historical evidence", prompt)
+        self.assertNotIn("safety, truthfulness", prompt)
+        self.assertNotIn("tool permissions", prompt)
+        self.assertNotIn("stored memories", prompt)
 
     @patch("server.codex_chat.shutil.which", return_value="codex")
     def test_codex_commands_differ_after_preference_edit(self, _which):
@@ -112,8 +130,22 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
             calls.append((message, model, reasoning_effort, personalization))
             yield {"type": "chunk", "content": "好的"}
             yield {"type": "done", "ok": True}
+        model_input = ModelInput(
+            capsule=None,
+            memories=(),
+            xinchao_session=None,
+            xinchao_now=None,
+            application_context="",
+            quoted_context="",
+            space_context="",
+            history=(),
+            current_message={
+                "id": 7, "role": "user", "sender_id": "sienna",
+                "text": "context", "attachments": "[]",
+            },
+        )
         with (
-            patch("server.main.prepare_chat_prompt", return_value="context"),
+            patch("server.main.prepare_chat_prompt", return_value=model_input),
             patch("server.main.stream_chat_events", new=fake_stream),
             patch("server.main.local_executor.chat_settings",
                   return_value={"model": "gpt-5.6-sol", "reasoning_efforts": {}}),
@@ -127,10 +159,17 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
                 "request_context": "", "personalization": "少用 emoji",
             }, [])
         self.assertEqual(result["text"], "好的")
-        self.assertEqual(calls, [("context", "gpt-5.6-sol", "low", "少用 emoji")])
+        self.assertEqual(calls, [(
+            serialize_model_input(model_input), "gpt-5.6-sol", "low", "少用 emoji",
+        )])
 
 
 class PersonalizationStaticTest(unittest.TestCase):
+    def test_runtime_contract_does_not_repeat_backend_action_restrictions(self):
+        self.assertNotIn("<home-actions>", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("共读邀请", COMPANION_INSTRUCTIONS)
+        self.assertNotIn("不得猜测、编造", COMPANION_INSTRUCTIONS)
+
     def test_four_documents_are_not_registered_for_automatic_injection(self):
         from server.main import memory_service
         self.assertEqual(memory_service.home_files, [])

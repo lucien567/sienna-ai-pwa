@@ -14,8 +14,35 @@ from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
-from server.replies import ReplyCoordinator, ReplyError, recent_reply_diagnostics
+from server.model_input import ModelInput
+from server.replies import (
+    ReplyCoordinator,
+    ReplyError,
+    _space_action_instructions,
+    _split_turn_context,
+    recent_reply_diagnostics,
+)
 from server.storage import ChatStorage
+
+
+def projected_input(message_id: int) -> ModelInput:
+    return ModelInput(
+        capsule=None,
+        memories=(),
+        xinchao_session=None,
+        xinchao_now=None,
+        application_context="",
+        quoted_context="",
+        space_context="",
+        history=(),
+        current_message={
+            "id": message_id,
+            "role": "user",
+            "sender_id": "sienna",
+            "text": f"PROJECTED:{message_id}",
+            "attachments": "[]",
+        },
+    )
 
 
 class FakeMemory:
@@ -273,10 +300,60 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "claude_stream_enabled": False,
         })
 
+    def test_space_action_protocol_is_scoped_to_available_capabilities(self):
+        context = json.dumps({
+            "bookshelf": [{"book_id": "book-1", "title": "窄门"}],
+            "recent_continuation": [],
+            "related_real_history": [
+                {"source_type": "message", "source_id": "42", "text": "之前聊过"}
+            ],
+        }, ensure_ascii=False)
+
+        instruction = _space_action_instructions(context)
+        self.assertIn('"type":"reading_invite"', instruction)
+        self.assertIn('"type":"source_quote"', instruction)
+        self.assertIn("<home-actions>", instruction)
+        self.assertNotIn("不得", instruction)
+        self.assertNotIn("只能", instruction)
+        self.assertEqual(_space_action_instructions("{}"), "")
+        self.assertEqual(_space_action_instructions("not-json"), "")
+
+    def test_reading_turn_context_separates_application_rules_from_quoted_material(self):
+        application, quoted = _split_turn_context(
+            "【共读室应用上下文】\n"
+            "共读不是独立书评任务。\n"
+            "书名：窄门\n"
+            "已读进度：120/500\n"
+            "【已读原文开始】\n原文内容\n【已读原文结束】"
+        )
+
+        self.assertIn("共读不是独立书评任务", application)
+        self.assertNotIn("原文内容", application)
+        self.assertTrue(quoted.startswith("书名：窄门"))
+        self.assertIn("原文内容", quoted)
+
+    def test_auto_reading_turn_context_keeps_evidence_out_of_application_rules(self):
+        application, quoted = _split_turn_context(
+            "【共读室应用上下文】\n"
+            "自动检查时可以选择安静。\n"
+            "书名：窄门\n"
+            "已读进度：120/500\n"
+            "【已读原文开始】\n原文内容\n【已读原文结束】\n"
+            "【最近真实对话】\nSienna：这句我没看懂\n"
+            "【Sienna 近期批注】\n批注ID=note-1"
+        )
+
+        self.assertIn("自动检查时可以选择安静", application)
+        self.assertNotIn("原文内容", application)
+        self.assertNotIn("这句我没看懂", application)
+        self.assertIn("原文内容", quoted)
+        self.assertIn("这句我没看懂", quoted)
+        self.assertIn("批注ID=note-1", quoted)
+
     async def test_compatible_providers_use_the_shared_projected_prompt(self):
         async def context_prompt(_conversation_id, message_id, external):
             external["_projection_observer"]({"projection_mode": "plain"})
-            return f"PROJECTED:{message_id}"
+            return projected_input(message_id)
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
@@ -287,7 +364,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             await coordinator.submit(provider, "sienna", "claude", provider, "原始问题", [])
             await coordinator.wait_idle(provider)
             job = self.executor.jobs[-1]
-            self.assertTrue(job["text"].startswith("PROJECTED:"))
+            self.assertEqual(job["text"], "原始问题")
+            self.assertIsInstance(job["model_input"], ModelInput)
+            self.assertTrue(job["model_input"].current_message["text"].startswith("PROJECTED:"))
             self.assertEqual(job["history"], [])
             self.assertFalse(job["include_memory"])
             self.assertEqual(job["home_memory"], "")
@@ -298,7 +377,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         async def context_prompt(_conversation_id, message_id, external):
             external["_projection_observer"]({"projection_mode": next(modes)})
-            return f"PROJECTED:{message_id}"
+            return projected_input(message_id)
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
@@ -311,14 +390,20 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         first, second, third = self.executor.jobs[-3:]
         self.assertEqual(first["thread_id"], "")
-        self.assertTrue(first["text"].startswith("PROJECTED:"))
-        self.assertEqual(first["xinchao_state"], "")
+        self.assertEqual(first["text"], "第一轮")
+        self.assertIsInstance(first["model_input"], ModelInput)
+        self.assertEqual(first["xinchao_session"], {})
+        self.assertEqual(first["xinchao_now"], {})
         self.assertEqual(second["thread_id"], "claude_code_cli:thread")
         self.assertEqual(second["text"], "第二轮")
-        self.assertEqual(second["xinchao_state"], "NOW")
+        self.assertIsNone(second["model_input"])
+        self.assertEqual(second["xinchao_session"], {})
+        self.assertEqual(second["xinchao_now"]["text"], "NOW")
         self.assertEqual(third["thread_id"], "")
-        self.assertTrue(third["text"].startswith("PROJECTED:"))
-        self.assertEqual(third["xinchao_state"], "")
+        self.assertEqual(third["text"], "第三轮")
+        self.assertIsInstance(third["model_input"], ModelInput)
+        self.assertEqual(third["xinchao_session"], {})
+        self.assertEqual(third["xinchao_now"], {})
 
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
@@ -350,7 +435,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["request_context"], "SESSION\n\nNOW")
+        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(external["xinchao_now"]["text"], "NOW")
         self.assertEqual(self.executor.jobs, [])
         self.assertEqual(
             [row["text"] for row in self.storage.history("main", 0, 10)],
@@ -689,7 +775,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["ob_memory"], "")
         self.assertNotIn("shared_memory", job)
         self.assertEqual(job["text"], "你好")
-        self.assertEqual(job["xinchao_state"], "SESSION\n\nNOW")
+        self.assertEqual(job["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(job["xinchao_now"]["text"], "NOW")
         self.assertNotIn("request_context", job)
         self.assertEqual(self.codex_calls, [])
 
@@ -715,12 +802,13 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "main",
             "delivery-123456",
             "self_signal",
-            "【心潮】有件事浮上来了。",
+            "有件事浮上来了。",
             "xinchao-bridge-self-signal",
         )
         self.assertFalse(duplicate)
         self.assertEqual(message["from"], "bridge")
         self.assertEqual(message["kind"], "bridge")
+        self.assertEqual(message["text"], "【心潮】有件事浮上来了。")
         await self.coordinator.wait_idle("main")
         await self.coordinator.wait_memory_idle()
 
@@ -730,7 +818,11 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         rows = self.storage.history("main", 0, 10)
         self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["sender_id"], "xinchao-bridge-self-signal")
-        self.assertEqual(self.codex_calls[-1][2]["request_context"], "SESSION")
+        self.assertEqual(rows[0]["text"], "有件事浮上来了。")
+        projected, _ = self.storage.load_projection_inputs("main", int(rows[0]["id"]))
+        self.assertEqual(projected[0]["bridge_reason"], "self_signal")
+        self.assertEqual(self.codex_calls[-1][2]["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(self.codex_calls[-1][2]["xinchao_now"]["text"], "")
 
         repeated, duplicate = await self.coordinator.submit_bridge(
             "main",
@@ -751,6 +843,29 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(now_calls, [])
         self.assertEqual(self.memory.interactions, [])
         self.assertEqual(self.memory_writer.calls, [])
+
+    async def test_bridge_user_note_keeps_model_content_raw_and_ui_label_in_presentation(self):
+        message, duplicate = await self.coordinator.submit_bridge(
+            "bridge-note",
+            "delivery-note123456",
+            "user_note",
+            "记得看一下窗边的信。",
+            "xinchao-bridge-cabin",
+        )
+        self.assertFalse(duplicate)
+        self.assertEqual(message["text"], "【小屋桥·留话】记得看一下窗边的信。")
+        self.assertEqual(message["meta"]["presentation"]["source_type"], "xinchao_bridge")
+        self.assertEqual(message["meta"]["presentation"]["bridge_reason"], "user_note")
+        self.assertEqual(message["meta"]["presentation"]["response_mode"], "ambient")
+        await self.coordinator.wait_idle("bridge-note")
+
+        rows = self.storage.history("bridge-note", 0, 10)
+        self.assertEqual(rows[0]["text"], "记得看一下窗边的信。")
+        self.assertNotIn("不用特意回", rows[0]["text"])
+        projected, _ = self.storage.load_projection_inputs(
+            "bridge-note", int(rows[0]["id"]),
+        )
+        self.assertEqual(projected[0]["bridge_reason"], "user_note")
 
     async def test_provider_failure_returns_a_safe_actionable_error(self):
         async def fail(_job):
@@ -939,7 +1054,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["request_context"], "")
+        self.assertEqual(external["xinchao_session"]["text"], "")
+        self.assertEqual(external["xinchao_now"]["text"], "")
 
     async def test_later_do_not_remember_cancels_queued_memory(self):
         release = asyncio.Event()
@@ -1151,7 +1267,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         external = self.codex_calls[-1][2]
         self.assertEqual(external["ob_memory"], "")
-        self.assertEqual(external["request_context"], "SESSION\n\nNOW")
+        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(external["xinchao_now"]["text"], "NOW")
         self.assertEqual(
             self.coordinator.reliable_recall_status(),
             {"enabled": False, "mode": "xinchao_native"},
@@ -1183,8 +1300,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls[0][1], True)
         self.assertEqual(calls[1][1], False)
-        self.assertEqual(self.codex_calls[0][2]["request_context"], "SESSION-REFRESH\n\nNOW")
-        self.assertEqual(self.codex_calls[1][2]["request_context"], "SESSION-CACHED\n\nNOW")
+        self.assertEqual(self.codex_calls[0][2]["xinchao_session"]["text"], "SESSION-REFRESH")
+        self.assertEqual(self.codex_calls[0][2]["xinchao_now"]["text"], "NOW")
+        self.assertEqual(self.codex_calls[1][2]["xinchao_session"]["text"], "SESSION-CACHED")
+        self.assertEqual(self.codex_calls[1][2]["xinchao_now"]["text"], "NOW")
 
     async def test_codex_auto_draft_does_not_block_manual_and_reconciles_after_it(self):
         auto_started = asyncio.Event()

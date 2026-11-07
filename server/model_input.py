@@ -1,0 +1,269 @@
+"""Typed model context that stays structured until the provider boundary."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from html import escape
+
+from server.context_projection import ProjectionResult
+
+
+@dataclass(frozen=True)
+class XinchaoContext:
+    text: str
+    source_id: str = ""
+    source_version: str = ""
+    section_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class ModelInput:
+    capsule: dict[str, object] | None
+    memories: tuple[tuple[str, str], ...]
+    xinchao_session: XinchaoContext | None
+    xinchao_now: XinchaoContext | None
+    application_context: str
+    quoted_context: str
+    space_context: str
+    history: tuple[dict[str, object], ...]
+    current_message: dict[str, object] | None
+
+
+def _attachment_receipts(value: object) -> list[str]:
+    try:
+        attachments = json.loads(value) if isinstance(value, str) else value
+    except json.JSONDecodeError:
+        return []
+    if not isinstance(attachments, list):
+        return []
+    result = []
+    for attachment in attachments:
+        if not isinstance(attachment, dict):
+            continue
+        name = attachment.get("name") or attachment.get("url")
+        if name:
+            result.append(f"[attachment sent: {name}]")
+    return result
+
+
+def _message_header(item: dict[str, object], *, include_role: bool) -> str:
+    fields = [
+        f"message_id={item.get('id')}",
+        *( [f"role={item.get('role')}"] if include_role else [] ),
+        f"sender_id={item.get('sender_id') or ''}",
+    ]
+    for name in ("source_type", "bridge_reason", "response_mode"):
+        value = str(item.get(name) or "").strip()
+        if value:
+            fields.append(f"{name}={value}")
+    return "[" + " ".join(fields) + "]"
+
+
+def serialize_message(item: dict[str, object]) -> str:
+    body = [
+        _message_header(item, include_role=True),
+        str(item.get("text") or ""),
+        *_attachment_receipts(item.get("attachments")),
+    ]
+    return "\n".join(part for part in body if part)
+
+
+def serialize_messages(messages: tuple[dict[str, object], ...] | list[dict[str, object]]) -> str:
+    return "\n\n".join(serialize_message(item) for item in messages)
+
+
+def _xinchao(value: object) -> XinchaoContext | None:
+    if isinstance(value, str):
+        text = value.strip()
+        return XinchaoContext(text) if text else None
+    if not isinstance(value, dict):
+        return None
+    text = str(value.get("text") or "").strip()
+    if not text:
+        return None
+    item = value.get("item") if isinstance(value.get("item"), dict) else {}
+    section_ids = tuple(
+        str(section.get("source_id") or "")
+        for section in value.get("sections") or []
+        if isinstance(section, dict) and section.get("source_id")
+    )
+    return XinchaoContext(
+        text=text,
+        source_id=str(item.get("source_id") or ""),
+        source_version=str(item.get("source_version") or ""),
+        section_ids=section_ids,
+    )
+
+
+def _typed_message(item: dict[str, object]) -> dict[str, object]:
+    value = dict(item)
+    reason = str(value.get("bridge_reason") or "").strip()
+    if reason:
+        value["source_type"] = "xinchao_bridge"
+        if reason != "self_signal":
+            value["response_mode"] = "ambient"
+    return value
+
+
+def build_model_input(
+    projection: ProjectionResult,
+    external_inputs: dict[str, object],
+) -> ModelInput:
+    memories = tuple(
+        (name, value)
+        for name in ("home_memory", "ob_memory")
+        if (value := str(external_inputs.get(name) or "").strip())
+    )
+    tail = tuple(_typed_message(item) for item in projection.tail)
+    return ModelInput(
+        capsule=dict(projection.capsule) if projection.capsule is not None else None,
+        memories=memories,
+        xinchao_session=_xinchao(
+            external_inputs.get("xinchao_session")
+            if "xinchao_session" in external_inputs
+            else external_inputs.get("request_context")
+        ),
+        xinchao_now=_xinchao(external_inputs.get("xinchao_now")),
+        application_context=str(
+            external_inputs.get("application_context")
+            if "application_context" in external_inputs
+            else external_inputs.get("turn_context") or ""
+        ).strip(),
+        quoted_context=str(external_inputs.get("quoted_context") or "").strip(),
+        space_context=str(external_inputs.get("space_context") or "").strip(),
+        history=tail[:-1],
+        current_message=tail[-1] if tail else None,
+    )
+
+
+def _xml_attributes(**values: str) -> str:
+    return "".join(
+        f' {name}="{escape(value, quote=True)}"'
+        for name, value in values.items()
+        if value
+    )
+
+
+def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
+    if value is None or not value.text:
+        return ""
+    attributes = _xml_attributes(
+        source="xinchao-nian",
+        owner="Lucien",
+        source_id=value.source_id,
+        source_version=value.source_version,
+        section_ids=",".join(value.section_ids),
+    )
+    return f"<{tag}{attributes}>\n{value.text}\n</{tag}>"
+
+
+def reference_blocks(value: ModelInput) -> list[str]:
+    blocks: list[str] = []
+    if value.capsule is not None:
+        blocks.append(
+            '<context_capsule source="sqlite-projection" trust="low">\n'
+            + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
+            + "\n</context_capsule>"
+        )
+    if value.memories:
+        memories = "\n\n".join(
+            f"<{name}>\n{text}\n</{name}>"
+            for name, text in value.memories
+        )
+        blocks.append(
+            '<memory_context source="application-memory" trust="low">\n'
+            + memories
+            + "\n</memory_context>"
+        )
+    for tag, item in (
+        ("xinchao_session", value.xinchao_session),
+        ("xinchao_now", value.xinchao_now),
+    ):
+        block = _xinchao_block(tag, item)
+        if block:
+            blocks.append(block)
+    if value.quoted_context:
+        blocks.append(
+            '<quoted_context source="home" trust="quoted">\n'
+            + value.quoted_context
+            + "\n</quoted_context>"
+        )
+    if value.space_context:
+        blocks.append(
+            '<space_context source="sqlite" trust="quoted">\n'
+            + value.space_context
+            + "\n</space_context>"
+        )
+    return blocks
+
+
+def serialize_reference_context(value: ModelInput) -> str:
+    return "\n\n".join(reference_blocks(value))
+
+
+def serialize_application_context(value: ModelInput) -> str:
+    if not value.application_context:
+        return ""
+    return (
+        '<application_context source="home" trust="application">\n'
+        + value.application_context
+        + "\n</application_context>"
+    )
+
+
+def serialize_model_input(value: ModelInput, *, include_application: bool = True) -> str:
+    blocks = reference_blocks(value)
+    application = serialize_application_context(value)
+    if include_application and application:
+        blocks.append(application)
+    if value.history:
+        blocks.append(
+            '<conversation_history source="sqlite" trust="quoted">\n'
+            + serialize_messages(value.history)
+            + "\n</conversation_history>"
+        )
+    if value.current_message is not None:
+        blocks.append(
+            '<current_message source="sqlite" trust="direct">\n'
+            + serialize_message(value.current_message)
+            + "\n</current_message>"
+        )
+    return "\n\n".join(blocks)
+
+
+def provider_message_text(item: dict[str, object]) -> str:
+    body = [
+        _message_header(item, include_role=False),
+        str(item.get("text") or ""),
+        *_attachment_receipts(item.get("attachments")),
+    ]
+    return "\n".join(part for part in body if part)
+
+
+def context_items(value: ModelInput) -> list[dict[str, object]]:
+    items: list[dict[str, object]] = []
+    if value.capsule is not None:
+        capsule = json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
+        items.append({
+            "classification": "context_capsule",
+            "source_type": "sqlite_context_capsule",
+            "source_id": None,
+            "title": "SQLite Context Projector capsule",
+            "retrieval_status": "succeeded",
+            "selection_status": "selected",
+            "original_text": capsule,
+            "injected_text": capsule,
+        })
+    if value.space_context:
+        items.append({
+            "classification": "space_context",
+            "source_type": "sqlite_cross_space",
+            "source_id": None,
+            "title": "Traceable cross-space context",
+            "retrieval_status": "succeeded",
+            "selection_status": "selected",
+            "original_text": value.space_context,
+            "injected_text": value.space_context,
+        })
+    return items

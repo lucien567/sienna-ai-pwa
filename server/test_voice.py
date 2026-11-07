@@ -18,7 +18,7 @@ from server.storage import ChatStorage
 from server.test_auth import asgi_request
 from server.test_replies import FakeExecutor, FakeMemory, FakeMemoryWriter
 from server.tts_providers import Speech, TTSError, _cosyvoice, _http_speech
-from server.voice import VoiceService, voice_router
+from server.voice import VOICE_INSTRUCTIONS, VoiceService, voice_router
 
 
 class VoiceTest(unittest.IsolatedAsyncioTestCase):
@@ -33,6 +33,13 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
 
     def tearDown(self):
         self.temp.cleanup()
+
+    def test_voice_prompt_only_keeps_protocol_and_click_semantics(self):
+        self.assertIn('"type":"voice"', VOICE_INSTRUCTIONS)
+        self.assertIn("clicks the voice bubble", VOICE_INSTRUCTIONS)
+        self.assertNotIn("300", VOICE_INSTRUCTIONS)
+        self.assertNotIn("duplicate", VOICE_INSTRUCTIONS)
+        self.assertNotIn("exactly one", VOICE_INSTRUCTIONS)
 
     def configure(self, limit=1):
         settings = self.service.update_settings({"profile": self.profile, "enabled": True, "daily_limit": limit})
@@ -158,7 +165,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
             memory, FakeExecutor(), codex_reply, writer, present_reply=self.space.present_reply, voice_service=self.service)
         await coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
         await asyncio.wait_for(coordinator.wait_idle("main"), 3)
-        self.assertIn("Optional extra voice actions", calls[0]["turn_context"])
+        self.assertIn("Optional extra voice actions", calls[0]["application_context"])
         rows = self.storage.history("main", 0, 10)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1]["text"], "我在。\n\n过来坐一会儿。")
