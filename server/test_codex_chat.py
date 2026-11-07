@@ -9,6 +9,7 @@ from server.codex_chat import (
     build_chat_environment,
     build_codex_command,
     build_context_summary_command,
+    build_memory_writer_command,
     build_model_input,
     generate_memory_plan,
     list_codex_model_capabilities,
@@ -53,9 +54,13 @@ class CodexChatConfigurationTest(unittest.TestCase):
         command = build_context_summary_command()
 
         self.assertFalse(any(arg.startswith("developer_instructions=") for arg in command))
-        self.assertNotIn("project_doc_max_bytes=0", command)
+        self.assertIn("project_doc_max_bytes=0", command)
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         self.assertIn("features.shell_tool=false", command)
+
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex"})
+    def test_memory_writer_inherits_project_instruction_limit(self):
+        self.assertIn("project_doc_max_bytes=0", build_memory_writer_command("policy"))
 
     def test_persona_core_is_the_only_static_identity_definition(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
