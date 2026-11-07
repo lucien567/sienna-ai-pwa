@@ -47,9 +47,22 @@ def _attachment_receipts(value: object) -> list[str]:
     return result
 
 
+def _message_header(item: dict[str, object], *, include_role: bool) -> str:
+    fields = [
+        f"message_id={item.get('id')}",
+        *( [f"role={item.get('role')}"] if include_role else [] ),
+        f"sender_id={item.get('sender_id') or ''}",
+    ]
+    for name in ("source_type", "bridge_reason", "response_mode"):
+        value = str(item.get(name) or "").strip()
+        if value:
+            fields.append(f"{name}={value}")
+    return "[" + " ".join(fields) + "]"
+
+
 def serialize_message(item: dict[str, object]) -> str:
     body = [
-        f"[message_id={item['id']} role={item['role']} sender_id={item.get('sender_id') or ''}]",
+        _message_header(item, include_role=True),
         str(item.get("text") or ""),
         *_attachment_receipts(item.get("attachments")),
     ]
@@ -83,6 +96,16 @@ def _xinchao(value: object) -> XinchaoContext | None:
     )
 
 
+def _typed_message(item: dict[str, object]) -> dict[str, object]:
+    value = dict(item)
+    reason = str(value.get("bridge_reason") or "").strip()
+    if reason:
+        value["source_type"] = "xinchao_bridge"
+        if reason != "self_signal":
+            value["response_mode"] = "ambient"
+    return value
+
+
 def build_model_input(
     projection: ProjectionResult,
     external_inputs: dict[str, object],
@@ -92,7 +115,7 @@ def build_model_input(
         for name in ("home_memory", "ob_memory")
         if (value := str(external_inputs.get(name) or "").strip())
     )
-    tail = tuple(dict(item) for item in projection.tail)
+    tail = tuple(_typed_message(item) for item in projection.tail)
     return ModelInput(
         capsule=dict(projection.capsule) if projection.capsule is not None else None,
         memories=memories,
@@ -210,9 +233,8 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
 
 
 def provider_message_text(item: dict[str, object]) -> str:
-    sender_id = str(item.get("sender_id") or "")
     body = [
-        f"[message_id={item.get('id')} sender_id={sender_id}]",
+        _message_header(item, include_role=False),
         str(item.get("text") or ""),
         *_attachment_receipts(item.get("attachments")),
     ]
