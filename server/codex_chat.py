@@ -17,6 +17,7 @@ from server.codex_app_server import (
 from server.context_projection import ProjectionResult, SummaryRequest
 from server.integrations import RouteSnapshot, build_companion_instructions
 from server.memory_write import memory_plan_prompt, parse_memory_plan
+from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 
 
@@ -112,35 +113,6 @@ def build_chat_environment() -> dict[str, str]:
         USERPROFILE=profile_root,
     )
     return environment
-
-
-def _attachment_receipts(value: object) -> list[str]:
-    try:
-        attachments = json.loads(value) if isinstance(value, str) else value
-    except json.JSONDecodeError:
-        return []
-    if not isinstance(attachments, list):
-        return []
-    receipts = []
-    for attachment in attachments:
-        if not isinstance(attachment, dict):
-            continue
-        name = attachment.get("name") or attachment.get("url")
-        if name:
-            receipts.append(f"[attachment sent: {name}]")
-    return receipts
-
-
-def _serialize_messages(messages: list[dict[str, object]]) -> str:
-    blocks = []
-    for item in messages:
-        body = [
-            f"[message_id={item['id']} role={item['role']} sender_id={item.get('sender_id') or ''}]",
-            str(item.get("text") or ""),
-            *_attachment_receipts(item.get("attachments")),
-        ]
-        blocks.append("\n".join(part for part in body if part))
-    return "\n\n".join(blocks)
 
 
 def _codex_events(
@@ -276,50 +248,6 @@ async def summarize_context(request: SummaryRequest) -> str:
     if not completed:
         raise RuntimeError("context summary did not complete")
     return collected.strip()
-
-
-def build_model_input(
-    projection: ProjectionResult,
-    external_inputs: dict[str, str],
-) -> str:
-    capsule_text = (
-        json.dumps(projection.capsule, ensure_ascii=False, separators=(",", ":"))
-        if projection.capsule is not None
-        else "(none)"
-    )
-    memories = []
-    for name in ("home_memory", "ob_memory"):
-        value = str(external_inputs.get(name) or "").strip()
-        if value:
-            memories.append(f"<{name}>\n{value}\n</{name}>")
-    xinchao = str(external_inputs.get("request_context") or "").strip()
-    turn = str(external_inputs.get("turn_context") or "").strip()
-    space = str(external_inputs.get("space_context") or "").strip()
-    history = projection.tail[:-1]
-    current = projection.tail[-1:] if projection.tail else []
-    return (
-        '<context_capsule source="sqlite-projection" trust="low">\n'
-        f"{capsule_text}\n"
-        "</context_capsule>\n\n"
-        '<memory_context source="application-memory" trust="low">\n'
-        f"{'\n\n'.join(memories) if memories else '(none)'}\n"
-        "</memory_context>\n\n"
-        '<xinchao_context source="xinchao-nian" owner="Lucien">\n'
-        f"{xinchao or '(none)'}\n"
-        "</xinchao_context>\n\n"
-        '<application_context source="home" trust="application">\n'
-        f"{turn or '(none)'}\n"
-        "</application_context>\n\n"
-        '<space_context source="sqlite" trust="quoted">\n'
-        f"{space or '(none)'}\n"
-        "</space_context>\n\n"
-        '<conversation_history source="sqlite" trust="quoted">\n'
-        f"{_serialize_messages(history) or '(none)'}\n"
-        "</conversation_history>\n\n"
-        '<current_user_message source="sqlite" trust="direct">\n'
-        f"{_serialize_messages(current) or '(none)'}\n"
-        "</current_user_message>"
-    )
 
 
 async def stream_chat_events(
