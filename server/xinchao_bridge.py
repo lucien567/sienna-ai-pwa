@@ -43,15 +43,15 @@ class BridgeEnvelope:
         )
 
     @property
-    def rendered_text(self) -> str:
+    def model_text(self) -> str:
+        return " ".join(self.message.split())
+
+    @property
+    def display_text(self) -> str:
+        compact = self.model_text
         if self.reason == "self_signal":
-            return f"【心潮】{self.message}"
-        label = _REASON_LABEL[self.reason]
-        compact = " ".join(self.message.split())
-        return (
-            f"【小屋桥·{label}】{compact}"
-            "（小屋桥递的，心里有数就行，不用特意回。）"
-        )
+            return f"【心潮】{compact}"
+        return f"【小屋桥·{_REASON_LABEL[self.reason]}】{compact}"
 
 
 def parse_bridge_envelope(
