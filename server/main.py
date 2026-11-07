@@ -24,7 +24,6 @@ from server.attachments import AttachmentStore
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
-    build_model_input,
     codex_route,
     generate_memory_plan,
     list_codex_model_capabilities,
@@ -38,6 +37,12 @@ from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryPlanError, MemoryWriteCoordinator
+from server.model_input import (
+    ModelInput,
+    build_model_input,
+    context_items as model_input_context_items,
+    serialize_model_input,
+)
 from server.personality_review import (
     list_personality_reviews,
     promote_i_candidate,
@@ -211,8 +216,10 @@ class ChatRequest(BaseModel):
     current_message_id: int = Field(ge=1)
     home_memory: str = Field(default="", max_length=200_000)
     ob_memory: str = Field(default="", max_length=200_000)
-    request_context: str = Field(default="", max_length=200_000)
-    turn_context: str = Field(default="", max_length=200_000)
+    xinchao_session: dict[str, object] = Field(default_factory=dict)
+    xinchao_now: dict[str, object] = Field(default_factory=dict)
+    application_context: str = Field(default="", max_length=200_000)
+    quoted_context: str = Field(default="", max_length=200_000)
     space_context: str = Field(default="", max_length=200_000)
 
 
@@ -347,7 +354,7 @@ async def prepare_chat_prompt(
     diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     *,
     persist_state: bool = True,
-) -> str:
+) -> ModelInput:
     try:
         messages, context_state = storage.load_projection_inputs(
             body.conversation_id,
@@ -362,66 +369,40 @@ async def prepare_chat_prompt(
         body.conversation_id, body.current_message_id, messages,
     )
     projection = await project_context(messages, context_state, summarize_context)
-    # Background auto drafts must not overwrite a newer manual-turn capsule.
     if persist_state and projection.state_to_persist is not None:
         storage.save_context_state(body.conversation_id, projection.state_to_persist)
-    prompt = build_model_input(
+    model_input = build_model_input(
         projection,
         {
             "home_memory": body.home_memory,
             "ob_memory": body.ob_memory,
-            "request_context": body.request_context,
-            "turn_context": body.turn_context,
+            "xinchao_session": body.xinchao_session,
+            "xinchao_now": body.xinchao_now,
+            "application_context": body.application_context,
+            "quoted_context": body.quoted_context,
             "space_context": body.space_context,
         },
     )
     if diagnostics_observer:
+        serialized = serialize_model_input(model_input)
         diagnostics_observer({
             "projection_mode": projection.mode,
-            "input_chars": len(prompt),
-            "estimated_input_tokens": estimate_text_tokens(prompt),
+            "input_chars": len(serialized),
+            "estimated_input_tokens": estimate_text_tokens(serialized),
         })
-    return prompt
-
+    return model_input
 
 async def collect_codex_reply(
     conversation_id: str,
     message_id: int,
     external: dict[str, object],
     attachments: list[dict[str, object]],
-) -> dict[str, object]:
-    prompt = str(external.get("_projected_input") or "")
-    if not prompt:
-        prompt = await prepare_provider_prompt(conversation_id, message_id, external)
-    start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
-    end_marker = "\n</context_capsule>"
-    start = prompt.find(start_marker)
-    end = prompt.find(end_marker, start + len(start_marker)) if start >= 0 else -1
-    context_items = []
-    if start >= 0 and end >= 0:
-        capsule = prompt[start + len(start_marker):end]
-        context_items.append({
-            "classification": "context_capsule",
-            "source_type": "sqlite_context_capsule",
-            "source_id": None,
-            "title": "SQLite Context Projector capsule",
-            "retrieval_status": "empty" if capsule == "(none)" else "succeeded",
-            "selection_status": "selected",
-            "original_text": capsule,
-            "injected_text": capsule,
-        })
-    space_context = str(external.get("space_context") or "").strip()
-    if space_context:
-        context_items.append({
-            "classification": "space_context",
-            "source_type": "sqlite_cross_space",
-            "source_id": None,
-            "title": "Traceable cross-space context",
-            "retrieval_status": "succeeded",
-            "selection_status": "selected",
-            "original_text": space_context,
-            "injected_text": space_context,
-        })
+) -> dict[str, objec
+    model_input = external.get("_projected_input")
+    if not isinstance(model_input, ModelInput):
+        model_input = await prepare_provider_prompt(conversation_id, message_id, external)
+    prompt = serialize_model_input(model_input)
+    context_items = model_input_context_items(model_input)
     reply = ""
     succeeded = False
     usage: dict[str, object] = {}
@@ -479,21 +460,33 @@ async def prepare_provider_prompt(
     conversation_id: str,
     message_id: int,
     external: dict[str, object],
-) -> str:
+) -> ModelInput:
+    session = external.get("xinchao_session")
+    if not isinstance(session, dict):
+        legacy = str(external.get("request_context") or "").strip()
+        session = {"text": legacy} if legacy else {}
+    now = external.get("xinchao_now")
+    if not isinstance(now, dict):
+        now = {}
     return await prepare_chat_prompt(
         ChatRequest(
             conversation_id=conversation_id,
             current_message_id=message_id,
-            home_memory=str(external["home_memory"]),
-            ob_memory=str(external["ob_memory"]),
-            request_context=str(external["request_context"]),
-            turn_context=str(external.get("turn_context") or ""),
+            home_memory=str(external.get("home_memory") or ""),
+            ob_memory=str(external.get("ob_memory") or ""),
+            xinchao_session=session,
+            xinchao_now=now,
+            application_context=str(
+                external.get("application_context")
+                if "application_context" in external
+                else external.get("turn_context") or ""
+            ),
+            quoted_context=str(external.get("quoted_context") or ""),
             space_context=str(external.get("space_context") or ""),
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
     )
-
 
 async def reconcile_reading_auto_comment(
     draft: str, dialogue: list[dict[str, str]],
