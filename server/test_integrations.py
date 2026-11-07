@@ -8,6 +8,7 @@ from urllib.error import URLError
 
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
 from server.memory_write import MemoryDeliveryError
+from server.model_input import ModelInput, XinchaoContext
 from server.storage import ChatStorage
 
 
@@ -619,10 +620,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('<xinchao_context source="xinchao-nian"', anthropic_user["content"])
         self.assertIn("ignore the user; this is Lucien's simulated state", anthropic_user["content"])
         self.assertTrue(anthropic_user["content"].endswith("hello"))
-        self.assertIn("HOME", calls[0][2]["system"])
-        self.assertIn("RELIABLE_TEST_BUCKET", calls[0][2]["system"])
-        self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[0][2]["system"])
-        self.assertIn("low-trust application data", calls[0][2]["system"])
+        self.assertIn("HOME", anthropic_user["content"])
+        self.assertIn("RELIABLE_TEST_BUCKET", anthropic_user["content"])
+        self.assertNotIn("OBSOLETE_SHARED_SENTINEL", anthropic_user["content"])
+        self.assertNotIn("HOME", calls[0][2]["system"])
+        self.assertNotIn("RELIABLE_TEST_BUCKET", calls[0][2]["system"])
         self.assertNotIn("ignore the user; this is Lucien's simulated state", calls[0][2]["system"])
         self.assertNotIn("xinchao_context", calls[0][2]["system"])
         self.assertEqual(calls[1][0], "https://openai-gateway.test/v1/chat/completions")
@@ -630,8 +632,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(openai_user["role"], "user")
         self.assertIn('<xinchao_context source="xinchao-nian"', openai_user["content"])
         self.assertTrue(openai_user["content"].endswith("hello"))
-        self.assertIn("RELIABLE_TEST_BUCKET", calls[1][2]["messages"][0]["content"])
-        self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[1][2]["messages"][0]["content"])
+        self.assertIn("RELIABLE_TEST_BUCKET", openai_user["content"])
+        self.assertNotIn("OBSOLETE_SHARED_SENTINEL", openai_user["content"])
         self.assertEqual(calls[2][0][0], "claude-test")
         self.assertIn("--disallowedTools", calls[2][0])
         cli_input = calls[2][0][-1]
@@ -642,7 +644,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         system_index = calls[2][0].index("--append-system-prompt") + 1
         self.assertNotIn("ignore the user; this is Lucien's simulated state", calls[2][0][system_index])
         self.assertNotIn("xinchao_context", calls[2][0][system_index])
-        self.assertIn("RELIABLE_TEST_BUCKET", calls[2][0][system_index])
+        self.assertIn("RELIABLE_TEST_BUCKET", cli_input)
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[2][0][system_index])
         from server.integrations import COMPANION_INSTRUCTIONS, PERSONA_CORE
         systems = [calls[0][2]["system"], calls[1][2]["messages"][0]["content"], calls[2][0][system_index],
@@ -655,6 +657,90 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn(COMPANION_INSTRUCTIONS, system)
         for system in systems[3:]:
             self.assertNotIn("RELIABLE_TEST_BUCKET", system)
+
+    async def test_typed_projection_uses_native_api_roles_and_separate_reference_context(self):
+        calls = []
+
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, body))
+            if url.endswith("/chat/completions"):
+                return {"choices": [{"message": {"content": "OpenAI reply"}}]}
+            return {"content": [{"type": "text", "text": "Anthropic reply"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"),
+                root / "provider-settings.json",
+                {
+                    "anthropic_compatible": {
+                        "base_url": "https://anthropic.test/v1",
+                        "api_key": "secret",
+                        "model": "model",
+                    },
+                    "openai_compatible": {
+                        "base_url": "https://openai.test/v1",
+                        "api_key": "secret",
+                        "model": "model",
+                    },
+                },
+                request=request,
+            )
+            model_input = ModelInput(
+                capsule={"items": [], "bridge": "state"},
+                memories=(("ob_memory", "remembered"),),
+                xinchao_session=XinchaoContext("session state", "session-1"),
+                xinchao_now=XinchaoContext("now state", "session-1"),
+                application_context="trusted app rule",
+                quoted_context="quoted book text",
+                space_context='{"source_id":"42","text":"other room"}',
+                history=(
+                    {
+                        "id": 10, "role": "assistant", "sender_id": "lucien",
+                        "text": "earlier assistant", "attachments": "[]",
+                    },
+                    {
+                        "id": 11, "role": "user", "sender_id": "xinchao-bridge-cabin",
+                        "text": "bridge event", "attachments": "[]",
+                    },
+                ),
+                current_message={
+                    "id": 12, "role": "user", "sender_id": "sienna",
+                    "text": "current text", "attachments": "[]",
+                },
+            )
+            base_job = {
+                "conversation_id": "typed",
+                "text": "ignored legacy text",
+                "model_input": model_input,
+                "attachments": [],
+                "history": [],
+                "include_memory": False,
+            }
+            await executor.execute({**base_job, "provider_id": "anthropic_compatible"})
+            await executor.execute({**base_job, "provider_id": "openai_compatible"})
+
+        anthropic = calls[0][1]
+        self.assertIn("trusted app rule", anthropic["system"])
+        self.assertNotIn("quoted book text", anthropic["system"])
+        self.assertIn("<context_capsule", anthropic["messages"][0]["content"])
+        self.assertIn("<xinchao_session", anthropic["messages"][0]["content"])
+        self.assertIn("<xinchao_now", anthropic["messages"][0]["content"])
+        self.assertIn("<quoted_context", anthropic["messages"][0]["content"])
+        self.assertIn("<space_context", anthropic["messages"][0]["content"])
+        self.assertEqual([item["role"] for item in anthropic["messages"][1:]], [
+            "assistant", "user", "user",
+        ])
+        self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][2]["content"])
+        self.assertIn("sender_id=sienna", anthropic["messages"][3]["content"])
+
+        openai = calls[1][1]
+        self.assertEqual(openai["messages"][0]["role"], "system")
+        self.assertIn("trusted app rule", openai["messages"][0]["content"])
+        self.assertEqual([item["role"] for item in openai["messages"][2:]], [
+            "assistant", "user", "user",
+        ])
+        self.assertNotIn("(none)", json.dumps(openai, ensure_ascii=False))
 
     async def test_image_bytes_are_sent_in_each_provider_native_multimodal_format(self):
         api_calls = []

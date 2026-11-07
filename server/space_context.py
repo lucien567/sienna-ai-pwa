@@ -6,6 +6,7 @@ import json
 import re
 
 from server.reading import _search_terms, _term_score
+from server.xinchao_bridge import is_user_originated_sender
 
 
 _ACTION_OPEN = "<home-actions>"
@@ -82,6 +83,17 @@ class SpaceContinuity:
             source = self.storage.message_by_id(int(row["reply_to_message_id"])) or row
         context = str(source.get("turn_context") or source.get("text") or "")
         match = _READING_POSITION.search(context)
+        sender_id = str(row.get("sender_id") or "")
+        if row.get("role") == "assistant":
+            speaker = "Lucien"
+        elif sender_id == "sienna":
+            speaker = "Sienna"
+        elif sender_id == "xinchao-bridge-cabin":
+            speaker = "Xinchao Bridge"
+        elif sender_id == "xinchao-bridge-self-signal":
+            speaker = "Xinchao"
+        else:
+            speaker = sender_id or "Application"
         return {
             "source_type": "message",
             "source_id": str(row["id"]),
@@ -89,7 +101,9 @@ class SpaceContinuity:
             "conversation_id": conversation_id,
             "book_id": conversation_id.removeprefix("reading-") if reading else "",
             "position": int(match.group(1)) if match else None,
-            "speaker": "Lucien" if row.get("role") == "assistant" else "Sienna",
+            "speaker": speaker,
+            "sender_id": sender_id,
+            "user_originated": is_user_originated_sender(sender_id),
             "created_at": str(row.get("created_at") or ""),
             "text": text[-900:],
         }

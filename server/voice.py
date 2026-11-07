@@ -19,12 +19,10 @@ from server.voice_director import apply_tags, select_tags
 
 
 VOICE_INSTRUCTIONS = """Optional extra voice actions are available in this conversation.
-If a voice action is included, append exactly one {"type":"voice","text":"..."} to
-the trailing <home-actions>[...]</home-actions> array. The voice text must be no
-more than 300 characters and should not simply duplicate the normal written reply.
-Audio is synthesized only after Sienna clicks the voice bubble, so do not state or
-imply that she has already heard or played it. If no voice action is included, omit
-it entirely."""
+To add a voice bubble, append {"type":"voice","text":"..."} inside the trailing
+<home-actions>[...]</home-actions> array. Audio is synthesized only after Sienna
+clicks the voice bubble, so do not state or imply that she has already heard or
+played it."""
 
 
 class LegacyCacheChoice(TTSError):

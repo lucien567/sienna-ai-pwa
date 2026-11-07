@@ -21,6 +21,18 @@ _REASON_LABEL = {
     "scheduled_interaction": "预约",
     "user_feedback": "反馈",
 }
+_USER_ORIGINATED_SENDERS = frozenset({"sienna", "xinchao-bridge-cabin"})
+
+
+def is_user_originated_sender(sender_id: object) -> bool:
+    return str(sender_id or "") in _USER_ORIGINATED_SENDERS
+
+
+def bridge_display_text(reason: str, message: str) -> str:
+    compact = " ".join(message.split())
+    if reason == "self_signal":
+        return f"【心潮】{compact}"
+    return f"【小屋桥·{_REASON_LABEL[reason]}】{compact}"
 
 
 @dataclass(frozen=True)
@@ -38,15 +50,12 @@ class BridgeEnvelope:
         )
 
     @property
-    def rendered_text(self) -> str:
-        if self.reason == "self_signal":
-            return f"【心潮】{self.message}"
-        label = _REASON_LABEL[self.reason]
-        compact = " ".join(self.message.split())
-        return (
-            f"【小屋桥·{label}】{compact}"
-            "（小屋桥递的，心里有数就行，不用特意回。）"
-        )
+    def model_text(self) -> str:
+        return " ".join(self.message.split())
+
+    @property
+    def display_text(self) -> str:
+        return bridge_display_text(self.reason, self.message)
 
 
 def parse_bridge_envelope(
