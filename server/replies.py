@@ -140,6 +140,43 @@ def _split_turn_context(turn_context: str) -> tuple[str, str]:
     return value, ""
 
 
+def _space_action_instructions(space_context: str) -> str:
+    if not space_context.strip():
+        return ""
+    try:
+        payload = json.loads(space_context)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+
+    schemas: list[str] = []
+    bookshelf = payload.get("bookshelf")
+    if isinstance(bookshelf, list) and bookshelf:
+        schemas.append('{"type":"reading_invite","book_id":"...","reason":"..."}')
+
+    sources: list[object] = []
+    for key in ("recent_continuation", "related_real_history"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            sources.extend(value)
+    if any(
+        isinstance(item, dict) and item.get("source_type") and item.get("source_id")
+        for item in sources
+    ):
+        schemas.append(
+            '{"type":"source_quote","source_type":"...","source_id":"...","book_id":"..."}'
+        )
+
+    if not schemas:
+        return ""
+    return (
+        "Home action protocol for this turn: if using one of the available actions, "
+        "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
+        + " ".join(schemas)
+    )
+
+
 class ReplyCoordinator:
     def __init__(
         self,
@@ -865,8 +902,14 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Voice settings unavailable; continuing text reply")
             application_context, quoted_context = _split_turn_context(turn_context)
+            action_instruction = _space_action_instructions(cross_space)
             application_context = "\n\n".join(
-                part for part in (application_context, voice_instruction) if part
+                part for part in (
+                    application_context,
+                    action_instruction,
+                    voice_instruction,
+                )
+                if part
             )
             external = {
                 "personalization": self.storage.get_custom_instructions(),
