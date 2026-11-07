@@ -584,7 +584,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
     async def test_conversation_history_send_and_mutations_use_fastapi_directly(self):
         headers = await self.login_headers()
         sent = await self.request("POST", "/relay/app/send", {
-            "conversation_id": "chat-one", "sender_id": "sienna",
+            "conversation_id": "chat-one", "sender_id": "client-spoof",
             "agent_id": "codex", "provider_id": "codex", "text": "hello",
             "attachments": [],
         }, headers)
@@ -594,6 +594,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
 
         history = await self.request("GET", "/relay/app/history?conversation_id=chat-one", headers=headers)
         self.assertEqual([item["text"] for item in history.json()["messages"]], ["hello", "CODEX:ok"])
+        self.assertEqual(history.json()["messages"][0]["meta"]["sender_id"], "sienna")
         self.assertEqual(history.json()["conversation"]["provider_id"], "codex")
         conversations = await self.request("GET", "/relay/app/conversations", headers=headers)
         self.assertEqual(conversations.json()["conversations"][0]["id"], "chat-one")
