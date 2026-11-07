@@ -28,6 +28,13 @@ def is_user_originated_sender(sender_id: object) -> bool:
     return str(sender_id or "") in _USER_ORIGINATED_SENDERS
 
 
+def bridge_display_text(reason: str, message: str) -> str:
+    compact = " ".join(message.split())
+    if reason == "self_signal":
+        return f"【心潮】{compact}"
+    return f"【小屋桥·{_REASON_LABEL[reason]}】{compact}"
+
+
 @dataclass(frozen=True)
 class BridgeEnvelope:
     delivery_id: str
@@ -48,10 +55,7 @@ class BridgeEnvelope:
 
     @property
     def display_text(self) -> str:
-        compact = self.model_text
-        if self.reason == "self_signal":
-            return f"【心潮】{compact}"
-        return f"【小屋桥·{_REASON_LABEL[self.reason]}】{compact}"
+        return bridge_display_text(self.reason, self.message)
 
 
 def parse_bridge_envelope(
