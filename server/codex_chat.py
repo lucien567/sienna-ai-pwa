@@ -238,7 +238,7 @@ async def summarize_context(request: SummaryRequest) -> str:
         "\"source_message_ids\":[1]}],\"bridge\":\"...\"}. "
         "Allowed kinds: active, open, decision, correction. Use at most 12 items. "
         "Target about 1,500 estimated tokens and never exceed 2,000. "
-        "Every item needs at least one user-authored source message ID.\n\n"
+        "Every item needs at least one user-originated source message ID.\n\n"
         f"{previous}Raw conversation evidence:\n{_serialize_messages(request.messages)}"
     )
     collected = ""
