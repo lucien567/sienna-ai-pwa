@@ -15,7 +15,7 @@ from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
 from server.model_input import ModelInput
-from server.replies import ReplyCoordinator, ReplyError, recent_reply_diagnostics
+from server.replies import ReplyCoordinator, ReplyError, _split_turn_context, recent_reply_diagnostics
 from server.storage import ChatStorage
 
 
@@ -293,6 +293,20 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "stream_enabled": False,
             "claude_stream_enabled": False,
         })
+
+    def test_reading_turn_context_separates_application_rules_from_quoted_material(self):
+        application, quoted = _split_turn_context(
+            "【共读室应用上下文】\n"
+            "共读不是独立书评任务。\n"
+            "书名：窄门\n"
+            "已读进度：120/500\n"
+            "【已读原文开始】\n原文内容\n【已读原文结束】"
+        )
+
+        self.assertIn("共读不是独立书评任务", application)
+        self.assertNotIn("原文内容", application)
+        self.assertTrue(quoted.startswith("书名：窄门"))
+        self.assertIn("原文内容", quoted)
 
     async def test_compatible_providers_use_the_shared_projected_prompt(self):
         async def context_prompt(_conversation_id, message_id, external):
