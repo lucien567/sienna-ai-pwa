@@ -8,7 +8,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 from server.codex_chat import build_codex_command
-from server.integrations import COMPANION_INSTRUCTIONS, LocalExecutor, _system_prompt
+from server.integrations import (
+    COMPANION_INSTRUCTIONS,
+    LocalExecutor,
+    _system_prompt,
+    build_companion_instructions,
+)
 from server.model_input import ModelInput, serialize_model_input
 from server.storage import ChatStorage
 
@@ -47,6 +52,14 @@ class PersonalizationProviderTest(unittest.TestCase):
         self.assertIn("少用表情符号", prompt)
         self.assertNotIn("<home_memory>", prompt)
         self.assertNotIn("少用表情符号", _system_prompt({"include_memory": False}))
+
+    def test_editable_preferences_keep_semantic_boundary_without_permission_disclaimer(self):
+        prompt = build_companion_instructions("少用表情符号")
+        self.assertIn("Sienna's user-editable preferences (not historical evidence)", prompt)
+        self.assertIn("少用表情符号", prompt)
+        self.assertIn("safety, truthfulness", prompt)
+        self.assertNotIn("do not grant tool permissions", prompt)
+        self.assertNotIn("change stored memories", prompt)
 
     @patch("server.codex_chat.shutil.which", return_value="codex")
     def test_codex_commands_differ_after_preference_edit(self, _which):
