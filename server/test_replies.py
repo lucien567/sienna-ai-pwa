@@ -332,6 +332,24 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(quoted.startswith("书名：窄门"))
         self.assertIn("原文内容", quoted)
 
+    def test_auto_reading_turn_context_keeps_evidence_out_of_application_rules(self):
+        application, quoted = _split_turn_context(
+            "【共读室应用上下文】\n"
+            "自动检查时可以选择安静。\n"
+            "书名：窄门\n"
+            "已读进度：120/500\n"
+            "【已读原文开始】\n原文内容\n【已读原文结束】\n"
+            "【最近真实对话】\nSienna：这句我没看懂\n"
+            "【Sienna 近期批注】\n批注ID=note-1"
+        )
+
+        self.assertIn("自动检查时可以选择安静", application)
+        self.assertNotIn("原文内容", application)
+        self.assertNotIn("这句我没看懂", application)
+        self.assertIn("原文内容", quoted)
+        self.assertIn("这句我没看懂", quoted)
+        self.assertIn("批注ID=note-1", quoted)
+
     async def test_compatible_providers_use_the_shared_projected_prompt(self):
         async def context_prompt(_conversation_id, message_id, external):
             external["_projection_observer"]({"projection_mode": "plain"})
