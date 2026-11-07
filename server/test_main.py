@@ -19,6 +19,7 @@ from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator
+from server.model_input import serialize_model_input
 from server.main import (
     ChatRequest,
     app,
@@ -1189,10 +1190,11 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             current_message_id=messages[-1]["id"],
             home_memory="home secret",
             ob_memory="OB secret",
-            request_context="weather secret",
+            xinchao_session={"text": "weather secret"},
         )
         with patch("server.main.summarize_context", new=fake_summary):
-            prompt = await prepare_chat_prompt(body)
+            model_input = await prepare_chat_prompt(body)
+            prompt = serialize_model_input(model_input)
 
         self.assertEqual(len(summary_requests), 1)
         summary_input = json.dumps(
@@ -1242,13 +1244,14 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
 
         raw_messages, _ = self.storage.load_projection_inputs(conversation_id, current["id"])
         raw_projection = await project_context(raw_messages, None, fake_summary)
-        raw_prompt = build_model_input(raw_projection, {})
+        raw_prompt = serialize_model_input(build_model_input(raw_projection, {}))
         diagnostics = []
         with patch("server.main.summarize_context", new=fake_summary):
-            prompt = await prepare_chat_prompt(
+            model_input = await prepare_chat_prompt(
                 ChatRequest(conversation_id=conversation_id, current_message_id=current["id"]),
                 diagnostics.append,
             )
+            prompt = serialize_model_input(model_input)
 
         stored = self.storage.history(conversation_id, 0, 100)
         self.assertEqual(sum("【已读原文开始】" in row["text"] for row in stored), 13)
@@ -1307,9 +1310,10 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.summarize_context", new=timed_out),
             self.assertLogs("server.context_projection", level="WARNING"),
         ):
-            prompt = await prepare_chat_prompt(
+            model_input = await prepare_chat_prompt(
                 ChatRequest(conversation_id="main", current_message_id=messages[-1]["id"])
             )
+            prompt = serialize_model_input(model_input)
 
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         raw_ids = [int(value) for value in re.findall(r"message_id=(\d+)", prompt)]
