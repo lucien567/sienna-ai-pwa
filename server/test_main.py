@@ -343,7 +343,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="avatarCropCanvas"', html)
         self.assertIn('data-avatar-generate="lucien" disabled', html)
         self.assertIn('data-avatar-generate="sienna" disabled', html)
-        self.assertIn('messageAvatar(message.from === "human" ? "sienna" : "lucien")', script)
+        self.assertIn('messageAvatar(isHuman ? "sienna" : "lucien")', script)
         self.assertIn('preview.append(messageAvatar("lucien"), content)', script)
         self.assertIn("/app/avatars/${owner}", script)
 
