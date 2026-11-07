@@ -397,6 +397,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second["thread_id"], "claude_code_cli:thread")
         self.assertEqual(second["text"], "第二轮")
         self.assertIsNone(second["model_input"])
+        self.assertEqual(second["current_message"]["sender_id"], "sienna")
+        self.assertTrue(second["current_message"]["text"].startswith("PROJECTED:"))
         self.assertEqual(second["xinchao_session"], {})
         self.assertEqual(second["xinchao_now"]["text"], "NOW")
         self.assertEqual(third["thread_id"], "")
