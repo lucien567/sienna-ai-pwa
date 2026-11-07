@@ -73,6 +73,28 @@ def build_memory_writer_command(policy: str) -> list[str]:
     return build_codex_app_server_command(executable, None, overrides)
 
 
+def build_context_summary_command() -> list[str]:
+    executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
+    if not executable:
+        raise RuntimeError("未找到 Codex CLI")
+    overrides = [
+        f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
+        'model_verbosity="low"',
+        "features.shell_tool=false",
+        "features.multi_agent=false",
+        "features.code_mode=false",
+        "features.goals=false",
+        "features.plugins=false",
+        "features.apps=false",
+        'web_search="disabled"',
+        "include_apps_instructions=false",
+        "include_permissions_instructions=false",
+        "include_collaboration_mode_instructions=false",
+        "include_environment_context=false",
+    ]
+    return build_codex_app_server_command(executable, None, overrides)
+
+
 def build_chat_environment() -> dict[str, str]:
     excluded = {
         "CODEX_APP_TOOLS_PIPE_PATH",
@@ -243,7 +265,10 @@ async def summarize_context(request: SummaryRequest) -> str:
     )
     collected = ""
     completed = False
-    async for event in _codex_events(prompt):
+    async for event in _codex_events(
+        prompt,
+        command=build_context_summary_command(),
+    ):
         if event.kind == "text_delta" and event.text:
             collected += event.text
         elif event.kind == "completed":
