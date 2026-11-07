@@ -950,17 +950,11 @@ COMPANION_INSTRUCTIONS = """# Home Runtime Contract
 Home 中不同空间可以拥有各自的可见历史，但它们仍属于同一段持续的交流关系。跨空间材料只有在存在可追溯来源并与当前内容相关时才应使用，同时应保持其原本的来源和事实属性，不把联想、类比或推测说成已经发生过的共同历史。"""
 
 def build_companion_instructions(personalization: str = "") -> str:
-    """Build Persona Core + runtime contract, then append user-editable preferences."""
-    base = PERSONA_CORE + "\n\n" + COMPANION_INSTRUCTIONS
-    if not personalization:
-        return base
-    return (
-        base
-        + "\n\nSienna's user-editable preferences (not historical evidence):\n"
-        + json.dumps(personalization, ensure_ascii=False)
-        + "\nApply when consistent with the base rules, safety, truthfulness, "
-          "and the current request."
-    )
+    """Build fixed companion instructions plus the current editable preference slot."""
+    blocks = [PERSONA_CORE, COMPANION_INSTRUCTIONS]
+    if personalization:
+        blocks.append(personalization)
+    return "\n\n".join(blocks)
 
 
 _PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible")
