@@ -15,7 +15,13 @@ from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
 from server.model_input import ModelInput
-from server.replies import ReplyCoordinator, ReplyError, _split_turn_context, recent_reply_diagnostics
+from server.replies import (
+    ReplyCoordinator,
+    ReplyError,
+    _space_action_instructions,
+    _split_turn_context,
+    recent_reply_diagnostics,
+)
 from server.storage import ChatStorage
 
 
@@ -293,6 +299,24 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "stream_enabled": False,
             "claude_stream_enabled": False,
         })
+
+    def test_space_action_protocol_is_scoped_to_available_capabilities(self):
+        context = json.dumps({
+            "bookshelf": [{"book_id": "book-1", "title": "窄门"}],
+            "recent_continuation": [],
+            "related_real_history": [
+                {"source_type": "message", "source_id": "42", "text": "之前聊过"}
+            ],
+        }, ensure_ascii=False)
+
+        instruction = _space_action_instructions(context)
+        self.assertIn('"type":"reading_invite"', instruction)
+        self.assertIn('"type":"source_quote"', instruction)
+        self.assertIn("<home-actions>", instruction)
+        self.assertNotIn("不得", instruction)
+        self.assertNotIn("只能", instruction)
+        self.assertEqual(_space_action_instructions("{}"), "")
+        self.assertEqual(_space_action_instructions("not-json"), "")
 
     def test_reading_turn_context_separates_application_rules_from_quoted_material(self):
         application, quoted = _split_turn_context(
