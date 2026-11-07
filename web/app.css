@@ -1460,6 +1460,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 #messages { scroll-behavior:auto; }
 .message-enter { animation:message-enter-ai .18s ease-out both; }
 .human-group.message-enter { animation-name:message-enter-human; }
+.ai-reply.message-enter .message-content > .message.ai:not(:first-child) { animation:message-enter-ai .2s ease-out .18s both; }
 @keyframes message-enter-ai { from { opacity:0; transform:translateY(8px); } to { opacity:1; transform:translateY(0); } }
 @keyframes message-enter-human { from { opacity:0; transform:translate(8px,8px); } to { opacity:1; transform:translate(0,0); } }
 
@@ -1611,7 +1612,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 }
 
 @media (prefers-reduced-motion:reduce) {
-  .side-drawer[open],.model-sheet[open],#status.conversation-status,.message-enter { animation:none; }
+  .side-drawer[open],.model-sheet[open],#status.conversation-status,.message-enter,.ai-reply.message-enter .message-content > .message.ai { animation:none; }
   .side-drawer[open].drawer-settling { transition:none; }
 }
 

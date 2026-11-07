@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=1";
-import { createReadingRoom } from "./reading.js?v=65";
+import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
+import { createReadingRoom } from "./reading.js?v=66";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=7";
 
@@ -486,6 +486,7 @@ function renderMemoryInjectionDetail(record) {
   const count = record.actual_injected_count;
   const selectedItems = items.filter(item => item.selection_status === "selected");
   const deliveredItems = items.filter(item => item.injection_status === "provider_returned");
+  const hasXinchaoSections = items.some(item => item.classification === "xinchao_section");
   const continuity = items.find(item =>
     item.classification === "xinchao_section" && item.source_id === "recent_continuity"
   );
@@ -595,7 +596,9 @@ function renderMemoryInjectionDetail(record) {
         ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
         ["是否截断", item.was_truncated ? "是" : "否"],
       ]));
-    if (original === injected) {
+    if (item.classification === "xinchao_context" && hasXinchaoSections) {
+      details.append(memoryElement("p", "memory-evidence-note", "session_start 与下方 sections 是同一封上下文的汇总和拆分明细，并非多次注入；为避免重复展示，整封正文不在这里再次展开。"));
+    } else if (original === injected) {
       details.append(memoryTextBlock("内容", original, "无内容"));
     } else {
       details.append(

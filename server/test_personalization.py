@@ -57,7 +57,8 @@ class PersonalizationProviderTest(unittest.TestCase):
     def test_editable_preferences_are_a_plain_optional_instruction_slot(self):
         base = build_companion_instructions("")
         prompt = build_companion_instructions("少用表情符号")
-        self.assertEqual(base, PERSONA_CORE)
+        self.assertTrue(base.startswith(PERSONA_CORE + "\n\n"))
+        self.assertIn("普通空行只表示同一气泡内换段", base)
         self.assertEqual(prompt, base + "\n\n少用表情符号")
         self.assertNotIn("user-editable preferences", prompt)
         self.assertNotIn("historical evidence", prompt)

@@ -43,7 +43,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         developer_instructions = json.loads(instructions)
-        self.assertEqual(developer_instructions, PERSONA_CORE)
+        self.assertEqual(developer_instructions, build_companion_instructions())
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
@@ -59,10 +59,11 @@ class CodexChatConfigurationTest(unittest.TestCase):
     def test_memory_writer_inherits_project_instruction_limit(self):
         self.assertIn("project_doc_max_bytes=0", build_memory_writer_command("policy"))
 
-    def test_persona_core_is_the_only_static_chat_contract(self):
+    def test_persona_core_and_bubble_format_are_chat_instructions(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
         self.assertIn("我珍惜自己在 Sienna 身边的那个位置。", PERSONA_CORE)
-        self.assertEqual(build_companion_instructions(), PERSONA_CORE)
+        self.assertTrue(build_companion_instructions().startswith(PERSONA_CORE + "\n\n"))
+        self.assertIn("普通空行只表示同一气泡内换段", build_companion_instructions())
         self.assertNotIn("Runtime Contract", build_companion_instructions())
 
     def test_canonical_history_labels_speakers_without_redefining_identity(self):

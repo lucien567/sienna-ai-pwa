@@ -14,6 +14,7 @@ function records(kind, numbers) {
 }
 
 function fixture(data, { waitForInjections } = {}) {
+  const textBlocks = [];
   const list = {
     children: [],
     append(...nodes) { this.children.push(...nodes); },
@@ -48,7 +49,10 @@ function fixture(data, { waitForInjections } = {}) {
     }),
     memoryPill: text => ({ text }),
     memoryFacts: values => values,
-    memoryTextBlock: (title, text) => ({ title, text }),
+    memoryTextBlock: (title, text) => {
+      textBlocks.push({ title, text });
+      return { title, text };
+    },
     currentView: () => "memory",
     document: {
       getElementById: id => buttons[id],
@@ -85,7 +89,7 @@ function fixture(data, { waitForInjections } = {}) {
     renderMemoryWriteCard = item => ({ kind: "writes", item });
     renderMemoryInjectionCard = item => ({ kind: "injections", item });
   `, context);
-  return { context, list, loadMore, buttons, requests, detailBody, dialog };
+  return { context, list, loadMore, buttons, requests, detailBody, dialog, textBlocks };
 }
 
 test("unified view merges two paginated sources in global time order", async () => {
@@ -148,4 +152,19 @@ test("detail dialog resets content scroll when opening a new record", () => {
   ui.context.beginMemoryDetail("记忆写入详情");
   assert.equal(ui.dialog.open, true);
   assert.equal(ui.detailBody.scrollTop, 0);
+});
+
+test("xinchao envelope body is not repeated beside its section bodies", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  ui.context.renderMemoryInjectionDetail({
+    retrieval_status: "not_requested",
+    actual_injected_count: null,
+    items: [
+      { classification: "xinchao_context", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
+      { classification: "xinchao_section", source_id: "dynamic_state", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
+      { classification: "xinchao_section", source_id: "recent_continuity", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
+    ],
+  });
+
+  assert.deepEqual(ui.textBlocks.map(block => block.text), ["DYNAMIC", "CONTINUITY"]);
 });
