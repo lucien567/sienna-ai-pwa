@@ -209,6 +209,27 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(result.capsule)
                 self.assertIsNone(result.state_to_persist)
 
+    async def test_capsule_uses_user_originated_sender_not_user_role(self):
+        cabin_messages = history()
+        cabin_messages[0]["sender_id"] = "xinchao-bridge-cabin"
+
+        async def summarize_cabin(_request):
+            return candidate(1)
+
+        cabin_result = await project_context(cabin_messages, None, summarize_cabin)
+        self.assertEqual(cabin_result.capsule, capsule(1))
+
+        self_messages = history()
+        self_messages[0]["sender_id"] = "xinchao-bridge-self-signal"
+
+        async def summarize_self(_request):
+            return candidate(1)
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            self_result = await project_context(self_messages, None, summarize_self)
+        self.assertEqual(self_result.mode, "fallback")
+        self.assertIsNone(self_result.capsule)
+
     async def test_rebuild_uses_raw_history_and_resets_rotation_count(self):
         messages = history()
         previous = state(1, rotations=3)
