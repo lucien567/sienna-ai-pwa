@@ -548,6 +548,37 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(ai["text"], "我想把这句留在这里。")
         self.assertNotIn('"action"', str(second))
 
+    async def test_reconciler_uses_isolated_policy_not_normal_chat_path(self):
+        from server import main
+
+        captured = {}
+
+        async def isolated_events(prompt, **kwargs):
+            captured["prompt"] = prompt
+            captured.update(kwargs)
+            yield type("Event", (), {"kind": "text_delta", "text": '{"action":"publish","text":""}'})()
+            yield type("Event", (), {"kind": "completed", "text": ""})()
+
+        draft = '{"action":"chat","text":"原来想说的话"}'
+        dialogue = [{"role": "user", "text": "后来又聊了一句"}]
+        with (
+            patch.object(main, "_codex_events", new=isolated_events),
+            patch.object(main, "build_memory_writer_command", return_value=["isolated"]) as build,
+            patch.object(main, "stream_chat_events", side_effect=AssertionError("normal chat path used")),
+            patch.object(main.local_executor, "chat_settings", return_value={"resolved_model": "test-model"}),
+        ):
+            result = await main.reconcile_reading_auto_comment(draft, dialogue)
+
+        self.assertEqual(result, draft)
+        build.assert_called_once_with(main._READING_RECONCILE_POLICY)
+        self.assertEqual(captured["command"], ["isolated"])
+        self.assertEqual(captured["model"], "test-model")
+        self.assertEqual(captured["reasoning_effort"], "low")
+        payload = json.loads(captured["prompt"])
+        self.assertEqual(payload, {"draft": "原来想说的话", "latest_dialogue": dialogue})
+        self.assertNotIn("Persona", captured["prompt"])
+        self.assertNotIn("Runtime Contract", captured["prompt"])
+
     async def test_structured_ai_actions_are_projected_as_context_not_raw_json(self):
         from server import main
 
