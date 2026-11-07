@@ -9,6 +9,7 @@ from server.codex_chat import (
     build_chat_environment,
     build_codex_command,
     build_context_summary_command,
+    build_memory_writer_command,
     build_model_input,
     generate_memory_plan,
     list_codex_model_capabilities,
@@ -36,6 +37,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertEqual(command[0], r"C:\\Codex\\codex.exe")
         self.assertEqual(command[-2:], ["app-server", "--stdio"])
         self.assertIn("features.shell_tool=false", command)
+        self.assertIn("project_doc_max_bytes=0", command)
         self.assertNotIn("", command)
         self.assertFalse(any(arg.startswith("model_verbosity=") for arg in command))
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
@@ -47,10 +49,15 @@ class CodexChatConfigurationTest(unittest.TestCase):
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
     def test_context_summary_command_does_not_inherit_chat_identity(self, _which):
         command = build_context_summary_command()
+        self.assertIn("project_doc_max_bytes=0", command)
 
         self.assertFalse(any(arg.startswith("developer_instructions=") for arg in command))
         self.assertFalse(any(arg.startswith("model_instructions_file=") for arg in command))
         self.assertIn("features.shell_tool=false", command)
+
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex"})
+    def test_memory_writer_inherits_project_instruction_limit(self):
+        self.assertIn("project_doc_max_bytes=0", build_memory_writer_command("policy"))
 
     def test_persona_core_is_the_only_static_chat_contract(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)

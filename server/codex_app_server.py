@@ -107,6 +107,7 @@ def build_codex_app_server_command(
         command.append(script)
     for override in overrides:
         command.extend(["-c", override])
+    command.extend(["-c", "project_doc_max_bytes=0"])
     command.extend(["app-server", "--stdio"])
     return command
 

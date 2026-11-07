@@ -153,6 +153,7 @@ class CodexAppServerCommandTests(unittest.TestCase):
         )
 
         self.assertEqual(command[:2], ["node", "codex.js"])
+        self.assertIn("project_doc_max_bytes=0", command)
         self.assertEqual(command[-2:], ["app-server", "--stdio"])
         self.assertIn('-c', command)
         self.assertIn('model_verbosity="high"', command)
