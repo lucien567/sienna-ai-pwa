@@ -607,7 +607,7 @@ async def xinchao_bridge_wake(request: Request):
             _XINCHAO_BRIDGE_CONVERSATION_ID,
             envelope.delivery_id,
             envelope.reason,
-            envelope.rendered_text,
+            envelope.model_text,
             envelope.sender_id,
         )
     except ReplyError as error:
