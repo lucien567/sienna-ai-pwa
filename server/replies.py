@@ -17,6 +17,7 @@ from server.events import EventHub
 from server.integrations import ProviderError
 from server.space_context import ActionStreamFilter
 from server.memory_observability import safe_error
+from server.model_input import ModelInput, context_items as model_input_context_items
 from server.storage import ChatStorage
 
 
@@ -126,36 +127,16 @@ def _reading_event_text(turn_context: str) -> str:
     return turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
 
 
-def _projection_context_items(prompt: str, space_context: str) -> list[dict[str, object]]:
-    items: list[dict[str, object]] = []
-    start_marker = '<context_capsule source="sqlite-projection" trust="low">\n'
-    end_marker = "\n</context_capsule>"
-    start = prompt.find(start_marker)
-    end = prompt.find(end_marker, start + len(start_marker)) if start >= 0 else -1
-    if start >= 0 and end >= 0:
-        capsule = prompt[start + len(start_marker):end]
-        items.append({
-            "classification": "context_capsule",
-            "source_type": "sqlite_context_capsule",
-            "source_id": None,
-            "title": "SQLite Context Projector capsule",
-            "retrieval_status": "empty" if capsule == "(none)" else "succeeded",
-            "selection_status": "selected",
-            "original_text": capsule,
-            "injected_text": capsule,
-        })
-    if space_context.strip():
-        items.append({
-            "classification": "space_context",
-            "source_type": "sqlite_cross_space",
-            "source_id": None,
-            "title": "Traceable cross-space context",
-            "retrieval_status": "succeeded",
-            "selection_status": "selected",
-            "original_text": space_context,
-            "injected_text": space_context,
-        })
-    return items
+def _split_turn_context(turn_context: str) -> tuple[str, str]:
+    value = turn_context.strip()
+    if not value:
+        return "", ""
+    if value.startswith("【共读真实 Sienna 事件】"):
+        return "", value
+    if value.startswith("【共读室应用上下文】") and "\n书名：" in value:
+        application, quoted = value.split("\n书名：", 1)
+        return application.strip(), ("书名：" + quoted).strip()
+    return value, ""
 
 
 class ReplyCoordinator:
@@ -172,7 +153,7 @@ class ReplyCoordinator:
         reliable_recall_enabled: bool = False,
         reliable_trial_conversation_id: str | None = None,
         reliable_trial_message_sha256: str | None = None,
-        context_prompt: Callable[[str, int, dict[str, object]], Awaitable[str]] | None = None,
+        context_prompt: Callable[[str, int, dict[str, object]], Awaitable[ModelInput]] | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
         space_context: Callable[[str, int, str], str] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
@@ -772,13 +753,6 @@ class ReplyCoordinator:
                 )
             home = ""
             ob = ""
-            xinchao = "\n\n".join(
-                part for part in (
-                    str(session_result["text"]).strip(),
-                    str(now_result["text"]).strip(),
-                )
-                if part
-            )
             if self.memory_observability:
                 session_item = dict(session_result["item"])
                 section_items = [
@@ -882,13 +856,18 @@ class ReplyCoordinator:
                     voice_instruction = self.voice_service.instructions(conversation_id)
                 except Exception:
                     _LOG.warning("Voice settings unavailable; continuing text reply")
-            request_turn_context = "\n\n".join(part for part in (turn_context, voice_instruction) if part)
+            application_context, quoted_context = _split_turn_context(turn_context)
+            application_context = "\n\n".join(
+                part for part in (application_context, voice_instruction) if part
+            )
             external = {
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
                 "ob_memory": ob,
-                "request_context": xinchao,
-                "turn_context": request_turn_context,
+                "xinchao_session": session_result,
+                "xinchao_now": now_result,
+                "application_context": application_context,
+                "quoted_context": quoted_context,
                 "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
@@ -899,7 +878,7 @@ class ReplyCoordinator:
                 "_chat_settings_snapshot": chat_settings_snapshot or {},
             }
 
-            projected_input = ""
+            projected_input: ModelInput | None = None
             if self.context_prompt is not None:
                 projected_input = await self.context_prompt(
                     conversation_id, message_id, external,
@@ -924,39 +903,37 @@ class ReplyCoordinator:
             else:
                 projection_mode = str(projection_diagnostics.get("projection_mode") or "plain")
                 reset_claude = bool(
-                    projected_input
+                    projected_input is not None
                     and provider_id == "claude_code_cli"
                     and (not thread_id or projection_mode in {"incremental", "rebuild"})
                 )
                 use_projection = bool(
-                    projected_input
+                    projected_input is not None
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
-                if use_projection:
-                    context_prepared(
-                        _projection_context_items(
-                            projected_input, str(external["space_context"]),
-                        )
-                    )
+                if use_projection and projected_input is not None:
+                    context_prepared(model_input_context_items(projected_input))
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
                         "current_message_id": message_id,
                         "agent_id": agent_id,
                         "provider_id": provider_id,
-                        "text": projected_input if use_projection else text,
+                        "text": text,
+                        "model_input": projected_input if use_projection else None,
                         "thread_id": "" if reset_claude else thread_id,
                         "include_memory": include_memory and not use_projection,
                         "personalization": external["personalization"],
                         "home_memory": "" if use_projection else home,
                         "ob_memory": "" if use_projection else ob,
-                        "xinchao_state": (
-                            "" if use_projection
-                            else str(now_result["text"])
-                            if provider_id == "claude_code_cli" and thread_id
-                            else xinchao
+                        "xinchao_session": (
+                            {}
+                            if use_projection or (provider_id == "claude_code_cli" and thread_id)
+                            else session_result
                         ),
-                        "turn_context": "" if use_projection else request_turn_context,
+                        "xinchao_now": {} if use_projection else now_result,
+                        "application_context": "" if use_projection else application_context,
+                        "quoted_context": "" if use_projection else quoted_context,
                         "space_context": "" if use_projection else external["space_context"],
                         "history": [] if use_projection else prior,
                         "attachments": vision_attachments if use_projection else attachments,
