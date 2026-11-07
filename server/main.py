@@ -397,7 +397,7 @@ async def collect_codex_reply(
     message_id: int,
     external: dict[str, object],
     attachments: list[dict[str, object]],
-) -> dict[str, objec
+) -> dict[str, object]:
     model_input = external.get("_projected_input")
     if not isinstance(model_input, ModelInput):
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
