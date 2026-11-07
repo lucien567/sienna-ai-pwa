@@ -73,6 +73,26 @@ class SpaceContinuityTest(unittest.TestCase):
         context = self.continuity.context("main", int(current["id"]), str(current["text"]))
         self.assertEqual(context, "")
 
+    def test_bridge_sources_keep_transport_identity_and_user_origin(self):
+        cabin = self.storage.save_message(
+            "main", "xinchao-bridge-cabin", "codex", "user",
+            "【小屋桥·互动】刚刚给了你一个拥抱", [],
+        )
+        self_signal = self.storage.save_message(
+            "main", "xinchao-bridge-self-signal", "codex", "user",
+            "【心潮】忽然很想她。", [],
+        )
+
+        cabin_source = self.continuity._message_source(cabin)
+        self_source = self.continuity._message_source(self_signal)
+
+        self.assertEqual(cabin_source["speaker"], "Xinchao Bridge")
+        self.assertEqual(cabin_source["sender_id"], "xinchao-bridge-cabin")
+        self.assertTrue(cabin_source["user_originated"])
+        self.assertEqual(self_source["speaker"], "Xinchao")
+        self.assertEqual(self_source["sender_id"], "xinchao-bridge-self-signal")
+        self.assertFalse(self_source["user_originated"])
+
     def test_model_actions_are_optional_validated_metadata(self):
         book = self.reading.add("窄门.txt", "真实原文。".encode())
         source = self.storage.save_message("main", "sienna", "codex", "user", "真实说过的话", [])
