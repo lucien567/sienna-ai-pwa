@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from server.codex_chat import build_codex_command
 from server.integrations import COMPANION_INSTRUCTIONS, LocalExecutor, _system_prompt
+from server.model_input import ModelInput, serialize_model_input
 from server.storage import ChatStorage
 
 
@@ -112,8 +113,22 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
             calls.append((message, model, reasoning_effort, personalization))
             yield {"type": "chunk", "content": "好的"}
             yield {"type": "done", "ok": True}
+        model_input = ModelInput(
+            capsule=None,
+            memories=(),
+            xinchao_session=None,
+            xinchao_now=None,
+            application_context="",
+            quoted_context="",
+            space_context="",
+            history=(),
+            current_message={
+                "id": 7, "role": "user", "sender_id": "sienna",
+                "text": "context", "attachments": "[]",
+            },
+        )
         with (
-            patch("server.main.prepare_chat_prompt", return_value="context"),
+            patch("server.main.prepare_chat_prompt", return_value=model_input),
             patch("server.main.stream_chat_events", new=fake_stream),
             patch("server.main.local_executor.chat_settings",
                   return_value={"model": "gpt-5.6-sol", "reasoning_efforts": {}}),
@@ -127,7 +142,9 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
                 "request_context": "", "personalization": "少用 emoji",
             }, [])
         self.assertEqual(result["text"], "好的")
-        self.assertEqual(calls, [("context", "gpt-5.6-sol", "low", "少用 emoji")])
+        self.assertEqual(calls, [(
+            serialize_model_input(model_input), "gpt-5.6-sol", "low", "少用 emoji",
+        )])
 
 
 class PersonalizationStaticTest(unittest.TestCase):
