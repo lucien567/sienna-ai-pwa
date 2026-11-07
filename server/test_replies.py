@@ -14,8 +14,29 @@ from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
 from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
+from server.model_input import ModelInput
 from server.replies import ReplyCoordinator, ReplyError, recent_reply_diagnostics
 from server.storage import ChatStorage
+
+
+def projected_input(message_id: int) -> ModelInput:
+    return ModelInput(
+        capsule=None,
+        memories=(),
+        xinchao_session=None,
+        xinchao_now=None,
+        application_context="",
+        quoted_context="",
+        space_context="",
+        history=(),
+        current_message={
+            "id": message_id,
+            "role": "user",
+            "sender_id": "sienna",
+            "text": f"PROJECTED:{message_id}",
+            "attachments": "[]",
+        },
+    )
 
 
 class FakeMemory:
@@ -276,7 +297,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     async def test_compatible_providers_use_the_shared_projected_prompt(self):
         async def context_prompt(_conversation_id, message_id, external):
             external["_projection_observer"]({"projection_mode": "plain"})
-            return f"PROJECTED:{message_id}"
+            return projected_input(message_id)
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
@@ -287,7 +308,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             await coordinator.submit(provider, "sienna", "claude", provider, "原始问题", [])
             await coordinator.wait_idle(provider)
             job = self.executor.jobs[-1]
-            self.assertTrue(job["text"].startswith("PROJECTED:"))
+            self.assertEqual(job["text"], "原始问题")
+            self.assertIsInstance(job["model_input"], ModelInput)
+            self.assertTrue(job["model_input"].current_message["text"].startswith("PROJECTED:"))
             self.assertEqual(job["history"], [])
             self.assertFalse(job["include_memory"])
             self.assertEqual(job["home_memory"], "")
@@ -298,7 +321,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         async def context_prompt(_conversation_id, message_id, external):
             external["_projection_observer"]({"projection_mode": next(modes)})
-            return f"PROJECTED:{message_id}"
+            return projected_input(message_id)
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
@@ -311,14 +334,20 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         first, second, third = self.executor.jobs[-3:]
         self.assertEqual(first["thread_id"], "")
-        self.assertTrue(first["text"].startswith("PROJECTED:"))
-        self.assertEqual(first["xinchao_state"], "")
+        self.assertEqual(first["text"], "第一轮")
+        self.assertIsInstance(first["model_input"], ModelInput)
+        self.assertEqual(first["xinchao_session"], {})
+        self.assertEqual(first["xinchao_now"], {})
         self.assertEqual(second["thread_id"], "claude_code_cli:thread")
         self.assertEqual(second["text"], "第二轮")
-        self.assertEqual(second["xinchao_state"], "NOW")
+        self.assertIsNone(second["model_input"])
+        self.assertEqual(second["xinchao_session"], {})
+        self.assertEqual(second["xinchao_now"]["text"], "NOW")
         self.assertEqual(third["thread_id"], "")
-        self.assertTrue(third["text"].startswith("PROJECTED:"))
-        self.assertEqual(third["xinchao_state"], "")
+        self.assertEqual(third["text"], "第三轮")
+        self.assertIsInstance(third["model_input"], ModelInput)
+        self.assertEqual(third["xinchao_session"], {})
+        self.assertEqual(third["xinchao_now"], {})
 
     async def test_fastapi_owns_memory_routing_storage_and_publication(self):
         stream = self.events.stream("main")
@@ -350,7 +379,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
         self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["request_context"], "SESSION\n\nNOW")
+        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(external["xinchao_now"]["text"], "NOW")
         self.assertEqual(self.executor.jobs, [])
         self.assertEqual(
             [row["text"] for row in self.storage.history("main", 0, 10)],
@@ -689,7 +719,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(job["ob_memory"], "")
         self.assertNotIn("shared_memory", job)
         self.assertEqual(job["text"], "你好")
-        self.assertEqual(job["xinchao_state"], "SESSION\n\nNOW")
+        self.assertEqual(job["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(job["xinchao_now"]["text"], "NOW")
         self.assertNotIn("request_context", job)
         self.assertEqual(self.codex_calls, [])
 
@@ -730,7 +761,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         rows = self.storage.history("main", 0, 10)
         self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["sender_id"], "xinchao-bridge-self-signal")
-        self.assertEqual(self.codex_calls[-1][2]["request_context"], "SESSION")
+        self.assertEqual(self.codex_calls[-1][2]["xinchao_session"]["text"], "SESSION")
+        self.assertEqual(self.codex_calls[-1][2]["xinchao_now"]["text"], "")
 
         repeated, duplicate = await self.coordinator.submit_bridge(
             "main",
@@ -1183,8 +1215,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(calls[0][1], True)
         self.assertEqual(calls[1][1], False)
-        self.assertEqual(self.codex_calls[0][2]["request_context"], "SESSION-REFRESH\n\nNOW")
-        self.assertEqual(self.codex_calls[1][2]["request_context"], "SESSION-CACHED\n\nNOW")
+        self.assertEqual(self.codex_calls[0][2]["xinchao_session"]["text"], "SESSION-REFRESH")
+        self.assertEqual(self.codex_calls[0][2]["xinchao_now"]["text"], "NOW")
+        self.assertEqual(self.codex_calls[1][2]["xinchao_session"]["text"], "SESSION-CACHED")
+        self.assertEqual(self.codex_calls[1][2]["xinchao_now"]["text"], "NOW")
 
     async def test_codex_auto_draft_does_not_block_manual_and_reconciles_after_it(self):
         auto_started = asyncio.Event()
