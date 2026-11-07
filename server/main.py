@@ -630,7 +630,7 @@ async def send_reply(body: ReplySend):
     try:
         message = await reply_coordinator.submit(
             body.conversation_id,
-            body.sender_id,
+            "sienna",
             body.agent_id,
             body.provider_id,
             body.text,
