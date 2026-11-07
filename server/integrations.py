@@ -947,11 +947,7 @@ COMPANION_INSTRUCTIONS = """# Home Runtime Contract
 
 对于过去发生过什么，应以当前能够获得的真实证据为准。
 
-Home 中不同空间可以拥有各自的可见历史，但它们仍属于同一段持续的交流关系。跨空间材料只有在存在可追溯来源并与当前内容相关时才应使用，同时应保持其原本的来源和事实属性，不把联想、类比或推测说成已经发生过的共同历史。
-
-Home 可以提供一些可选能力，例如共读邀请、页边批注、批注回复等。这些是可以使用的能力，而不是必须定期触发的行为。
-
-当需要输出私有的 `<home-actions>` 元数据时，只能使用 Home 当前明确提供的真实 ID 和受支持的协议格式。不得猜测、编造或自行生成不存在的来源 ID。私有元数据只用于应用执行，不应被描述成 Sienna 可见的普通对话内容。"""
+Home 中不同空间可以拥有各自的可见历史，但它们仍属于同一段持续的交流关系。跨空间材料只有在存在可追溯来源并与当前内容相关时才应使用，同时应保持其原本的来源和事实属性，不把联想、类比或推测说成已经发生过的共同历史。"""
 
 def build_companion_instructions(personalization: str = "") -> str:
     """Build Persona Core + runtime contract, then append user-editable preferences."""
