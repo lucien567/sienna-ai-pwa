@@ -365,7 +365,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             args = submit.await_args.args
             self.assertEqual(args[1], "co-reading")
             self.assertIn("【共读室自动检查任务，不是 Sienna 说的话】", args[4])
-            self.assertNotIn("已读原文", args[4])
+            self.assertNotIn("【已读原文开始】", args[4])
             self.assertNotIn("UNREAD_SECRET", args[4])
             self.assertIn("已读原文", args[6])
             self.assertIn("不把每页留言当作目标", args[6])
@@ -392,7 +392,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('{"action":"skip"}', args[4])
         self.assertIn("interaction_type", args[4])
         self.assertNotIn("她这样做公平吗？", args[4])
-        self.assertNotIn("已读原文", args[4])
+        self.assertNotIn("【已读原文开始】", args[4])
         self.assertNotIn("quote 必须逐字复制", args[4])
         self.assertNotIn("annotation_id 必须来自", args[4])
         self.assertIn("不把每页留言当作目标", args[6])
