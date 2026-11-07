@@ -158,7 +158,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
             memory, FakeExecutor(), codex_reply, writer, present_reply=self.space.present_reply, voice_service=self.service)
         await coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
         await asyncio.wait_for(coordinator.wait_idle("main"), 3)
-        self.assertIn("Optional extra voice actions", calls[0]["turn_context"])
+        self.assertIn("Optional extra voice actions", calls[0]["application_context"])
         rows = self.storage.history("main", 0, 10)
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1]["text"], "我在。\n\n过来坐一会儿。")
