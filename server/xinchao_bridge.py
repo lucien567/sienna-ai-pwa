@@ -21,6 +21,11 @@ _REASON_LABEL = {
     "scheduled_interaction": "预约",
     "user_feedback": "反馈",
 }
+_USER_ORIGINATED_SENDERS = frozenset({"sienna", "xinchao-bridge-cabin"})
+
+
+def is_user_originated_sender(sender_id: object) -> bool:
+    return str(sender_id or "") in _USER_ORIGINATED_SENDERS
 
 
 @dataclass(frozen=True)
