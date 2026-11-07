@@ -318,6 +318,35 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("user-originated", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
+    def test_bridge_metadata_survives_until_provider_serialization(self):
+        projection = ProjectionResult(
+            capsule=None,
+            tail=[{
+                "id": 42,
+                "conversation_id": "main",
+                "role": "user",
+                "sender_id": "xinchao-bridge-cabin",
+                "text": "记得看一下窗边的信。",
+                "attachments": "[]",
+                "bridge_reason": "user_note",
+            }],
+            state_to_persist=None,
+            mode="plain",
+        )
+
+        model_input = build_model_input(projection, {})
+        current = model_input.current_message
+        self.assertEqual(current["source_type"], "xinchao_bridge")
+        self.assertEqual(current["bridge_reason"], "user_note")
+        self.assertEqual(current["response_mode"], "ambient")
+
+        prompt = serialize_model_input(model_input)
+        self.assertIn("source_type=xinchao_bridge", prompt)
+        self.assertIn("bridge_reason=user_note", prompt)
+        self.assertIn("response_mode=ambient", prompt)
+        self.assertIn("记得看一下窗边的信。", prompt)
+        self.assertNotIn("不用特意回", prompt)
+
     def test_final_input_keeps_types_until_codex_serialization(self):
         projection = ProjectionResult(
             capsule={"items": [], "bridge": "unfinished"},
