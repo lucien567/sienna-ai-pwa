@@ -243,6 +243,9 @@ def _summary_rules() -> str:
         "Do not invent quotes, feelings, events, or conclusions. "
         "Omit repetition, completed trivial exchanges and unrelated searchable facts. "
         "Keep the order of important changes clear. "
+        "If a user-curated previous summary is supplied, prefer its corrected "
+        "wording over older automatic summaries. Do not freeze it: explicit newer "
+        "user corrections in the provided conversation take precedence. "
         "Return exactly {\"items\":[{\"kind\":\"active\",\"text\":\"...\","
         "\"source_message_ids\":[1]}],\"bridge\":\"...\"}. "
         "Allowed kinds: active, open, decision, correction. At most 12 items; "
@@ -289,6 +292,16 @@ def _split_summary_evidence(messages: list[dict[str, object]]) -> list[list[dict
 
 async def summarize_context(request: SummaryRequest) -> str:
     previous = ""
+    curated = ""
+    if request.manual_revision is not None:
+        curated = (
+            "User-curated summary revision (not a fresh user request). Keep the "
+            "meaning and corrections unless explicitly superseded by later user "
+            "messages. For conflicts, prefer the newer user correction; do not "
+            "silently revert to an older auto-generated claim.\n"
+            + json.dumps(request.manual_revision, ensure_ascii=False, separators=(",", ":"))
+            + "\n\n"
+        )
     if not request.rebuild and request.previous_capsule is not None:
         previous = (
             "Previous validated capsule (may include older source IDs):\n"
@@ -298,7 +311,7 @@ async def summarize_context(request: SummaryRequest) -> str:
     chunks = _split_summary_evidence(request.messages)
     if len(chunks) <= 1:
         return await _generate_context_capsule(
-            _summary_rules() + "\n\n" + previous
+            _summary_rules() + "\n\n" + curated + previous
             + "Raw conversation evidence:\n" + _serialize_messages(request.messages)
         )
 
@@ -327,7 +340,7 @@ async def summarize_context(request: SummaryRequest) -> str:
         + "\n\nMerge these chronological partial summaries into ONE updated capsule. "
         "Remove duplicates, retain the latest correction, and preserve original source IDs; "
         "do not invent or renumber source IDs.\n\n"
-        + previous + merge_input
+        + curated + previous + merge_input
     )
 
 
