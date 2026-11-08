@@ -1425,7 +1425,7 @@ class ChatStorage:
         with self._database() as db:
             result = db.execute(
                 "UPDATE conversations SET context_state = ? "
-                "WHERE id = ? AND context_state = ?",
+                "WHERE id = ? AND COALESCE(context_state, '') = ?",
                 (encoded, conversation_id, expected_raw),
             )
         return result.rowcount == 1
