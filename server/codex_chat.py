@@ -29,7 +29,7 @@ _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 _NATIVE_MEMORY_NOTE = (
     "心潮念的原生 MCP 工具可供你自主使用，包括记忆、动态状态、个人备忘和可选的公共留言板。"
-    "按照工具真实结果行事，不要声称未发生的写入；不要把私密对话、个人资料或凭据发布到公共空间。"
+    "Home 已自动结算实际对话和提交 OB grow；不用每轮重复调用 xinchao_event 或 grow，但重要瞬间可自主 hold。" "按照真实工具结果行事，不要把私密对话、个人资料或凭据发布到公共空间。"
 )
 
 
