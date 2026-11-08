@@ -1,6 +1,7 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import asyncio
+from datetime import datetime, timezone
 import os
 import gzip
 import hmac
@@ -33,7 +34,7 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import estimate_text_tokens, project_context
+from server.context_projection import estimate_text_tokens, project_context, validated_summary_state, _valid_capsule
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
@@ -175,6 +176,12 @@ class ChatRequest(BaseModel):
     application_context: str = Field(default="", max_length=200_000)
     quoted_context: str = Field(default="", max_length=200_000)
     space_context: str = Field(default="", max_length=200_000)
+
+
+class SummaryContentEdit(BaseModel):
+    updated_at: str = Field(min_length=1, max_length=80)
+    items: list[str] = Field(min_length=1, max_length=12)
+    bridge: str = Field(default="", max_length=1_000)
 
 
 class ReplySend(BaseModel):
@@ -628,6 +635,107 @@ async def delete_reply_conversation(conversation_id: str):
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
     return {"ok": True}
+
+
+def _conversation_summary_details(conversation_id: str) -> tuple[dict[str, object] | None, str, list[dict[str, object]]]:
+    conversation = storage.get_conversation(conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        return None, str(conversation.get("context_state") or ""), []
+    messages, raw_state = storage.load_projection_inputs(conversation_id, latest_id)
+    state = validated_summary_state(messages, raw_state)
+    return state, str(conversation.get("context_state") or ""), messages
+
+
+def _summary_public(conversation_id: str) -> dict[str, object]:
+    state, _, messages = _conversation_summary_details(conversation_id)
+    capsule = state["capsule"] if state else None
+    return {
+        "conversation_id": conversation_id,
+        "scope": "reading" if conversation_id.startswith("reading-") else "chat",
+        "items": capsule.get("items", []) if capsule else [],
+        "bridge": capsule.get("bridge", "") if capsule else "",
+        "updated_at": state["updated_at"] if state else "",
+        "covered_through_message_id": state["covered_through_message_id"] if state else None,
+        "estimated_raw_tokens": sum(
+            estimate_text_tokens(str(row.get("text") or "")) + 8
+            for row in messages
+        ),
+        "estimated_summary_tokens": estimate_text_tokens(
+            json.dumps(capsule, ensure_ascii=False)
+        ) if capsule else 0,
+        "manually_edited": bool(state.get("manually_edited")) if state else False,
+    }
+
+
+@app.get("/relay/app/conversations/{conversation_id}/summary")
+async def get_conversation_summary(conversation_id: str):
+    return _summary_public(conversation_id)
+
+
+@app.post("/relay/app/conversations/{conversation_id}/summary/compress")
+async def compress_conversation_summary(conversation_id: str):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
+    if storage.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        raise HTTPException(status_code=409, detail="这段会话还没有可整理的聊天")
+    messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
+    projected = await project_context(messages, prior, summarize_context, force=True)
+    if projected.state_to_persist is None:
+        return {"changed": False, **_summary_public(conversation_id)}
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话状态已变化，请重试")
+    old = storage.get_conversation(conversation_id)
+    raw = str(old.get("context_state") or "") if old else ""
+    expected = json.dumps(prior, ensure_ascii=False, separators=(",", ":")) if prior else ""
+    if raw != expected:
+        raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
+    if raw:
+        accepted = storage.save_context_state_if_unchanged(
+            conversation_id, raw, projected.state_to_persist,
+        )
+        if not accepted:
+            raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
+    else:
+        storage.save_context_state(conversation_id, projected.state_to_persist)
+    return {"changed": True, **_summary_public(conversation_id)}
+
+
+@app.put("/relay/app/conversations/{conversation_id}/summary")
+async def edit_conversation_summary(conversation_id: str, body: SummaryContentEdit):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再修改摘要")
+    state, expected_raw, messages = _conversation_summary_details(conversation_id)
+    if state is None or state["updated_at"] != body.updated_at:
+        raise HTTPException(status_code=409, detail="摘要已更新，请重新打开后修改")
+    old_items = state["capsule"]["items"]
+    if len(old_items) != len(body.items):
+        raise HTTPException(status_code=422, detail="只能修改现有条目，不能改变来源数量")
+    updated_items = [
+        {**old, "text": edited.strip()}
+        for old, edited in zip(old_items, body.items)
+    ]
+    capsule = {"items": updated_items, "bridge": body.bridge.strip()}
+    indexed = {int(item["id"]): item for item in messages}
+    if _valid_capsule(
+        capsule, indexed, conversation_id,
+        int(state["covered_through_message_id"]),
+    ) is None:
+        raise HTTPException(status_code=422, detail="摘要内容或来源校验未通过")
+    new_state = {
+        **state,
+        "capsule": capsule,
+        "manually_edited": True,
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if not storage.save_context_state_if_unchanged(conversation_id, expected_raw, new_state):
+        raise HTTPException(status_code=409, detail="摘要刚刚更新，请刷新后重试")
+    return _summary_public(conversation_id)
 
 
 @app.get("/relay/app/conversations")
