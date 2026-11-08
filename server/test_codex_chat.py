@@ -54,6 +54,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn('mcp_servers.xinchao.url="http://127.0.0.1:18110/mcp"', command)
         self.assertIn('mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
         self.assertIn('mcp_servers.xinchao.default_tools_approval_mode="approve"', command)
+        self.assertIn('mcp_servers.xinchao.tools.board_post.approval_mode="approve"', command)
         self.assertNotIn("test-token-not-a-secret", " ".join(command))
         self.assertIn("features.shell_tool=false", command)
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
