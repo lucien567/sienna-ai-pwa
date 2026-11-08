@@ -42,7 +42,7 @@ def _native_memory_mcp_overrides() -> list[str]:
     return [
         f"mcp_servers.xinchao.url={json.dumps(base_url + '/mcp')}",
         'mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
-        'mcp_servers.xinchao.default_tools_approval_mode="auto"',
+        'mcp_servers.xinchao.default_tools_approval_mode="approve"',
     ]
 
 
