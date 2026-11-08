@@ -724,6 +724,7 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
         **state,
         "capsule": capsule,
         "manually_edited": True,
+        "manual_revision": capsule,
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
     if not storage.save_context_state_if_unchanged(conversation_id, expected_raw, new_state):
