@@ -1045,6 +1045,31 @@ class ReplyCoordinator:
                     )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
+
+            # One provider-neutral OB intake after the real reply is saved.
+            # Keep the original words in SQLite; OB grow performs its own merge.
+            if effective_memory_eligible:
+                remember = getattr(self.memory, "remember_exchange", None)
+                if callable(remember):
+                    remembered_text = (
+                        str(reading_outcome.get("text") or "").strip()
+                        if source_sender_id == "co-reading" else reply_text
+                    )
+                    source_text = (
+                        reading_event_text or "[Lucien 自主共读行动]"
+                        if source_sender_id == "co-reading" else text
+                    )
+                    if remembered_text and remembered_text != "[SKIP]":
+                        try:
+                            await asyncio.wait_for(remember(
+                                conversation_id=conversation_id,
+                                message_id=message_id,
+                                user_text=source_text,
+                                assistant_text=remembered_text,
+                                source="reading" if conversation_id.startswith("reading-") else "chat",
+                            ), timeout=90)
+                        except Exception:
+                            _LOG.warning("OB native grow failed; SQLite conversation remains available", exc_info=True)
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(
