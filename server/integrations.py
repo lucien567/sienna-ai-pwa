@@ -386,9 +386,14 @@ class MemoryService:
         """Send a completed, real conversation to original OB grow, without summarizing it."""
         if not user_text.strip() or not assistant_text.strip():
             return ""
+        source_line = (
+            "场景：Lucien 在共读室自行产生的批注或交流"
+            if source == "reading" and user_text.strip() == "[Lucien 自主共读行动]"
+            else f"Sienna：{user_text.strip()}"
+        )
         content = (
             f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\n"
-            f"Sienna：{user_text.strip()}\nLucien：{assistant_text.strip()}"
+            f"{source_line}\nLucien：{assistant_text.strip()}"
         )
         result = str(await self._tool("grow", {
             "content": content, "source": f"home:{source}:{conversation_id}:{message_id}",
