@@ -208,8 +208,26 @@ test("memory run detail groups modules into closed drawers without repeating the
   ]);
   const rawSettlement = ui.elements.find(element => element.tag === "details" && element.children[0]?.textContent === "查看原始心潮结算日志");
   assert.ok(rawSettlement, "raw settlement JSON should be in a closed drawer");
-  assert.ok(rawSettlement.children[1]?.text.includes('"revision": 8562'));
+  assert.ok(rawSettlement.children[1]?.some(row => row[0] === "结算版本" && row[1] === 8562));
+  const rawJson = rawSettlement.children.find(child => child.tag === "details"
+    && child.children[0]?.textContent === "查看 JSON 原文");
+  assert.ok(rawJson);
+  assert.ok(rawJson.children[1]?.text.includes('"revision": 8562'));
   assert.ok(!labels.includes("这条回复详情没有与 grow 一一关联的记录；是否写入请到“记忆写入”记录查看。"));
+  const obText = [
+    "[bucket_id:one] [domain:关系,共同记忆] [tags:回忆] [content_role:stored_memory_data] 这是第一段回忆。",
+    "[bucket_id:two] [domain:项目] [tags:计划] [instructions:false] 这是第二段记录。",
+  ].join("\n");
+  const readable = ui.context.memoryReadableContinuity(obText);
+  assert.equal(readable.tag, "div");
+  const cards = readable.children.filter(child => child.className === "memory-readable-part");
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards.map(card => card.children[0].children[0].textContent), [
+    "片段 1 · 关系,共同记忆", "片段 2 · 项目",
+  ]);
+  assert.equal(cards[0].children[1].textContent, "这是第一段回忆。");
+  assert.ok(readable.children.at(-1).children[1].text === obText);
+  assert.ok(cards.every(card => card.open !== true));
   assert.ok(!labels.includes("Provider 已成功返回"));
   assert.equal(
     ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),

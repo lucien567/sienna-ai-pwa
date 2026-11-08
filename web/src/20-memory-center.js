@@ -281,6 +281,58 @@ function memoryRunLine(item, record, callItem = item) {
   return `调用 ${memoryCallEvidence(callItem)} · 返回 ${memoryReturnEvidence(item, callItem)} · 带入 ${memoryInjectionEvidence(item, record, callItem)}`;
 }
 
+function memoryContinuityParts(text) {
+  const source = String(text || "");
+  const markers = [...source.matchAll(/\[bucket_id:[^\]\r\n]+\]/g)];
+  if (!markers.length || markers.length > 40) return [];
+  const parts = [];
+  const leading = source.slice(0, markers[0].index).trim();
+  if (leading) parts.push({ label: "前置内容", text: leading });
+  markers.forEach((marker, index) => {
+    const fragment = source.slice(marker.index + marker[0].length, index + 1 < markers.length ? markers[index + 1].index : source.length);
+    const metadata = fragment.match(/^\s*(?:\[(?:domain|tags|content_role|instructions):[^\]\r\n]*\]\s*)*/)?.[0] || "";
+    const domain = metadata.match(/\[domain:([^\]]+)\]/)?.[1]?.trim();
+    const body = fragment.slice(metadata.length).replace(/^\s*---\s*/, "").replace(/\s*---\s*$/, "").trim();
+    parts.push({ label: domain || "未分类", text: body || fragment.trim() });
+  });
+  return parts;
+}
+
+function memoryReadableContinuity(text) {
+  const parts = memoryContinuityParts(text);
+  if (!parts.length) return memoryTextBlock("内容", text, "无内容");
+  const content = memoryElement("div", "memory-readable-continuity");
+  content.append(memoryElement("h4", "memory-subheading", "OB 汇总内容 · " + parts.length + " 段"));
+  parts.forEach((part, index) => {
+    const card = memoryElement("details", "memory-readable-part");
+    const summary = memoryElement("summary", "memory-readable-part-summary");
+    summary.append(
+      memoryElement("span", "memory-readable-part-name", "片段 " + (index + 1) + " · " + part.label),
+      memoryElement("span", "memory-readable-part-preview", part.text.length > 90 ? part.text.slice(0, 90) + "…" : part.text),
+    );
+    card.append(summary, memoryElement("p", "memory-readable-part-body", part.text));
+    content.append(card);
+  });
+  const raw = memoryElement("details", "memory-readable-raw");
+  raw.append(memoryElement("summary", "", "查看完整原始汇总"), memoryTextBlock("原始汇总", text, "无内容"));
+  content.append(raw);
+  return content;
+}
+
+function memorySettlementSummary(settlement) {
+  const interaction = settlement.interaction && typeof settlement.interaction === "object" ? settlement.interaction : {};
+  const awareness = settlement.pendingAwareness && typeof settlement.pendingAwareness === "object" ? settlement.pendingAwareness : {};
+  const rows = [];
+  if (settlement.revision !== undefined) rows.push(["结算版本", settlement.revision]);
+  if (settlement.consciousness !== undefined) rows.push(["当前意识状态", settlement.consciousness === "awake" ? "清醒" : settlement.consciousness]);
+  if (interaction.applied !== undefined) rows.push(["本轮互动是否应用", interaction.applied === true ? "是" : interaction.applied === false ? "否" : "未记录"]);
+  if (interaction.reasonCode) rows.push(["原因", interaction.reasonCode === "no_interaction_outcome" ? "本轮没有形成可结算的互动结果" : interaction.reasonCode]);
+  if (Array.isArray(interaction.affectedDrives)) rows.push(["影响驱力", interaction.affectedDrives.length ? interaction.affectedDrives.join(" · ") : "无"]);
+  if (awareness.residue) rows.push(["梦境残留", awareness.residue]);
+  if (settlement.settledHours !== undefined) rows.push(["结算经过小时", settlement.settledHours]);
+  return memoryFacts(rows);
+}
+
 function memoryModuleDrawer(title, item, record, callItem, extraItem = null) {
   const details = memoryElement("details", "memory-item memory-module-drawer");
   const summary = memoryElement("summary", "");
@@ -289,7 +341,9 @@ function memoryModuleDrawer(title, item, record, callItem, extraItem = null) {
     memoryPill(memoryInjectionEvidence(item, record, callItem)),
   );
   details.append(summary, memoryRunFacts(item, record, callItem));
-  if (item) details.append(memoryTextBlock("内容", item.injected_text || item.original_text, "无内容"));
+  if (item) details.append(item.source_id === "recent_continuity"
+    ? memoryReadableContinuity(item.injected_text || item.original_text)
+    : memoryTextBlock("内容", item.injected_text || item.original_text, "无内容"));
   else details.append(memoryElement("p", "muted", "本轮没有返回这一项。"));
   if (extraItem) {
     const extra = memoryElement("section", "memory-module-source");
@@ -483,14 +537,25 @@ function renderMemoryInjectionDetail(record) {
       ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
       ["是否截断", item.was_truncated ? "是" : "否"],
     ];
-    details.append(summaryRow, memoryFacts(facts));
-    if (original === injected) {
-      details.append(memoryTextBlock("原始日志", original, "无内容"));
+    const metadata = memoryElement("details", "memory-readable-raw");
+    metadata.append(memoryElement("summary", "", "查看来源与运行字段"), memoryFacts(facts));
+    details.append(summaryRow, metadata);
+    if (item.classification === "xinchao_section" && item.source_id === "recent_continuity" && memoryContinuityParts(injected || original).length) {
+      details.append(memoryReadableContinuity(injected || original));
+      if (original !== injected) {
+        const sourceText = memoryElement("details", "memory-readable-raw");
+        sourceText.append(memoryElement("summary", "", "查看检索原文"), memoryTextBlock("检索原文", original, "无内容"));
+        details.append(sourceText);
+      }
     } else {
-      details.append(
-        memoryTextBlock("原始日志", original, "无内容"),
-        memoryTextBlock("发送内容", injected, "无内容"),
-      );
+      const logs = memoryElement("details", "memory-readable-raw");
+      logs.append(memoryElement("summary", "", "查看原始内容"));
+      if (original === injected) {
+        logs.append(memoryTextBlock("原始日志", original, "无内容"));
+      } else {
+        logs.append(memoryTextBlock("原始日志", original, "无内容"), memoryTextBlock("发送内容", injected, "无内容"));
+      }
+      details.append(logs);
     }
     if (item.error) details.append(memoryElement("p", "memory-error", item.error));
     if (isHeart) technicalHeart.append(details);
@@ -500,7 +565,13 @@ function renderMemoryInjectionDetail(record) {
     const rawSettlement = memoryElement("details", "memory-item");
     rawSettlement.append(
       memoryElement("summary", "", "查看原始心潮结算日志"),
-      memoryTextBlock("原始心潮结算日志", JSON.stringify(settlement, null, 2)),
+      memorySettlementSummary(settlement),
+      (() => {
+        const json = memoryElement("details", "memory-readable-raw");
+        json.append(memoryElement("summary", "", "查看 JSON 原文"),
+          memoryTextBlock("原始心潮结算日志", JSON.stringify(settlement, null, 2)));
+        return json;
+      })(),
     );
     technical.append(rawSettlement);
   }
