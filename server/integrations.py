@@ -1147,6 +1147,113 @@ class LocalExecutor:
             raise ProviderError("provider streaming reply ended without completion")
         return "".join(chunks), usage
 
+    async def _api_native_roundtrips(
+        self, endpoint: str, headers: dict[str, str],
+        body: dict[str, object], anthropic: bool,
+    ) -> dict[str, object] | None:
+        """Use the live Xinchao MCP catalog through provider-native function calling."""
+        if self.memory_service is None:
+            return None
+        try:
+            catalog = await self.memory_service.available_tools()
+        except Exception:
+            _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
+            return None
+        if not catalog:
+            return None
+        tools = []
+        for entry in catalog:
+            schema = entry.get("inputSchema")
+            if not isinstance(schema, dict):
+                continue
+            name = str(entry["name"])
+            description = str(entry.get("description") or entry.get("title") or name)
+            if anthropic:
+                tools.append({"name": name, "description": description, "input_schema": schema})
+            else:
+                tools.append({"type": "function", "function": {
+                    "name": name, "description": description, "parameters": schema,
+                }})
+        if not tools:
+            return None
+        request_body = {**body, "tools": tools}
+        request_body["system"] = (
+            str(request_body.get("system") or "")
+            + "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
+        ) if anthropic else request_body.get("system")
+        if not anthropic:
+            request_body["messages"] = list(request_body["messages"])
+            system_message = dict(request_body["messages"][0])
+            system_message["content"] += "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
+            request_body["messages"][0] = system_message
+        else:
+            request_body["messages"] = list(request_body["messages"])
+
+        for step in range(5):
+            if step == 4:
+                # An explicit text turn avoids an endless tool loop.
+                request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
+            try:
+                response = await self.request(
+                    endpoint, method="POST", body=request_body, headers=headers, timeout=120,
+                )
+            except HTTPError as error:
+                # Not every OpenAI-compatible endpoint implements function calling.
+                if step == 0 and error.code in {400, 422}:
+                    _LOG.warning("Compatible provider declined native tools; retrying ordinary chat")
+                    return None
+                raise
+            content = response.get("content") if anthropic else None
+            choices = response.get("choices") if not anthropic else None
+            first = choices[0] if isinstance(choices, list) and choices else {}
+            message = first.get("message") if isinstance(first, dict) else None
+            calls = (
+                [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
+                if anthropic and isinstance(content, list) else
+                (message.get("tool_calls") or []) if isinstance(message, dict) else []
+            )
+            if not calls:
+                return response
+            if step == 4:
+                raise ProviderError("provider continued calling tools after tool_choice=none")
+            if anthropic:
+                request_body["messages"].append({"role": "assistant", "content": content})
+                results = []
+                for call in calls:
+                    name = str(call.get("name") or "")
+                    arguments = call.get("input")
+                    arguments = arguments if isinstance(arguments, dict) else {}
+                    try:
+                        answer = await self.memory_service.call_native_tool(name, arguments)
+                    except Exception as error:
+                        answer = f"工具调用失败：{type(error).__name__}"
+                    results.append({
+                        "type": "tool_result", "tool_use_id": str(call.get("id") or ""),
+                        "content": answer[:10000],
+                    })
+                request_body["messages"].append({"role": "user", "content": results})
+            else:
+                request_body["messages"].append({
+                    "role": "assistant", "content": message.get("content"),
+                    "tool_calls": calls,
+                })
+                for call in calls:
+                    fn = call.get("function") if isinstance(call, dict) else None
+                    fn = fn if isinstance(fn, dict) else {}
+                    name = str(fn.get("name") or "")
+                    try:
+                        arguments = json.loads(str(fn.get("arguments") or "{}"))
+                        if not isinstance(arguments, dict):
+                            raise ValueError("invalid tool arguments")
+                        answer = await self.memory_service.call_native_tool(name, arguments)
+                    except Exception as error:
+                        answer = f"工具调用失败：{type(error).__name__}"
+                    request_body["messages"].append({
+                        "role": "tool", "tool_call_id": str(call.get("id") or ""),
+                        "content": answer[:10000],
+                    })
+        raise ProviderError("native tool turn budget exceeded")
+
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
@@ -1205,7 +1312,23 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+        native_result = await self._api_native_roundtrips(endpoint, headers, body, anthropic)
+        if native_result is not None:
+            result = native_result
+            # Native tool turns use complete provider messages so tool-call
+            # arguments can be executed safely; publish the final text only.
+            callback = job.get("_reply_delta_observer")
+            if config.get("stream_enabled") is True and callable(callback):
+                if anthropic:
+                    value = "\n".join(str(item.get("text")) for item in result.get("content") or []
+                                      if isinstance(item, dict) and item.get("type") == "text")
+                else:
+                    choices = result.get("choices")
+                    first = choices[0] if isinstance(choices, list) and choices else {}
+                    value = str((first.get("message") or {}).get("content") or "")
+                if value:
+                    callback(value)
+        elif config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
             loop = asyncio.get_running_loop()
             callback = job["_reply_delta_observer"]
             def emit(delta: str) -> None:
@@ -1236,10 +1359,11 @@ class LocalExecutor:
                 "text": reply, "thread_id": thread_id,
                 "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
             }
-        try:
-            result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
-        except HTTPError as error:
-            raise _http_error(error, provider) from error
+        if native_result is None:
+            try:
+                result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
+            except HTTPError as error:
+                raise _http_error(error, provider) from error
         if anthropic:
             content = result.get("content")
             reply = "\n".join(
