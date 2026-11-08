@@ -15,6 +15,7 @@ function records(kind, numbers) {
 
 function fixture(data, { waitForInjections } = {}) {
   const textBlocks = [];
+  const elements = [];
   const list = {
     children: [],
     append(...nodes) { this.children.push(...nodes); },
@@ -43,10 +44,15 @@ function fixture(data, { waitForInjections } = {}) {
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
     memoryDetailDialog: dialog, memoryDetailBody: detailBody,
     formatMemoryTime: String,
-    memoryElement: (tag, className, text) => ({
-      tag, className, textContent: text,
-      append() {}, addEventListener() {},
-    }),
+    memoryElement: (tag, className, text) => {
+      const element = {
+        tag, className, textContent: text, children: [],
+        append(...children) { this.children.push(...children); },
+        addEventListener() {},
+      };
+      elements.push(element);
+      return element;
+    },
     memoryPill: text => ({ text }),
     memoryFacts: values => values,
     memoryTextBlock: (title, text) => {
@@ -89,7 +95,7 @@ function fixture(data, { waitForInjections } = {}) {
     renderMemoryWriteCard = item => ({ kind: "writes", item });
     renderMemoryInjectionCard = item => ({ kind: "injections", item });
   `, context);
-  return { context, list, loadMore, buttons, requests, detailBody, dialog, textBlocks };
+  return { context, list, loadMore, buttons, requests, detailBody, dialog, textBlocks, elements };
 }
 
 test("unified view merges two paginated sources in global time order", async () => {
@@ -154,17 +160,48 @@ test("detail dialog resets content scroll when opening a new record", () => {
   assert.equal(ui.detailBody.scrollTop, 0);
 });
 
-test("xinchao envelope body is not repeated beside its section bodies", () => {
+test("memory run detail groups modules into closed drawers without repeating the xinchao envelope", () => {
   const ui = fixture({ writes: [], injections: [] });
   ui.context.renderMemoryInjectionDetail({
     retrieval_status: "not_requested",
     actual_injected_count: null,
+    context_status: "prepared",
+    request_status: "attempted",
+    provider_status: "succeeded",
+    excluded_count: 1,
     items: [
-      { classification: "xinchao_context", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
-      { classification: "xinchao_section", source_id: "dynamic_state", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
-      { classification: "xinchao_section", source_id: "recent_continuity", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
+      { classification: "xinchao_context", retrieval_status: "succeeded", selection_status: "selected", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
+      { classification: "xinchao_now", retrieval_status: "succeeded", selection_status: "selected", original_text: "NOW", injected_text: "NOW" },
+      { classification: "xinchao_section", source_id: "dynamic_state", retrieval_status: "succeeded", selection_status: "selected", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
+      { classification: "xinchao_section", source_id: "recent_continuity", retrieval_status: "succeeded", selection_status: "selected", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
+      { classification: "xinchao_section", source_id: "dream_residue", retrieval_status: "succeeded", selection_status: "selected", original_text: "DREAM", injected_text: "DREAM" },
+      { classification: "space_context", retrieval_status: "succeeded", selection_status: "selected", original_text: "SPACE", injected_text: "SPACE" },
+      { classification: "context_capsule", title: "Capsule", retrieval_status: "succeeded", selection_status: "not_selected", original_text: "CAPSULE", injected_text: "CAPSULE" },
     ],
   });
 
-  assert.deepEqual(ui.textBlocks.map(block => block.text), ["DYNAMIC", "CONTINUITY"]);
+  assert.deepEqual(
+    ui.textBlocks.filter(block => block.title === "内容").map(block => block.text),
+    ["DYNAMIC", "NOW", "CONTINUITY", "DREAM", "SPACE", "CAPSULE"],
+  );
+  assert.ok(!ui.textBlocks.some(block => block.title === "内容" && block.text === "ENVELOPE"));
+  const labels = ui.elements.map(element => element.textContent).filter(Boolean);
+  for (const label of [
+    "心潮", "动态状态", "近期连续性（OB）", "梦境残留", "跨空间上下文",
+    "未带入内容", "回复之后发生了什么", "技术记录",
+  ]) assert.ok(labels.includes(label), label);
+  assert.ok(labels.includes("Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"));
+  assert.ok(ui.elements.filter(element => element.tag === "details").every(element => element.open !== true));
+  assert.equal(
+    ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),
+    "调用 无法确认 · 返回 无法确认 · 带入 无法确认",
+  );
+  assert.equal(
+    ui.context.memoryInjectionEvidence(
+      { selection_status: "selected", injection_status: "not_resent_provider_context_untraceable" },
+      { context_status: "prepared", request_status: "attempted", provider_status: "succeeded" },
+    ),
+    "无法确认",
+  );
+  assert.ok(!source.includes("当前来源没有可可靠关联的逐条原始对话证据"));
 });
