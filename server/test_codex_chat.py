@@ -59,6 +59,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("features.shell_tool=false", command)
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         self.assertIn("心潮念的原生 MCP 工具", json.loads(instructions))
+        self.assertIn("没有调用就不得声称被审批或权限拦住", json.loads(instructions))
         for other in (build_policy_command("policy"), build_context_summary_command()):
             self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in other))
 
