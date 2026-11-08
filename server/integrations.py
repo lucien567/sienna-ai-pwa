@@ -1177,10 +1177,11 @@ class LocalExecutor:
         if not tools:
             return None
         request_body = {**body, "tools": tools}
-        request_body["system"] = (
-            str(request_body.get("system") or "")
-            + "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
-        ) if anthropic else request_body.get("system")
+        if anthropic:
+            request_body["system"] = (
+                str(request_body.get("system") or "")
+                + "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
+            )
         if not anthropic:
             request_body["messages"] = list(request_body["messages"])
             system_message = dict(request_body["messages"][0])
@@ -1408,6 +1409,25 @@ class LocalExecutor:
             config.get("bin") or "claude", "-p", "--output-format", "json", "--max-turns", "1",
             "--disallowedTools", "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write",
         ]
+        if self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
+            try:
+                native_catalog = await self.memory_service.available_tools()
+            except Exception:
+                _LOG.warning("Claude MCP catalog unavailable", exc_info=True)
+                native_catalog = []
+            if native_catalog:
+                xinchao_url = self.memory_service.base_url + "/mcp"
+                # Claude resolves this environment placeholder itself; no token
+                # enters command arguments or a committed MCP settings file.
+                config_json = json.dumps({"mcpServers": {"home_xinchao": {
+                    "type": "http", "url": xinchao_url,
+                    "headers": {"Authorization": "Bearer ${DYNAMIC_MIND_TOKEN}"},
+                }}}, ensure_ascii=False)
+                args.extend(("--mcp-config", config_json, "--strict-mcp-config"))
+                args.extend(("--allowedTools", *[
+                    f"mcp__home_xinchao__{str(item['name'])}" for item in native_catalog
+                ]))
+                args[args.index("--max-turns") + 1] = "5"
         if config.get("model"):
             args.extend(("--model", config["model"]))
         if thread_id:
