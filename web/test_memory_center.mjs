@@ -190,7 +190,15 @@ test("memory run detail groups modules into closed drawers without repeating the
     "心潮", "动态状态", "近期连续性（OB）", "梦境残留", "跨空间上下文",
     "未带入内容", "回复之后发生了什么", "技术记录",
   ]) assert.ok(labels.includes(label), label);
-  assert.ok(labels.includes("Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"));
+  for (const title of ["本轮状态", "心潮"]) {
+    const card = ui.elements.find(element => element.tag === "details"
+      && element.children[0]?.tag === "summary"
+      && element.children[0].children.some(child => child.textContent === title));
+    assert.ok(card, `${title} should be an outer drawer`);
+    assert.notEqual(card.open, true);
+  }
+  assert.ok(!labels.includes("Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"));
+  assert.ok(!labels.includes("整封 xinchao_context 只作运行依据；下方按章节展示，不重复铺开同一份正文。"));
   assert.ok(ui.elements.filter(element => element.tag === "details").every(element => element.open !== true));
   assert.equal(
     ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),

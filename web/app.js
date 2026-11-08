@@ -543,7 +543,8 @@ function memoryModuleDrawer(title, item, record, callItem, extraItem = null) {
 
 function memoryCardSummary(title, status) {
   const summary = memoryElement("summary", "memory-card-summary");
-  summary.append(memoryElement("strong", "", title), memoryPill(status));
+  summary.append(memoryElement("strong", "", title));
+  if (status !== undefined) summary.append(memoryPill(status));
   return summary;
 }
 
@@ -560,10 +561,10 @@ function renderMemoryInjectionDetail(record) {
   const handled = new Set([envelope, now, dynamic, continuity, dream, crossSpace, ...longTermItems].filter(Boolean));
   const excludedItems = items.filter(item => item.selection_status === "not_selected" && !handled.has(item));
   const heartPrimary = envelope || dynamic || now || continuity || dream;
-  const conclusion = memoryElement("section", "memory-detail-section memory-conclusion");
+  const conclusion = memoryElement("details", "memory-detail-section memory-conclusion");
   const count = record.actual_injected_count;
   conclusion.append(
-    memoryElement("h3", "", "本轮状态"),
+    memoryCardSummary("本轮状态"),
     memoryFacts([
       ["单独长期记忆检索", memoryLabel(record.retrieval_status)],
       ["心潮", memoryRunLine(heartPrimary, record, envelope || now)],
@@ -574,17 +575,17 @@ function renderMemoryInjectionDetail(record) {
       ["Provider 返回", memoryLabel(record.provider_status)],
       ["加入请求的长期记忆", count === null ? "无法确认" : `${count} 条`],
     ]),
-    memoryElement("p", "memory-evidence-note", "Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"),
+
   );
   if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
   memoryDetailBody.append(conclusion);
 
-  const heart = memoryElement("section", "memory-detail-section memory-module-card");
+  const heart = memoryElement("details", "memory-detail-section memory-module-card");
   heart.append(
-    memoryElement("div", "memory-card-heading", "心潮"),
+    memoryCardSummary("心潮", memoryInjectionEvidence(heartPrimary, record, envelope || now)),
     memoryRunFacts(heartPrimary, record, envelope || now),
-    memoryElement("p", "memory-evidence-note", "整封 xinchao_context 只作运行依据；下方按章节展示，不重复铺开同一份正文。"),
+
     memoryModuleDrawer("动态状态", dynamic, record, envelope, now),
     memoryModuleDrawer("近期连续性（OB）", continuity, record, envelope),
     memoryModuleDrawer("梦境残留", dream, record, envelope),
