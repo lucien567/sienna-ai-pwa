@@ -172,7 +172,7 @@ def _fallback(
     valid_state: dict[str, object] | None,
 ) -> ProjectionResult:
     if valid_state is None:
-        return ProjectionResult(None, _select_tail(messages, _FALLBACK_TOKENS), None, "fallback")
+        return ProjectionResult(None, messages, None, "fallback")
     covered = int(valid_state["covered_through_message_id"])
     uncovered = [item for item in messages if int(item["id"]) > covered]
     return ProjectionResult(
