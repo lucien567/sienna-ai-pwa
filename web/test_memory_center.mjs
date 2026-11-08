@@ -176,7 +176,7 @@ test("memory run detail groups modules into closed drawers without repeating the
       { classification: "xinchao_section", source_id: "dynamic_state", retrieval_status: "succeeded", selection_status: "selected", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
       { classification: "xinchao_section", source_id: "recent_continuity", retrieval_status: "succeeded", selection_status: "selected", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
       { classification: "xinchao_section", source_id: "dream_residue", retrieval_status: "succeeded", selection_status: "selected", original_text: "DREAM", injected_text: "DREAM" },
-      { classification: "space_context", retrieval_status: "succeeded", selection_status: "selected", original_text: "SPACE", injected_text: "SPACE" },
+      { classification: "space_context", title: "Traceable cross-space context", retrieval_status: "succeeded", selection_status: "selected", original_text: "SPACE", injected_text: "SPACE" },
       { classification: "context_capsule", title: "Capsule", retrieval_status: "succeeded", selection_status: "not_selected", original_text: "CAPSULE", injected_text: "CAPSULE" },
     ],
   });
@@ -248,6 +248,7 @@ test("memory run detail groups modules into closed drawers without repeating the
   assert.ok(spaceCards.every(card => card.open !== true));
   const malformedSpace = ui.context.memoryReadableSpaceContext("{not-json");
   assert.equal(malformedSpace.text, "{not-json");
+  assert.ok(!labels.includes("Traceable cross-space context"));
   assert.ok(!labels.includes("Provider 已成功返回"));
   assert.equal(
     ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),

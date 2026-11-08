@@ -578,7 +578,9 @@ function renderMemoryInjectionDetail(record) {
   }
   for (const item of items) {
     const isHeart = ["xinchao_context", "xinchao_section", "xinchao_now"].includes(item.classification);
-    const title = isHeart ? memoryTechnicalHeartTitle(item) : (item.title || memoryClassification(item.classification));
+    const title = isHeart ? memoryTechnicalHeartTitle(item)
+      : item.classification === "space_context" ? "跨空间上下文"
+      : (item.title || memoryClassification(item.classification));
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(
@@ -588,7 +590,7 @@ function renderMemoryInjectionDetail(record) {
     const original = item.original_text || "";
     const injected = item.injected_text || "";
     const facts = [
-      ...(isHeart && item.title && item.title !== title ? [["原始名称", item.title]] : []),
+      ...((isHeart || item.classification === "space_context") && item.title && item.title !== title ? [["原始名称", item.title]] : []),
       ["分类", memoryClassification(item.classification)],
       ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
       ["来源 ID", item.source_id || "来源未提供唯一 ID"],
