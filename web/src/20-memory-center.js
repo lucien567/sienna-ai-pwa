@@ -75,9 +75,9 @@ function memoryClassification(value) {
 }
 
 function setMemoryTab(tab, load = true) {
-  memoryTab = ["all", "writes", "important"].includes(tab) ? tab : "important";
+  memoryTab = ["all", "writes", "injections"].includes(tab) ? tab : "all";
   for (const [name, id] of [
-    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["important", "memoryInjectionsTab"],
+    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"],
   ]) {
     const button = document.getElementById(id);
     button.setAttribute("aria-selected", String(name === memoryTab));
@@ -177,7 +177,7 @@ async function loadMemoryList(reset = false) {
   if (!memoryFeed) memoryFeed = emptyMemoryFeed();
   const token = memoryLoadToken;
   const feed = memoryFeed;
-  const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"];
+  const sources = memoryTab === "writes" ? ["writes"] : memoryTab === "injections" ? ["injections"] : ["writes", "injections"];
   memoryLoading = true;
   memoryLoadMore.disabled = true;
   memoryListStatus.textContent = reset ? "正在读取真实记录…" : "正在继续加载…";
@@ -196,7 +196,6 @@ async function loadMemoryList(reset = false) {
           ? candidate : newest,
       );
       const item = feed[source].buffer.shift();
-      if (memoryTab === "important" && source === "injections" && routineInjection(item)) continue;
       cards.push(source === "writes" ? renderMemoryWriteCard(item) : renderMemoryInjectionCard(item));
     }
     if (token !== memoryLoadToken) return;

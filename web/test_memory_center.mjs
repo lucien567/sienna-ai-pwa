@@ -111,7 +111,7 @@ test("unified view merges two paginated sources in global time order", async () 
   assert.deepEqual(new Set(ui.requests.map(request => request.kind)), new Set(["writes", "injections"]));
 });
 
-test("write-only and important filters fetch their expected sources", async () => {
+test("write-only and injection-only filters fetch their expected sources", async () => {
   const injections = records("injections", [12, 11, 10]).map((record, index) => ({
     ...record,
     retrieval_status: index === 0 ? "not_requested" : "completed",
@@ -128,11 +128,11 @@ test("write-only and important filters fetch their expected sources", async () =
   assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes", "writes"]);
   assert.deepEqual(ui.requests.map(row => row.kind), ["writes"]);
   ui.requests.length = 0;
-  ui.context.setMemoryTab("important", false);
+  ui.context.setMemoryTab("injections", false);
   await ui.context.loadMemoryList(true);
   assert.equal(ui.buttons.memoryInjectionsTab.attributes["aria-selected"], "true");
-  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "writes", "writes", "writes"]);
-  assert.deepEqual(ui.requests.map(row => row.kind), ["writes", "injections"]);
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "injections"]);
+  assert.deepEqual(ui.requests.map(row => row.kind), ["injections"]);
   assert.equal(ui.loadMore.hidden, true);
 });
 
