@@ -79,7 +79,6 @@
         <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
       </section>
       <form id="composer" class="composer">
-        <button id="personalityGrowthNotice" class="growth-notice hidden" type="button"></button>
         <button id="scrollToLatest" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
         <div id="editNotice" class="edit-notice hidden"><span>正在编辑历史消息</span><button id="cancelEdit" type="button">取消</button></div>
         <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
@@ -218,42 +217,9 @@
             </article>
           </div>
         </section>
-        <section class="settings-section hidden" data-settings-category="memory">
-          <h2>记忆写入</h2>
-          <p class="muted">长期记忆由心潮念转交 Ombre Brain 的 upstream grow；Home 只保留授权、证据范围与失败重试边界。</p>
-          <form id="memoryWriterForm">
-            <label>工作方式<select id="memoryWriterMode">
-              <option value="xinchao_native">心潮念 / OB upstream grow</option>
-              <option value="follow">跟随聊天模型</option>
-              <option value="dedicated">独立指定模型</option>
-            </select></label>
-            <fieldset id="memoryWriterDedicated">
-              <label>Provider<select id="memoryWriterProvider"></select></label>
-              <label id="memoryWriterProfileRow" class="hidden">已保存配置<select id="memoryWriterProfile"></select></label>
-              <label id="memoryWriterModelSelectRow">Model<select id="memoryWriterModelSelect"></select></label>
-              <label id="memoryWriterModelManualRow" class="hidden">手动输入 Model ID<input id="memoryWriterModel" maxlength="200" autocomplete="off" spellcheck="false"></label>
-              <button id="refreshMemoryWriterModels" class="secondary-button" type="button">刷新模型列表</button>
-              <button id="toggleMemoryWriterModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
-              <p id="memoryWriterModelMessage" class="muted" role="status"></p>
-            </fieldset>
-            <label id="memoryWriterConsent" class="privacy-confirm hidden">
-              <input id="memoryWriterConsentCheck" type="checkbox">
-              <span>我确认：完整 memory evidence 将发送给所选第三方服务，用于整理长期记忆。</span>
-            </label>
-            <button id="saveMemoryWriter" class="primary-button" type="submit">保存记忆整理设置</button>
-            <button id="retryMemoryWriter" class="secondary-button" type="button">没有待重试任务</button>
-            <p id="memoryWriterMessage" class="muted" role="status"></p>
-          </form>
-        </section>
         <section class="settings-section settings-row hidden" data-settings-category="memory">
           <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
           <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
-        </section>
-        <section class="settings-section hidden" data-settings-category="memory">
-          <h2>记忆与成长</h2>
-          <p class="muted">Lucien 可以自己形成候选；只有沉淀成熟、准备正式写入人格时才请你决定。</p>
-          <p id="personalityGrowthStatus" class="muted" role="status"></p>
-          <div id="personalityGrowthList" class="personality-growth-list"></div>
         </section>
         <section class="settings-section settings-row hidden" data-settings-category="notifications">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>

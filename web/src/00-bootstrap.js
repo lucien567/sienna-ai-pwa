@@ -38,16 +38,11 @@ memoryToast.className = "memory-toast";
 memoryToast.setAttribute("role", "status");
 memoryToast.setAttribute("aria-live", "polite");
 document.body.append(memoryToast);
-const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
 let chatModelSettings = {};
-let memoryWriterSettings = {};
-let memoryWriterRetryableCount = 0;
 let codexModels = [];
 let codexModelCapabilities = [];
-let memoryWriterModels = [];
-let memoryWriterModelRequest = 0;
 const conversationsButton = document.querySelector("#conversationsButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
@@ -61,9 +56,6 @@ const memoryListStatus = document.querySelector("#memoryListStatus");
 const memoryLoadMore = document.querySelector("#memoryLoadMore");
 const memoryDetailDialog = document.querySelector("#memoryDetailDialog");
 const memoryDetailBody = document.querySelector("#memoryDetailBody");
-const personalityGrowthList = document.querySelector("#personalityGrowthList");
-const personalityGrowthStatus = document.querySelector("#personalityGrowthStatus");
-const personalityGrowthNotice = document.querySelector("#personalityGrowthNotice");
 const views = {
   home: document.querySelector("#homeView"),
   chat: document.querySelector("#chatView"),

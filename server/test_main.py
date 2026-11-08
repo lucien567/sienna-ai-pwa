@@ -7,7 +7,6 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 from fastapi import HTTPException
@@ -18,7 +17,6 @@ from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability
-from server.memory_write import MemoryWriteCoordinator
 from server.model_input import serialize_model_input
 from server.main import (
     ChatRequest,
@@ -170,11 +168,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         ):
             self.assertRegex(script, pattern)
         self.assertIn("Lucien 模型通道", html)
-        self.assertIn("记忆写入", html)
-        self.assertIn('id="memoryWriterMode"', html)
-        self.assertIn('id="memoryWriterConsentCheck"', html)
-        self.assertIn('id="memoryWriterModelSelect"', html)
-        self.assertIn('id="memoryWriterModel"', html)
+        self.assertNotIn('id="memoryWriterMode"', html)
         self.assertIn('id="chatModelSelect"', html)
         for control in ("personalizationForm", "personalizationText", "savePersonalization"):
             self.assertIn('id="' + control + '"', html)
@@ -182,8 +176,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="chatModel"', html)
         self.assertIn('<select id="apiModel">', html)
         self.assertIn('id="visionEnabled"', html)
-        self.assertIn('id="personalityGrowthList"', html)
-        self.assertIn('id="personalityGrowthNotice"', html)
+        self.assertNotIn('id="personalityGrowthList"', html)
+        self.assertNotIn('id="personalityGrowthNotice"', html)
 
         self.assertNotIn('id="messageActionDialog"', html)
         self.assertNotIn("modelOptions", html)
@@ -196,18 +190,15 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
         self.assertIn("showSettingsDrawer();", script)
         self.assertIn('go(settingsReturnView)', script)
-        self.assertIn('/app/settings/memory-writer', script)
-        self.assertIn('/app/settings/memory-writer/retry', script)
+        self.assertNotIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/chat-model', script)
-        self.assertIn('/app/settings/personality-growth', script)
-        self.assertIn('确认人格晋升', script)
-        self.assertIn('confirm_external_evidence', script)
+        self.assertNotIn('/app/settings/personality-growth', script)
         self.assertIn('codexModels = result.codex_models', script)
         self.assertIn('codexModelCapabilities = result.codex_model_capabilities', script)
         self.assertIn('id="modelSheet"', html)
         self.assertIn('data-settings-target="model"', html)
         self.assertIn('event.isComposing', script)
-        self.assertIn('loadMemoryWriterModels', script)
+        self.assertNotIn('loadMemoryWriterModels', script)
         self.assertIn('ensureSelectedProviderVision', script)
         self.assertIn('vision_enabled', script)
         self.assertIn('messageTool("编辑"', script)
@@ -360,9 +351,6 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for marker in (
             "/app/memory-center/${source}?${params}",
             "/app/memory-center/injections/${eventId}",
-            "/evidence-search?q=${encodeURIComponent(query)}",
-            "/resolution",
-            "重新校验并提交",
             "结果不确定",
             "/app/messages/${messageId}/memory",
             "historical_untraceable",
@@ -485,7 +473,6 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.events = EventHub(heartbeat_seconds=60)
         self.memory_observability = MemoryObservability(self.storage)
         self.services = PublicServices()
-        self.memory_writer = SimpleNamespace(retryable_tasks=lambda: [])
         self.codex_calls = []
 
         async def codex_reply(conversation_id, message_id, _external, _attachments):
@@ -507,7 +494,6 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             patch("server.main.local_executor", self.services),
             patch("server.main.reply_coordinator", self.coordinator),
             patch("server.main.memory_observability", self.memory_observability),
-            patch("server.main.memory_write_coordinator", self.memory_writer),
         ]
         for item in self.patches:
             item.start()
@@ -737,75 +723,6 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         )
         self.assertEqual(missing.status_code, 404)
 
-    async def test_memory_confirmation_search_and_resolution_are_actionable(self):
-        headers = await self.login_headers()
-        self.storage.bind_conversation("confirmation", "codex", "codex")
-        origin = self.storage.save_message(
-            "confirmation", "sienna", "codex", "user", "origin phrase", [],
-        )
-        answer = self.storage.save_message(
-            "confirmation", "lucien", "codex", "assistant", "original answer", [],
-        )
-        trigger = self.storage.save_message(
-            "confirmation", "sienna", "codex", "user", "把这段写进 OB", [],
-        )
-        reply = self.storage.save_message(
-            "confirmation", "lucien", "codex", "assistant", "请指定范围", [],
-        )
-        writes = []
-
-        class Memory:
-            async def search_memories(self, _memory):
-                return {"text": "", "bucket_ids": []}
-
-            async def hold_memory(inner_self, memory, evidence):
-                writes.append((memory, evidence))
-                return {"tool": "diary_write", "success": True, "bucket_id": "b" * 32}
-
-        async def writer(_policy, evidence, _route):
-            if "user_selected_range" not in evidence:
-                return {"decision": "needs_confirmation", "reason": "start missing", "memories": []}
-            return {
-                "decision": "remember", "reason": "verified",
-                "memories": [{
-                    "content": "我记得这段原始对话。",
-                    "source_message_ids": [origin["id"], answer["id"]],
-                    "quotes": [], "tags": [], "domain": [], "importance": 5,
-                }],
-            }
-
-        coordinator = MemoryWriteCoordinator(
-            self.storage, Memory(), writer, debounce_seconds=0,
-        )
-        await coordinator.observe_turn(
-            "confirmation", trigger["id"], reply["id"], "remember",
-        )
-        record_id = self.memory_observability.list_writes("", "", 10)["items"][0]["id"]
-
-        with patch("server.main.memory_write_coordinator", coordinator):
-            search = await self.request(
-                "GET",
-                f"/relay/app/memory-center/writes/{record_id}/evidence-search?q=origin",
-                headers=headers,
-            )
-            resolved = await self.request(
-                "POST",
-                f"/relay/app/memory-center/writes/{record_id}/resolution",
-                {
-                    "action": "select_range",
-                    "start_message_id": origin["id"],
-                    "end_message_id": reply["id"],
-                },
-                headers,
-            )
-
-        self.assertEqual(search.status_code, 200)
-        self.assertEqual(search.json()["items"][0]["id"], origin["id"])
-        self.assertEqual(resolved.status_code, 200)
-        self.assertEqual(resolved.json()["result"]["status"], "written")
-        self.assertEqual(resolved.json()["record"]["outcome"], "written")
-        self.assertEqual(len(writes), 1)
-
     async def test_default_upload_limit_accepts_common_image_sizes_through_ten_megabytes(self):
         headers = await self.login_headers()
         root = Path(self.temporary_directory.name) / "boundary-uploads"
@@ -885,19 +802,6 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "vision_enabled": True,
         }, headers)
         self.assertEqual(updated.status_code, 200)
-        writer = await self.request("PUT", "/relay/app/settings/memory-writer", {
-            "mode": "dedicated", "provider_id": "codex", "model": "codex-model",
-        }, headers)
-        self.assertEqual(writer.status_code, 409)
-        self.assertEqual(writer.json()["memory_writer"]["mode"], "xinchao_native")
-        self.assertEqual(
-            writer.json()["memory_writer"]["backend"],
-            "xinchao_upstream_grow",
-        )
-        retry = await self.request(
-            "POST", "/relay/app/settings/memory-writer/retry", {}, headers,
-        )
-        self.assertEqual(retry.json(), {"accepted": 0})
         models = await self.request("POST", "/relay/app/settings/claude/anthropic_compatible/models", {
             "base_url": "https://gateway.test/v1", "api_key": "key",
         }, headers)
@@ -963,15 +867,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
 class HealthTest(unittest.IsolatedAsyncioTestCase):
     async def test_health(self):
         self.assertIn("/relay/healthz", {route.path for route in app.routes})
-        with patch("server.main.reply_coordinator") as coordinator:
-            coordinator.reliable_trial_status.return_value = {"enabled": True, "gateway_requests": 2}
-            coordinator.reliable_recall_status.return_value = {"enabled": True, "mode": "trial"}
-            self.assertEqual(
-                await relay_health(),
-                {"ok": True, "reliable_recall_trial": {"enabled": True, "gateway_requests": 2},
-                 "reliable_recall": {"enabled": True, "mode": "trial"},
-                 "native_memory": {"enabled": True, "backend": "xinchao_upstream_grow"}},
-            )
+        self.assertEqual(await relay_health(), {"ok": True})
 
     def test_start_script_ignores_inherited_xinchao_url(self):
         script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
@@ -987,65 +883,6 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("if ($name -eq 'RELAY_SECRET')", script)
         self.assertIn("$relaySecretFromFile = $value", script)
         self.assertIn("$env:RELAY_SECRET = $relaySecretFromFile", script)
-
-    def test_recall_configuration_on_fresh_process_start(self):
-        prefix = "SIENNA_RELIABLE_RECALL_"
-        cases = [
-            {},
-            {"ENABLED": "1"},
-            {"ENABLED": "0"},
-            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial",
-             "TRIAL_MESSAGE_SHA256": "a" * 64},
-            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": ""},
-            {"ENABLED": "1", "TRIAL_MESSAGE_SHA256": "a" * 64},
-            {"ENABLED": "1", "TRIAL_CONVERSATION_ID": "trial"},
-        ]
-        with tempfile.TemporaryDirectory() as directory:
-            for values in cases:
-                with self.subTest(values=values):
-                    env = {k: v for k, v in os.environ.items() if not k.startswith(prefix)}
-                    env.update({prefix + k: v for k, v in values.items()})
-                    env.update(SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
-                               SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"))
-                    process = subprocess.run(
-                        [sys.executable, "-B", "-c",
-                         "import asyncio,json; from unittest.mock import patch; "
-                         "from server.integrations import LocalExecutor\n"
-                         "with patch.object(LocalExecutor, '_read_settings', return_value={}):\n"
-                         " from server.main import relay_health\n"
-                         "print(json.dumps(asyncio.run(relay_health())))"],
-                        cwd=WEB_ROOT.parent, env=env, capture_output=True, text=True, timeout=15,
-                    )
-                    self.assertEqual(process.returncode, 0, process.stderr)
-                    result = json.loads(process.stdout)
-                    self.assertEqual(result["reliable_recall"], {
-                        "enabled": False, "mode": "xinchao_native",
-                    })
-                    self.assertFalse(result["reliable_recall_trial"]["enabled"])
-
-    def test_memory_backend_is_upstream_on_fresh_process_start(self):
-        with tempfile.TemporaryDirectory() as directory:
-            env = {k: v for k, v in os.environ.items() if k != "SIENNA_NATIVE_GROW_ENABLED"}
-            env.update(
-                SIENNA_DB_PATH=str(Path(directory) / "relay.db"),
-                SIENNA_UPLOAD_DIR=str(Path(directory) / "uploads"),
-            )
-            process = subprocess.run(
-                [sys.executable, "-B", "-c",
-                 "import asyncio,json; from unittest.mock import patch; "
-                 "from server.integrations import LocalExecutor\n"
-                 "with patch.object(LocalExecutor, '_read_settings', return_value={}):\n"
-                 " from server.main import relay_health\n"
-                 "print(json.dumps(asyncio.run(relay_health())))"],
-                cwd=WEB_ROOT.parent, env=env, capture_output=True, text=True, timeout=15,
-            )
-            self.assertEqual(process.returncode, 0, process.stderr)
-            result = json.loads(process.stdout)
-            self.assertEqual(result["native_memory"], {
-                "enabled": True,
-                "backend": "xinchao_upstream_grow",
-            })
-
 
 
 class FakeCoordinator:

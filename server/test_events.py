@@ -44,16 +44,16 @@ class EventHubTest(unittest.IsolatedAsyncioTestCase):
             await anext(stream)
         self.assertEqual(hub.active_subscribers, 0)
 
-    async def test_named_memory_status_event_uses_the_same_conversation_scope(self):
+    async def test_named_event_uses_the_same_conversation_scope(self):
         hub = EventHub(heartbeat_seconds=60)
         stream = hub.stream("main")
         await anext(stream)
 
-        hub.publish_event("main", "memory_status", {"status": "written"})
+        hub.publish_event("main", "custom_status", {"status": "done"})
 
         self.assertEqual(
             await anext(stream),
-            'event: memory_status\ndata: {"status": "written"}\n\n',
+            'event: custom_status\ndata: {"status": "done"}\n\n',
         )
         await stream.aclose()
 

@@ -1649,18 +1649,6 @@ export function createReadingRoom({ api, getRoute }) {
       liveReplyStates.set(delta.message_id, applied.state);
       renderLiveReply();
     });
-    stream.addEventListener("memory_status", event => {
-      let memory;
-      try { memory = JSON.parse(event.data); } catch { return; }
-      const labels = {
-        written: "这段共读经历已保存到长期记忆",
-        failed: "记忆整理失败，可稍后到记忆中心重试",
-        write_failed: "记忆写入失败",
-        result_uncertain: "记忆写入结果暂时无法确认",
-        needs_confirmation: "保存这段经历前，需要到记忆中心确认来源",
-      };
-      if (labels[memory.status]) say(labels[memory.status], 6500);
-    });
     stream.onerror = () => { setConnection("disconnected"); say("共读连接暂时中断，正在尝试恢复…"); };
   }
 

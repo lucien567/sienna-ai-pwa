@@ -563,7 +563,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         dialogue = [{"role": "user", "text": "后来又聊了一句"}]
         with (
             patch.object(main, "_codex_events", new=isolated_events),
-            patch.object(main, "build_memory_writer_command", return_value=["isolated"]) as build,
+            patch.object(main, "build_policy_command", return_value=["isolated"]) as build,
             patch.object(main, "stream_chat_events", side_effect=AssertionError("normal chat path used")),
             patch.object(main.local_executor, "chat_settings", return_value={"resolved_model": "test-model"}),
         ):

@@ -99,7 +99,6 @@ function showView() {
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
     if (!messageNodes.size || followLatest) schedulePinToLatest();
-    loadPersonalityGrowthNotice();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") loadSettings();

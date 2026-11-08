@@ -16,7 +16,6 @@ from server.codex_app_server import (
 )
 from server.context_projection import ProjectionResult, SummaryRequest
 from server.integrations import RouteSnapshot, build_companion_instructions
-from server.memory_write import memory_plan_prompt, parse_memory_plan
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 
@@ -51,7 +50,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
     return build_codex_app_server_command(executable, None, overrides)
 
 
-def build_memory_writer_command(policy: str) -> list[str]:
+def build_policy_command(policy: str) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -133,27 +132,6 @@ def _codex_events(
         reasoning_summary="auto",
         reasoning_effort=reasoning_effort,
     )
-
-
-async def generate_memory_plan(
-    policy: str,
-    evidence: dict[str, object],
-    route: dict[str, object] | None = None,
-) -> dict[str, object]:
-    collected = ""
-    completed = False
-    async for event in _codex_events(
-        memory_plan_prompt(evidence),
-        command=build_memory_writer_command(policy),
-        model=str((route or {}).get("model") or _MODEL),
-    ):
-        if event.kind == "text_delta" and event.text:
-            collected += event.text
-        elif event.kind == "completed":
-            completed = True
-    if not completed:
-        raise RuntimeError("memory writer did not complete")
-    return parse_memory_plan(collected)
 
 
 def codex_route(model: str = "") -> dict[str, str]:

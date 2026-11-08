@@ -160,14 +160,14 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         async def events(*args, **kwargs):
             yield Event("text_delta", '[{"id":"invented","offset":0}]')
             yield Event("completed")
-        with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+        with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_policy_command", return_value=[]):
             self.assertEqual(await select_tags("你好", [tag]), ("fallback_invalid", []))
         captured = {}
         async def valid_events(*args, **kwargs):
             captured.update(kwargs)
             yield Event("text_delta", '[{"id":"ok","offset":0}]')
             yield Event("completed")
-        with patch("server.voice_director._codex_events", valid_events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+        with patch("server.voice_director._codex_events", valid_events), patch("server.voice_director.build_policy_command", return_value=[]):
             self.assertEqual(await select_tags("你好", [tag]), ("auto", [{"id": "ok", "offset": 0}]))
         self.assertEqual(captured["reasoning_effort"], "low")
         self.assertEqual(apply_tags("你好", [{"id": "ok", "offset": 1}], [tag]), "你[whispers] 好")
@@ -186,7 +186,7 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
             if False: yield
             raise RuntimeError("unavailable")
         for events, status in ((timeout, "fallback_timeout"), (bad_json, "fallback_parse"), (service_error, "fallback_service")):
-            with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+            with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_policy_command", return_value=[]):
                 self.assertEqual(await select_tags("你好", [tag]), (status, []))
 
     async def test_director_accepts_many_tags_at_arbitrary_and_repeated_offsets(self):
@@ -197,7 +197,7 @@ class VoiceV11Test(unittest.IsolatedAsyncioTestCase):
         async def events(*args, **kwargs):
             yield Event("text_delta", json.dumps(choices))
             yield Event("completed")
-        with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_memory_writer_command", return_value=[]):
+        with patch("server.voice_director._codex_events", events), patch("server.voice_director.build_policy_command", return_value=[]):
             self.assertEqual(await select_tags("你好啊朋友", [tag], [{"role": "user", "text": "前文"}]), ("auto", choices))
         self.assertEqual(apply_tags("你好", choices[:2], [tag]), "你[whispers] [whispers] 好")
 

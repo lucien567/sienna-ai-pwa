@@ -9,9 +9,8 @@ from server.codex_chat import (
     build_chat_environment,
     build_codex_command,
     build_context_summary_command,
-    build_memory_writer_command,
+    build_policy_command,
     build_model_input,
-    generate_memory_plan,
     list_codex_model_capabilities,
     list_codex_models,
     resolve_codex_reasoning_effort,
@@ -56,8 +55,8 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("features.shell_tool=false", command)
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex"})
-    def test_memory_writer_inherits_project_instruction_limit(self):
-        self.assertIn("project_doc_max_bytes=0", build_memory_writer_command("policy"))
+    def test_policy_command_inherits_project_instruction_limit(self):
+        self.assertIn("project_doc_max_bytes=0", build_policy_command("policy"))
 
     def test_persona_core_and_bubble_format_are_chat_instructions(self):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
@@ -233,34 +232,6 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
 
 
 class ContextInputTest(unittest.IsolatedAsyncioTestCase):
-    async def test_memory_writer_uses_isolated_policy_and_returns_json(self):
-        calls = []
-
-        async def fake_stream(*args, **kwargs):
-            calls.append((args, kwargs))
-            yield CodexAppServerEvent(
-                "text_delta",
-                text='{"decision":"skip","reason":"ordinary","memories":[]}',
-            )
-            yield CodexAppServerEvent("completed")
-
-        with (
-            patch("server.codex_chat.stream_codex_app_server", new=fake_stream),
-            patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe"),
-        ):
-            result = await generate_memory_plan(
-                "MEMORY POLICY ONLY",
-                {"conversation_id": "main", "messages": []},
-                {"model": "writer-model"},
-            )
-
-        self.assertEqual(result["decision"], "skip")
-        command = calls[0][0][0]
-        self.assertTrue(any("developer_instructions=" in item and "MEMORY POLICY ONLY" in item for item in command))
-        self.assertFalse(any("model_instructions_file=" in item for item in command))
-        self.assertIn("<evidence>", calls[0][1]["prompt"])
-        self.assertEqual(calls[0][1]["model"], "writer-model")
-
     async def test_summary_prompt_contains_only_capsule_and_raw_evidence(self):
         prompts = []
 

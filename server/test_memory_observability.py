@@ -1,4 +1,5 @@
 import asyncio
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -46,6 +47,57 @@ class MemoryObservationStorageTest(unittest.TestCase):
             conversation_id, "lucien", "codex", "assistant", "回答", [],
         )
         return user, assistant
+
+    def historical_write_task(
+        self,
+        task_key: str,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        *,
+        mode: str = "explicit",
+        status: str = "staged",
+        outcome: str | None = None,
+        plan: dict[str, object] | None = None,
+        route: dict[str, object] | None = None,
+        evidence_message_ids: list[int] | None = None,
+        error: str | None = None,
+    ) -> None:
+        self.storage.initialize()
+        timestamp = "2026-10-01T00:00:00Z"
+        route_json = json.dumps(route or {"provider_id": "codex"})
+        plan_json = json.dumps(plan, ensure_ascii=False) if plan is not None else None
+        attempt_count = 1 if evidence_message_ids is not None else 0
+        with self.storage._database() as db:
+            db.execute(
+                """
+                INSERT INTO memory_write_tasks
+                  (task_key, conversation_id, user_message_id, assistant_message_id,
+                   mode, policy_version, writer_route, status, outcome, plan_json,
+                   attempt_count, last_error, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'policy', ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    task_key, conversation_id, user_message_id, assistant_message_id,
+                    mode, route_json, status, outcome, plan_json, attempt_count,
+                    error, timestamp, timestamp,
+                ),
+            )
+            if evidence_message_ids is not None:
+                db.execute(
+                    """
+                    INSERT INTO memory_write_attempts
+                      (task_key, attempt_number, writer_route, status, decision, reason,
+                       evidence_message_ids, plan_json, started_at, completed_at)
+                    VALUES (?, 1, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        task_key, route_json, outcome or status,
+                        plan.get("decision") if plan else None,
+                        plan.get("reason") if plan else None,
+                        json.dumps(evidence_message_ids), plan_json, timestamp, timestamp,
+                    ),
+                )
 
     def test_lifecycle_keeps_full_and_actual_snapshots_without_overclaiming_failure(self):
         user, assistant = self.conversation("main")
@@ -190,9 +242,8 @@ class MemoryObservationStorageTest(unittest.TestCase):
             self.observability.save_retrieval(
                 event_id, "explicit_blocks", [long_term_item("共享快照")],
             )
-        self.storage.create_memory_write_task(
+        self.historical_write_task(
             "writer-task", "first", first_user["id"], first_user["id"] + 1,
-            "explicit", "policy", {"provider_id": "codex"},
         )
 
         self.storage.delete_conversation("first")
@@ -232,20 +283,11 @@ class MemoryObservationStorageTest(unittest.TestCase):
             "provider_id": "codex", "profile_id": "", "model": "model-a",
             "destination_fingerprint": "must-not-be-public",
         }
-        self.storage.create_memory_write_task(
-            "skip-task", "history", user["id"], assistant["id"],
-            "autonomous", "policy", route,
-        )
-        self.storage.claim_memory_write_task("skip-task")
-        attempt = self.storage.begin_memory_write_attempt("skip-task")
         plan = {"decision": "skip", "reason": "没有跨会话价值", "memories": []}
-        self.storage.update_memory_write_attempt(
-            "skip-task", attempt, "skipped", decision="skip",
-            reason=plan["reason"], evidence_message_ids=[user["id"], assistant["id"]],
-            plan=plan, completed=True,
-        )
-        self.storage.finish_memory_write_task(
-            "skip-task", "completed", "skipped", plan,
+        self.historical_write_task(
+            "skip-task", "history", user["id"], assistant["id"],
+            mode="autonomous", status="completed", outcome="skipped", plan=plan,
+            route=route, evidence_message_ids=[user["id"], assistant["id"]],
         )
         detail = self.observability.write_detail("task:skip-task")
         self.assertEqual(detail["decision"], "skip")
@@ -267,64 +309,37 @@ class MemoryObservationStorageTest(unittest.TestCase):
         self.assertEqual(hidden, "Internal service error details hidden")
         self.assertNotIn("private conversation", hidden)
 
-    def test_confirmation_detail_exposes_real_range_search_and_distinct_actions(self):
+    def test_historical_confirmation_detail_is_read_only(self):
         self.storage.bind_conversation("confirm", "codex", "codex")
-        origin = self.storage.save_message(
-            "confirm", "sienna", "codex", "user", "那件小熊的由来", [],
-        )
-        middle = self.storage.save_message(
-            "confirm", "lucien", "codex", "assistant", "这是原始回答", [],
-        )
         trigger = self.storage.save_message(
             "confirm", "sienna", "codex", "user", "把这段写进 OB", [],
         )
         assistant = self.storage.save_message(
             "confirm", "lucien", "codex", "assistant", "请补充起点", [],
         )
-        self.storage.create_memory_write_task(
-            "confirm-task", "confirm", trigger["id"], assistant["id"],
-            "explicit", "policy", {"provider_id": "codex"},
-        )
-        self.storage.claim_memory_write_task("confirm-task")
-        attempt = self.storage.begin_memory_write_attempt("confirm-task")
         plan = {"decision": "needs_confirmation", "reason": "start missing", "memories": []}
-        self.storage.update_memory_write_attempt(
-            "confirm-task", attempt, "needs_confirmation",
-            decision="needs_confirmation", reason="start missing",
+        self.historical_write_task(
+            "confirm-task", "confirm", trigger["id"], assistant["id"],
+            status="completed", outcome="needs_confirmation", plan=plan,
             evidence_message_ids=[trigger["id"], assistant["id"]],
-            plan=plan, completed=True,
-        )
-        self.storage.finish_memory_write_task(
-            "confirm-task", "completed", "needs_confirmation", plan,
         )
 
         detail = self.observability.write_detail("task:confirm-task")
-        confirmation = detail["confirmation"]
-        self.assertEqual(confirmation["kind"], "needs_evidence")
-        self.assertTrue(confirmation["actionable"])
-        self.assertEqual(confirmation["available_range"], {
-            "first_id": origin["id"], "last_id": assistant["id"], "count": 4,
-        })
         self.assertEqual(
-            [item["id"] for item in self.observability.search_write_evidence(
-                "task:confirm-task", "小熊",
-            )["items"]],
-            [origin["id"]],
+            [item["id"] for item in detail["evidence"]],
+            [trigger["id"], assistant["id"]],
         )
-        self.assertNotIn(middle["id"], confirmation["current_evidence_message_ids"])
+        self.assertNotIn("confirmation", detail)
 
     def test_historical_ob_failure_is_displayed_as_uncertain_not_failed(self):
         user, assistant = self.conversation("uncertain")
-        self.storage.create_memory_write_task(
+        self.historical_write_task(
             "uncertain-task", "uncertain", user["id"], assistant["id"],
-            "explicit", "policy", {"provider_id": "codex"},
-        )
-        self.storage.finish_memory_write_task(
-            "uncertain-task", "completed", "ob_failed", error="Ombre Brain tool failed",
+            status="completed", outcome="ob_failed", error="Ombre Brain tool failed",
         )
         detail = self.observability.write_detail("task:uncertain-task")
         self.assertEqual(detail["outcome"], "result_uncertain")
-        self.assertIsNone(detail["confirmation"])
+        self.assertNotIn("confirmation", detail)
 
     def test_injection_list_uses_stable_id_cursor_pagination(self):
         user, _ = self.conversation("paging")

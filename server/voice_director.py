@@ -4,7 +4,7 @@ import json
 import logging
 import time
 
-from server.codex_chat import _codex_events, build_memory_writer_command
+from server.codex_chat import _codex_events, build_policy_command
 
 
 _LOG = logging.getLogger(__name__)
@@ -23,7 +23,7 @@ async def select_tags(text, available, conversation=()):
     collected = ""; completed = False; started = time.monotonic()
     try:
         async with asyncio.timeout(12):
-            async for event in _codex_events(prompt, command=build_memory_writer_command(POLICY), reasoning_effort="low"):
+            async for event in _codex_events(prompt, command=build_policy_command(POLICY), reasoning_effort="low"):
                 if event.kind == "text_delta" and event.text:
                     collected += event.text
                 elif event.kind == "completed": completed = True

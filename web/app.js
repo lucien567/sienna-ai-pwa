@@ -38,16 +38,11 @@ memoryToast.className = "memory-toast";
 memoryToast.setAttribute("role", "status");
 memoryToast.setAttribute("aria-live", "polite");
 document.body.append(memoryToast);
-const shownMemoryStatuses = new Set();
 let memoryToastTimer;
 let settingsData = [];
 let chatModelSettings = {};
-let memoryWriterSettings = {};
-let memoryWriterRetryableCount = 0;
 let codexModels = [];
 let codexModelCapabilities = [];
-let memoryWriterModels = [];
-let memoryWriterModelRequest = 0;
 const conversationsButton = document.querySelector("#conversationsButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
@@ -61,9 +56,6 @@ const memoryListStatus = document.querySelector("#memoryListStatus");
 const memoryLoadMore = document.querySelector("#memoryLoadMore");
 const memoryDetailDialog = document.querySelector("#memoryDetailDialog");
 const memoryDetailBody = document.querySelector("#memoryDetailBody");
-const personalityGrowthList = document.querySelector("#personalityGrowthList");
-const personalityGrowthStatus = document.querySelector("#personalityGrowthStatus");
-const personalityGrowthNotice = document.querySelector("#personalityGrowthNotice");
 const views = {
   home: document.querySelector("#homeView"),
   chat: document.querySelector("#chatView"),
@@ -221,7 +213,6 @@ function showView() {
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
     if (!messageNodes.size || followLatest) schedulePinToLatest();
-    loadPersonalityGrowthNotice();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") loadSettings();
@@ -641,9 +632,6 @@ function renderMemoryWriteDetail(record) {
   ]));
   memoryDetailBody.append(summary);
 
-  const confirmation = renderMemoryWriteAction(record);
-  if (confirmation) memoryDetailBody.append(confirmation);
-
   const memoriesSection = memoryElement("section", "memory-detail-section");
   memoriesSection.append(memoryElement("h3", "", "Writer 记录的记忆正文"));
   if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", "这条记录没有可展示的记忆正文。"));
@@ -719,178 +707,6 @@ function renderMemoryWriteDetail(record) {
   }
   memoryDetailBody.append(execution);
   memoryDetailBody.scrollTop = 0;
-}
-
-async function submitMemoryWriteResolution(record, body, statusNode) {
-  statusNode.textContent = body.action === "abandon" ? "正在放弃这次写入…" : "正在重新校验证据…";
-  const response = await fetch(
-    `${API}/app/memory-center/writes/${encodeURIComponent(record.id)}/resolution`,
-    {
-      method: "POST",
-      headers: { ...auth(), "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    },
-  );
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || "这次处理没有完成");
-  renderMemoryWriteDetail(result.record);
-  loadMemoryList(true).catch(() => {});
-}
-
-function memoryActionButton(label, className, handler) {
-  const button = memoryElement("button", className, label);
-  button.type = "button";
-  button.addEventListener("click", handler);
-  return button;
-}
-
-function renderMemoryWriteAction(record) {
-  const confirmation = record.confirmation;
-  if (!confirmation) return null;
-  const section = memoryElement("section", "memory-detail-section memory-resolution");
-  const statusNode = memoryElement("p", "muted", "");
-  if (confirmation.kind === "external_authorization") {
-    section.append(
-      memoryElement("h3", "", "等待外部发送授权"),
-      memoryElement("p", "memory-note", "这不是语义范围确认。当前 Writer 会把完整 evidence 发给第三方服务；请先到设置页确认发送范围，或放弃这次写入。"),
-    );
-    const actions = memoryElement("div", "memory-resolution-actions");
-    actions.append(
-      memoryActionButton("去设置授权", "primary-button", () => {
-        memoryDetailDialog.close();
-        openSettings("memory");
-      }),
-      memoryActionButton("放弃这次写入", "secondary-button", async () => {
-        if (!window.confirm("确认放弃这次记忆写入？原聊天不会被删除。")) return;
-        try {
-          await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
-        } catch (error) {
-          statusNode.textContent = error.message;
-        }
-      }),
-    );
-    section.append(actions, statusNode);
-    return section;
-  }
-  if (confirmation.kind !== "needs_evidence") return null;
-  section.append(
-    memoryElement("h3", "", "补充原始证据范围"),
-    memoryElement("p", "memory-note", confirmation.raw_messages_available
-      ? "请选择真实聊天中的起点和终点。系统会重新读取 SQLite 原消息并再次交给 Writer 校验；点击提交不等于已经证明或写入。"
-      : "原始边界消息已经不可用，无法核实，也不会写入。请回到聊天重新提供原始来源后，再发起新的记忆写入。"),
-  );
-  if (!confirmation.raw_messages_available) {
-    if (confirmation.can_cancel) section.append(memoryActionButton(
-      "放弃这次写入",
-      "secondary-button",
-      async () => {
-        try {
-          await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
-        } catch (error) {
-          statusNode.textContent = error.message;
-        }
-      },
-    ));
-    section.append(statusNode);
-    return section;
-  }
-
-  const bounds = confirmation.available_range || {};
-  section.append(memoryElement(
-    "p", "memory-evidence-note",
-    `可核实的原始历史：#${bounds.first_id ?? "?"} 到 #${bounds.last_id ?? "?"}，共 ${bounds.count ?? 0} 条。当前 Writer 看到了 ${confirmation.current_evidence_message_ids?.length || 0} 条。`,
-  ));
-  const form = memoryElement("form", "memory-resolution-form");
-  const start = memoryElement("input", "");
-  start.type = "number";
-  start.min = String(bounds.first_id || 1);
-  start.max = String(bounds.last_id || record.assistant_message_id);
-  start.value = String(confirmation.suggested_start_message_id || "");
-  const end = memoryElement("input", "");
-  end.type = "number";
-  end.min = start.min;
-  end.max = start.max;
-  end.value = String(confirmation.suggested_end_message_id || record.assistant_message_id || "");
-  const startLabel = memoryElement("label", "", "起点消息编号");
-  startLabel.append(start);
-  const endLabel = memoryElement("label", "", "终点消息编号");
-  endLabel.append(end);
-  const search = memoryElement("input", "");
-  search.type = "search";
-  search.maxLength = 100;
-  search.placeholder = "搜索原对话里的词句";
-  const searchResults = memoryElement("div", "memory-search-results");
-  const searchButton = memoryActionButton("搜索原消息", "secondary-button", async () => {
-    const query = search.value.trim();
-    if (query.length < 2) {
-      statusNode.textContent = "请至少输入两个字。";
-      return;
-    }
-    searchButton.disabled = true;
-    try {
-      const response = await fetch(
-        `${API}/app/memory-center/writes/${encodeURIComponent(record.id)}/evidence-search?q=${encodeURIComponent(query)}`,
-        { headers: auth() },
-      );
-      const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "搜索失败");
-      searchResults.replaceChildren();
-      if (!result.items?.length) {
-        searchResults.append(memoryElement("p", "muted", "没有找到原始消息。不能用回忆补造证据；请换一个原句搜索，或回到聊天重新提供来源。"));
-      }
-      for (const item of result.items || []) {
-        const row = memoryElement("div", "memory-search-result");
-        row.append(
-          memoryElement("span", "", `#${item.id} · ${item.role === "user" ? "Sienna" : "Lucien"} · ${item.text}`),
-          memoryActionButton("从这里开始", "secondary-button", () => {
-            start.value = String(item.id);
-            statusNode.textContent = `已选择 #${item.id} 为起点；提交后仍会重新校验证据。`;
-          }),
-        );
-        searchResults.append(row);
-      }
-    } catch (error) {
-      statusNode.textContent = error.message;
-    } finally {
-      searchButton.disabled = false;
-    }
-  });
-  const searchRow = memoryElement("div", "memory-resolution-search");
-  searchRow.append(search, searchButton);
-  const actions = memoryElement("div", "memory-resolution-actions");
-  const submit = memoryActionButton("重新校验并提交", "primary-button", () => form.requestSubmit());
-  const abandon = memoryActionButton("放弃这次写入", "secondary-button", async () => {
-    if (!window.confirm("确认放弃这次记忆写入？原聊天不会被删除。")) return;
-    submit.disabled = true;
-    abandon.disabled = true;
-    try {
-      await submitMemoryWriteResolution(record, { action: "abandon" }, statusNode);
-    } catch (error) {
-      statusNode.textContent = error.message;
-      submit.disabled = false;
-      abandon.disabled = false;
-    }
-  });
-  actions.append(submit, abandon);
-  form.append(startLabel, endLabel, searchRow, searchResults, actions, statusNode);
-  form.addEventListener("submit", async event => {
-    event.preventDefault();
-    submit.disabled = true;
-    abandon.disabled = true;
-    try {
-      await submitMemoryWriteResolution(record, {
-        action: "select_range",
-        start_message_id: Number(start.value),
-        end_message_id: Number(end.value),
-      }, statusNode);
-    } catch (error) {
-      statusNode.textContent = error.message;
-      submit.disabled = false;
-      abandon.disabled = false;
-    }
-  });
-  section.append(form);
-  return section;
 }
 
 async function openMemoryInjectionDetail(eventId) {
@@ -1332,260 +1148,6 @@ function isExternalProvider(provider) {
   return ["anthropic_compatible", "openai_compatible"].includes(provider);
 }
 
-function refreshMemoryWriterConsent() {
-  const mode = document.querySelector("#memoryWriterMode").value;
-  const target = mode === "follow" ? providerId : document.querySelector("#memoryWriterProvider").value;
-  document.querySelector("#memoryWriterConsent").classList.toggle("hidden", !isExternalProvider(target));
-  document.querySelector("#memoryWriterConsentCheck").checked = false;
-}
-
-function currentMemoryWriterModel() {
-  return document.querySelector("#memoryWriterModelManualRow").classList.contains("hidden")
-    ? document.querySelector("#memoryWriterModelSelect").value
-    : document.querySelector("#memoryWriterModel").value.trim();
-}
-
-function showMemoryWriterModelInput(manual, value = "") {
-  const selectRow = document.querySelector("#memoryWriterModelSelectRow");
-  const manualRow = document.querySelector("#memoryWriterModelManualRow");
-  const toggle = document.querySelector("#toggleMemoryWriterModelInput");
-  selectRow.classList.toggle("hidden", manual);
-  manualRow.classList.toggle("hidden", !manual);
-  toggle.classList.toggle("hidden", memoryWriterModels.length === 0);
-  toggle.textContent = manual ? "使用模型列表" : "手动输入模型 ID";
-  if (manual) {
-    document.querySelector("#memoryWriterModel").value = value;
-  } else if (value) {
-    const select = document.querySelector("#memoryWriterModelSelect");
-    if (![...select.options].some(option => option.value === value)) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = `${value}（手动输入）`;
-      select.prepend(option);
-    }
-    select.value = value;
-  }
-}
-
-async function loadMemoryWriterModels(preferredModel = "") {
-  const requestId = ++memoryWriterModelRequest;
-  const provider = document.querySelector("#memoryWriterProvider").value;
-  const profileId = document.querySelector("#memoryWriterProfile").value;
-  const refresh = document.querySelector("#refreshMemoryWriterModels");
-  const message = document.querySelector("#memoryWriterModelMessage");
-  refresh.disabled = true;
-  message.textContent = "正在读取可用模型…";
-  let models = [];
-  let failure = "";
-  if (provider === "codex") {
-    models = codexModels;
-  } else if (provider === "claude_code_cli") {
-    failure = "Claude CLI 没有可复用的模型发现接口，请手动输入模型 ID。";
-  } else {
-    try {
-      const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile_id: profileId, base_url: "", api_key: "" }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "模型列表不可用");
-      models = result.models || [];
-    } catch (error) {
-      failure = `无法获取模型列表：${error.message}。可手动输入模型 ID。`;
-    }
-  }
-  if (requestId !== memoryWriterModelRequest) return;
-  memoryWriterModels = [...new Set(models.filter(Boolean))];
-  const preferredMissing = preferredModel && !memoryWriterModels.includes(preferredModel);
-  if (preferredMissing) memoryWriterModels.unshift(preferredModel);
-  const select = document.querySelector("#memoryWriterModelSelect");
-  select.replaceChildren(...memoryWriterModels.map(model => {
-    const option = document.createElement("option");
-    option.value = model;
-    option.textContent = preferredMissing && model === preferredModel
-      ? `${model}（当前模型）`
-      : model;
-    return option;
-  }));
-  refresh.disabled = false;
-  if (memoryWriterModels.length) {
-    select.value = preferredModel || memoryWriterModels[0];
-    showMemoryWriterModelInput(false, select.value);
-    message.textContent = provider === "codex"
-      ? "模型列表来自本机 Codex 目录。"
-      : preferredMissing
-        ? "当前模型不在最新列表中，已保留供继续使用。"
-        : `已获取 ${memoryWriterModels.length} 个可用模型。`;
-  } else {
-    showMemoryWriterModelInput(true, preferredModel);
-    message.textContent = failure || "没有可用模型列表，请手动输入模型 ID。";
-  }
-}
-
-function showMemoryWriterProviderFields(useSavedSelection = false) {
-  const provider = document.querySelector("#memoryWriterProvider").value;
-  const config = settingsData.find(item => item.provider_id === provider);
-  const profiles = config?.profiles || [];
-  const profileSelect = document.querySelector("#memoryWriterProfile");
-  profileSelect.replaceChildren(...profiles.map(profile => {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    let host = profile.base_url;
-    try { host = new URL(profile.base_url).host; } catch {}
-    option.textContent = `${host} · ${profile.model}`;
-    return option;
-  }));
-  const api = isExternalProvider(provider);
-  document.querySelector("#memoryWriterProfileRow").classList.toggle("hidden", !api);
-  if (api) {
-    const selected = useSavedSelection && memoryWriterSettings.provider_id === provider
-      ? memoryWriterSettings.profile_id
-      : config?.active_profile_id;
-    profileSelect.value = selected || profiles[0]?.id || "";
-  }
-  const profile = profiles.find(item => item.id === profileSelect.value);
-  const preferredModel = (
-    useSavedSelection && memoryWriterSettings.provider_id === provider
-      ? memoryWriterSettings.model
-      : profile?.model || config?.model || ""
-  );
-  document.querySelector("#memoryWriterModel").placeholder = provider === "codex"
-    ? "留空使用当前 Codex 模型"
-    : "模型名称";
-  refreshMemoryWriterConsent();
-  loadMemoryWriterModels(preferredModel);
-}
-
-function showMemoryWriterSettings() {
-  const mode = memoryWriterSettings.mode || "dedicated";
-  const upstream = mode === "xinchao_native";
-  const modeSelect = document.querySelector("#memoryWriterMode");
-  const providerSelect = document.querySelector("#memoryWriterProvider");
-  modeSelect.value = mode;
-  modeSelect.disabled = upstream;
-  providerSelect.replaceChildren(...ROUTES.map(([id, label]) => {
-    const option = document.createElement("option");
-    option.value = id;
-    option.textContent = label;
-    return option;
-  }));
-  providerSelect.value = memoryWriterSettings.provider_id || "codex";
-  document.querySelector("#memoryWriterDedicated").classList.toggle(
-    "hidden", upstream || mode !== "dedicated",
-  );
-  document.querySelector("#memoryWriterConsent").classList.add("hidden");
-  document.querySelector("#saveMemoryWriter").classList.toggle("hidden", upstream);
-  if (!upstream) showMemoryWriterProviderFields(true);
-  showMemoryWriterRetryCount();
-  document.querySelector("#memoryWriterMessage").textContent = upstream
-    ? "当前由心潮念 / Ombre Brain upstream grow 负责拆分、门卫、合并与去重；Home 不再运行第二套记忆整理模型。"
-    : memoryWriterSettings.legacy_default
-      ? "当前沿用原有 Codex Writer；保存后才会切换。"
-      : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
-}
-
-function showMemoryWriterRetryCount() {
-  const retry = document.querySelector("#retryMemoryWriter");
-  retry.disabled = memoryWriterRetryableCount === 0;
-  retry.textContent = memoryWriterRetryableCount
-    ? `重试待处理任务（${memoryWriterRetryableCount}）`
-    : "没有待重试任务";
-}
-
-function renderPersonalityGrowth(items) {
-  updatePersonalityGrowthNotice(items);
-  const visible = items.filter(item => ["awaiting_sienna", "postponed", "approved_pending_result"].includes(item.state));
-  const pending = visible.filter(item => item.state === "awaiting_sienna");
-  personalityGrowthStatus.textContent = visible.length
-    ? `${pending.length} 条认识等待决定；暂缓和需要人工核对的记录也保留在这里。`
-    : "目前没有需要你确认的正式人格晋升。";
-  personalityGrowthList.replaceChildren(...visible.map(item => {
-    const card = document.createElement("article");
-    card.className = "personality-growth-card";
-    const title = document.createElement("strong");
-    title.textContent = item.statement;
-    const detail = document.createElement("p");
-    detail.className = "muted";
-    const stateNote = item.state === "postponed"
-      ? " · 已暂缓，可稍后重新决定"
-      : item.state === "approved_pending_result" ? " · 晋升结果不确定，需要人工核对，系统不会自动重试" : "";
-    detail.textContent = `${item.aspect} · dream 见证 ${item.dream_dates.length}/${item.promotion_threshold} · ${item.reason}${stateNote}`;
-    const source = document.createElement("p");
-    source.className = "muted";
-    source.textContent = `来源消息：${item.source_message_ids.join("、")}${item.supersedes ? ` · 拟取代：${item.supersedes}` : ""}`;
-    const actions = document.createElement("div");
-    actions.className = "personality-growth-actions";
-    const decisions = item.state === "approved_pending_result"
-      ? []
-      : [["approve", "同意晋升"], ["postpone", "暂缓"], ["reject", "拒绝"]];
-    for (const [decision, label] of decisions) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = decision === "approve" ? "primary-button" : "secondary-button";
-      button.textContent = label;
-      button.addEventListener("click", async () => {
-        if (decision === "approve" && !window.confirm(`确认把这条认识正式晋升为 Lucien 的人格？\n\n${item.statement}`)) return;
-        button.disabled = true;
-        personalityGrowthStatus.textContent = "正在保存你的决定…";
-        try {
-          const response = await fetch(`${API}/app/settings/personality-growth/${item.review_id}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              decision,
-              confirmation: decision === "approve" ? `确认人格晋升 ${item.review_id}` : "",
-            }),
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || "保存失败");
-          renderPersonalityGrowth(result.candidates || []);
-        } catch (error) {
-          personalityGrowthStatus.textContent = `保存失败：${error.message}`;
-          button.disabled = false;
-        }
-      });
-      actions.append(button);
-    }
-    card.append(title, detail, source, actions);
-    return card;
-  }));
-}
-
-function updatePersonalityGrowthNotice(items) {
-  const uncertain = items.some(item => item.state === "approved_pending_result");
-  const ready = items.some(item => item.state === "awaiting_sienna");
-  personalityGrowthNotice.textContent = uncertain
-    ? "有一条人格晋升需要人工核对"
-    : ready ? "有一条成长认识，等你决定" : "";
-  personalityGrowthNotice.classList.toggle("hidden", !uncertain && !ready);
-}
-
-async function loadPersonalityGrowthNotice() {
-  try {
-    const response = await fetch(`${API}/app/settings/personality-growth`);
-    if (!response.ok) return;
-    updatePersonalityGrowthNotice((await response.json()).candidates || []);
-  } catch (_error) {
-    // A reminder must never interrupt ordinary chat.
-  }
-}
-
-async function loadPersonalityGrowth() {
-  personalityGrowthStatus.textContent = "正在查看成长候选…";
-  try {
-    const response = await fetch(`${API}/app/settings/personality-growth`);
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "读取失败");
-    renderPersonalityGrowth(result.candidates || []);
-  } catch (error) {
-    personalityGrowthStatus.textContent = `成长候选暂时不可用：${error.message}`;
-    personalityGrowthList.replaceChildren();
-  }
-}
-
-personalityGrowthNotice.addEventListener("click", () => openSettings("chat", "memory"));
-
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
@@ -1604,16 +1166,12 @@ async function loadSettings() {
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
-    memoryWriterSettings = result.memory_writer || {};
-    memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
     codexModelCapabilities = result.codex_model_capabilities || [];
     updateModelPill();
     document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
     document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
-    showMemoryWriterSettings();
-    loadPersonalityGrowth();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
@@ -1871,16 +1429,6 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
-document.querySelector("#memoryWriterMode").addEventListener("change", event => {
-  document.querySelector("#memoryWriterDedicated").classList.toggle("hidden", event.target.value !== "dedicated");
-  refreshMemoryWriterConsent();
-});
-document.querySelector("#memoryWriterProvider").addEventListener("change", () => showMemoryWriterProviderFields());
-document.querySelector("#memoryWriterProfile").addEventListener("change", event => {
-  const config = settingsData.find(item => item.provider_id === document.querySelector("#memoryWriterProvider").value);
-  const profile = config?.profiles?.find(item => item.id === event.target.value);
-  loadMemoryWriterModels(profile?.model || config?.model || "");
-});
 document.querySelector("#refreshChatModels").addEventListener("click", async () => {
   const button = document.querySelector("#refreshChatModels");
   const preferred = currentChatModel();
@@ -1902,13 +1450,6 @@ document.querySelector("#refreshChatModels").addEventListener("click", async () 
 document.querySelector("#toggleChatModelInput").addEventListener("click", () => {
   const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
   showChatModelInput(manual, currentChatModel());
-});
-document.querySelector("#refreshMemoryWriterModels").addEventListener("click", () => {
-  loadMemoryWriterModels(currentMemoryWriterModel());
-});
-document.querySelector("#toggleMemoryWriterModelInput").addEventListener("click", () => {
-  const manual = document.querySelector("#memoryWriterModelManualRow").classList.contains("hidden");
-  showMemoryWriterModelInput(manual, currentMemoryWriterModel());
 });
 document.querySelector("#loadModels").addEventListener("click", async () => {
   const button = document.querySelector("#loadModels");
@@ -2076,86 +1617,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
       if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
     }
     setRoute(nextAgent, nextProvider, conversationBound);
-    refreshMemoryWriterConsent();
     settingsMessage.textContent = "已切换。下一条消息会使用这条线路。";
   } catch (error) { settingsMessage.textContent = error.message; }
-});
-
-document.querySelector("#memoryWriterForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = document.querySelector("#saveMemoryWriter");
-  const message = document.querySelector("#memoryWriterMessage");
-  const mode = document.querySelector("#memoryWriterMode").value;
-  if (mode === "xinchao_native") {
-    message.textContent = "记忆写入后端由心潮念管理，无需选择整理模型。";
-    return;
-  }
-  let targetProvider = document.querySelector("#memoryWriterProvider").value;
-  let profileId = document.querySelector("#memoryWriterProfile").value;
-  let model = currentMemoryWriterModel();
-  if (mode === "follow") {
-    if (isExternalProvider(providerId)) {
-      const config = settingsData.find(item => item.provider_id === providerId);
-      const profile = config?.profiles?.find(item => item.id === config?.active_profile_id);
-      targetProvider = providerId;
-      profileId = profile?.id || "";
-      model = profile?.model || config?.model || "";
-    } else {
-      targetProvider = "";
-      profileId = "";
-      model = "";
-    }
-  }
-  button.disabled = true;
-  message.textContent = "正在保存…";
-  try {
-    const response = await fetch(`${API}/app/settings/memory-writer`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode,
-        provider_id: targetProvider,
-        profile_id: profileId,
-        model,
-        confirm_external_evidence: document.querySelector("#memoryWriterConsentCheck").checked,
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "保存失败");
-    memoryWriterSettings = result.memory_writer;
-    showMemoryWriterSettings();
-    message.textContent = "记忆整理设置已保存。";
-  } catch (error) {
-    message.textContent = error.message === "external memory evidence confirmation is required"
-      ? "请勾选确认第三方 evidence 传输范围后再保存。"
-      : `保存失败：${error.message}`;
-  } finally {
-    button.disabled = false;
-  }
-});
-
-document.querySelector("#retryMemoryWriter").addEventListener("click", async () => {
-  const button = document.querySelector("#retryMemoryWriter");
-  const message = document.querySelector("#memoryWriterMessage");
-  button.disabled = true;
-  try {
-    const response = await fetch(`${API}/app/settings/memory-writer/retry`, { method: "POST" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "重试启动失败");
-    message.textContent = result.accepted
-      ? `已开始重试 ${result.accepted} 个任务；原聊天内容不会扩展到任务边界之后。`
-      : "目前没有可重试任务。";
-    const settingsResponse = await fetch(`${API}/app/settings`);
-    if (settingsResponse.ok) {
-      memoryWriterRetryableCount = (await settingsResponse.json()).memory_writer_retryable_count || 0;
-    } else {
-      memoryWriterRetryableCount = Math.max(0, memoryWriterRetryableCount - result.accepted);
-    }
-    showMemoryWriterRetryCount();
-  } catch (error) {
-    message.textContent = `重试启动失败：${error.message}`;
-    button.disabled = false;
-  }
 });
 
 const DRAWER_BACKDROP_OPACITY = .1;
@@ -2885,21 +2348,6 @@ function connectStream() {
     hideTypingIndicator();
     status.textContent = "正在重新连接…";
   };
-  stream.addEventListener("memory_status", event => {
-    const memory = JSON.parse(event.data);
-    if (!["written", "failed", "write_failed", "result_uncertain", "needs_confirmation"].includes(memory.status)) return;
-    const key = `${memory.message_id}:${memory.status}`;
-    if (shownMemoryStatuses.has(key)) return;
-    shownMemoryStatuses.add(key);
-    const labels = {
-      written: "记忆保存成功",
-      failed: "记忆整理失败，可在设置里安全重试",
-      write_failed: "记忆写入失败",
-      result_uncertain: "写入结果暂时无法确认；已阻止自动重试",
-      needs_confirmation: "需要补充证据，请到记忆中心处理",
-    };
-    showMemoryToast(labels[memory.status], ["failed", "write_failed"].includes(memory.status));
-  });
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
