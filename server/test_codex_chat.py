@@ -49,23 +49,22 @@ class CodexChatConfigurationTest(unittest.TestCase):
         "DYNAMIC_MIND_TOKEN": "test-token-not-a-secret",
         "XINCHAO_URL": "http://127.0.0.1:18110",
     }, clear=True)
-    def test_native_ob_write_tools_are_scoped_to_chat(self):
+    def test_xinchao_native_tool_catalog_is_scoped_to_chat(self):
         command = build_codex_command()
-        self.assertIn('mcp_servers.home_memory.url="http://127.0.0.1:18110/mcp"', command)
-        self.assertIn('mcp_servers.home_memory.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
-        self.assertIn('mcp_servers.home_memory.enabled_tools=["hold","grow"]', command)
-        self.assertIn('mcp_servers.home_memory.default_tools_approval_mode="auto"', command)
+        self.assertIn('mcp_servers.xinchao.url="http://127.0.0.1:18110/mcp"', command)
+        self.assertIn('mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
+        self.assertIn('mcp_servers.xinchao.default_tools_approval_mode="auto"', command)
         self.assertNotIn("test-token-not-a-secret", " ".join(command))
         self.assertIn("features.shell_tool=false", command)
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
-        self.assertIn("OB 原生 hold/grow", json.loads(instructions))
+        self.assertIn("心潮念的原生 MCP 工具", json.loads(instructions))
         for other in (build_policy_command("policy"), build_context_summary_command()):
-            self.assertFalse(any(arg.startswith("mcp_servers.home_memory.") for arg in other))
+            self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in other))
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex", "DYNAMIC_MIND_TOKEN": ""}, clear=True)
     def test_no_native_memory_mcp_without_token(self):
         command = build_codex_command()
-        self.assertFalse(any(arg.startswith("mcp_servers.home_memory.") for arg in command))
+        self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in command))
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         self.assertEqual(json.loads(instructions), build_companion_instructions())
 
