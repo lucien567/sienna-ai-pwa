@@ -72,6 +72,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
         "include_environment_context=false",
     ]
     overrides.extend(memory_tools)
+    _LOG.warning("codex_mcp_board_post configured=%s", bool(memory_tools))
     return build_codex_app_server_command(executable, None, overrides)
 
 
