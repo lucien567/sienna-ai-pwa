@@ -2108,3 +2108,30 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   .model-saved-profiles { grid-template-columns: 1fr; }
   .model-manager-panel { padding: 12px; }
 }
+
+/* Consistent connection/service hierarchy on desktop and mobile. */
+.connection-hub { align-self: start; }
+.connection-hub > h2 { margin-bottom: 14px; color: #334B61; }
+.connection-service-links { display: grid; gap: 10px; }
+.connection-service-links > button { display: grid; grid-template-columns: 42px minmax(0,1fr) auto; align-items: center; gap: 12px; width: 100%; min-height: 78px; padding: 13px; text-align: left; background: #FEFDF8; color: #334B61; border: 1px solid #C4CFD0; border-radius: 14px; cursor: pointer; }
+.connection-service-links > button > span:nth-child(2) { min-width: 0; display: grid; gap: 5px; }
+.connection-service-links strong { font-size: .98rem; font-weight: 600; }
+.connection-service-links small { font-size: .78rem; line-height: 1.5; color: #5F737F; }
+.connection-service-links > button > span:last-child { font-size: 1.4rem; color: #667E88; }
+.connection-service-icon { width: 42px; height: 42px; display: grid; place-items: center; border-radius: 12px; color: #507382; background: #E4EEEB; font-size: 1.3rem; }
+.connection-service-links > button:hover, .connection-service-links > button:focus-visible { border-color: #7C9EA6; }
+.model-settings .model-config-drawer > summary, #voiceSettings .voice-service-drawer > summary { display: flex; align-items: center; justify-content: space-between; gap: 10px; min-height: 45px; cursor: pointer; list-style: none; color: #334B61; font-weight: 600; }
+.model-settings .model-config-drawer > summary::-webkit-details-marker, #voiceSettings .voice-service-drawer > summary::-webkit-details-marker { display: none; }
+.model-settings .model-config-drawer > summary::after, #voiceSettings .voice-service-drawer > summary::after { content: "展开"; font-size: .8rem; color: #5D7580; font-weight: 400; }
+.model-settings .model-config-drawer[open] > summary::after, #voiceSettings .voice-service-drawer[open] > summary::after { content: "收起"; }
+.model-settings .model-config-drawer > summary strong { color: #334B61; font-weight: 600; font-size: .98rem; }
+.model-settings .model-config-drawer > summary small { margin-left: auto; font-size: .76rem; color: #607683; font-weight: 400; }
+.model-settings .model-config-drawer > .model-manager-heading, .model-settings .model-config-drawer > .model-saved-profiles, .model-settings .model-config-drawer > #settingsForm { margin-top: 14px; }
+#voiceSettings .voice-service-card { background: #FEFDF8; border: 1px solid #C4CFD0; border-radius: 15px; padding: 15px; min-width: 0; color: #334B61; }
+#voiceSettings .voice-service-card > h2 { margin: 0 0 14px; color: #334B61; font-size: .99rem; font-family: inherit; font-weight: 600; }
+#voiceSettings .voice-service-drawer > form, #voiceSettings .voice-service-drawer > #voiceEmotionHint { margin-top: 14px; }
+#voiceSettings #voicePreferences { padding-bottom: 0; border-bottom: 0; }
+#voiceSettings #voiceTagLibrary { margin-top: 12px; padding-top: 12px; border-top: 1px solid #D7E0DE; }
+#voiceSettings #voiceProfiles { gap: 9px; }
+#voiceSettings .voice-profile { background: #F3F6F4; border-color: #CFDADB; }
+@media (min-width: 760px) { .connection-service-links { grid-template-columns: repeat(2,minmax(0,1fr)); } }
