@@ -25,7 +25,7 @@ export function createSummaryUi({ api, button, readingButton, dialog, getConvers
     status.textContent = hasSummary
       ? `${label} · 估算摘要 ${summary.estimated_summary_tokens} Token · 最近更新 ${new Date(summary.updated_at).toLocaleString("zh-CN")}`
       : `${label}还没有生成摘要。较短的聊天会保留原文，无需压缩。`;
-    if (summary.manually_edited) status.textContent += " · 已人工修订";
+    if (summary.manually_edited) status.textContent += " · 参考人工修订";
     for (const [index, item] of summary.items.entries()) {
       const labelNode = document.createElement("label");
       labelNode.className = "summary-item";
