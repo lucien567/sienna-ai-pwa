@@ -170,6 +170,39 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                         if url.endswith("/mcp") and body.get("method") == "tools/call"]
         self.assertEqual(tools_called, ["hold", "hold"])
 
+    @patch.dict("server.integrations.os.environ", {"DYNAMIC_MIND_TOKEN": "fake-runtime-token"})
+    async def test_claude_cli_loads_scoped_mcp_without_putting_token_in_arguments(self):
+        captured = []
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            return {"result": {"tools": [
+                {"name": "hold", "inputSchema": {"type": "object"}},
+                {"name": "board_read", "inputSchema": {"type": "object"}},
+            ]}}
+        async def run_process(args, input_data=None):
+            captured.extend(args)
+            return {"result": "done", "session_id": "session-1"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = MemoryService("http://127.0.0.1:18110", "fake-runtime-token", [], request=request)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "settings.json",
+                {"claude_code_cli": {"bin": "claude-test", "model": "sonnet"}},
+                request=request, run_process=run_process, memory_service=memory,
+            )
+            result = await executor.execute({
+                "provider_id": "claude_code_cli", "conversation_id": "main",
+                "text": "hello", "history": [], "attachments": [],
+            })
+        self.assertEqual(result["text"], "done")
+        self.assertIn("--mcp-config", captured)
+        self.assertIn("--strict-mcp-config", captured)
+        self.assertIn("mcp__home_xinchao__hold", captured)
+        self.assertIn("mcp__home_xinchao__board_read", captured)
+        self.assertEqual(captured[captured.index("--max-turns") + 1], "5")
+        self.assertNotIn("fake-runtime-token", " ".join(captured))
+        self.assertIn("${DYNAMIC_MIND_TOKEN}", " ".join(captured))
+        self.assertIn("--disallowedTools", captured)
+
     async def test_xinchao_session_start_is_cached_and_refresh_uses_upstream_force(self):
         calls = []
 
