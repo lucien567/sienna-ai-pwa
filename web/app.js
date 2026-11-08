@@ -612,10 +612,10 @@ function renderMemoryWriteDetail(record) {
     memoryElement("h3", "", record.title || "记忆写入事件"),
     memoryFacts([
       ["写入时间", formatMemoryTime(record.created_at)],
-      ["模式", record.mode === "autonomous" ? "自主判断" : "显式请求"],
+      ["模式", record.mode === "native" ? "每轮原生 grow" : record.mode === "autonomous" ? "自主判断" : "显式请求"],
       ["状态", memoryLabel(record.status)],
       ["结果", memoryLabel(record.outcome)],
-      ["Writer 决策", record.decision ? memoryLabel(record.decision) : "未形成 Writer 决策"],
+      ["Writer 决策", record.mode === "native" ? "未使用 Writer" : record.decision ? memoryLabel(record.decision) : "未形成 Writer 决策"],
       ["目标存储", record.target_storage === "ombre_brain" ? "Ombre Brain" : record.target_storage],
     ]),
   );
@@ -633,8 +633,8 @@ function renderMemoryWriteDetail(record) {
   memoryDetailBody.append(summary);
 
   const memoriesSection = memoryElement("section", "memory-detail-section");
-  memoriesSection.append(memoryElement("h3", "", "Writer 记录的记忆正文"));
-  if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", "这条记录没有可展示的记忆正文。"));
+  memoriesSection.append(memoryElement("h3", "", record.mode === "native" ? "原生 grow 内容" : "Writer 记录的记忆正文"));
+  if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", record.mode === "native" ? "为避免复制私密聊天正文，观测记录只保留消息编号和安全回执摘要。" : "这条记录没有可展示的记忆正文。"));
   record.memories.forEach((memory, index) => {
     const details = memoryElement("details", "memory-item");
     if (record.memories.length === 1) details.open = true;

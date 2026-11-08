@@ -296,7 +296,90 @@ class MemoryObservability:
             ),
         }
 
+    def begin_native_grow(
+        self,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        source: str,
+    ) -> str | None:
+        record_key = f"{conversation_id}:{assistant_message_id}"
+        try:
+            self.storage.begin_native_memory_write(
+                record_key,
+                conversation_id,
+                user_message_id,
+                assistant_message_id,
+                source,
+            )
+            return record_key
+        except Exception:
+            _LOG.warning("Native grow observation creation failed", exc_info=True)
+            return None
+
+    def finish_native_grow(
+        self,
+        record_key: str | None,
+        outcome: str,
+        receipt: dict[str, object] | None = None,
+        error: str = "",
+    ) -> None:
+        if not record_key:
+            return
+        try:
+            self.storage.finish_native_memory_write(
+                record_key,
+                outcome,
+                receipt,
+                safe_error(error),
+            )
+        except Exception:
+            _LOG.warning("Native grow observation update failed", exc_info=True)
+
     def write_detail(self, record_id: str) -> dict[str, object] | None:
+        if record_id.startswith("native-grow:"):
+            record = self.storage.get_native_memory_write(
+                record_id.removeprefix("native-grow:")
+            )
+            if record is None:
+                return None
+            row = {
+                "record_id": record_id,
+                "record_kind": "native_grow",
+                "mode": "native",
+                "attempt_count": 1,
+                "plan_json": None,
+                "ob_receipt": record.get("receipt_json"),
+                **record,
+            }
+            source_ids = [
+                int(record["user_message_id"]),
+                int(record["assistant_message_id"]),
+            ]
+            receipt = self._json(record.get("receipt_json"), {})
+            return {
+                **self._write_summary(row),
+                "writer_route": None,
+                "decision": None,
+                "reason": (
+                    "OB 已返回可验证的原生 grow 回执"
+                    if record.get("outcome") == "written"
+                    else safe_error(record.get("last_error") or "")
+                ),
+                "memories": [],
+                "jobs": [{
+                    "status": record["status"],
+                    "source_message_ids": source_ids,
+                    "ob_tool": "grow",
+                    "receipt": self._public_receipt(receipt),
+                    "error": safe_error(record.get("last_error") or ""),
+                    "created_at": record["created_at"],
+                    "updated_at": record["updated_at"],
+                }],
+                "attempts": [],
+                "evidence": self._evidence(str(record["conversation_id"]), source_ids),
+                "evidence_status": "source_messages",
+            }
         if record_id.startswith("task:"):
             task_key = record_id.removeprefix("task:")
             task = self.storage.get_memory_write_task(task_key)
@@ -361,8 +444,16 @@ class MemoryObservability:
             "target_storage": "ombre_brain",
             "status": row["status"],
             "outcome": MemoryObservability._public_outcome(row),
-            "title": first.get("title") if isinstance(first, dict) else None,
-            "memory_count": len(memories),
+            "title": (
+                "原生 grow 写入"
+                if row.get("record_kind") == "native_grow"
+                else first.get("title") if isinstance(first, dict) else None
+            ),
+            "memory_count": (
+                MemoryObservability._json(row.get("ob_receipt"), {}).get("item_count", 0)
+                if row.get("record_kind") == "native_grow"
+                else len(memories)
+            ),
             "memory_types": memory_types,
             "attempt_count": row["attempt_count"],
             "created_at": row["created_at"],
@@ -447,7 +538,8 @@ class MemoryObservability:
             key: receipt.get(key)
             for key in (
                 "tool", "success", "bucket_id", "bucket_ids", "duplicate",
-                "policy_version",
+                "policy_version", "item_count", "created_count", "merged_count",
+                "batch_id",
             )
             if key in receipt
         }

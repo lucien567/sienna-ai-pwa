@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
-from server.integrations import ProviderError
+from server.integrations import ProviderError, native_grow_receipt
 from server.space_context import ActionStreamFilter
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -166,6 +166,7 @@ class ReplyCoordinator:
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
+        self._native_growth_tasks: set[asyncio.Task[None]] = set()
         self._bridge_lock = asyncio.Lock()
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
@@ -1045,6 +1046,65 @@ class ReplyCoordinator:
                     )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
+
+            # One provider-neutral OB intake after the real reply is saved.
+            # Keep the original words in SQLite; OB grow performs its own merge.
+            if effective_memory_eligible:
+                remember = getattr(self.memory, "remember_exchange", None)
+                if callable(remember):
+                    remembered_text = (
+                        str(reading_outcome.get("text") or "").strip()
+                        if source_sender_id == "co-reading" else reply_text
+                    )
+                    source_text = (
+                        reading_event_text or "[Lucien 自主共读行动]"
+                        if source_sender_id == "co-reading" else text
+                    )
+                    if remembered_text and remembered_text != "[SKIP]":
+                        # A single best-effort task, not a writer queue or a
+                        # second summarization model. Never delay the chat queue.
+                        async def save_native_growth() -> None:
+                            source = "reading" if conversation_id.startswith("reading-") else "chat"
+                            record_key = (
+                                self.memory_observability.begin_native_grow(
+                                    conversation_id,
+                                    message_id,
+                                    int(assistant_row["id"]),
+                                    source,
+                                )
+                                if self.memory_observability else None
+                            )
+                            try:
+                                result = await asyncio.wait_for(remember(
+                                    conversation_id=conversation_id,
+                                    message_id=message_id,
+                                    user_text=source_text,
+                                    assistant_text=remembered_text,
+                                    source=source,
+                                ), timeout=90)
+                                receipt = native_grow_receipt(result)
+                                if not receipt:
+                                    raise RuntimeError("native grow receipt was not recognized")
+                                if self.memory_observability:
+                                    self.memory_observability.finish_native_grow(
+                                        record_key, "written", receipt,
+                                    )
+                            except Exception as error:
+                                if self.memory_observability:
+                                    self.memory_observability.finish_native_grow(
+                                        record_key,
+                                        "result_uncertain",
+                                        error="native grow result could not be confirmed",
+                                    )
+                                _LOG.warning(
+                                    "OB native grow result uncertain; SQLite conversation remains available "
+                                    "error_type=%s",
+                                    type(error).__name__,
+                                )
+
+                        task = asyncio.create_task(save_native_growth())
+                        self._native_growth_tasks.add(task)
+                        task.add_done_callback(self._native_growth_tasks.discard)
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(

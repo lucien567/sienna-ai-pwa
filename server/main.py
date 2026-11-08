@@ -139,6 +139,7 @@ local_executor = LocalExecutor(
     push_public_key=os.environ.get("VAPID_PUBLIC_KEY", ""),
     push_private_key=os.environ.get("VAPID_PRIVATE_KEY", ""),
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
+    memory_service=memory_service,
 )
 
 

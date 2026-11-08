@@ -32,6 +32,11 @@ RequestJson = Callable[..., Awaitable[dict[str, object]]]
 
 _LOG = logging.getLogger(__name__)
 
+_NATIVE_GROW_RECEIPT = re.compile(
+    r"(?m)^(?P<item_count>\d+)条\|新(?P<created_count>\d+)合(?P<merged_count>\d+)\s+"
+    r"batch:(?P<batch_id>[A-Za-z0-9_-]+)\s*$"
+)
+
 _PERSONA_CORE_FILE = Path(__file__).parent / "prompts" / "persona_core.md"
 PERSONA_CORE = _PERSONA_CORE_FILE.read_text(encoding="utf-8").strip()
 if not PERSONA_CORE:
@@ -350,6 +355,59 @@ class MemoryService:
             }],
         }
 
+    async def available_tools(self) -> list[dict[str, object]]:
+        """Use the upstream Xinchao MCP catalog; keep its configuration and tool schemas."""
+        result = await self.request(
+            f"{self.base_url}/mcp",
+            method="POST",
+            headers={
+                **self.headers,
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+            body={"jsonrpc": "2.0", "id": time.time_ns(), "method": "tools/list", "params": {}},
+        )
+        if result.get("error"):
+            raise RuntimeError("Xinchao MCP tools/list failed")
+        tools = (result.get("result") or {}).get("tools")
+        return [tool for tool in tools if isinstance(tool, dict) and isinstance(tool.get("name"), str)] if isinstance(tools, list) else []
+
+    async def call_native_tool(self, name: str, arguments: dict[str, object]) -> str:
+        # Validate against the live catalog rather than guessing upstream tool schemas.
+        catalog = await self.available_tools()
+        if name not in {str(item["name"]) for item in catalog}:
+            raise RuntimeError("Xinchao native tool not available")
+        if name == "board_post":
+            content = str(arguments.get("content") or "")
+            # Public posting must not expose likely personal identifiers or credentials.
+            if re.search(r"(?i)(?:sk-[A-Za-z0-9_-]{10,}|bearer\s+[A-Za-z0-9._-]{12,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:\+?86)?1[3-9]\d{9})", content):
+                raise RuntimeError("Public post blocked: potentially private information")
+        return str(await self._tool(name, arguments, timeout=60))
+
+    async def remember_exchange(
+        self, *, conversation_id: str, message_id: int, user_text: str, assistant_text: str,
+        source: str = "chat",
+    ) -> str:
+        """Send a completed, real conversation to original OB grow, without summarizing it."""
+        if not user_text.strip() or not assistant_text.strip():
+            return ""
+        source_line = (
+            "场景：Lucien 在共读室自行产生的批注或交流"
+            if source == "reading" and user_text.strip() == "[Lucien 自主共读行动]"
+            else f"Sienna：{user_text.strip()}"
+        )
+        content = (
+            f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\n"
+            f"{source_line}\nLucien：{assistant_text.strip()}"
+        )
+        # OB's native grow accepts content/items/test_data; source is not a tool argument.
+        # The conversation reference is already embedded in content above.
+        result = str(await self._tool("grow", {"content": content}, timeout=90))
+        if not result.strip():
+            raise RuntimeError("OB grow returned no confirmation")
+        return result
+
+
     async def record(self, event: dict[str, object]) -> dict[str, object]:
         return await self.request(
             f"{self.base_url}/v1/conversation-event",
@@ -408,18 +466,40 @@ class MemoryService:
         if not isinstance(response, dict):
             return ""
         content = response.get("content")
-        if response.get("isError"):
-            raise RuntimeError("Ombre Brain tool failed")
         if not isinstance(content, list):
+            if response.get("isError"):
+                raise RuntimeError("Ombre Brain tool failed")
             return {} if structured else ""
-        if structured:
-            value = response.get("structuredContent")
-            return dict(value) if isinstance(value, dict) else {}
-        return "\n".join(
+        text = "\n".join(
             str(item.get("text"))
             for item in content
             if isinstance(item, dict) and item.get("text")
         )
+        if response.get("isError"):
+            # Some 4.3 proxy paths preserve a successful grow receipt while
+            # incorrectly marking the MCP envelope as an error. The receipt is
+            # the narrow proof that the non-idempotent write completed.
+            if name != "grow" or not native_grow_receipt(text):
+                raise RuntimeError("Ombre Brain tool failed")
+        if structured:
+            value = response.get("structuredContent")
+            return dict(value) if isinstance(value, dict) else {}
+        return text
+
+
+def native_grow_receipt(value: object) -> dict[str, object]:
+    """Return only non-content fields from a valid native grow receipt."""
+    match = _NATIVE_GROW_RECEIPT.search(str(value or ""))
+    if not match:
+        return {}
+    return {
+        "tool": "grow",
+        "success": True,
+        "item_count": int(match.group("item_count")),
+        "created_count": int(match.group("created_count")),
+        "merged_count": int(match.group("merged_count")),
+        "batch_id": match.group("batch_id"),
+    }
 
 
 def build_companion_instructions(personalization: str = "") -> str:
@@ -643,7 +723,9 @@ class LocalExecutor:
         request: RequestJson = request_json,
         run_process=None,
         send_push=None,
+        memory_service: MemoryService | None = None,
     ) -> None:
+        self.memory_service = memory_service
         self.storage = storage
         self.settings_path = settings_path
         self.configs = configs
@@ -847,7 +929,9 @@ class LocalExecutor:
             if provider == "claude_code_cli":
                 result = await self._execute_cli(job, {**config, "stream_enabled": self.chat.get("claude_stream_enabled") is True})
             else:
-                result = await self._execute_api(job, config, provider)
+                result = await self._execute_api(job, {
+                    **config, "stream_enabled": self.chat.get("claude_stream_enabled") is True,
+                }, provider)
             resolved_model = str(result.pop("resolved_model", "") or model)
             route = RouteSnapshot(
                 provider,
@@ -1097,6 +1181,290 @@ class LocalExecutor:
             raise ProviderError("provider streaming reply ended without completion")
         return "".join(chunks), usage
 
+    @staticmethod
+    def _stream_api_tool_turn(
+        endpoint: str, headers: dict[str, str], body: dict[str, object],
+        anthropic: bool, on_delta,
+    ) -> dict[str, object]:
+        """Collect provider tool-call deltas while forwarding ordinary text immediately."""
+        request = Request(
+            endpoint,
+            data=json.dumps({**body, "stream": True}, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={**headers, "Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        usage: dict[str, object] = {}
+        finished = False
+        blocks: dict[int, dict[str, object]] = {}
+        tool_json: dict[int, str] = {}
+        calls: dict[int, dict[str, object]] = {}
+        text_chunks: list[str] = []
+        with urlopen(request, timeout=120) as response:
+            data_lines: list[str] = []
+
+            def consume() -> None:
+                nonlocal finished
+                if not data_lines:
+                    return
+                raw = "\n".join(data_lines)
+                data_lines.clear()
+                if raw == "[DONE]":
+                    finished = True
+                    return
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as error:
+                    raise ProviderError("invalid streamed tool-call response") from error
+                if not isinstance(event, dict):
+                    return
+                if event.get("error"):
+                    raise ProviderError("provider streamed tool-call error")
+                if anthropic:
+                    kind = str(event.get("type") or "")
+                    index = event.get("index")
+                    index = index if isinstance(index, int) and index >= 0 else 0
+                    if kind == "message_start":
+                        message = event.get("message")
+                        if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+                            usage.update(message["usage"])
+                    elif kind == "content_block_start":
+                        block = event.get("content_block")
+                        if isinstance(block, dict):
+                            blocks[index] = dict(block)
+                    elif kind == "content_block_delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            text = delta.get("text")
+                            if isinstance(text, str) and text:
+                                current = blocks.setdefault(index, {"type": "text", "text": ""})
+                                current["text"] = str(current.get("text") or "") + text
+                                on_delta(text)
+                        elif isinstance(delta, dict) and delta.get("type") == "input_json_delta":
+                            tool_json[index] = tool_json.get(index, "") + str(delta.get("partial_json") or "")
+                    elif kind == "content_block_stop":
+                        if index in tool_json:
+                            try:
+                                blocks[index]["input"] = json.loads(tool_json[index])
+                            except (ValueError, TypeError, KeyError) as error:
+                                raise ProviderError("invalid streamed tool arguments") from error
+                    elif kind == "message_delta" and isinstance(event.get("usage"), dict):
+                        usage.update(event["usage"])
+                    elif kind == "message_stop":
+                        finished = True
+                    return
+
+                if isinstance(event.get("usage"), dict):
+                    usage.update(event["usage"])
+                choices = event.get("choices")
+                first = choices[0] if isinstance(choices, list) and choices else {}
+                if not isinstance(first, dict):
+                    return
+                delta = first.get("delta")
+                if isinstance(delta, dict):
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        text_chunks.append(text)
+                        on_delta(text)
+                    for tool in delta.get("tool_calls") or []:
+                        if not isinstance(tool, dict):
+                            continue
+                        index = tool.get("index")
+                        index = index if isinstance(index, int) and index >= 0 else len(calls)
+                        current = calls.setdefault(index, {
+                            "id": "", "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if tool.get("id"):
+                            current["id"] = str(tool["id"])
+                        fn = tool.get("function")
+                        if isinstance(fn, dict):
+                            current["function"]["name"] += str(fn.get("name") or "")
+                            current["function"]["arguments"] += str(fn.get("arguments") or "")
+
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line:
+                    consume()
+                    if finished:
+                        break
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if data_lines:
+                consume()
+        if not finished:
+            raise ProviderError("streamed tool-call response ended without completion")
+        if anthropic:
+            content = [blocks[i] for i in sorted(blocks)]
+            if not content:
+                raise ProviderError("provider returned no streamed content")
+            return {"content": content, "usage": usage}
+        if not text_chunks and not calls:
+            raise ProviderError("provider returned no streamed reply or tool calls")
+        return {
+            "choices": [{"message": {
+                "content": "".join(text_chunks) or None,
+                "tool_calls": [calls[i] for i in sorted(calls)] if calls else [],
+            }}],
+            "usage": usage,
+        }
+
+    async def _api_native_roundtrips(
+        self, endpoint: str, headers: dict[str, str],
+        body: dict[str, object], anthropic: bool,
+        on_delta=None,
+    ) -> dict[str, object] | None:
+        """Use the live Xinchao MCP catalog through provider-native function calling."""
+        if self.memory_service is None:
+            return None
+        try:
+            catalog = await self.memory_service.available_tools()
+        except Exception:
+            _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
+            return None
+        if not catalog:
+            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
+            return None
+        tools = []
+        for entry in catalog:
+            schema = entry.get("inputSchema")
+            if not isinstance(schema, dict):
+                continue
+            name = str(entry["name"])
+            description = str(entry.get("description") or entry.get("title") or name)
+            if anthropic:
+                tools.append({"name": name, "description": description, "input_schema": schema})
+            else:
+                tools.append({"type": "function", "function": {
+                    "name": name, "description": description, "parameters": schema,
+                }})
+        if not tools:
+            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
+            return None
+        _LOG.warning(
+            "home_mcp_tools provider=%s outcome=offered count=%d board_read=%s",
+            "anthropic" if anthropic else "openai",
+            len(tools),
+            any(
+                (tool.get("name") if anthropic else tool.get("function", {}).get("name")) == "board_read"
+                for tool in tools
+            ),
+        )
+        request_body = {**body, "tools": tools}
+        if anthropic:
+            request_body["system"] = (
+                str(request_body.get("system") or "")
+                + "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
+            )
+        if not anthropic:
+            request_body["messages"] = list(request_body["messages"])
+            system_message = dict(request_body["messages"][0])
+            system_message["content"] += "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
+            request_body["messages"][0] = system_message
+        else:
+            request_body["messages"] = list(request_body["messages"])
+
+        prefix: list[str] = []
+        for step in range(5):
+            if step == 4:
+                # An explicit text turn avoids an endless tool loop.
+                request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
+            try:
+                response = (
+                    await asyncio.to_thread(
+                        self._stream_api_tool_turn,
+                        endpoint, headers, request_body, anthropic, on_delta,
+                    )
+                    if callable(on_delta) else
+                    await self.request(
+                        endpoint, method="POST", body=request_body, headers=headers, timeout=120,
+                    )
+                )
+            except HTTPError as error:
+                # Not every OpenAI-compatible endpoint implements function calling.
+                if step == 0 and error.code in {400, 422}:
+                    _LOG.warning(
+                        "home_mcp_tools provider=%s outcome=provider_rejected status=%s",
+                        "anthropic" if anthropic else "openai", error.code,
+                    )
+                    return None
+                raise
+            content = response.get("content") if anthropic else None
+            choices = response.get("choices") if not anthropic else None
+            first = choices[0] if isinstance(choices, list) and choices else {}
+            message = first.get("message") if isinstance(first, dict) else None
+            calls = (
+                [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
+                if anthropic and isinstance(content, list) else
+                (message.get("tool_calls") or []) if isinstance(message, dict) else []
+            )
+            _LOG.warning(
+                "home_mcp_turn provider=%s outcome=%s tool_names=%s",
+                "anthropic" if anthropic else "openai",
+                "tool_calls" if calls else "text_only",
+                ",".join(
+                    str(call.get("name") if anthropic else
+                        ((call.get("function") or {}).get("name") if isinstance(call, dict) else ""))
+                    for call in calls
+                )[:300],
+            )
+            if not calls:
+                if prefix:
+                    if anthropic:
+                        response["content"] = [{"type": "text", "text": "\n\n".join(prefix) + "\n"}] + list(content or [])
+                    elif isinstance(message, dict):
+                        message["content"] = "\n\n".join(
+                            [*prefix, str(message.get("content") or "")],
+                        ).strip()
+                return response
+            if step == 4:
+                raise ProviderError("provider continued calling tools after tool_choice=none")
+            partial = (
+                "\n".join(str(block.get("text")) for block in content or []
+                          if isinstance(block, dict) and block.get("type") == "text" and block.get("text"))
+                if anthropic else str(message.get("content") or "") if isinstance(message, dict) else ""
+            )
+            if partial.strip():
+                prefix.append(partial.strip())
+                if callable(on_delta):
+                    on_delta("\n\n")
+            if anthropic:
+                request_body["messages"].append({"role": "assistant", "content": content})
+                results = []
+                for call in calls:
+                    name = str(call.get("name") or "")
+                    arguments = call.get("input")
+                    arguments = arguments if isinstance(arguments, dict) else {}
+                    try:
+                        answer = await self.memory_service.call_native_tool(name, arguments)
+                    except Exception as error:
+                        answer = f"工具调用失败：{type(error).__name__}"
+                    results.append({
+                        "type": "tool_result", "tool_use_id": str(call.get("id") or ""),
+                        "content": answer[:10000],
+                    })
+                request_body["messages"].append({"role": "user", "content": results})
+            else:
+                request_body["messages"].append({
+                    "role": "assistant", "content": message.get("content"),
+                    "tool_calls": calls,
+                })
+                for call in calls:
+                    fn = call.get("function") if isinstance(call, dict) else None
+                    fn = fn if isinstance(fn, dict) else {}
+                    name = str(fn.get("name") or "")
+                    try:
+                        arguments = json.loads(str(fn.get("arguments") or "{}"))
+                        if not isinstance(arguments, dict):
+                            raise ValueError("invalid tool arguments")
+                        answer = await self.memory_service.call_native_tool(name, arguments)
+                    except Exception as error:
+                        answer = f"工具调用失败：{type(error).__name__}"
+                    request_body["messages"].append({
+                        "role": "tool", "tool_call_id": str(call.get("id") or ""),
+                        "content": answer[:10000],
+                    })
+        raise ProviderError("native tool turn budget exceeded")
+
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
@@ -1155,7 +1523,19 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+        streaming = config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer"))
+        on_delta = None
+        if streaming:
+            loop = asyncio.get_running_loop()
+            callback = job["_reply_delta_observer"]
+            def on_delta(delta: str) -> None:
+                loop.call_soon_threadsafe(callback, delta)
+        native_result = await self._api_native_roundtrips(
+            endpoint, headers, body, anthropic, on_delta=on_delta,
+        )
+        if native_result is not None:
+            result = native_result
+        elif streaming:
             loop = asyncio.get_running_loop()
             callback = job["_reply_delta_observer"]
             def emit(delta: str) -> None:
@@ -1186,10 +1566,11 @@ class LocalExecutor:
                 "text": reply, "thread_id": thread_id,
                 "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
             }
-        try:
-            result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
-        except HTTPError as error:
-            raise _http_error(error, provider) from error
+        if native_result is None:
+            try:
+                result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
+            except HTTPError as error:
+                raise _http_error(error, provider) from error
         if anthropic:
             content = result.get("content")
             reply = "\n".join(
@@ -1234,11 +1615,35 @@ class LocalExecutor:
             config.get("bin") or "claude", "-p", "--output-format", "json", "--max-turns", "1",
             "--disallowedTools", "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write",
         ]
+        native_catalog: list[dict[str, object]] = []
+        if self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
+            try:
+                native_catalog = await self.memory_service.available_tools()
+            except Exception:
+                _LOG.warning("Claude MCP catalog unavailable", exc_info=True)
+                native_catalog = []
+            if native_catalog:
+                xinchao_url = self.memory_service.base_url + "/mcp"
+                # Claude resolves this environment placeholder itself; no token
+                # enters command arguments or a committed MCP settings file.
+                config_json = json.dumps({"mcpServers": {"home_xinchao": {
+                    "type": "http", "url": xinchao_url,
+                    "headers": {"Authorization": "Bearer ${DYNAMIC_MIND_TOKEN}"},
+                }}}, ensure_ascii=False)
+                args.extend(("--mcp-config", config_json, "--strict-mcp-config"))
+                args.extend(("--allowedTools", *[
+                    f"mcp__home_xinchao__{str(item['name'])}" for item in native_catalog
+                ]))
+                args[args.index("--max-turns") + 1] = "5"
         if config.get("model"):
             args.extend(("--model", config["model"]))
         if thread_id:
             args.extend(("--resume", thread_id))
-        args.extend(("--append-system-prompt", _system_prompt(job)))
+        native_note = (
+            "\nHome 已自动提交真实对话的心潮事件和 OB grow，不必每轮重复记录。"
+            "重要瞬间可自主 hold；不得对外发布私密信息或凭据。"
+        ) if native_catalog else ""
+        args.extend(("--append-system-prompt", _system_prompt(job) + native_note))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):
             prompt = serialize_model_input(model_input, include_application=False)

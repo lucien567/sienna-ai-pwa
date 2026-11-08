@@ -152,6 +152,19 @@ class ChatStorage:
                       completed_at TEXT,
                       UNIQUE (task_key, attempt_number)
                     );
+                    CREATE TABLE IF NOT EXISTS native_memory_writes (
+                      record_key TEXT PRIMARY KEY,
+                      conversation_id TEXT NOT NULL,
+                      user_message_id INTEGER NOT NULL,
+                      assistant_message_id INTEGER NOT NULL,
+                      source TEXT NOT NULL,
+                      status TEXT NOT NULL,
+                      outcome TEXT,
+                      receipt_json TEXT,
+                      last_error TEXT,
+                      created_at TEXT NOT NULL,
+                      updated_at TEXT NOT NULL
+                    );
                     CREATE INDEX IF NOT EXISTS memory_write_attempts_started_at
                       ON memory_write_attempts (started_at DESC, id DESC);
                     CREATE TABLE IF NOT EXISTS memory_observability_meta (
@@ -225,6 +238,8 @@ class ChatStorage:
                       ON memory_write_tasks (created_at DESC, task_key DESC);
                     CREATE INDEX IF NOT EXISTS memory_write_jobs_created_at
                       ON memory_write_jobs (created_at DESC, id DESC);
+                    CREATE INDEX IF NOT EXISTS native_memory_writes_created_at
+                      ON native_memory_writes (created_at DESC, record_key DESC);
                     """
                 )
                 now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -317,6 +332,65 @@ class ChatStorage:
             row = db.execute(
                 "SELECT * FROM memory_write_jobs WHERE idempotency_key = ?",
                 (idempotency_key,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def begin_native_memory_write(
+        self,
+        record_key: str,
+        conversation_id: str,
+        user_message_id: int,
+        assistant_message_id: int,
+        source: str,
+    ) -> None:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute(
+                """
+                INSERT OR IGNORE INTO native_memory_writes
+                  (record_key, conversation_id, user_message_id, assistant_message_id,
+                   source, status, outcome, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, 'running', 'running', ?, ?)
+                """,
+                (
+                    record_key, conversation_id, user_message_id,
+                    assistant_message_id, source, now, now,
+                ),
+            )
+
+    def finish_native_memory_write(
+        self,
+        record_key: str,
+        outcome: str,
+        receipt: dict[str, object] | None = None,
+        error: str = "",
+    ) -> None:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute(
+                """
+                UPDATE native_memory_writes
+                SET status = 'completed', outcome = ?, receipt_json = ?,
+                    last_error = ?, updated_at = ?
+                WHERE record_key = ?
+                """,
+                (
+                    outcome,
+                    json.dumps(receipt, ensure_ascii=False) if receipt else None,
+                    error or None,
+                    now,
+                    record_key,
+                ),
+            )
+
+    def get_native_memory_write(self, record_key: str) -> dict[str, object] | None:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT * FROM native_memory_writes WHERE record_key = ?",
+                (record_key,),
             ).fetchone()
         return dict(row) if row else None
 
@@ -727,6 +801,16 @@ class ChatStorage:
               SELECT 1 FROM memory_write_tasks AS tasks, json_each(COALESCE(tasks.job_keys, '[]'))
               WHERE json_each.value = jobs.idempotency_key
             )
+            UNION ALL
+            SELECT 'native-grow:' || record_key AS record_id,
+                   'native_grow' AS record_kind, conversation_id, 'native' AS mode,
+                   status, outcome, created_at, updated_at,
+                   user_message_id, assistant_message_id, 1 AS attempt_count,
+                   last_error, NULL AS plan_json, NULL AS writer_route,
+                   NULL AS job_keys,
+                   json_array(user_message_id, assistant_message_id) AS source_message_ids,
+                   'grow' AS ob_tool, receipt_json AS ob_receipt
+            FROM native_memory_writes
           )
           SELECT * FROM records WHERE 1 = 1 {cursor}
           ORDER BY created_at DESC, record_id DESC LIMIT ?

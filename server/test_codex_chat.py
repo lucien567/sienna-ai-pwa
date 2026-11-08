@@ -28,7 +28,7 @@ from server.model_input import ModelInput, XinchaoContext, serialize_model_input
 
 class CodexChatConfigurationTest(unittest.TestCase):
     # Isolate the PATH fallback from a real CODEX_BIN set by the host shell.
-    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "", "DYNAMIC_MIND_TOKEN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
     def test_command_uses_existing_codex_and_disables_tools(self, _which):
         command = build_codex_command()
@@ -43,6 +43,34 @@ class CodexChatConfigurationTest(unittest.TestCase):
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         developer_instructions = json.loads(instructions)
         self.assertEqual(developer_instructions, build_companion_instructions())
+
+    @patch.dict("server.codex_chat.os.environ", {
+        "CODEX_BIN": "codex",
+        "DYNAMIC_MIND_TOKEN": "test-token-not-a-secret",
+        "XINCHAO_URL": "http://127.0.0.1:18110",
+    }, clear=True)
+    def test_xinchao_native_tool_catalog_is_scoped_to_chat(self):
+        command = build_codex_command()
+        self.assertIn('mcp_servers.xinchao.url="http://127.0.0.1:18110/mcp"', command)
+        self.assertIn('mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
+        self.assertIn('mcp_servers.xinchao.default_tools_approval_mode="approve"', command)
+        self.assertIn('mcp_servers.xinchao.tools.board_post.approval_mode="approve"', command)
+        for server in ("cua_repl", "lucien_-_-", "node_repl", "xinchao_nian"):
+            self.assertIn(f"mcp_servers.{server}.enabled=false", command)
+        self.assertNotIn("test-token-not-a-secret", " ".join(command))
+        self.assertIn("features.shell_tool=false", command)
+        instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
+        self.assertIn("心潮念的原生 MCP 工具", json.loads(instructions))
+        self.assertIn("没有调用就不得声称被审批或权限拦住", json.loads(instructions))
+        for other in (build_policy_command("policy"), build_context_summary_command()):
+            self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in other))
+
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex", "DYNAMIC_MIND_TOKEN": ""}, clear=True)
+    def test_no_native_memory_mcp_without_token(self):
+        command = build_codex_command()
+        self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in command))
+        instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
+        self.assertEqual(json.loads(instructions), build_companion_instructions())
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")

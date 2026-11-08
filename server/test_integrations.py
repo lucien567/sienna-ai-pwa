@@ -1,4 +1,6 @@
+import asyncio
 import hashlib
+import io
 import json
 import tempfile
 import unittest
@@ -98,6 +100,220 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         event = next(body for path, _, body, _, _ in calls if path.endswith("/v1/conversation-event"))
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
+
+    async def test_native_mcp_catalog_grow_and_public_post_guard(self):
+        calls = []
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append(body)
+            if body and body.get("method") == "tools/list":
+                return {"result": {"tools": [
+                    {"name": "grow", "inputSchema": {"type": "object"}},
+                    {"name": "board_post", "inputSchema": {"type": "object"}},
+                ]}}
+            return {"result": {
+                "isError": True,
+                "content": [{
+                    "type": "text",
+                    "text": "1条|新1合0 batch:g_abcdef123456\n📝 私密标题不应进入观测记录",
+                }],
+            }}
+        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+        self.assertEqual([t["name"] for t in await memory.available_tools()], ["grow", "board_post"])
+        receipt = await memory.remember_exchange(
+            conversation_id="reading-123", message_id=23,
+            user_text="第一句原话", assistant_text="第二句原话", source="reading",
+        )
+        self.assertIn("abcdef", receipt)
+        grow = next(x for x in calls if x and x.get("params", {}).get("name") == "grow")
+        self.assertIn("Sienna：第一句原话\nLucien：第二句原话",
+                      grow["params"]["arguments"]["content"])
+        self.assertEqual(set(grow["params"]["arguments"]), {"content"})
+        self.assertIn("source_message_id=23", grow["params"]["arguments"]["content"])
+        with self.assertRaisesRegex(RuntimeError, "Public post blocked"):
+            await memory.call_native_tool("board_post", {"content": "把信发给 a@example.com"})
+
+    async def test_native_grow_keeps_generic_mcp_errors_as_errors(self):
+        async def request(*_args, **_kwargs):
+            return {"result": {
+                "isError": True,
+                "content": [{"type": "text", "text": "database is locked"}],
+            }}
+
+        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+        with self.assertRaisesRegex(RuntimeError, "Ombre Brain tool failed"):
+            await memory.remember_exchange(
+                conversation_id="main", message_id=1,
+                user_text="hello", assistant_text="hi",
+            )
+
+    async def test_compatible_api_routes_can_call_original_mcp_tools(self):
+        calls = []
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, body))
+            if url.endswith("/mcp"):
+                if body.get("method") == "tools/list":
+                    return {"result": {"tools": [{
+                        "name": "hold", "description": "Save one memory",
+                        "inputSchema": {"type": "object", "properties": {"content": {"type": "string"}}},
+                    }]}}
+                return {"result": {"content": [{"type": "text", "text": "Saved memory"}]}}
+            if url.endswith("/chat/completions"):
+                if not any(m.get("role") == "tool" for m in body["messages"]):
+                    return {"choices": [{"message": {"content": None, "tool_calls": [{
+                        "id": "call1", "type": "function",
+                        "function": {"name": "hold", "arguments": '{"content":"remember me"}'},
+                    }]}}]}
+                return {"choices": [{"message": {"content": "OpenAI done"}}]}
+            if not any(
+                item.get("type") == "tool_result" for m in body["messages"]
+                for item in (m.get("content") if isinstance(m.get("content"), list) else [])
+                if isinstance(item, dict)
+            ):
+                return {"content": [{"type": "tool_use", "id": "t1", "name": "hold",
+                                    "input": {"content": "remember me"}}]}
+            return {"content": [{"type": "text", "text": "Anthropic done"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "settings.json", {
+                    "openai_compatible": {"base_url": "http://openai.test/v1", "api_key": "key", "model": "x"},
+                    "anthropic_compatible": {"base_url": "http://anthropic.test/v1", "api_key": "key", "model": "y"},
+                }, request=request, memory_service=memory,
+            )
+            for provider, expected in (("openai_compatible", "OpenAI done"),
+                                       ("anthropic_compatible", "Anthropic done")):
+                result = await executor.execute({
+                    "provider_id": provider, "conversation_id": "main", "text": "remember",
+                    "history": [], "attachments": [],
+                })
+                self.assertEqual(result["text"], expected)
+        tools_called = [body["params"]["name"] for url, body in calls
+                        if url.endswith("/mcp") and body.get("method") == "tools/call"]
+        self.assertEqual(tools_called, ["hold", "hold"])
+
+    async def test_compatible_api_native_tool_replies_stream_as_text_arrives(self):
+        """Native tools must not turn API providers into one final text dump."""
+        calls = []
+        def frames(events, done=False):
+            lines = "".join(
+                "data: " + json.dumps(event, ensure_ascii=False) + "\n\n" for event in events
+            )
+            return io.BytesIO((lines + ("data: [DONE]\n\n" if done else "")).encode("utf-8"))
+
+        def fake_open(request, timeout):
+            payload = json.loads(request.data)
+            self.assertTrue(payload["stream"])
+            calls.append(payload)
+            anthropic = request.full_url.endswith("/messages")
+            already_used = (
+                any(m.get("role") == "tool" for m in payload["messages"])
+                if not anthropic else
+                any(
+                    isinstance(item, dict) and item.get("type") == "tool_result"
+                    for m in payload["messages"]
+                    for item in (m.get("content") if isinstance(m.get("content"), list) else [])
+                )
+            )
+            if anthropic:
+                events = [
+                    {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                    {"type": "content_block_start", "index": 0,
+                     "content_block": {"type": "text", "text": ""}},
+                    {"type": "content_block_delta", "index": 0,
+                     "delta": {"type": "text_delta", "text": "完成" if already_used else "先查"}},
+                    {"type": "content_block_stop", "index": 0},
+                ]
+                if not already_used:
+                    events.extend([
+                        {"type": "content_block_start", "index": 1,
+                         "content_block": {"type": "tool_use", "id": "t1",
+                                           "name": "hold", "input": {}}},
+                        {"type": "content_block_delta", "index": 1,
+                         "delta": {"type": "input_json_delta",
+                                   "partial_json": '{"content":"重要瞬间"}'}},
+                        {"type": "content_block_stop", "index": 1},
+                    ])
+                events.append({"type": "message_stop"})
+                return frames(events)
+            events = [{"choices": [{"delta": {"content": "完成" if already_used else "先查"}}]}]
+            if not already_used:
+                events.append({"choices": [{"delta": {"tool_calls": [{
+                    "index": 0, "id": "t1", "type": "function",
+                    "function": {"name": "hold", "arguments": '{"content":"重要瞬间"}'},
+                }]}}]})
+            return frames(events, done=True)
+
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            if body and body.get("method") == "tools/list":
+                return {"result": {"tools": [{
+                    "name": "hold", "description": "Save memory",
+                    "inputSchema": {"type": "object", "properties": {
+                        "content": {"type": "string"}
+                    }},
+                }]}}
+            if body and body.get("method") == "tools/call":
+                return {"result": {"content": [{"type": "text", "text": "saved"}]}}
+            raise AssertionError("API stream should not go through JSON request")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "settings.json", {
+                    "openai_compatible": {"base_url": "http://openai.test/v1",
+                                          "api_key": "key", "model": "model-a"},
+                    "anthropic_compatible": {"base_url": "http://anthropic.test/v1",
+                                             "api_key": "key", "model": "model-b"},
+                }, request=request, memory_service=memory,
+            )
+            executor.chat["claude_stream_enabled"] = True
+            with patch("server.integrations.urlopen", side_effect=fake_open):
+                for provider in ("openai_compatible", "anthropic_compatible"):
+                    deltas = []
+                    result = await executor.execute({
+                        "provider_id": provider, "conversation_id": "main",
+                        "text": "test", "history": [], "attachments": [],
+                        "_reply_delta_observer": deltas.append,
+                    })
+                    await asyncio.sleep(0)
+                    self.assertEqual(result["text"], "先查\n\n完成")
+                    self.assertEqual(deltas, ["先查", "\n\n", "完成"])
+        self.assertEqual(len(calls), 4)
+
+    @patch.dict("server.integrations.os.environ", {"DYNAMIC_MIND_TOKEN": "fake-runtime-token"})
+    async def test_claude_cli_loads_scoped_mcp_without_putting_token_in_arguments(self):
+        captured = []
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            return {"result": {"tools": [
+                {"name": "hold", "inputSchema": {"type": "object"}},
+                {"name": "board_read", "inputSchema": {"type": "object"}},
+            ]}}
+        async def run_process(args, input_data=None):
+            captured.extend(args)
+            return {"result": "done", "session_id": "session-1"}
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = MemoryService("http://127.0.0.1:18110", "fake-runtime-token", [], request=request)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "settings.json",
+                {"claude_code_cli": {"bin": "claude-test", "model": "sonnet"}},
+                request=request, run_process=run_process, memory_service=memory,
+            )
+            result = await executor.execute({
+                "provider_id": "claude_code_cli", "conversation_id": "main",
+                "text": "hello", "history": [], "attachments": [],
+            })
+        self.assertEqual(result["text"], "done")
+        self.assertIn("--mcp-config", captured)
+        self.assertIn("--strict-mcp-config", captured)
+        self.assertIn("mcp__home_xinchao__hold", captured)
+        self.assertIn("mcp__home_xinchao__board_read", captured)
+        self.assertEqual(captured[captured.index("--max-turns") + 1], "5")
+        self.assertNotIn("fake-runtime-token", " ".join(captured))
+        self.assertIn("${DYNAMIC_MIND_TOKEN}", " ".join(captured))
+        self.assertIn("--disallowedTools", captured)
 
     async def test_xinchao_session_start_is_cached_and_refresh_uses_upstream_force(self):
         calls = []
