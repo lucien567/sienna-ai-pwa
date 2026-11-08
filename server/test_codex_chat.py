@@ -310,6 +310,37 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("user-originated", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
+    async def test_manual_edit_is_in_summary_prompt_even_during_rebuild(self):
+        prompts = []
+
+        async def fake_generate(prompt):
+            prompts.append(prompt)
+            return '{"items":[],"bridge":""}'
+
+        curated = {
+            "items": [{
+                "kind": "decision",
+                "text": "人工修改：先不做实时语音摘要",
+                "source_message_ids": [1],
+            }],
+            "bridge": "继续改滚动摘要",
+        }
+        request = SummaryRequest(
+            previous_capsule=None,
+            messages=[{"id": 1, "conversation_id": "main",
+                       "role": "user", "sender_id": "sienna", "text": "开始整理"}],
+            proposed_covered_through_message_id=1,
+            rebuild=True,
+            manual_revision=curated,
+        )
+        with patch("server.codex_chat._generate_context_capsule", new=fake_generate):
+            await summarize_context(request)
+
+        self.assertIn("人工修改：先不做实时语音摘要", prompts[0])
+        self.assertIn("explicitly superseded by later user", prompts[0])
+        self.assertIn("later user", prompts[0])
+        self.assertIn("Raw conversation evidence:", prompts[0])
+
     def test_bridge_metadata_survives_until_provider_serialization(self):
         projection = ProjectionResult(
             capsule=None,
