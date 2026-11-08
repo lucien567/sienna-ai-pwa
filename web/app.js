@@ -1602,6 +1602,7 @@ async function loadSettings() {
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
+    renderModelConnectionOverview();
   } catch (error) { settingsMessage.textContent = error.message; }
 }
 document.querySelector("#personalizationForm").addEventListener("submit", async event => {
@@ -2026,7 +2027,13 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     const result = await response.json();
     if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
     settingsData = result.claude;
+    const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
+    const savedId = savedConfig?.profiles?.at(-1)?.id || document.querySelector("#settingsProfile").value;
     showProviderFields();
+    if (savedId) {
+      document.querySelector("#settingsProfile").value = savedId;
+      showProfileFields();
+    }
     settingsMessage.textContent = "配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
@@ -2035,6 +2042,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
+    renderModelConnectionOverview();
   }
 });
 document.querySelector("#useProvider").addEventListener("click", async () => {
@@ -2042,6 +2050,9 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
   try {
     const profileId = document.querySelector("#settingsProfile").value;
+    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
+      throw new Error("请先保存新配置。");
+    }
     if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && profileId) {
       const profileResponse = await fetch(`${API}/app/settings/claude/${nextProvider}/profiles/${profileId}/use`, { method: "POST" });
       if (!profileResponse.ok) throw new Error("配置切换失败，请稍后重试。");
