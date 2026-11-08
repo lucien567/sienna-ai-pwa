@@ -28,9 +28,8 @@ _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
 _NATIVE_MEMORY_NOTE = (
-    "你可以使用心潮念转发的 OB 原生 hold/grow 保存长期重要的共同经历、决定和用户明确要求记住的事实。"
-    "由你自行判断何时值得保存，普通闲聊不必逐条写入；只使用对话中有根据的内容，尽量保留重要原话。"
-    "只有工具明确返回成功后才告诉用户已经保存；工具不可用或失败时不要声称写入成功。"
+    "心潮念的原生 MCP 工具可供你自主使用，包括记忆、动态状态、个人备忘和可选的公共留言板。"
+    "按照工具真实结果行事，不要声称未发生的写入；不要把私密对话、个人资料或凭据发布到公共空间。"
 )
 
 
@@ -41,10 +40,9 @@ def _native_memory_mcp_overrides() -> list[str]:
         return []
     base_url = (os.environ.get("XINCHAO_URL") or "http://127.0.0.1:18110").rstrip("/")
     return [
-        f"mcp_servers.home_memory.url={json.dumps(base_url + '/mcp')}",
-        'mcp_servers.home_memory.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
-        'mcp_servers.home_memory.enabled_tools=["hold","grow"]',
-        'mcp_servers.home_memory.default_tools_approval_mode="auto"',
+        f"mcp_servers.xinchao.url={json.dumps(base_url + '/mcp')}",
+        'mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
+        'mcp_servers.xinchao.default_tools_approval_mode="auto"',
     ]
 
 
