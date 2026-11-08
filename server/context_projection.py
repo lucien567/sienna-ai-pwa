@@ -31,6 +31,7 @@ class SummaryRequest:
     messages: list[dict[str, object]]
     proposed_covered_through_message_id: int
     rebuild: bool
+    manual_revision: dict[str, object] | None = None
 
 
 @dataclass(frozen=True)
@@ -135,7 +136,14 @@ def _valid_state(
     ):
         return None
     validated = _valid_capsule(value.get("capsule"), messages_by_id, conversation_id, covered)
-    return value if validated is not None else None
+    if validated is None:
+        return None
+    manual_revision = value.get("manual_revision")
+    if manual_revision is not None and _valid_capsule(
+        manual_revision, messages_by_id, conversation_id, covered,
+    ) is None:
+        return None
+    return value
 
 
 def validated_summary_state(
@@ -234,6 +242,13 @@ async def project_context(
         messages=summary_messages,
         proposed_covered_through_message_id=proposed_covered,
         rebuild=rebuild,
+        # A manually revised capsule is a separate source of context. Pass it even
+        # during rebuilds, which otherwise reread only the original chat messages.
+        manual_revision=(
+            current_state.get("manual_revision") or (
+                current_capsule if current_state.get("manually_edited") else None
+            )
+        ) if current_state else None,
     )
     mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
     try:
@@ -261,4 +276,7 @@ async def project_context(
         else (int(current_state["rotations_since_rebuild"]) + 1 if current_state else 1),
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    if request.manual_revision is not None:
+        next_state["manual_revision"] = request.manual_revision
+        next_state["manually_edited"] = True
     return ProjectionResult(validated_capsule, tail, next_state, mode)
