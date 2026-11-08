@@ -32,6 +32,11 @@ RequestJson = Callable[..., Awaitable[dict[str, object]]]
 
 _LOG = logging.getLogger(__name__)
 
+_NATIVE_GROW_RECEIPT = re.compile(
+    r"(?m)^(?P<item_count>\d+)条\|新(?P<created_count>\d+)合(?P<merged_count>\d+)\s+"
+    r"batch:(?P<batch_id>[A-Za-z0-9_-]+)\s*$"
+)
+
 _PERSONA_CORE_FILE = Path(__file__).parent / "prompts" / "persona_core.md"
 PERSONA_CORE = _PERSONA_CORE_FILE.read_text(encoding="utf-8").strip()
 if not PERSONA_CORE:
@@ -461,18 +466,40 @@ class MemoryService:
         if not isinstance(response, dict):
             return ""
         content = response.get("content")
-        if response.get("isError"):
-            raise RuntimeError("Ombre Brain tool failed")
         if not isinstance(content, list):
+            if response.get("isError"):
+                raise RuntimeError("Ombre Brain tool failed")
             return {} if structured else ""
-        if structured:
-            value = response.get("structuredContent")
-            return dict(value) if isinstance(value, dict) else {}
-        return "\n".join(
+        text = "\n".join(
             str(item.get("text"))
             for item in content
             if isinstance(item, dict) and item.get("text")
         )
+        if response.get("isError"):
+            # Some 4.3 proxy paths preserve a successful grow receipt while
+            # incorrectly marking the MCP envelope as an error. The receipt is
+            # the narrow proof that the non-idempotent write completed.
+            if name != "grow" or not native_grow_receipt(text):
+                raise RuntimeError("Ombre Brain tool failed")
+        if structured:
+            value = response.get("structuredContent")
+            return dict(value) if isinstance(value, dict) else {}
+        return text
+
+
+def native_grow_receipt(value: object) -> dict[str, object]:
+    """Return only non-content fields from a valid native grow receipt."""
+    match = _NATIVE_GROW_RECEIPT.search(str(value or ""))
+    if not match:
+        return {}
+    return {
+        "tool": "grow",
+        "success": True,
+        "item_count": int(match.group("item_count")),
+        "created_count": int(match.group("created_count")),
+        "merged_count": int(match.group("merged_count")),
+        "batch_id": match.group("batch_id"),
+    }
 
 
 def build_companion_instructions(personalization: str = "") -> str:

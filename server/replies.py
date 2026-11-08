@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
-from server.integrations import ProviderError
+from server.integrations import ProviderError, native_grow_receipt
 from server.space_context import ActionStreamFilter
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -1064,18 +1064,42 @@ class ReplyCoordinator:
                         # A single best-effort task, not a writer queue or a
                         # second summarization model. Never delay the chat queue.
                         async def save_native_growth() -> None:
+                            source = "reading" if conversation_id.startswith("reading-") else "chat"
+                            record_key = (
+                                self.memory_observability.begin_native_grow(
+                                    conversation_id,
+                                    message_id,
+                                    int(assistant_row["id"]),
+                                    source,
+                                )
+                                if self.memory_observability else None
+                            )
                             try:
-                                await asyncio.wait_for(remember(
+                                result = await asyncio.wait_for(remember(
                                     conversation_id=conversation_id,
                                     message_id=message_id,
                                     user_text=source_text,
                                     assistant_text=remembered_text,
-                                    source="reading" if conversation_id.startswith("reading-") else "chat",
+                                    source=source,
                                 ), timeout=90)
-                            except Exception:
+                                receipt = native_grow_receipt(result)
+                                if not receipt:
+                                    raise RuntimeError("native grow receipt was not recognized")
+                                if self.memory_observability:
+                                    self.memory_observability.finish_native_grow(
+                                        record_key, "written", receipt,
+                                    )
+                            except Exception as error:
+                                if self.memory_observability:
+                                    self.memory_observability.finish_native_grow(
+                                        record_key,
+                                        "result_uncertain",
+                                        error="native grow result could not be confirmed",
+                                    )
                                 _LOG.warning(
-                                    "OB native grow failed; SQLite conversation remains available",
-                                    exc_info=True,
+                                    "OB native grow result uncertain; SQLite conversation remains available "
+                                    "error_type=%s",
+                                    type(error).__name__,
                                 )
 
                         task = asyncio.create_task(save_native_growth())

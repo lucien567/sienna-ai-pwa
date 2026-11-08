@@ -110,7 +110,13 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     {"name": "grow", "inputSchema": {"type": "object"}},
                     {"name": "board_post", "inputSchema": {"type": "object"}},
                 ]}}
-            return {"result": {"content": [{"type": "text", "text": "📝 abcdef123456"}]}}
+            return {"result": {
+                "isError": True,
+                "content": [{
+                    "type": "text",
+                    "text": "1条|新1合0 batch:g_abcdef123456\n📝 私密标题不应进入观测记录",
+                }],
+            }}
         memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
         self.assertEqual([t["name"] for t in await memory.available_tools()], ["grow", "board_post"])
         receipt = await memory.remember_exchange(
@@ -125,6 +131,20 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("source_message_id=23", grow["params"]["arguments"]["content"])
         with self.assertRaisesRegex(RuntimeError, "Public post blocked"):
             await memory.call_native_tool("board_post", {"content": "把信发给 a@example.com"})
+
+    async def test_native_grow_keeps_generic_mcp_errors_as_errors(self):
+        async def request(*_args, **_kwargs):
+            return {"result": {
+                "isError": True,
+                "content": [{"type": "text", "text": "database is locked"}],
+            }}
+
+        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+        with self.assertRaisesRegex(RuntimeError, "Ombre Brain tool failed"):
+            await memory.remember_exchange(
+                conversation_id="main", message_id=1,
+                user_text="hello", assistant_text="hi",
+            )
 
     async def test_compatible_api_routes_can_call_original_mcp_tools(self):
         calls = []

@@ -95,7 +95,7 @@ class FakeMemory:
 
     async def remember_exchange(self, **kwargs):
         self.grown.append(kwargs)
-        return "saved by native grow"
+        return "1条|新1合0 batch:g_test123\n📝 private title"
 
 
 class FakeExecutor:
@@ -364,7 +364,21 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
         self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
-        self.assertEqual(self.storage.list_memory_write_records("", "", 10), [])
+        records = self.storage.list_memory_write_records("", "", 10)
+        self.assertEqual(len(records), 1)
+        self.assertEqual(records[0]["record_kind"], "native_grow")
+        self.assertEqual(records[0]["outcome"], "written")
+        detail = self.memory_observability.write_detail(records[0]["record_id"])
+        self.assertEqual(detail["memory_count"], 1)
+        self.assertEqual(detail["jobs"][0]["receipt"], {
+            "tool": "grow",
+            "success": True,
+            "item_count": 1,
+            "created_count": 1,
+            "merged_count": 0,
+            "batch_id": "g_test123",
+        })
+        self.assertNotIn("private title", json.dumps(detail, ensure_ascii=False))
         self.assertEqual(len(self.codex_calls), 1)
         self.assertEqual(len(self.memory.grown), 1)
         self.assertEqual(self.memory.grown[0]["user_text"], "记住这个：只由 FastAPI 决策")
@@ -381,6 +395,28 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             ["记住这个：只由 FastAPI 决策", "CODEX:ok"],
         )
         await stream.aclose()
+
+    async def test_native_grow_error_is_recorded_as_uncertain_without_retry(self):
+        calls = 0
+
+        async def fail_grow(**_kwargs):
+            nonlocal calls
+            calls += 1
+            raise RuntimeError("private response details")
+
+        self.memory.remember_exchange = fail_grow
+        with self.assertLogs("server.replies", level="WARNING") as logs:
+            await self.coordinator.submit(
+                "uncertain-grow", "sienna", "codex", "codex", "请记住", [],
+            )
+            await asyncio.wait_for(self.coordinator.wait_idle("uncertain-grow"), timeout=1)
+            await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
+
+        records = self.storage.list_memory_write_records("", "", 10)
+        self.assertEqual(calls, 1)
+        self.assertEqual(records[0]["outcome"], "result_uncertain")
+        self.assertNotIn("private response", records[0]["last_error"])
+        self.assertNotIn("private response", "\n".join(logs.output))
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
