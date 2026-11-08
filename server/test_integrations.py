@@ -99,6 +99,77 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(event["event_id"], "event-1")
         self.assertIn("她说：hello", event["exchange"])
 
+    async def test_native_mcp_catalog_grow_and_public_post_guard(self):
+        calls = []
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append(body)
+            if body and body.get("method") == "tools/list":
+                return {"result": {"tools": [
+                    {"name": "grow", "inputSchema": {"type": "object"}},
+                    {"name": "board_post", "inputSchema": {"type": "object"}},
+                ]}}
+            return {"result": {"content": [{"type": "text", "text": "📝 abcdef123456"}]}}
+        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+        self.assertEqual([t["name"] for t in await memory.available_tools()], ["grow", "board_post"])
+        receipt = await memory.remember_exchange(
+            conversation_id="reading-123", message_id=23,
+            user_text="第一句原话", assistant_text="第二句原话", source="reading",
+        )
+        self.assertIn("abcdef", receipt)
+        grow = next(x for x in calls if x and x.get("params", {}).get("name") == "grow")
+        self.assertIn("Sienna：第一句原话\\nLucien：第二句原话",
+                      grow["params"]["arguments"]["content"])
+        self.assertIn("reading:reading-123:23", grow["params"]["arguments"]["source"])
+        with self.assertRaisesRegex(RuntimeError, "Public post blocked"):
+            await memory.call_native_tool("board_post", {"content": "把信发给 a@example.com"})
+
+    async def test_compatible_api_routes_can_call_original_mcp_tools(self):
+        calls = []
+        async def request(url, method="GET", body=None, headers=None, timeout=8):
+            calls.append((url, body))
+            if url.endswith("/mcp"):
+                if body.get("method") == "tools/list":
+                    return {"result": {"tools": [{
+                        "name": "hold", "description": "Save one memory",
+                        "inputSchema": {"type": "object", "properties": {"content": {"type": "string"}}},
+                    }]}}
+                return {"result": {"content": [{"type": "text", "text": "Saved memory"}]}}
+            if url.endswith("/chat/completions"):
+                if not any(m.get("role") == "tool" for m in body["messages"]):
+                    return {"choices": [{"message": {"content": None, "tool_calls": [{
+                        "id": "call1", "type": "function",
+                        "function": {"name": "hold", "arguments": '{"content":"remember me"}'},
+                    }]}}]}
+                return {"choices": [{"message": {"content": "OpenAI done"}}]}
+            if not any(
+                item.get("type") == "tool_result" for m in body["messages"]
+                for item in (m.get("content") if isinstance(m.get("content"), list) else [])
+                if isinstance(item, dict)
+            ):
+                return {"content": [{"type": "tool_use", "id": "t1", "name": "hold",
+                                    "input": {"content": "remember me"}}]}
+            return {"content": [{"type": "text", "text": "Anthropic done"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+            executor = LocalExecutor(
+                ChatStorage(root / "relay.db"), root / "settings.json", {
+                    "openai_compatible": {"base_url": "http://openai.test/v1", "api_key": "key", "model": "x"},
+                    "anthropic_compatible": {"base_url": "http://anthropic.test/v1", "api_key": "key", "model": "y"},
+                }, request=request, memory_service=memory,
+            )
+            for provider, expected in (("openai_compatible", "OpenAI done"),
+                                       ("anthropic_compatible", "Anthropic done")):
+                result = await executor.execute({
+                    "provider_id": provider, "conversation_id": "main", "text": "remember",
+                    "history": [], "attachments": [],
+                })
+                self.assertEqual(result["text"], expected)
+        tools_called = [body["params"]["name"] for url, body in calls
+                        if url.endswith("/mcp") and body.get("method") == "tools/call"]
+        self.assertEqual(tools_called, ["hold", "hold"])
+
     async def test_xinchao_session_start_is_cached_and_refresh_uses_upstream_force(self):
         calls = []
 
