@@ -375,7 +375,7 @@ class MemoryService:
         if name == "board_post":
             content = str(arguments.get("content") or "")
             # Public posting must not expose likely personal identifiers or credentials.
-            if re.search(r"(?i)(?:sk-[A-Za-z0-9_-]{10,}|bearer\\s+[A-Za-z0-9._-]{12,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|(?:\\+?86)?1[3-9]\\d{9})", content):
+            if re.search(r"(?i)(?:sk-[A-Za-z0-9_-]{10,}|bearer\s+[A-Za-z0-9._-]{12,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:\+?86)?1[3-9]\d{9})", content):
                 raise RuntimeError("Public post blocked: potentially private information")
         return str(await self._tool(name, arguments, timeout=60))
 
@@ -387,8 +387,8 @@ class MemoryService:
         if not user_text.strip() or not assistant_text.strip():
             return ""
         content = (
-            f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\\n"
-            f"Sienna：{user_text.strip()}\\nLucien：{assistant_text.strip()}"
+            f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\n"
+            f"Sienna：{user_text.strip()}\nLucien：{assistant_text.strip()}"
         )
         result = str(await self._tool("grow", {
             "content": content, "source": f"home:{source}:{conversation_id}:{message_id}",
