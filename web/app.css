@@ -1974,3 +1974,74 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .memory-detail-body .memory-readable-part-name { color: #2b506b; }
 .memory-detail-body .memory-readable-part-body { color: #2b455b; }
 .memory-detail-body .memory-readable-part-note { color: #4c677b; }
+
+
+/* Memory detail: warm white / muted teal-gray / mist gray, including all nested drawers. */
+.memory-detail-body {
+  background: #E9EFF0;
+  color: #334B61;
+}
+.memory-detail-body .memory-detail-section,
+.memory-detail-body .memory-conclusion,
+.memory-detail-body .memory-technical-card {
+  background: #FEFDF8;
+  color: #334B61;
+  border: 1px solid #919CA3;
+  box-shadow: 0 3px 12px rgba(51,75,97,.07);
+}
+.memory-detail-body .memory-card-summary strong,
+.memory-detail-body .memory-item > summary,
+.memory-detail-body .memory-readable-part-name,
+.memory-detail-body .memory-subheading,
+.memory-detail-body .memory-text-block h4 {
+  color: #334B61;
+}
+.memory-detail-body .memory-module-card > .memory-facts,
+.memory-detail-body .memory-technical-card > .memory-facts,
+.memory-detail-body .memory-technical-card .memory-item > .memory-facts,
+.memory-detail-body .memory-readable-raw > .memory-facts {
+  background: #FEFDF8;
+  color: #334B61;
+  border: 1px solid #919CA3;
+}
+.memory-detail-body .memory-facts dt,
+.memory-detail-body .memory-overview-meta-label { color: #526573; }
+.memory-detail-body .memory-facts dd,
+.memory-detail-body .memory-overview-meta-value { color: #334B61; }
+.memory-detail-body .memory-module-card > .memory-item,
+.memory-detail-body .memory-technical-card > .memory-item,
+.memory-detail-body .memory-technical-group,
+.memory-detail-body .memory-technical-card .memory-item .memory-item {
+  background: #A9C7D0;
+  color: #334B61;
+  border: 1px solid #919CA3;
+}
+.memory-detail-body .memory-readable-part {
+  background: #FEFDF8;
+  color: #334B61;
+  border: 1px solid #919CA3;
+}
+.memory-detail-body .memory-readable-part-preview,
+.memory-detail-body .memory-readable-part-note,
+.memory-detail-body .memory-readable-part-body {
+  color: #405767;
+}
+.memory-detail-body .memory-readable-raw { border-top-color: #919CA3; }
+.memory-detail-body .memory-readable-raw > summary {
+  color: #334B61;
+}
+.memory-detail-body .memory-text {
+  background: #F4F6F5;
+  color: #334B61;
+  border: 1px solid #B1B7B8;
+}
+.memory-detail-body .memory-overview-table-wrap,
+.memory-detail-body .memory-overview-meta-item {
+  background: #FEFDF8;
+  border-color: #919CA3;
+}
+.memory-detail-body .memory-overview-table thead th { background: #D7E4E6; color: #334B61; }
+.memory-detail-body .memory-overview-table tbody tr:nth-child(even) { background: #F2F5F3; }
+.memory-detail-body .memory-overview-table,
+.memory-detail-body .memory-overview-table tbody th { color: #334B61; }
+.memory-detail-body .memory-overview-table tbody tr + tr > * { border-top-color: #B3BDC1; }
