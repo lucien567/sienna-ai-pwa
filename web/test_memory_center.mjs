@@ -248,6 +248,15 @@ test("memory run detail groups modules into closed drawers without repeating the
   assert.ok(spaceCards.every(card => card.open !== true));
   const malformedSpace = ui.context.memoryReadableSpaceContext("{not-json");
   assert.equal(malformedSpace.text, "{not-json");
+  const table = ui.elements.find(element => element.tag === "table" && element.className === "memory-overview-table");
+  assert.ok(table);
+  assert.deepEqual(table.children[0].children[0].children.map(cell => cell.textContent), ["模块", "获取", "返回", "带入请求"]);
+  const rows = table.children[1].children;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(row => row.children[0].textContent), ["心潮", "近期连续性（OB）", "梦境残留", "跨空间"]);
+  assert.deepEqual(rows[0].children.map(cell => cell.children[0]?.textContent || cell.textContent), ["心潮", "已调用", "已返回", "已加入"]);
+  assert.equal(ui.context.memoryOverviewStatusText("使用缓存"), "缓存");
+  assert.equal(ui.context.memoryOverviewStatusText("无法确认"), "无法确认");
   assert.ok(!labels.includes("Traceable cross-space context"));
   assert.ok(!labels.includes("Provider 已成功返回"));
   assert.equal(

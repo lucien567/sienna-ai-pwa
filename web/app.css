@@ -1894,3 +1894,38 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   align-self: center;
   justify-content: center;
 }
+
+
+/* Memory detail: compact diagnostics with stronger contrast. */
+.memory-detail-body .memory-detail-section { background:#f8fbfe; border:1px solid #b8cfde; box-shadow:0 6px 20px rgba(39,69,91,.08); }
+.memory-detail-body .memory-conclusion { background:#f1f7fb; }
+.memory-detail-body .memory-card-summary strong { color:#294c65; font-weight:650; }
+.memory-detail-body .memory-facts dt { color:#526e83; }
+.memory-detail-body .memory-facts dd { color:#2c475c; }
+.memory-detail-body .memory-item { background:#f3f8fc; border-color:#c7d9e6; }
+.memory-detail-body .memory-readable-part { background:#edf5fa; border-color:#bdd4e3; }
+.memory-detail-body .memory-readable-part-preview { color:#4b667c; }
+.memory-detail-body .memory-readable-raw > summary { color:#365f7d; }
+.memory-overview-table-wrap { overflow:hidden; margin-top:10px; border:1px solid #bfd4e2; border-radius:12px; background:#fff; }
+.memory-overview-table { width:100%; table-layout:fixed; border-spacing:0; border-collapse:separate; color:#2e4b62; }
+.memory-overview-table tr > :first-child { width:33%; text-align:left; }
+.memory-overview-table th,.memory-overview-table td { padding:10px 8px; font-size:.8rem; text-align:center; line-height:1.45; overflow-wrap:anywhere; }
+.memory-overview-table thead th { background:#e2edf5; color:#3c5c75; font-size:.76rem; font-weight:650; }
+.memory-overview-table tbody th { font-weight:600; color:#294c65; }
+.memory-overview-table tbody tr:nth-child(even) { background:#f1f6fa; }
+.memory-overview-table tbody tr + tr > * { border-top:1px solid #dbe6ee; }
+.memory-overview-status { display:inline-block; border-radius:7px; padding:4px 6px; font-size:.76rem; font-weight:600; white-space:normal; }
+.memory-overview-ok { color:#275c47; background:#dceee4; }
+.memory-overview-neutral { color:#506477; background:#e7edf2; }
+.memory-overview-unknown { color:#775c2c; background:#f6edd8; }
+.memory-overview-danger { color:#914244; background:#f8e0df; }
+.memory-overview-meta { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin-top:12px; }
+.memory-overview-meta-item { display:grid; gap:4px; min-width:0; padding:10px 12px; border:1px solid #d3e1eb; border-radius:10px; background:#fff; }
+.memory-overview-meta-label { color:#5d768a; font-size:.75rem; line-height:1.35; }
+.memory-overview-meta-value { color:#294960; font-size:.84rem; font-weight:600; overflow-wrap:anywhere; }
+@media (max-width:480px) {
+  .memory-overview-table th,.memory-overview-table td { padding:9px 4px; font-size:.73rem; }
+  .memory-overview-table tr > :first-child { width:34%; }
+  .memory-overview-status { padding:4px 3px; font-size:.7rem; }
+  .memory-overview-meta-item { padding:9px 10px; }
+}
