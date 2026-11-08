@@ -557,6 +557,68 @@ function memoryReadableContinuity(text) {
   return content;
 }
 
+function memoryReadableSpaceContext(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return memoryTextBlock("内容", text, "无内容"); }
+  if (!data || typeof data !== "object" || Array.isArray(data)
+      || !["current_space", "recent_continuation", "related_real_history", "bookshelf"].some(key => key in data)) {
+    return memoryTextBlock("内容", text, "无内容");
+  }
+  const continuation = Array.isArray(data.recent_continuation) ? data.recent_continuation : [];
+  const history = Array.isArray(data.related_real_history) ? data.related_real_history : [];
+  const books = Array.isArray(data.bookshelf) ? data.bookshelf : [];
+  const label = value => typeof value === "string" ? value : "";
+  const excerpt = value => value.length > 105 ? value.slice(0, 105) + "…" : value;
+  const content = memoryElement("div", "memory-readable-space");
+  const spaceName = { chat: "聊天", reading: "共读" }[data.current_space] || data.current_space || "未记录";
+  const overview = [];
+  if ("current_space" in data) overview.push(["当前空间", spaceName]);
+  if (Array.isArray(data.recent_continuation)) overview.push(["近期接续", continuation.length + " 条"]);
+  if (Array.isArray(data.related_real_history)) overview.push(["关联历史", history.length + " 条"]);
+  if (Array.isArray(data.bookshelf)) overview.push(["关联书籍", books.length + " 本"]);
+  content.append(memoryElement("h4", "memory-subheading", "跨空间内容概览"), memoryFacts(overview));
+
+  function appendEntries(title, values, describe) {
+    if (!values.length) return;
+    content.append(memoryElement("h4", "memory-subheading", title));
+    values.forEach((entry, index) => {
+      const { name, body, note } = describe(entry, index);
+      const card = memoryElement("details", "memory-readable-part");
+      const summary = memoryElement("summary", "memory-readable-part-summary");
+      summary.append(
+        memoryElement("span", "memory-readable-part-name", name),
+        memoryElement("span", "memory-readable-part-preview", excerpt(body || note || "点击查看详情")),
+      );
+      card.append(summary);
+      if (body) card.append(memoryElement("p", "memory-readable-part-body", body));
+      if (note) card.append(memoryElement("p", "memory-readable-part-note", note));
+      content.append(card);
+    });
+  }
+  appendEntries("关联历史与批注", history, (entry, i) => {
+    const item = entry && typeof entry === "object" ? entry : {};
+    const kind = item.type === "annotation" || item.source_type === "annotation" ? "共读批注" : "关联记录";
+    const name = kind + " " + (i + 1) + (label(item.book_title) ? " · " + item.book_title : "");
+    const body = typeof entry === "string" ? entry : label(item.text || item.content || item.summary);
+    const note = item.created_at ? "记录时间：" + String(item.created_at).replace("T", " ").slice(0, 19) : "";
+    return { name, body, note };
+  });
+  appendEntries("近期接续", continuation, (entry, i) => ({
+    name: "接续内容 " + (i + 1),
+    body: typeof entry === "string" ? entry : label(entry?.text || entry?.content || entry?.summary),
+    note: "",
+  }));
+  appendEntries("书架上下文", books, (entry, i) => ({
+    name: label(entry?.title) || "关联书籍 " + (i + 1),
+    body: "",
+    note: label(entry?.author) ? "作者：" + entry.author : "已关联的书架记录",
+  }));
+  const raw = memoryElement("details", "memory-readable-raw");
+  raw.append(memoryElement("summary", "", "查看完整原始内容"), memoryTextBlock("原始跨空间内容", text, "无内容"));
+  content.append(raw);
+  return content;
+}
+
 function memorySettlementSummary(settlement) {
   const interaction = settlement.interaction && typeof settlement.interaction === "object" ? settlement.interaction : {};
   const awareness = settlement.pendingAwareness && typeof settlement.pendingAwareness === "object" ? settlement.pendingAwareness : {};
@@ -658,7 +720,7 @@ function renderMemoryInjectionDetail(record) {
   const space = memoryElement("details", "memory-detail-section memory-module-card");
   space.append(memoryCardSummary("跨空间上下文", memoryInjectionEvidence(crossSpace, record)));
   space.append(memoryRunFacts(crossSpace, record));
-  if (crossSpace) space.append(memoryTextBlock("内容", crossSpace.injected_text || crossSpace.original_text, "无内容"));
+  if (crossSpace) space.append(memoryReadableSpaceContext(crossSpace.injected_text || crossSpace.original_text));
   else space.append(memoryElement("p", "muted", "现有记录无法确认本轮是否调用了跨空间上下文。"));
   memoryDetailBody.append(space);
 
@@ -780,6 +842,13 @@ function renderMemoryInjectionDetail(record) {
     details.append(summaryRow, metadata);
     if (item.classification === "xinchao_section" && item.source_id === "recent_continuity" && memoryContinuityParts(injected || original).length) {
       details.append(memoryReadableContinuity(injected || original));
+      if (original !== injected) {
+        const sourceText = memoryElement("details", "memory-readable-raw");
+        sourceText.append(memoryElement("summary", "", "查看检索原文"), memoryTextBlock("检索原文", original, "无内容"));
+        details.append(sourceText);
+      }
+    } else if (item.classification === "space_context") {
+      details.append(memoryReadableSpaceContext(injected || original));
       if (original !== injected) {
         const sourceText = memoryElement("details", "memory-readable-raw");
         sourceText.append(memoryElement("summary", "", "查看检索原文"), memoryTextBlock("检索原文", original, "无内容"));

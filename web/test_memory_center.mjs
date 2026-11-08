@@ -228,6 +228,26 @@ test("memory run detail groups modules into closed drawers without repeating the
   assert.equal(cards[0].children[1].textContent, "这是第一段回忆。");
   assert.ok(readable.children.at(-1).children[1].text === obText);
   assert.ok(cards.every(card => card.open !== true));
+  const crossSpaceText = JSON.stringify({
+    current_space: "chat",
+    recent_continuation: [],
+    related_real_history: [
+      { type: "annotation", book_title: "真爱假说", text: "Lucien 留下的一段共读批注。", created_at: "2026-10-26T16:41:56Z" },
+    ],
+    bookshelf: [{ title: "真爱假说", position: 8204, length: 203499 }],
+  });
+  const crossSpaceView = ui.context.memoryReadableSpaceContext(crossSpaceText);
+  assert.equal(crossSpaceView.className, "memory-readable-space");
+  assert.equal(crossSpaceView.children[1].find(row => row[0] === "关联历史")[1], "1 条");
+  const spaceCards = crossSpaceView.children.filter(child => child.className === "memory-readable-part");
+  assert.equal(spaceCards.length, 2);
+  assert.equal(spaceCards[0].children[0].children[0].textContent, "共读批注 1 · 真爱假说");
+  assert.equal(spaceCards[0].children[1].textContent, "Lucien 留下的一段共读批注。");
+  assert.equal(spaceCards[1].children[0].children[0].textContent, "真爱假说");
+  assert.equal(crossSpaceView.children.at(-1).children[1].text, crossSpaceText);
+  assert.ok(spaceCards.every(card => card.open !== true));
+  const malformedSpace = ui.context.memoryReadableSpaceContext("{not-json");
+  assert.equal(malformedSpace.text, "{not-json");
   assert.ok(!labels.includes("Provider 已成功返回"));
   assert.equal(
     ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),

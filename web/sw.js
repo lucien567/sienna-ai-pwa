@@ -1,5 +1,5 @@
-const CACHE = "sienna-ai-v97";
-const SHELL = ["/", "/index.html", "/app.css?v=87", "/app.js?v=93", "/voice-player.js?v=6", "/voice-settings.js?v=7", "/voice-tags.js?v=2", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=2", "/reading.js?v=66", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=65", "/icon-192.png", "/icon-512.png"];
+const CACHE = "sienna-ai-v98";
+const SHELL = ["/", "/index.html", "/app.css?v=88", "/app.js?v=94", "/voice-player.js?v=6", "/voice-settings.js?v=7", "/voice-tags.js?v=2", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=2", "/reading.js?v=66", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=65", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
