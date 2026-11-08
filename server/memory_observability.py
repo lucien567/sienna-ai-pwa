@@ -321,7 +321,6 @@ class MemoryObservability:
                 "attempts": [self._public_attempt(attempt) for attempt in attempts],
                 "evidence": evidence,
                 "evidence_status": "source_messages" if source_ids else "boundary_only",
-                "confirmation": self._confirmation(task, source_ids),
             }
         if record_id.startswith("legacy-job:"):
             job = self.storage.get_memory_write_job(record_id.removeprefix("legacy-job:"))
@@ -368,73 +367,6 @@ class MemoryObservability:
             "attempt_count": row["attempt_count"],
             "created_at": row["created_at"],
             "updated_at": row["updated_at"],
-        }
-
-    def search_write_evidence(
-        self,
-        record_id: str,
-        query: str,
-    ) -> dict[str, object] | None:
-        if not record_id.startswith("task:"):
-            return None
-        task = self.storage.get_memory_write_task(record_id.removeprefix("task:"))
-        if task is None:
-            return None
-        actionable = (
-            task.get("status") == "completed"
-            and task.get("outcome") == "needs_confirmation"
-        )
-        if not actionable:
-            return {"items": [], "available": False}
-        rows = self.storage.search_messages_through(
-            str(task["conversation_id"]),
-            int(task["assistant_message_id"]),
-            query,
-        )
-        return {
-            "available": True,
-            "items": [
-                {
-                    "id": row["id"], "role": row["role"], "text": row["text"],
-                    "created_at": row["created_at"],
-                }
-                for row in rows
-            ],
-        }
-
-    def _confirmation(
-        self,
-        task: dict[str, object],
-        source_ids: list[int],
-    ) -> dict[str, object] | None:
-        status = str(task.get("status") or "")
-        outcome = str(task.get("outcome") or "")
-        if status == "awaiting_consent":
-            return {
-                "kind": "external_authorization",
-                "actionable": True,
-                "can_cancel": True,
-            }
-        if status != "completed" or outcome != "needs_confirmation":
-            return None
-        bounds = self.storage.message_bounds_through(
-            str(task["conversation_id"]),
-            int(task["assistant_message_id"]),
-        )
-        boundary = self.storage.messages_by_ids(
-            str(task["conversation_id"]),
-            [int(task["user_message_id"]), int(task["assistant_message_id"])],
-        )
-        raw_available = len(boundary) == 2
-        return {
-            "kind": "needs_evidence",
-            "actionable": raw_available,
-            "can_cancel": True,
-            "raw_messages_available": raw_available,
-            "available_range": bounds,
-            "current_evidence_message_ids": source_ids,
-            "suggested_start_message_id": min(source_ids) if source_ids else bounds["first_id"],
-            "suggested_end_message_id": int(task["assistant_message_id"]),
         }
 
     @staticmethod

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import re
@@ -34,44 +33,9 @@ _PROVIDER_AGENTS = {
     "anthropic_compatible": "claude",
     "openai_compatible": "claude",
 }
-_RECALL_GREETING = re.compile(r"^(?:你好|嗨|早安|早上好|晚安|在吗|老公|哈哈|嗯|好呀|谢谢)[！!。~～ ]*$")
-# shortcut: local cues can miss implicit topics; calibrate against labeled chats before production enablement.
-_RECALL_PERSONAL = re.compile(r"我|我们|咱们|以前|过去|上次|还记得|记不记得|忘|想起|想念|发现|感觉|觉得|曾经|经常|总是|习惯|担心|难过|开心")
-_RECALL_EXPERIENCE = re.compile(
-    r"以前|过去|上次|曾经|昨天|昨晚|当时|后来|之前|那次|小时候|"
-    r"又|一直|经常|总是|习惯|忘|想起|想不起来|记不起来|记不清|想念|"
-    r"发现|感觉|觉得|担心|难过|开心"
-)
-_RECALL_CONTEXT = re.compile(r"^(?:这件事|那件事|这个|那个|这些|那些|这事|那事)")
-_RECALL_FILLER = re.compile(r"^(?:(?:嘿+|哈+|嗯+|唔+|诶+|欸+|哎+|哦+|噢+)[，,。！？!?、~～ ]*)+")
-_RECALL_CONTEXT_ONLY = re.compile(
-    r"^(?:(?:那|这)?(?:后来|之后|然后|结果|结局)|为啥|为什么|怎么回事|怎么了|还有呢|接着呢)"
-    r"(?:呢|呀|啊|吗)?[？?。！!~～ ]*$"
-)
-_RECALL_TOPIC_FOLLOWUP = re.compile(
-    r"^(?:那|那么|至于)(?P<topic>.+?)(?:呢|怎么样)[？?。！!~～ ]*$"
-)
-_RECALL_GENERIC_TOPIC = re.compile(r"^(?:你|我|我们|咱们|他|她|它|这个|那个|这件事|那件事)$")
-_RECALL_MEMORY_SOURCE = re.compile(
-    r"(?:(?<![a-z0-9_])ob(?![a-z0-9_])|ombre\s*brain|(?:长期)?记忆(?:里|中|库|系统)?)"
-    r".{0,8}(?:写|存|记|查|找|有|放|留|读|看到)"
-    r"|(?:写|存|记|查|找|有|放|留|读|看到).{0,8}"
-    r"(?:(?<![a-z0-9_])ob(?![a-z0-9_])|ombre\s*brain|(?:长期)?记忆(?:里|中|库|系统)?)",
-    re.IGNORECASE,
-)
-_RECALL_CORRECTION = re.compile(r"^(?:不对|不是|你记错了|我刚才说错了)")
-_RECALL_AVOID = re.compile(r"(?:别|不要|不想|不用).{0,3}(?:提|聊|谈|回忆|翻).{0,4}(?:以前|过去|旧事)")
-_RECALL_SENSITIVE = re.compile(r"(?i)api[_ -]?key|token|password|bearer\s+\S+|sk-[a-z0-9]+|https?://|www\.|```|身份证|手机号")
-_RECALL_TASK = re.compile(r"^(?:请|麻烦|帮我|给我|你能|你帮我|可以帮我|检查|修改|写|翻译|运行|打开|搜索|查一下|看看)")
-_RECALL_TOPIC = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念|忘|记不住")
-_RECALL_PAST = re.compile(r"还记得|回忆|以前|过去|上次|曾经|想起|想念")
-_SHA256 = re.compile(r"[0-9a-fA-F]{64}")
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
 _XINCHAO_SELF_INTERACTIONS = {"sharing", "reflection", "discovery", "task_progress"}
-_RELIABLE_WAIT_SECONDS = 11  # The observed successful gateway call took about 8.5s.
-_RELIABLE_MAX_ITEMS = 4
-_RELIABLE_CONTEXT_CHARS = 8_000  # Same worst-case body budget as the former two 4k items.
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
     r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
@@ -186,11 +150,7 @@ class ReplyCoordinator:
         memory,
         executor,
         codex_reply: Callable[[str, int, dict[str, object]], Awaitable[object]],
-        memory_writer=None,
         memory_observability=None,
-        reliable_recall_enabled: bool = False,
-        reliable_trial_conversation_id: str | None = None,
-        reliable_trial_message_sha256: str | None = None,
         context_prompt: Callable[[str, int, dict[str, object]], Awaitable[ModelInput]] | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
         space_context: Callable[[str, int, str], str] | None = None,
@@ -204,21 +164,7 @@ class ReplyCoordinator:
         self.memory = memory
         self.executor = executor
         self.codex_reply = codex_reply
-        self.memory_writer = memory_writer
         self.memory_observability = memory_observability
-        self.reliable_recall_enabled = reliable_recall_enabled
-        self._trial_conversation_id = reliable_trial_conversation_id
-        self._trial_hashes: frozenset[str] | None = None
-        if reliable_trial_conversation_id is not None or reliable_trial_message_sha256 is not None:
-            parts = (reliable_trial_message_sha256 or "").split(",")
-            valid = (
-                bool(re.fullmatch(r"[a-zA-Z0-9_-]{1,100}", reliable_trial_conversation_id or ""))
-                and 1 <= len(parts) <= 6
-                and all(_SHA256.fullmatch(part.strip()) for part in parts)
-            )
-            hashes = [part.strip().lower() for part in parts]
-            self._trial_hashes = frozenset(hashes) if valid and len(set(hashes)) == len(hashes) else frozenset()
-        self._trial_gateway_requests = 0
         self._pending: dict[str, asyncio.Task[None]] = {}
         self._bridge_lock = asyncio.Lock()
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
@@ -229,9 +175,6 @@ class ReplyCoordinator:
         self.present_reply = present_reply
         self.settle_reading_action = settle_reading_action
         self.voice_service = voice_service
-        self._memory_tasks: set[asyncio.Task[None]] = set()
-        self._reliable_inflight: asyncio.Task[dict[str, object]] | None = None
-        self._recent_reliable_queries: dict[str, tuple[str, float]] = {}
         self.context_prompt = context_prompt
 
     @property
@@ -240,32 +183,6 @@ class ReplyCoordinator:
 
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending or conversation_id in self._auto_pending
-
-    def reliable_trial_status(self) -> dict[str, bool | int]:
-        return {
-            "enabled": False,
-            "gateway_requests": self._trial_gateway_requests,
-        }
-
-    def reliable_recall_status(self) -> dict[str, bool | str]:
-        # Chat-side recall is owned by the unmodified Xinchao-Nian runtime.
-        # The older Home reliable-recall implementation remains available only
-        # to legacy tests/tools and is not part of the reply path.
-        return {"enabled": False, "mode": "xinchao_native"}
-
-    def _reliable_enabled_for(self, conversation_id: str, text: str) -> bool:
-        if not self.reliable_recall_enabled:
-            return False
-        if self._trial_hashes is None:
-            return True
-        return bool(
-            self._trial_hashes
-            and conversation_id == self._trial_conversation_id
-            and hashlib.sha256(text.encode("utf-8")).hexdigest() in self._trial_hashes
-        )
-
-    def _trial_message(self, conversation_id: str, text: str) -> bool:
-        return self._trial_hashes is not None and self._reliable_enabled_for(conversation_id, text)
 
     async def submit(
         self,
@@ -337,19 +254,6 @@ class ReplyCoordinator:
         reading_turn = conversation_id.startswith("reading-")
         co_reading_turn = reading_turn and sender_id == "co-reading"
         independent_co_reading = co_reading_turn and not _reading_event_text(turn_context)
-        memory_eligible = True
-        if self.memory_writer:
-            self.memory_writer.note_activity(conversation_id, int(row["id"]))
-        memory_intent = (
-            self.memory_writer.intent(text)
-            if self.memory_writer and sender_id == "sienna"
-            else ""
-        )
-        if not self._trial_message(conversation_id, text):
-            if memory_intent == "remember":
-                self.memory_writer.begin(conversation_id, int(row["id"]))
-            elif memory_intent == "suppress":
-                self.memory_writer.suppress(conversation_id, int(row["id"]))
         message = public_message(row)
         self.events.publish_message(conversation_id, message)
         if reading_turn and sender_id == "sienna":
@@ -358,7 +262,7 @@ class ReplyCoordinator:
             conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
             independent_auto=independent_co_reading,
             turn_context=turn_context,
-            memory_eligible=memory_eligible,
+            memory_eligible=True,
         )
         return message
 
@@ -574,12 +478,6 @@ class ReplyCoordinator:
         if tasks:
             await asyncio.gather(*tasks)
 
-    async def wait_memory_idle(self) -> None:
-        while self._memory_tasks:
-            tasks = tuple(self._memory_tasks)
-            await asyncio.gather(*tasks, return_exceptions=True)
-            self._memory_tasks.difference_update(tasks)
-
     async def rename_conversation(self, conversation_id: str, title: str) -> None:
         if self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(404, "conversation not found")
@@ -695,7 +593,6 @@ class ReplyCoordinator:
         reconnect_started_at: float | None = None
         reconnect_seconds = 0.0
         partial_chunks: list[str] = []
-        memory_intent = ""
         injection_event_id = None
         route: dict[str, object] = {"provider_id": provider_id}
 
@@ -854,11 +751,6 @@ class ReplyCoordinator:
                     reconnect_seconds += now - reconnect_started_at
                     reconnect_started_at = None
 
-            memory_intent = (
-                self.memory_writer.intent(text)
-                if self.memory_writer and memory_eligible and source_sender_id == "sienna"
-                else ""
-            )
             chat_options = self.executor.chat_settings("") if hasattr(self.executor, "chat_settings") else {}
             stream_enabled = (
                 chat_options.get("stream_enabled") is True
@@ -1153,43 +1045,6 @@ class ReplyCoordinator:
                     )
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
-            if memory_intent == "remember" and not self._trial_message(conversation_id, text):
-                if self.memory_writer.is_suppressed(conversation_id, message_id):
-                    self.memory_writer.finish(conversation_id, message_id)
-                    self.events.publish_event(
-                        conversation_id,
-                        "memory_status",
-                        {"status": "suppressed", "message_id": message_id},
-                    )
-                    return
-                self.events.publish_event(
-                    conversation_id,
-                    "memory_status",
-                    {"status": "pending", "message_id": message_id},
-                )
-                self._start_memory_write(
-                    conversation_id,
-                    message_id,
-                    int(assistant_row["id"]),
-                    memory_intent,
-                    route,
-                    visible=True,
-                )
-            elif (
-                not memory_intent
-                and self.memory_writer
-                and self.memory_writer.autonomous_enabled
-                and effective_memory_eligible
-                and not self._trial_message(conversation_id, text)
-            ):
-                self._start_memory_write(
-                    conversation_id,
-                    message_id,
-                    int(assistant_row["id"]),
-                    "autonomous",
-                    route,
-                    visible=False,
-                )
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(
@@ -1217,8 +1072,6 @@ class ReplyCoordinator:
                 provider_id, conversation_id, message_id,
                 diagnostic["total_ms"],
             )
-            if memory_intent == "remember" and self.memory_writer:
-                self.memory_writer.finish(conversation_id, message_id)
             _LOG.exception("%s reply failed", agent_id)
             if isinstance(error, CodexTurnTimeout):
                 text = "Lucien 这次思考超时了。原消息已保留，可以手动重试。"
@@ -1344,79 +1197,6 @@ class ReplyCoordinator:
                 return str(revised).strip()[:3000] if revised and str(revised).strip() != "[SKIP]" else "[SKIP]"
         return "[SKIP]"
 
-    def _start_memory_write(
-        self,
-        conversation_id: str,
-        user_message_id: int,
-        assistant_message_id: int,
-        intent: str,
-        chat_route: dict[str, object],
-        visible: bool,
-    ) -> None:
-        async def run() -> None:
-            try:
-                result = await self.memory_writer.observe_turn(
-                    conversation_id,
-                    user_message_id,
-                    assistant_message_id,
-                    intent,
-                    chat_route,
-                )
-                if not visible:
-                    return
-                payload = {
-                    "status": result.status,
-                    "message_id": user_message_id,
-                    **({"reason": result.reason} if result.reason else {}),
-                }
-            except Exception as error:
-                _LOG.warning("Memory Write failed", exc_info=True)
-                if not visible:
-                    return
-                payload = {
-                    "status": "failed",
-                    "message_id": user_message_id,
-                    "reason": str(error)[:300],
-                }
-            self.events.publish_event(conversation_id, "memory_status", payload)
-
-        task = asyncio.create_task(run())
-        self._memory_tasks.add(task)
-        task.add_done_callback(self._memory_tasks.discard)
-
-    def retry_memory_writes(self) -> int:
-        tasks = self.memory_writer.retryable_tasks() if self.memory_writer else []
-        for saved in tasks:
-            task_key = str(saved["task_key"])
-            conversation_id = str(saved["conversation_id"])
-            message_id = int(saved["user_message_id"])
-
-            async def run(
-                key: str = task_key,
-                conversation: str = conversation_id,
-                user_message: int = message_id,
-            ) -> None:
-                try:
-                    result = await self.memory_writer.retry_task(key)
-                    payload = {
-                        "status": result.status,
-                        "message_id": user_message,
-                        **({"reason": result.reason} if result.reason else {}),
-                    }
-                except Exception as error:
-                    _LOG.warning("Memory Write retry failed", exc_info=True)
-                    payload = {
-                        "status": "failed",
-                        "message_id": user_message,
-                        "reason": str(error)[:300],
-                    }
-                self.events.publish_event(conversation, "memory_status", payload)
-
-            task = asyncio.create_task(run())
-            self._memory_tasks.add(task)
-            task.add_done_callback(self._memory_tasks.discard)
-        return len(tasks)
-
     async def _memory_input(self, source: str) -> dict[str, object]:
         observed = getattr(self.memory, f"read_{source}_observed", None)
         try:
@@ -1447,232 +1227,6 @@ class ReplyCoordinator:
                     "last_error": safe_error(error)[:300],
                 }],
             }
-
-    def _reliable_query(
-        self,
-        conversation_id: str,
-        message_id: int,
-        text: str,
-        attachments: list[dict[str, object]],
-        reply_message_id: int | None,
-    ) -> str:
-        if not self._reliable_enabled_for(conversation_id, text):
-            if self.reliable_recall_enabled and self._trial_hashes is not None:
-                _LOG.info("reliable_recall status=skipped_trial_scope gateway_request=0 embedding_outbound=0 injected=0")
-            return ""
-        if reply_message_id is not None or attachments:
-            return ""
-        current = text.strip()
-        normalized = _RECALL_FILLER.sub("", current).strip()
-        if _RECALL_AVOID.search(current):
-            _LOG.info("reliable_recall status=skipped_user_refusal gateway_request=0 embedding_outbound=0 injected=0")
-            return ""
-        if _RECALL_CORRECTION.match(current):
-            _LOG.info("reliable_recall status=skipped_correction gateway_request=0 embedding_outbound=0 injected=0")
-            return ""
-        deictic = bool(_RECALL_CONTEXT.match(normalized))
-        context_only = bool(_RECALL_CONTEXT_ONLY.fullmatch(normalized))
-        topic_match = _RECALL_TOPIC_FOLLOWUP.fullmatch(normalized)
-        topic_followup = bool(
-            topic_match
-            and not _RECALL_GENERIC_TOPIC.fullmatch(topic_match.group("topic").strip())
-        )
-        memory_source = bool(_RECALL_MEMORY_SOURCE.search(normalized))
-        recall_signal = bool(
-            memory_source
-            or _RECALL_TOPIC.search(normalized)
-            or _RECALL_EXPERIENCE.search(normalized)
-        )
-        contextual = deictic or context_only
-        if (
-            (len(current) < 8 and not contextual and not topic_followup and not memory_source)
-            or _RECALL_GREETING.fullmatch(current)
-            or _RECALL_SENSITIVE.search(current)
-            or (_RECALL_TASK.match(current) and not re.search(r"还记得|回忆|以前|过去", current))
-            or (
-                not recall_signal
-                and not contextual
-                and not topic_followup
-            )
-            or (self.memory_writer and self.memory_writer.intent(current) == "remember")
-        ):
-            _LOG.info("reliable_recall status=skipped_local gateway_request=0 embedding_outbound=0 injected=0")
-            return ""
-        query = self._focused_recall_sentence(current, 240)
-        if len(query) < 8 and not contextual and not topic_followup and not memory_source:
-            return ""
-        # Short references use only the immediately preceding safe user turn.
-        # A named/current subject stands alone; context-only wording keeps that prior turn.
-        if len(query) < 45 and (contextual or topic_followup):
-            if self._trial_hashes is not None:
-                return ""  # Trial queries never include an unapproved earlier message.
-            prior = self.storage.history_before(conversation_id, message_id, 4)
-            recent = prior[-2:] if prior and prior[-1]["role"] == "assistant" else prior[-1:]
-            previous = next((row for row in reversed(recent) if row["role"] == "user"), None)
-            previous_text = str(previous["text"]).strip() if previous else ""
-            if (
-                previous is None
-                or previous.get("attachments") not in (None, "[]")
-                or _RECALL_SENSITIVE.search(previous_text)
-                or _RECALL_AVOID.search(previous_text)
-                or _RECALL_CORRECTION.match(previous_text)
-                or _RECALL_TASK.match(previous_text)
-                or len(re.findall(r"[。！？!?；;\r\n]", previous_text)) > 1
-            ):
-                return ""
-            previous_query = self._focused_recall_sentence(previous_text, 120)
-            recent = self._recent_reliable_queries.get(conversation_id)
-            previous_was_queried = bool(
-                recent
-                and (
-                    recent[0] == previous_query
-                    or recent[0].endswith(f" {previous_query}")
-                )
-            )
-            previous_has_recall_signal = bool(
-                _RECALL_TOPIC.search(previous_query)
-                or _RECALL_EXPERIENCE.search(previous_query)
-                or _RECALL_MEMORY_SOURCE.search(previous_query)
-            )
-            if len(previous_query) < 2 or not (previous_was_queried or previous_has_recall_signal):
-                return ""
-            if contextual:
-                query = f"{previous_query} {query}"
-        return query if len(query) >= 8 or topic_followup or memory_source else ""
-
-    @staticmethod
-    def _focused_recall_sentence(text: str, limit: int) -> str:
-        sentences = [
-            " ".join(part.split()).strip()
-            for part in re.split(r"(?<=[。！？!?；;])|[\r\n]+", text)
-            if part.strip()
-        ]
-        if not sentences:
-            return ""
-        sentence = max(
-            enumerate(sentences),
-            key=lambda pair: (
-                bool(_RECALL_PAST.search(pair[1])),
-                bool(_RECALL_TOPIC.search(pair[1])),
-                bool(_RECALL_PERSONAL.search(pair[1])),
-                len(pair[1]),
-            )
-        )[1]
-        return sentence if len(sentence) <= limit else ""
-
-    async def _reliable_ob_input(
-        self, conversation_id: str, query: str,
-    ) -> dict[str, object] | None:
-        if not query:
-            return None
-        if self._trial_hashes is not None and (
-            not self.reliable_trial_status()["enabled"] or conversation_id != self._trial_conversation_id
-        ):
-            return None
-        started = time.monotonic()
-        recent = self._recent_reliable_queries.get(conversation_id)
-        status = "skipped_duplicate" if recent and recent[0] == query and started - recent[1] < 30 else ""
-        if not status and self._reliable_inflight is not None:
-            status = "skipped_busy"
-        if status:
-            _LOG.info("reliable_recall status=%s gateway_request=0 embedding_outbound=0 injected=0", status)
-            return {"text": "", "items": [self._reliable_item(status)]}
-        if self._trial_hashes is not None and self._trial_gateway_requests >= 3:
-            _LOG.info("reliable_recall status=skipped_trial_limit gateway_request=0 embedding_outbound=0 injected=0")
-            return {"text": "", "items": [self._reliable_item("skipped_trial_limit")]}
-        retrieve = getattr(self.memory, "retrieve_reliable_memories", None)
-        if retrieve is None:
-            _LOG.info("reliable_recall status=unavailable gateway_request=0 embedding_outbound=0 injected=0")
-            return {"text": "", "items": [self._reliable_item("unavailable")]}
-        if self._trial_hashes is not None:
-            self._trial_gateway_requests += 1
-        self._recent_reliable_queries[conversation_id] = (query, started)
-        task = asyncio.create_task(retrieve(query, max_results=_RELIABLE_MAX_ITEMS))
-        self._reliable_inflight = task
-        timed_out = False
-
-        def settled(done: asyncio.Task[dict[str, object]]) -> None:
-            if self._reliable_inflight is done:
-                self._reliable_inflight = None
-            try:
-                late_result = done.result()
-            except (Exception, asyncio.CancelledError):
-                late_result = None
-            if timed_out:
-                _LOG.info(
-                    "reliable_recall status=late_result result=%s elapsed_ms=%d injected=0",
-                    "ok" if isinstance(late_result, dict) and late_result.get("status") == "ok" else "empty_or_failed",
-                    round((time.monotonic() - started) * 1000),
-                )
-
-        task.add_done_callback(settled)
-        try:
-            result = await asyncio.wait_for(asyncio.shield(task), timeout=_RELIABLE_WAIT_SECONDS)
-        except TimeoutError:
-            timed_out = True
-            status, result = "timeout", {}
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            status, result = "failed", {}
-        else:
-            status = str(result.get("status") or "invalid_response") if isinstance(result, dict) else "invalid_response"
-        items = result.get("items") if isinstance(result, dict) else None
-        if status != "ok" or not isinstance(items, list):
-            items = []
-        selected = []
-        remaining = _RELIABLE_CONTEXT_CHARS
-        for item in items:
-            if len(selected) >= _RELIABLE_MAX_ITEMS:
-                break
-            if (
-                isinstance(item, dict)
-                and isinstance(item.get("bucket_id"), str)
-                and isinstance(item.get("content"), str)
-                and 0 < len(item["content"]) <= min(4_000, remaining)
-                and isinstance(item.get("admission"), dict)
-                and item["admission"].get("status") == "admitted"
-                and item.get("historical_fact_proof") is False
-            ):
-                selected.append(item)
-                remaining -= len(item["content"])
-        text = ""
-        if selected:
-            text = (
-                "Possibly relevant memories; separate records may describe the same event. "
-                "Use only if natural here; do not merge separate events or invent missing details.\n"
-                + "\n".join(json.dumps({"bucket_id": item["bucket_id"], "content": item["content"]}, ensure_ascii=False) for item in selected)
-            )
-        counts = result.get("counts") if isinstance(result, dict) else None
-        recalled = counts.get("recalled") if isinstance(counts, dict) else None
-        candidate_count = max(recalled, len(items)) if isinstance(recalled, int) else len(items)
-        diagnostic_status = (
-            "succeeded" if selected
-            else "filtered" if status == "ok" and candidate_count
-            else "empty" if status == "ok"
-            else status
-        )
-        _LOG.info(
-            "reliable_recall status=%s gateway_request=1 embedding_outbound=unknown candidates=%s admitted=%s injected=%s semantic=%s elapsed_ms=%d",
-            diagnostic_status, candidate_count,
-            (result.get("counts") or {}).get("admitted", 0), len(selected),
-            (result.get("semantic_capability") or {}).get("status", "unknown"),
-            round((time.monotonic() - started) * 1000),
-        )
-        return {
-            "text": text,
-            "items": [self._reliable_item("succeeded", item) for item in selected]
-            or [self._reliable_item(diagnostic_status)],
-        }
-
-    @staticmethod
-    def _reliable_item(status: str, item: dict[str, object] | None = None) -> dict[str, object]:
-        return {
-            "classification": "long_term_memory", "source_type": "ob_breath_reliable",
-            "source_id": item.get("bucket_id") if item else None,
-            "title": "OB reliable retrieval", "retrieval_status": status,
-            "selection_status": "selected" if item else "not_selected",
-        }
 
     @staticmethod
     def _empty_xinchao_item(

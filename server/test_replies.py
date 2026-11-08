@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import json
 import tempfile
 import threading
@@ -13,7 +12,6 @@ from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
-from server.memory_write import MemoryWriteCoordinator, MemoryWriteResult, memory_intent
 from server.model_input import ModelInput
 from server.replies import (
     ReplyCoordinator,
@@ -49,17 +47,6 @@ class FakeMemory:
     def __init__(self):
         self.interactions = []
         self.held = []
-        self.reliable_calls = []
-        self.reliable_result = {
-            "status": "ok", "items": [],
-            "counts": {"recalled": 0, "admitted": 0},
-            "semantic_capability": {"status": "available"},
-        }
-
-    async def retrieve_reliable_memories(self, query, max_results=5):
-        self.reliable_calls.append((query, max_results))
-        return self.reliable_result
-
     async def read_now(self):
         return "NOW"
 
@@ -171,48 +158,6 @@ class FailingMemory:
         raise RuntimeError("offline")
 
 
-class FakeMemoryWriter:
-    def __init__(self):
-        self.calls = []
-        self.pending = {}
-        self.suppressed_through = {}
-        self.latest_activity = {}
-        self.autonomous_enabled = False
-
-    @staticmethod
-    def intent(text):
-        return memory_intent(text)
-
-    @staticmethod
-    def pending_instruction(_intent):
-        raise AssertionError("memory writer timing must not reach chat")
-
-    def begin(self, conversation_id, message_id):
-        self.pending.setdefault(conversation_id, set()).add(message_id)
-
-    def note_activity(self, conversation_id, message_id):
-        self.latest_activity[conversation_id] = message_id
-
-    def suppress(self, conversation_id, message_id):
-        self.suppressed_through[conversation_id] = message_id
-
-    def is_suppressed(self, conversation_id, message_id):
-        return message_id < self.suppressed_through.get(conversation_id, 0)
-
-    def finish(self, conversation_id, message_id):
-        self.pending.get(conversation_id, set()).discard(message_id)
-
-    async def observe_turn(self, *args):
-        self.calls.append(args)
-        return MemoryWriteResult("written")
-
-
-class FailingMemoryWriter(FakeMemoryWriter):
-    async def observe_turn(self, *args):
-        self.calls.append(args)
-        raise RuntimeError("writer offline")
-
-
 class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -222,7 +167,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.events = EventHub(heartbeat_seconds=60)
         self.memory = FakeMemory()
         self.executor = FakeExecutor()
-        self.memory_writer = FakeMemoryWriter()
         self.memory_observability = MemoryObservability(self.storage)
         self.codex_calls = []
 
@@ -245,22 +189,11 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.memory,
             self.executor,
             codex_reply,
-            self.memory_writer,
             self.memory_observability,
         )
 
     def tearDown(self):
         self.temporary_directory.cleanup()
-
-    def _trial_coordinator(self, messages, conversation_id="trial"):
-        hashes = ",".join(hashlib.sha256(message.encode("utf-8")).hexdigest() for message in messages)
-        return ReplyCoordinator(
-            self.storage, self.attachments, self.events, self.memory, self.executor,
-            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
-            reliable_recall_enabled=True,
-            reliable_trial_conversation_id=conversation_id,
-            reliable_trial_message_sha256=hashes,
-        )
 
     async def test_latest_global_personalization_is_used_on_each_chat_turn(self):
         self.storage.set_custom_instructions("不要机械总结")
@@ -357,7 +290,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
-            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            self.coordinator.codex_reply, self.memory_observability,
             context_prompt=context_prompt,
         )
         for provider in ("openai_compatible", "anthropic_compatible"):
@@ -381,7 +314,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         coordinator = ReplyCoordinator(
             self.storage, self.attachments, self.events, self.memory, self.executor,
-            self.coordinator.codex_reply, self.memory_writer, self.memory_observability,
+            self.coordinator.codex_reply, self.memory_observability,
             context_prompt=context_prompt,
         )
         for text in ("第一轮", "第二轮", "第三轮"):
@@ -407,7 +340,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third["xinchao_session"], {})
         self.assertEqual(third["xinchao_now"], {})
 
-    async def test_fastapi_owns_memory_routing_storage_and_publication(self):
+    async def test_chat_does_not_start_home_memory_writes(self):
         stream = self.events.stream("main")
         await anext(stream)
 
@@ -422,16 +355,10 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         user_frame = await anext(stream)
         await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=1)
         assistant_frame = await anext(stream)
-        await asyncio.wait_for(self.coordinator.wait_memory_idle(), timeout=1)
-        pending_frame = await asyncio.wait_for(anext(stream), timeout=1)
-        written_frame = await asyncio.wait_for(anext(stream), timeout=1)
 
         self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
         self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
-        self.assertEqual(len(self.memory_writer.calls), 1)
-        self.assertIn("event: memory_status", pending_frame)
-        self.assertIn('"status": "pending"', pending_frame)
-        self.assertIn('"status": "written"', written_frame)
+        self.assertEqual(self.storage.list_memory_write_records("", "", 10), [])
         self.assertEqual(len(self.codex_calls), 1)
         external = self.codex_calls[0][2]
         self.assertEqual(external["home_memory"], "")
@@ -812,11 +739,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(message["kind"], "bridge")
         self.assertEqual(message["text"], "【心潮】有件事浮上来了。")
         await self.coordinator.wait_idle("main")
-        await self.coordinator.wait_memory_idle()
 
         self.assertEqual(now_calls, [])
         self.assertEqual(self.memory.interactions, [])
-        self.assertEqual(self.memory_writer.calls, [])
         rows = self.storage.history("main", 0, 10)
         self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
         self.assertEqual(rows[0]["sender_id"], "xinchao-bridge-self-signal")
@@ -841,10 +766,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         assistant_id = int(self.storage.history("main", 0, 10)[1]["id"])
         await self.coordinator.retry(assistant_id, "regenerate")
         await self.coordinator.wait_idle("main")
-        await self.coordinator.wait_memory_idle()
         self.assertEqual(now_calls, [])
         self.assertEqual(self.memory.interactions, [])
-        self.assertEqual(self.memory_writer.calls, [])
 
     async def test_bridge_user_note_keeps_model_content_raw_and_ui_label_in_presentation(self):
         message, duplicate = await self.coordinator.submit_bridge(
@@ -903,7 +826,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("手动重试", rows[1]["text"])
         self.assertFalse(self.coordinator.is_busy("timeout"))
         self.assertEqual(self.memory.interactions, [])
-        self.assertEqual(self.memory_writer.calls, [])
 
     async def test_failed_reply_retries_reuse_the_same_turn_and_reply_slot(self):
         attempts = 0
@@ -992,31 +914,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["text"] for row in current], ["第一问", "CODEX:ok"])
         self.assertNotEqual(resent["id"], first["id"])
 
-    async def test_successful_failure_retry_keeps_memory_writer_boundaries(self):
-        attempts = 0
-
-        async def fail_once(_conversation_id, _message_id, _external, _attachments):
-            nonlocal attempts
-            attempts += 1
-            if attempts == 1:
-                raise RuntimeError("temporary failure")
-            return "已经记下"
-
-        self.coordinator.codex_reply = fail_once
-        await self.coordinator.submit(
-            "remember-retry", "sienna", "codex", "codex", "记住这个：边界不变", [],
-        )
-        with self.assertLogs("server.replies", level="ERROR"):
-            await self.coordinator.wait_idle("remember-retry")
-        failed = self.storage.history("remember-retry", 0, 10)
-
-        await self.coordinator.retry(int(failed[1]["id"]), "failure_retry")
-        await self.coordinator.wait_idle("remember-retry")
-        await self.coordinator.wait_memory_idle()
-
-        self.assertEqual(len(self.memory_writer.calls), 1)
-        self.assertEqual(self.memory_writer.calls[0][1:3], (failed[0]["id"], failed[1]["id"]))
-
     async def test_busy_conversation_cannot_switch_or_delete(self):
         release = asyncio.Event()
 
@@ -1038,7 +935,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_memory_failures_do_not_block_reply(self):
         self.coordinator.memory = FailingMemory()
-        self.coordinator.memory_writer = FailingMemoryWriter()
 
         with self.assertLogs("server.replies", level="WARNING"):
             await self.coordinator.submit(
@@ -1046,7 +942,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 "记住这个：离线也要回复", [],
             )
             await self.coordinator.wait_idle("offline")
-            await self.coordinator.wait_memory_idle()
 
         self.assertEqual(
             [row["text"] for row in self.storage.history("offline", 0, 10)],
@@ -1058,132 +953,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("shared_memory", external)
         self.assertEqual(external["xinchao_session"]["text"], "")
         self.assertEqual(external["xinchao_now"]["text"], "")
-
-    async def test_later_do_not_remember_cancels_queued_memory(self):
-        release = asyncio.Event()
-
-        async def blocked_reply(_conversation_id, message_id, _external, _attachments):
-            row = next(
-                item for item in self.storage.history("main", 0, 20)
-                if item["id"] == message_id
-            )
-            if "记一下" in row["text"]:
-                await release.wait()
-            return "CODEX:ok"
-
-        self.coordinator.codex_reply = blocked_reply
-        remembered = await self.coordinator.submit(
-            "main", "sienna", "codex", "codex", "这段记一下", [],
-        )
-        await asyncio.sleep(0)
-        await self.coordinator.submit(
-            "main", "sienna", "codex", "codex", "这段别记", [],
-        )
-        release.set()
-        await self.coordinator.wait_idle("main")
-        await self.coordinator.wait_memory_idle()
-
-        self.assertEqual(self.memory_writer.calls, [])
-        self.assertTrue(self.memory_writer.is_suppressed("main", remembered["id"]))
-
-    async def test_autonomous_memory_runs_silently_after_successful_reply(self):
-        self.memory_writer.autonomous_enabled = True
-        published = []
-        original_publish_event = self.events.publish_event
-
-        def capture(conversation_id, event, data):
-            published.append((conversation_id, event, data))
-            return original_publish_event(conversation_id, event, data)
-
-        self.events.publish_event = capture
-        user = await self.coordinator.submit(
-            "autonomous", "sienna", "codex", "codex", "今天散步时看见晚霞。", [],
-        )
-        await self.coordinator.wait_idle("autonomous")
-        await self.coordinator.wait_memory_idle()
-
-        self.assertEqual(
-            self.memory_writer.calls,
-            [(
-                "autonomous", user["id"], user["id"] + 1, "autonomous",
-                {
-                    "provider_id": "codex", "profile_id": "",
-                    "model": "codex-model", "destination_fingerprint": "",
-                },
-            )],
-        )
-        self.assertEqual(published, [])
-
-    async def test_all_chat_providers_share_one_memory_writer_contract(self):
-        self.memory_writer.autonomous_enabled = True
-        expected_calls = []
-        routes = (
-            ("codex", "codex"),
-            ("claude", "claude_code_cli"),
-            ("claude", "anthropic_compatible"),
-            ("claude", "openai_compatible"),
-        )
-
-        for index, (agent_id, provider_id) in enumerate(routes):
-            if index:
-                await self.coordinator.switch_provider("provider-memory", provider_id)
-
-            explicit = await self.coordinator.submit(
-                "provider-memory", "sienna", agent_id, provider_id,
-                "这段记一下", [],
-            )
-            await self.coordinator.wait_idle("provider-memory")
-            await self.coordinator.wait_memory_idle()
-            explicit_reply = self.storage.history("provider-memory", 0, 100)[-1]
-            expected_calls.append((
-                "provider-memory", explicit["id"], explicit_reply["id"], "remember",
-                (
-                    {
-                        "provider_id": "codex", "profile_id": "",
-                        "model": "codex-model", "destination_fingerprint": "",
-                    }
-                    if provider_id == "codex"
-                    else {
-                        "provider_id": provider_id, "profile_id": "profile-1",
-                        "model": f"{provider_id}-model",
-                        "destination_fingerprint": f"{provider_id}-destination",
-                    }
-                ),
-            ))
-
-            ordinary = await self.coordinator.submit(
-                "provider-memory", "sienna", agent_id, provider_id,
-                "今天散步时看见晚霞。", [],
-            )
-            await self.coordinator.wait_idle("provider-memory")
-            await self.coordinator.wait_memory_idle()
-            ordinary_reply = self.storage.history("provider-memory", 0, 100)[-1]
-            expected_calls.append((
-                "provider-memory", ordinary["id"], ordinary_reply["id"], "autonomous",
-                (
-                    {
-                        "provider_id": "codex", "profile_id": "",
-                        "model": "codex-model", "destination_fingerprint": "",
-                    }
-                    if provider_id == "codex"
-                    else {
-                        "provider_id": provider_id, "profile_id": "profile-1",
-                        "model": f"{provider_id}-model",
-                        "destination_fingerprint": f"{provider_id}-destination",
-                    }
-                ),
-            ))
-
-        self.assertIs(self.coordinator.memory_writer, self.memory_writer)
-        self.assertEqual(self.memory_writer.calls, expected_calls)
-        self.assertEqual(
-            [job["provider_id"] for job in self.executor.jobs],
-            [
-                "claude_code_cli", "claude_code_cli",
-                "anthropic_compatible", "anthropic_compatible",
-                "openai_compatible", "openai_compatible",
-            ],
-        )
 
     async def test_provider_switch_resets_opaque_thread_and_keeps_canonical_history(self):
         await self.coordinator.submit("routes", "sienna", "codex", "codex", "first", [])
@@ -1302,11 +1071,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(external["xinchao_now"]["text"], "NOW")
         self.assertNotIn("DYNAMIC", external["xinchao_session"]["text"])
         self.assertNotIn("CONTINUITY", external["xinchao_session"]["text"])
-        self.assertEqual(
-            self.coordinator.reliable_recall_status(),
-            {"enabled": False, "mode": "xinchao_native"},
-        )
-        self.assertEqual(self.memory.reliable_calls, [])
 
     async def test_xinchao_session_context_is_reused_until_window_reset(self):
         calls = []
@@ -1415,15 +1179,13 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(auto_responses), 1)
         self.assertEqual(len([row for row in rows if row["role"] == "assistant"]), 2)
 
-    async def test_manual_reading_turn_uses_existing_memory_rules_but_auto_check_does_not(self):
+    async def test_manual_and_auto_reading_turns_keep_xinchao_settlement_rules(self):
         conv = "reading-memory"
         await self.coordinator.submit(
             conv, "sienna", "codex", "codex", "请记住我们读到这里时谈过自由。", [],
             "书名：窄门\n已读进度：120/500",
         )
         await self.coordinator.wait_idle(conv)
-        await self.coordinator.wait_memory_idle()
-        self.assertEqual(len(self.memory_writer.calls), 1)
         self.assertEqual(self.memory.interactions[-1]["user_text"], "请记住我们读到这里时谈过自由。")
         saved = self.storage.history(conv, 0, 10)[0]
         self.assertEqual(saved["text"], "请记住我们读到这里时谈过自由。")
@@ -1431,8 +1193,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
         await self.coordinator.submit(conv, "co-reading", "codex", "codex", "自动检查", [])
         await self.coordinator.wait_idle(conv)
-        await self.coordinator.wait_memory_idle()
-        self.assertEqual(len(self.memory_writer.calls), 1)
+        self.assertEqual(len(self.memory.interactions), 2)
+        self.assertEqual(self.memory.interactions[-1]["user_text"], "自动检查")
 
     async def test_validated_presentation_is_stored_without_exposing_action_markup(self):
         async def codex_reply(_conversation_id, _message_id, external, _attachments=()):
@@ -1447,7 +1209,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.memory,
             self.executor,
             codex_reply,
-            self.memory_writer,
             self.memory_observability,
             present_reply=lambda _text: (
                 "自然回复",
@@ -1482,7 +1243,6 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.memory,
             self.executor,
             self.coordinator.codex_reply,
-            self.memory_writer,
             self.memory_observability,
             space_context=lambda _conversation_id, _message_id, query: queries.append(("space", query)) or "",
         )

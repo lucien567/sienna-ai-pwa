@@ -25,9 +25,8 @@ from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
     _codex_events,
-    build_memory_writer_command,
+    build_policy_command,
     codex_route,
-    generate_memory_plan,
     list_codex_model_capabilities,
     list_codex_models,
     resolve_codex_reasoning_effort,
@@ -38,18 +37,11 @@ from server.context_projection import estimate_text_tokens, project_context
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
-from server.memory_write import MemoryPlanError, MemoryWriteCoordinator
 from server.model_input import (
     ModelInput,
     build_model_input,
     context_items as model_input_context_items,
     serialize_model_input,
-)
-from server.personality_review import (
-    list_personality_reviews,
-    promote_i_candidate,
-    record_promotion_decision,
-    refresh_i_candidate,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
@@ -61,7 +53,6 @@ from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
-_PERSONALITY_REVIEW_DIR = _ROOT / "output" / "personality-reviews"
 
 
 class PwaStaticFiles(StaticFiles):
@@ -151,40 +142,6 @@ local_executor = LocalExecutor(
 )
 
 
-def select_memory_writer_route(chat_route: dict[str, object]) -> dict[str, object]:
-    settings = local_executor.writer_settings(codex_route()["model"])
-    if settings["mode"] == "follow":
-        if not chat_route.get("provider_id"):
-            raise ProviderError("chat route is unavailable for memory writer")
-        return dict(chat_route)
-    return local_executor.resolve_route(
-        str(settings["provider_id"]),
-        str(settings["profile_id"]),
-        str(settings["model"]),
-        codex_route()["model"],
-    ).public()
-
-
-async def generate_routed_memory_plan(
-    policy: str,
-    evidence: dict[str, object],
-    route: dict[str, object],
-) -> dict[str, object]:
-    if route.get("provider_id") == "codex":
-        return await generate_memory_plan(policy, evidence, route)
-    return await local_executor.generate_memory_plan(route, policy, evidence)
-
-
-memory_write_coordinator = MemoryWriteCoordinator(
-    storage,
-    memory_service,
-    generate_routed_memory_plan,
-    select_memory_writer_route,
-    local_executor.writer_route_is_approved,
-    native_grow_enabled=False,
-    upstream_native=True,
-    personality_review_dir=_PERSONALITY_REVIEW_DIR,
-)
 memory_observability = MemoryObservability(storage)
 
 
@@ -198,12 +155,6 @@ async def require_relay_secret() -> None:
 async def relay_health() -> dict[str, object]:
     return {
         "ok": True,
-        "reliable_recall": reply_coordinator.reliable_recall_status(),
-        "reliable_recall_trial": reply_coordinator.reliable_trial_status(),
-        "native_memory": {
-            "enabled": memory_write_coordinator.upstream_native,
-            "backend": "xinchao_upstream_grow",
-        },
     }
 
 
@@ -269,25 +220,6 @@ class ChatModelSettingsUpdate(BaseModel):
     reasoning_effort: str | None = Field(default=None, max_length=20)
     stream_enabled: bool = False
     claude_stream_enabled: bool = False
-
-
-class MemoryWriterSettingsUpdate(BaseModel):
-    mode: str = Field(max_length=20)
-    provider_id: str = Field(default="", max_length=50)
-    profile_id: str = Field(default="", max_length=64)
-    model: str = Field(default="", max_length=200)
-    confirm_external_evidence: bool = False
-
-
-class MemoryWriteResolution(BaseModel):
-    action: Literal["select_range", "abandon"]
-    start_message_id: int | None = Field(default=None, ge=1)
-    end_message_id: int | None = Field(default=None, ge=1)
-
-
-class PersonalityPromotionDecision(BaseModel):
-    decision: Literal["approve", "postpone", "reject"]
-    confirmation: str = Field(default="", max_length=200)
 
 
 class PersonalizationUpdate(BaseModel):
@@ -520,7 +452,7 @@ async def reconcile_reading_auto_comment(
     async with asyncio.timeout(30):
         async for event in _codex_events(
             prompt,
-            command=build_memory_writer_command(_READING_RECONCILE_POLICY),
+            command=build_policy_command(_READING_RECONCILE_POLICY),
             model=model,
             reasoning_effort="low",
         ):
@@ -557,11 +489,7 @@ reply_coordinator = ReplyCoordinator(
     memory_service,
     local_executor,
     collect_codex_reply,
-    memory_write_coordinator,
     memory_observability,
-    reliable_recall_enabled=os.environ.get("SIENNA_RELIABLE_RECALL_ENABLED", "").lower() in {"1", "true", "yes"},
-    reliable_trial_conversation_id=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_CONVERSATION_ID"),
-    reliable_trial_message_sha256=os.environ.get("SIENNA_RELIABLE_RECALL_TRIAL_MESSAGE_SHA256"),
     context_prompt=prepare_provider_prompt,
     auto_reconcile=reconcile_reading_auto_comment,
     space_context=space_continuity.context,
@@ -784,52 +712,6 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
     return record
 
 
-@app.get("/relay/app/memory-center/writes/{record_id}/evidence-search")
-async def search_memory_write_evidence(
-    record_id: str,
-    q: str = Query(min_length=2, max_length=100),
-) -> dict[str, object]:
-    query = q.strip()
-    if len(query) < 2:
-        raise HTTPException(status_code=422, detail="search query is too short")
-    result = memory_observability.search_write_evidence(record_id, query)
-    if result is None:
-        raise HTTPException(status_code=404, detail="memory write record not found")
-    return result
-
-
-@app.post("/relay/app/memory-center/writes/{record_id}/resolution")
-async def resolve_memory_write(
-    record_id: str,
-    body: MemoryWriteResolution,
-) -> dict[str, object]:
-    if not record_id.startswith("task:"):
-        raise HTTPException(status_code=409, detail="historical record is read-only")
-    task_key = record_id.removeprefix("task:")
-    try:
-        if body.action == "abandon":
-            memory_write_coordinator.abandon_task(task_key)
-            result = {"status": "abandoned"}
-        else:
-            if body.start_message_id is None or body.end_message_id is None:
-                raise MemoryPlanError("start and end message IDs are required")
-            resolved = await memory_write_coordinator.resolve_confirmation(
-                task_key,
-                body.start_message_id,
-                body.end_message_id,
-            )
-            result = {
-                "status": resolved.status,
-                "reason": resolved.reason,
-            }
-    except MemoryPlanError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    record = memory_observability.write_detail(record_id)
-    if record is None:
-        raise HTTPException(status_code=404, detail="memory write record not found")
-    return {"result": result, "record": record}
-
-
 @app.post("/relay/app/upload", status_code=201)
 async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
     content = bytearray()
@@ -900,18 +782,6 @@ async def get_reply_diagnostics():
     return {"items": recent_reply_diagnostics()}
 
 
-def _memory_writer_public_settings() -> dict[str, object]:
-    return {
-        "mode": "xinchao_native",
-        "provider_id": "xinchao",
-        "profile_id": "",
-        "model": "OB grow",
-        "confirm_external_evidence": False,
-        "legacy_default": False,
-        "backend": "xinchao_upstream_grow",
-    }
-
-
 @app.get("/relay/app/settings")
 async def get_settings():
     try:
@@ -925,8 +795,6 @@ async def get_settings():
         return {
             "claude": await local_executor.settings(),
             "chat_model": chat_model,
-            "memory_writer": _memory_writer_public_settings(),
-            "memory_writer_retryable_count": len(memory_write_coordinator.retryable_tasks()),
             "codex_models": list_codex_models(),
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
@@ -980,65 +848,6 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
         return {"claude": await local_executor.update_settings(provider, body.model_dump())}
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
-
-
-@app.put("/relay/app/settings/memory-writer")
-async def update_memory_writer_settings(_body: MemoryWriterSettingsUpdate):
-    return JSONResponse(
-        {
-            "error": "memory writer is managed by Xinchao upstream grow",
-            "memory_writer": _memory_writer_public_settings(),
-        },
-        status_code=409,
-    )
-
-
-@app.post("/relay/app/settings/memory-writer/retry", status_code=202)
-async def retry_memory_writer_tasks():
-    return {"accepted": reply_coordinator.retry_memory_writes()}
-
-
-async def _personality_growth_state() -> list[dict[str, object]]:
-    for review in list_personality_reviews(_PERSONALITY_REVIEW_DIR):
-        if review["state"] != "dreaming":
-            continue
-        try:
-            await refresh_i_candidate(
-                _PERSONALITY_REVIEW_DIR,
-                str(review["review_id"]),
-                memory_service.inspect_i_candidate,
-            )
-        except (OSError, RuntimeError, ValueError):
-            # A settings read must not turn a temporary OB outage into a chat outage.
-            continue
-    return list_personality_reviews(_PERSONALITY_REVIEW_DIR)
-
-
-@app.get("/relay/app/settings/personality-growth")
-async def get_personality_growth():
-    return {"candidates": await _personality_growth_state()}
-
-
-@app.post("/relay/app/settings/personality-growth/{review_id}")
-async def decide_personality_growth(review_id: str, body: PersonalityPromotionDecision):
-    try:
-        decision = record_promotion_decision(
-            _PERSONALITY_REVIEW_DIR, review_id, body.decision, body.confirmation,
-        )
-        result = None
-        if body.decision == "approve":
-            result = await promote_i_candidate(
-                storage, _PERSONALITY_REVIEW_DIR, review_id, memory_service.promote_i,
-            )
-        return {
-            "decision": decision,
-            "result": result,
-            "candidates": await _personality_growth_state(),
-        }
-    except FileNotFoundError:
-        return JSONResponse({"error": "personality proposal not found"}, status_code=404)
-    except (OSError, RuntimeError, ValueError) as error:
-        return JSONResponse({"error": str(error)}, status_code=409)
 
 
 @app.post("/relay/app/settings/claude/{provider}/models")

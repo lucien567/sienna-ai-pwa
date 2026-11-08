@@ -19,7 +19,6 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from server.memory_write import MemoryDeliveryError, memory_plan_prompt, parse_memory_plan
 from server.model_input import (
     ModelInput,
     provider_message_text,
@@ -37,226 +36,6 @@ _PERSONA_CORE_FILE = Path(__file__).parent / "prompts" / "persona_core.md"
 PERSONA_CORE = _PERSONA_CORE_FILE.read_text(encoding="utf-8").strip()
 if not PERSONA_CORE:
     raise RuntimeError("persona_core.md must not be empty")
-
-_RELIABLE_RETRIEVAL_SCHEMA = 1
-_RELIABLE_RETRIEVAL_TOOL = "breath_reliable"
-_RELIABLE_BUCKET_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
-_RELIABLE_REASONS = {
-    "empty",
-    "empty_content",
-    "insufficient_direct_evidence",
-    "lexical_anchors",
-    "literal",
-    "semantic_high",
-    "semantic_with_anchor",
-    "short_query_without_literal",
-}
-_RELIABLE_POLICY_REASONS = {
-    "anchor",
-    "archived",
-    "deleted",
-    "digested",
-    "dont_surface",
-    "private_type",
-    "protected",
-    "tombstone",
-}
-
-
-def _empty_reliable_retrieval(status: str) -> dict[str, object]:
-    return {
-        "schema": _RELIABLE_RETRIEVAL_SCHEMA,
-        "tool": _RELIABLE_RETRIEVAL_TOOL,
-        "status": status,
-        "semantic_capability": {"status": "unknown", "available": False},
-        "counts": {
-            "recalled": 0,
-            "eligible": 0,
-            "admitted": 0,
-            "returned": 0,
-            "omitted_by_policy": 0,
-            "omitted_malformed": 0,
-        },
-        "candidates": [],
-        "items": [],
-    }
-
-
-def _valid_reliable_reason(reason: object) -> bool:
-    if not isinstance(reason, str) or not reason:
-        return False
-    if reason in _RELIABLE_REASONS:
-        return True
-    if not reason.startswith("policy:"):
-        return False
-    parts = reason.removeprefix("policy:").split(",")
-    return bool(parts) and all(part in _RELIABLE_POLICY_REASONS for part in parts)
-
-
-def _valid_reliable_admission(value: object) -> bool:
-    if not isinstance(value, dict):
-        return False
-    status = value.get("status")
-    support = value.get("lexical_support")
-    score = value.get("semantic_score")
-    if status not in {"admitted", "rejected"} or not _valid_reliable_reason(value.get("reason")):
-        return False
-    if isinstance(support, bool) or not isinstance(support, int) or not 0 <= support <= 3:
-        return False
-    if not (score is None or (
-        not isinstance(score, bool)
-        and isinstance(score, (int, float))
-        and 0 <= float(score) <= 1
-    )):
-        return False
-    admitted_reasons = {"literal", "semantic_high", "semantic_with_anchor", "lexical_anchors"}
-    return (status == "admitted") == (value.get("reason") in admitted_reasons)
-
-
-def _parse_reliable_retrieval(
-    raw: str,
-    query: str,
-    max_results: int,
-) -> dict[str, object] | None:
-    try:
-        payload = json.loads(raw)
-    except (TypeError, json.JSONDecodeError):
-        return None
-    expected_hash = hashlib.sha256(query.encode("utf-8", errors="replace")).hexdigest()[:12]
-    if (
-        not isinstance(payload, dict)
-        or payload.get("schema") != _RELIABLE_RETRIEVAL_SCHEMA
-        or payload.get("tool") != _RELIABLE_RETRIEVAL_TOOL
-        or payload.get("mode") != "automatic"
-        or payload.get("contract_scope") != "retrieval_relevance_only"
-        or payload.get("query_hash") != expected_hash
-    ):
-        return None
-
-    semantic = payload.get("semantic_capability")
-    if not isinstance(semantic, dict):
-        return None
-    semantic_status = semantic.get("status")
-    semantic_available = semantic.get("available")
-    if (
-        semantic_status not in {"available", "unavailable"}
-        or not isinstance(semantic_available, bool)
-        or semantic_available != (semantic_status == "available")
-        or not isinstance(semantic.get("engine"), dict)
-    ):
-        return None
-
-    counts = payload.get("counts")
-    count_keys = (
-        "recalled",
-        "eligible",
-        "admitted",
-        "returned",
-        "omitted_by_policy",
-        "omitted_malformed",
-    )
-    if not isinstance(counts, dict) or any(
-        isinstance(counts.get(key), bool)
-        or not isinstance(counts.get(key), int)
-        or counts[key] < 0
-        for key in count_keys
-    ):
-        return None
-
-    candidates = payload.get("candidates")
-    results = payload.get("results")
-    if not isinstance(candidates, list) or not isinstance(results, list):
-        return None
-    candidate_map: dict[str, dict[str, object]] = {}
-    candidate_ranks: set[int] = set()
-    previous_rank = 0
-    for candidate in candidates:
-        if not isinstance(candidate, dict):
-            return None
-        bucket_id = candidate.get("bucket_id")
-        rank = candidate.get("candidate_rank")
-        admission = candidate.get("admission")
-        if (
-            not isinstance(bucket_id, str)
-            or not _RELIABLE_BUCKET_ID.fullmatch(bucket_id)
-            or bucket_id in candidate_map
-            or isinstance(rank, bool)
-            or not isinstance(rank, int)
-            or rank < 1
-            or rank <= previous_rank
-            or rank in candidate_ranks
-            or not _valid_reliable_admission(admission)
-        ):
-            return None
-        reason = admission["reason"]
-        score = admission["semantic_score"]
-        if (
-            (not semantic_available and score is not None)
-            or (reason in {"semantic_high", "semantic_with_anchor"}
-                and (not semantic_available or score is None))
-        ):
-            return None
-        candidate_map[bucket_id] = candidate
-        candidate_ranks.add(rank)
-        previous_rank = rank
-
-    items = []
-    result_ids: set[str] = set()
-    for expected_rank, result in enumerate(results, start=1):
-        if not isinstance(result, dict):
-            return None
-        bucket_id = result.get("bucket_id")
-        candidate = candidate_map.get(bucket_id) if isinstance(bucket_id, str) else None
-        content = result.get("content")
-        if (
-            candidate is None
-            or bucket_id in result_ids
-            or result.get("result_rank") != expected_rank
-            or result.get("candidate_rank") != candidate.get("candidate_rank")
-            or result.get("admission") != candidate.get("admission")
-            or candidate["admission"].get("status") != "admitted"
-            or result.get("historical_fact_proof") is not False
-            or not isinstance(content, str)
-            or not content.strip()
-        ):
-            return None
-        result_ids.add(bucket_id)
-        items.append({
-            "bucket_id": bucket_id,
-            "content": content,
-            "candidate_rank": result["candidate_rank"],
-            "result_rank": expected_rank,
-            "admission": result["admission"],
-            "historical_fact_proof": False,
-        })
-
-    admitted_candidates = sum(
-        candidate["admission"]["status"] == "admitted" for candidate in candidates
-    )
-    if (
-        counts["eligible"] != len(candidates)
-        or counts["admitted"] != admitted_candidates
-        or counts["returned"] != len(items)
-        or counts["returned"] > max_results
-        or counts["recalled"] != counts["eligible"] + counts["omitted_malformed"]
-        or counts["admitted"] < counts["returned"]
-        or counts["omitted_by_policy"] != sum(
-            str(candidate["admission"]["reason"]).startswith("policy:")
-            for candidate in candidates
-        )
-    ):
-        return None
-    return {
-        "schema": _RELIABLE_RETRIEVAL_SCHEMA,
-        "tool": _RELIABLE_RETRIEVAL_TOOL,
-        "status": "ok",
-        "query_hash": expected_hash,
-        "semantic_capability": semantic,
-        "counts": counts,
-        "candidates": candidates,
-        "items": items,
-    }
-
 
 class ProviderError(RuntimeError):
     pass
@@ -571,239 +350,6 @@ class MemoryService:
             }],
         }
 
-    async def search_memories(self, memory: dict[str, object]) -> dict[str, object]:
-        raw_response = await self._tool(
-            "breath_search",
-            {
-                "query": "\n".join(filter(None, (
-                    str(memory.get("title") or "").strip(),
-                    str(memory.get("content") or "").strip(),
-                ))),
-                "max_results": 5,
-                "quotes": True,
-                "mode": "manual",
-                "with_ids": True,
-            },
-        )
-        marker = "=== ombre:result-ids ==="
-        text, _, tail = raw_response.partition(marker)
-        bucket_ids: list[str] = []
-        if tail:
-            match = re.search(r"```json\s*(\{.*?\})\s*```", tail, re.DOTALL)
-            try:
-                payload = json.loads(match.group(1)) if match else {}
-            except json.JSONDecodeError:
-                payload = {}
-            if isinstance(payload, dict) and isinstance(payload.get("bucket_ids"), list):
-                bucket_ids = [str(item) for item in payload["bucket_ids"] if item]
-        return {"text": text.strip(), "bucket_ids": bucket_ids}
-
-    async def retrieve_reliable_memories(
-        self,
-        query: str,
-        max_results: int = 5,
-    ) -> dict[str, object]:
-        query = str(query or "").strip()
-        if not query:
-            return _empty_reliable_retrieval("empty_query")
-        if isinstance(max_results, bool) or not isinstance(max_results, int):
-            return _empty_reliable_retrieval("invalid_request")
-        max_results = min(10, max(1, max_results))
-        started = time.monotonic()
-        try:
-            raw_response = await self._tool(
-                _RELIABLE_RETRIEVAL_TOOL,
-                {"query": query, "max_results": max_results},
-            )
-        except (RuntimeError, OSError, TimeoutError, ValueError):
-            _LOG.warning("Reliable memory retrieval unavailable elapsed_ms=%d", round((time.monotonic() - started) * 1000))
-            return _empty_reliable_retrieval("unavailable")
-        parsed = _parse_reliable_retrieval(raw_response, query, max_results)
-        status = "ok" if parsed else "invalid_response"
-        _LOG.info("reliable_gateway status=%s elapsed_ms=%d", status, round((time.monotonic() - started) * 1000))
-        return parsed or _empty_reliable_retrieval(status)
-
-    async def hold_memory(
-        self,
-        memory: dict[str, object],
-        evidence: dict[str, object],
-    ) -> dict[str, object]:
-        return await self.grow_memories(
-            [dict(memory, source_ranges=evidence["source_ranges"])], evidence,
-        )
-
-    async def grow_memories(
-        self,
-        memories: list[dict[str, object]],
-        evidence: dict[str, object],
-    ) -> dict[str, object]:
-        raw_response = await self._tool(
-            "diary_write",
-            {
-                "source_content": evidence["source_content"],
-                "scope": evidence["conversation_id"],
-                "policy_version": evidence["policy_version"],
-                "items": [
-                    {
-                        "content": memory["content"],
-                        "title": memory.get("title") or "",
-                        "why_remembered": memory.get("why_remembered") or "",
-                        "meaning": memory.get("meaning") or "",
-                        "tags": memory.get("tags") or [],
-                        "domain": memory.get("domain") or [],
-                        "importance": memory.get("importance") or 5,
-                        "source_ranges": memory["source_ranges"],
-                        "source_message_ids": memory["source_message_ids"],
-                        "quotes": memory.get("quotes") or [],
-                        "relation_candidates": memory.get("relation_candidates") or [],
-                    }
-                    for memory in memories
-                ],
-            },
-            timeout=90,
-        )
-        try:
-            receipt = json.loads(raw_response)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise MemoryDeliveryError(
-                "receipt_parse_error",
-                "receipt_parse",
-                outcome_uncertain=True,
-            ) from error
-        results = receipt.get("items") if isinstance(receipt, dict) else None
-        if (
-            not isinstance(receipt, dict) or receipt.get("schema") != 1
-            or receipt.get("tool") != "diary_write" or receipt.get("success") is not True
-            or not isinstance(results, list) or len(results) != len(memories)
-            or any(not isinstance(item, dict) or item.get("action") not in {"created", "duplicate"}
-                   or not re.fullmatch(r"[a-f0-9]{32}", str(item.get("bucket_id") or ""))
-                   or not re.fullmatch(r"[a-f0-9]{64}", str(item.get("fingerprint") or ""))
-                   or item["fingerprint"][:32] != item["bucket_id"] for item in results)
-        ):
-            valid_results = (
-                [item for item in results if isinstance(item, dict)]
-                if isinstance(results, list)
-                else []
-            )
-            raise MemoryDeliveryError(
-                "partial_receipt" if valid_results else "invalid_receipt",
-                "receipt_validation",
-                outcome_uncertain=True,
-            )
-        return {
-            "tool": "diary_write",
-            "success": True,
-            "items": results,
-            "duplicate": all(item["action"] == "duplicate" for item in results),
-            "bucket_ids": [item["bucket_id"] for item in results],
-            "policy_version": evidence.get("policy_version") or "",
-        }
-
-    async def grow_upstream(
-        self,
-        source_content: str,
-        *,
-        auto: bool,
-        source: str,
-    ) -> dict[str, object]:
-        """Write through Xinchao's proxied upstream OB grow contract."""
-        raw = await self._tool(
-            "grow",
-            {
-                "content": source_content,
-                "auto": auto,
-                "source": source,
-            },
-            timeout=90,
-        )
-        if not raw.strip():
-            raise MemoryDeliveryError(
-                "invalid_receipt",
-                "gateway_tool_result",
-                outcome_uncertain=True,
-            )
-        return {
-            "tool": "grow",
-            "success": True,
-            "summary": raw.strip()[:4000],
-        }
-
-    async def grow_raw_source(self, source_content: str) -> dict[str, object]:
-        """Let OB digest canonical source; accept only its verified machine receipt."""
-        raw = await self._tool(
-            "grow", {"content": source_content, "verified_source": True,
-                     "machine_receipt": True}, timeout=90,
-        )
-        try:
-            receipt = json.loads(raw)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise MemoryDeliveryError(
-                "receipt_parse_error",
-                "receipt_parse",
-                outcome_uncertain=True,
-            ) from error
-        source_ref = "src_" + hashlib.sha256(source_content.encode("utf-8")).hexdigest()
-        items = receipt.get("items") if isinstance(receipt, dict) else None
-        if (
-            not isinstance(receipt, dict) or receipt.get("schema") != 1
-            or receipt.get("tool") != "grow" or receipt.get("success") is not True
-            or receipt.get("source_ref") != source_ref
-            or not re.fullmatch(r"g_[a-f0-9]{12}", str(receipt.get("batch_id") or ""))
-            or not isinstance(items, list) or not 1 <= len(items) <= 6
-            or receipt.get("expected_items") != len(items)
-            or receipt.get("embedding_warnings") != 0
-            or any(not isinstance(item, dict)
-                   or item.get("action") not in {"created", "merged"}
-                   or not re.fullmatch(r"[a-f0-9]{12}", str(item.get("bucket_id") or ""))
-                   for item in items)
-        ):
-            valid_items = (
-                [item for item in items if isinstance(item, dict)]
-                if isinstance(items, list)
-                else []
-            )
-            raise MemoryDeliveryError(
-                "partial_receipt" if valid_items else "invalid_receipt",
-                "receipt_validation",
-                outcome_uncertain=True,
-            )
-        return {"tool": "grow", "success": True, "batch_id": receipt["batch_id"],
-                "source_ref": source_ref, "items": items,
-                "duplicate_request": receipt.get("duplicate_request") is True}
-
-    async def write_i_candidate(self, name: str, arguments: dict[str, object]) -> str:
-        if name != "sienna_i_candidate":
-            raise ValueError("unsupported I candidate operation")
-        return await self._tool(name, arguments)
-
-    async def inspect_i_candidate(self, bucket_id: str) -> dict[str, object]:
-        raw = await self._tool("sienna_i_inspect", {"bucket_id": bucket_id})
-        try:
-            receipt = json.loads(raw)
-        except (TypeError, json.JSONDecodeError) as error:
-            raise RuntimeError("OB I inspection result is invalid") from error
-        dates = receipt.get("dream_dates") if isinstance(receipt, dict) else None
-        threshold = receipt.get("promotion_threshold") if isinstance(receipt, dict) else None
-        if (
-            not isinstance(receipt, dict) or receipt.get("schema") != 1
-            or receipt.get("tool") != "I" or receipt.get("operation") != "inspect_candidate"
-            or receipt.get("bucket_id") != bucket_id
-            or receipt.get("stage") not in {"candidate", "promoted"}
-            or not isinstance(dates, list) or len(set(dates)) != len(dates)
-            or any(not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(value)) for value in dates)
-            or isinstance(threshold, bool) or not isinstance(threshold, int) or threshold < 1
-            or receipt.get("promotion_ready") is not (
-                receipt.get("stage") == "candidate" and len(dates) >= threshold
-            )
-        ):
-            raise RuntimeError("OB I inspection contract is incomplete")
-        return receipt
-
-    async def promote_i(self, name: str, arguments: dict[str, object]) -> str:
-        if name != "sienna_i_promote":
-            raise ValueError("unsupported I promotion operation")
-        return await self._tool(name, arguments)
-
     async def record(self, event: dict[str, object]) -> dict[str, object]:
         return await self.request(
             f"{self.base_url}/v1/conversation-event",
@@ -840,92 +386,31 @@ class MemoryService:
         timeout: float = 30,
         structured: bool = False,
     ) -> str | dict[str, object]:
-        write_tool = name in {"diary_write", "grow", "hold", "sienna_i_candidate", "sienna_i_promote"}
-        try:
-            result = await self.request(
-                f"{self.base_url}/mcp",
-                method="POST",
-                timeout=timeout,
-                headers={
-                    **self.headers,
-                    "Accept": "application/json, text/event-stream",
-                    "MCP-Protocol-Version": "2025-06-18",
-                },
-                body={
-                    "jsonrpc": "2.0",
-                    "id": time.time_ns(),
-                    "method": "tools/call",
-                    "params": {"name": name, "arguments": arguments},
-                },
-            )
-        except (TimeoutError, URLError, OSError) as error:
-            if not write_tool:
-                raise
-            reason = error.reason if isinstance(error, URLError) else error
-            if isinstance(reason, TimeoutError):
-                error_type = "timeout"
-                stage = "gateway_response"
-                uncertain = True
-            elif isinstance(reason, ConnectionRefusedError):
-                error_type = "gateway_unreachable"
-                stage = "gateway_connect"
-                uncertain = False
-            else:
-                error_type = "transport_error"
-                stage = "gateway_request"
-                uncertain = True
-            delivery_error = MemoryDeliveryError(
-                error_type,
-                stage,
-                outcome_uncertain=uncertain,
-            )
-            _LOG.warning(
-                "OB tool transport failure tool=%s type=%s stage=%s diagnostic_id=%s",
-                name, error_type, stage, delivery_error.diagnostic_id,
-            )
-            raise delivery_error from error
+        result = await self.request(
+            f"{self.base_url}/mcp",
+            method="POST",
+            timeout=timeout,
+            headers={
+                **self.headers,
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+            body={
+                "jsonrpc": "2.0",
+                "id": time.time_ns(),
+                "method": "tools/call",
+                "params": {"name": name, "arguments": arguments},
+            },
+        )
         if result.get("error"):
-            if write_tool:
-                raise MemoryDeliveryError(
-                    "mcp_protocol_error",
-                    "gateway_protocol",
-                    outcome_uncertain=False,
-                )
             raise RuntimeError("Ombre Brain MCP protocol error")
         response = result.get("result")
         if not isinstance(response, dict):
-            if write_tool:
-                raise MemoryDeliveryError(
-                    "invalid_gateway_response",
-                    "gateway_response",
-                    outcome_uncertain=True,
-                )
             return ""
         content = response.get("content")
         if response.get("isError"):
-            if write_tool:
-                texts = " ".join(
-                    str(item.get("text") or "")
-                    for item in content if isinstance(item, dict)
-                ) if isinstance(content, list) else ""
-                error_type = (
-                    "timeout"
-                    if re.search(r"(?i)timeout|timed out|abort", texts)
-                    else "mcp_tool_error"
-                )
-                raise MemoryDeliveryError(
-                    error_type,
-                    "gateway_tool_result",
-                    outcome_uncertain=True,
-                )
             raise RuntimeError("Ombre Brain tool failed")
         if not isinstance(content, list):
-            if write_tool:
-                raise MemoryDeliveryError(
-                    "invalid_gateway_response",
-                    "gateway_content",
-                    outcome_uncertain=True,
-                )
             return {} if structured else ""
         if structured:
             value = response.get("structuredContent")
@@ -950,8 +435,6 @@ _API_PROVIDERS = _PROVIDERS[1:]
 
 
 def _system_prompt(job: dict[str, object]) -> str:
-    if job.get("memory_policy"):
-        return str(job["memory_policy"])
     blocks = [build_companion_instructions(str(job.get("personalization") or ""))]
     model_input = job.get("model_input")
     if isinstance(model_input, ModelInput):
@@ -1170,7 +653,6 @@ class LocalExecutor:
         self.push_private_key = push_private_key
         self.push_subject = push_subject
         self.send_push = send_push or self._send_push
-        self.writer = {}
         self.chat = {}
         self.saved = self._read_settings()
         if required_provider:
@@ -1185,9 +667,6 @@ class LocalExecutor:
             raise ProviderError("Cannot read provider settings") from error
         if not isinstance(value, dict):
             return {}
-        writer = value.get("memory_writer")
-        if isinstance(writer, dict):
-            self.writer = writer
         chat = value.get("chat")
         if isinstance(chat, dict):
             self.chat = chat
@@ -1223,7 +702,6 @@ class LocalExecutor:
         temporary = self.settings_path.with_suffix(self.settings_path.suffix + ".tmp")
         value = {
             **self.saved,
-            **({"memory_writer": self.writer} if self.writer else {}),
             **({"chat": self.chat} if self.chat else {}),
         }
         temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
@@ -1253,7 +731,7 @@ class LocalExecutor:
         if provider in _API_PROVIDERS and not selected_model:
             raise ProviderError("model is required")
         if provider == "claude_code_cli" and not selected_model:
-            raise ProviderError("claude_code_cli model is required for memory writer")
+            raise ProviderError("claude_code_cli model is required")
         destination = str(config.get("base_url") or provider).rstrip("/")
         return RouteSnapshot(
             provider,
@@ -1261,26 +739,6 @@ class LocalExecutor:
             selected_profile,
             hashlib.sha256(f"{provider}\0{destination}".encode()).hexdigest(),
         )
-
-    def writer_settings(self, default_codex_model: str) -> dict[str, object]:
-        configured = bool(self.writer)
-        mode = str(self.writer.get("mode") or "dedicated")
-        provider = str(self.writer.get("provider_id") or "codex")
-        profile_id = str(self.writer.get("profile_id") or "")
-        model = str(self.writer.get("model") or (default_codex_model if provider == "codex" else ""))
-        approved = self.writer.get("approved_destinations")
-        return {
-            "mode": mode,
-            "provider_id": provider,
-            "profile_id": profile_id,
-            "model": model,
-            "legacy_default": not configured,
-            "evidence_approved": (
-                provider not in _API_PROVIDERS
-                or self.resolve_route(provider, profile_id, model, default_codex_model).destination_fingerprint
-                in (approved if isinstance(approved, list) else [])
-            ) if mode == "dedicated" else None,
-        }
 
     def chat_settings(self, default_codex_model: str) -> dict[str, object]:
         model = str(self.chat.get("model") or "")
@@ -1332,48 +790,6 @@ class LocalExecutor:
         }
         self._save_settings()
         return self.chat_settings(default_codex_model)
-
-    def update_writer_settings(
-        self,
-        settings: dict[str, object],
-        default_codex_model: str,
-    ) -> dict[str, object]:
-        mode = str(settings.get("mode") or "")
-        if mode not in {"follow", "dedicated"}:
-            raise ProviderError("invalid memory writer mode")
-        provider = str(settings.get("provider_id") or "")
-        profile_id = str(settings.get("profile_id") or "")
-        model = str(settings.get("model") or "")
-        approved = self.writer.get("approved_destinations")
-        approved_destinations = list(approved) if isinstance(approved, list) else []
-        route = None
-        if mode == "dedicated" or provider:
-            route = self.resolve_route(
-                provider or "codex", profile_id, model, default_codex_model,
-            )
-        if route and route.provider_id in _API_PROVIDERS:
-            if route.destination_fingerprint not in approved_destinations:
-                if settings.get("confirm_external_evidence") is not True:
-                    raise ProviderError("external memory evidence confirmation is required")
-                approved_destinations.append(route.destination_fingerprint)
-        self.writer = {
-            "mode": mode,
-            "provider_id": route.provider_id if mode == "dedicated" and route else "",
-            "profile_id": route.profile_id if mode == "dedicated" and route else "",
-            "model": route.model if mode == "dedicated" and route else "",
-            "approved_destinations": approved_destinations,
-        }
-        self._save_settings()
-        return self.writer_settings(default_codex_model)
-
-    def writer_route_is_approved(self, route: dict[str, object]) -> bool:
-        if str(route.get("provider_id") or "") not in _API_PROVIDERS:
-            return True
-        approved = self.writer.get("approved_destinations")
-        return (
-            isinstance(approved, list)
-            and str(route.get("destination_fingerprint") or "") in approved
-        )
 
     def _config(
         self,
@@ -1444,43 +860,6 @@ class LocalExecutor:
             raise
         except Exception as error:
             raise ProviderError("provider unavailable") from error
-
-    async def generate_memory_plan(
-        self,
-        route: dict[str, object],
-        policy: str,
-        evidence: dict[str, object],
-    ) -> dict[str, object]:
-        expected_provider = str(route.get("provider_id") or "")
-        expected_profile = str(route.get("profile_id") or "")
-        expected_model = str(route.get("model") or "")
-        expected_fingerprint = str(route.get("destination_fingerprint") or "")
-        actual = self.resolve_route(
-            expected_provider,
-            expected_profile,
-            expected_model,
-        )
-        if (
-            (expected_profile and actual.profile_id != expected_profile)
-            or (expected_model and actual.model != expected_model)
-            or (
-                expected_fingerprint
-                and actual.destination_fingerprint != expected_fingerprint
-            )
-        ):
-            raise ProviderError("memory writer route changed; review the task before retrying")
-        result = await self.execute({
-            "provider_id": actual.provider_id,
-            "profile_id": actual.profile_id,
-            "model": actual.model,
-            "conversation_id": f"memory-write:{evidence.get('conversation_id') or 'unknown'}",
-            "text": memory_plan_prompt(evidence),
-            "history": [],
-            "attachments": [],
-            "include_memory": False,
-            "memory_policy": policy,
-        })
-        return parse_memory_plan(str(result["text"]))
 
     async def settings(self) -> list[dict[str, object]]:
         result = []

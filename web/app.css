@@ -134,12 +134,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .primary-button, .secondary-button { min-height: 44px; padding: 10px 16px; }
 .primary-button { background: #778c78; }
 .secondary-button { flex-shrink: 0; border: 1px solid #8c796554; background: transparent; color: #583a2a; white-space: nowrap; }
-.personality-growth-list { display: grid; gap: 12px; }
-.personality-growth-card { padding: 14px; border: 1px solid #a28b7038; border-radius: 16px; background: #fff; }
-.personality-growth-card p { margin: 8px 0 12px; line-height: 1.55; }
-.personality-growth-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.growth-notice { width: 100%; margin-bottom: 8px; border: 1px solid #8c796542; background: #fff8ed; color: #583a2a; }
-#settingsForm, #memoryWriterForm, #personalizationForm { margin-top: 14px; }
+#settingsForm, #personalizationForm { margin-top: 14px; }
 #messages { padding: 20px 14px; }
 .message { max-width: 84%; font-size: 16px; box-shadow: 0 7px 22px #53677910; }
 .human { background: #dce3d8; }
@@ -184,14 +179,6 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .memory-item summary { min-height: 48px; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 12px; cursor: pointer; }
 .memory-item > :not(summary) { margin-inline: 12px; }
 .memory-item > :last-child { margin-bottom: 12px; }
-.memory-resolution-form { display: grid; gap: 10px; margin-top: 12px; }
-.memory-resolution-form label { display: grid; gap: 5px; color: #3f6888; font-size: .82rem; }
-.memory-resolution-form input { width: 100%; min-width: 0; }
-.memory-resolution-search { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
-.memory-resolution-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.memory-search-results { display: grid; gap: 8px; }
-.memory-search-result { display: grid; gap: 8px; padding: 10px; border-radius: 12px; background: rgba(235,245,252,.72); font-size: .82rem; line-height: 1.55; overflow-wrap: anywhere; }
-.memory-search-result button { justify-self: start; }
 .memory-text-block { margin-top: 12px; }
 .memory-text-block h4, .memory-quotes h4 { margin: 0 0 6px; color: #765f50; font-size: .82rem; font-weight: 600; }
 .memory-text { margin: 0; padding: 11px; border-radius: 11px; background: #f3eee6; color: #4e392d; font: inherit; font-size: .84rem; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -206,7 +193,6 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
   .memory-detail-section { padding: 12px; }
   .memory-facts { grid-template-columns: 1fr; gap: 2px; }
   .memory-facts dd { margin-bottom: 7px; }
-  .memory-resolution-search { grid-template-columns: 1fr; }
 }
 
 @media (min-width: 761px) {
@@ -426,12 +412,6 @@ input[type="checkbox"] { accent-color: var(--ice-accent); }
   backdrop-filter: blur(16px);
   -webkit-backdrop-filter: blur(16px);
 }
-.growth-notice {
-  border: 1px solid rgba(111,170,223,.46);
-  background: rgba(223,240,255,.94);
-  color: #2d668e;
-}
-
 /* Settings and memory: frosted panels over the same light landscape. */
 .settings-view, .memory-view {
   background: radial-gradient(ellipse at 85% 15%, rgba(255,255,255,.95), transparent 48%),
@@ -440,7 +420,7 @@ input[type="checkbox"] { accent-color: var(--ice-accent); }
   color: var(--ice-ink);
   scrollbar-color: #abcde7 transparent;
 }
-.settings-section, .personality-growth-card,
+.settings-section,
 .memory-record, .memory-detail-section {
   border: 1px solid rgba(255,255,255,.87);
   background: rgba(255,255,255,.68);

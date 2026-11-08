@@ -202,27 +202,6 @@ class ChatStorageTest(unittest.TestCase):
 
         self.assertEqual([row["text"] for row in result], ["1", "2"])
 
-    def test_memory_write_ledger_reserves_unique_jobs_and_records_receipt(self):
-        job = {
-            "idempotency_key": "same-event",
-            "source_message_ids": [1, 2],
-            "plan": {"content": "remember"},
-        }
-
-        first = self.storage.reserve_memory_write_jobs("main", "explicit", "policy", [job])
-        duplicate = self.storage.reserve_memory_write_jobs("main", "explicit", "policy", [job])
-        self.storage.finish_memory_write_jobs(
-            first, "written", "hold", {"success": True, "bucket_id": "bucket-1"},
-        )
-        saved = self.storage.get_memory_write_job("same-event")
-
-        self.assertEqual(first, ["same-event"])
-        self.assertEqual(duplicate, [])
-        self.assertEqual(saved["status"], "written")
-        self.assertEqual(saved["ob_tool"], "hold")
-        self.assertIsNone(saved["plan_json"])
-        self.assertEqual(json.loads(saved["ob_receipt"])["bucket_id"], "bucket-1")
-
     def test_conversation_message_and_attachment_lifecycle(self):
         self.storage.bind_conversation("main", "codex", "codex")
         user = self.storage.save_message(

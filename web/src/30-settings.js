@@ -396,260 +396,6 @@ function isExternalProvider(provider) {
   return ["anthropic_compatible", "openai_compatible"].includes(provider);
 }
 
-function refreshMemoryWriterConsent() {
-  const mode = document.querySelector("#memoryWriterMode").value;
-  const target = mode === "follow" ? providerId : document.querySelector("#memoryWriterProvider").value;
-  document.querySelector("#memoryWriterConsent").classList.toggle("hidden", !isExternalProvider(target));
-  document.querySelector("#memoryWriterConsentCheck").checked = false;
-}
-
-function currentMemoryWriterModel() {
-  return document.querySelector("#memoryWriterModelManualRow").classList.contains("hidden")
-    ? document.querySelector("#memoryWriterModelSelect").value
-    : document.querySelector("#memoryWriterModel").value.trim();
-}
-
-function showMemoryWriterModelInput(manual, value = "") {
-  const selectRow = document.querySelector("#memoryWriterModelSelectRow");
-  const manualRow = document.querySelector("#memoryWriterModelManualRow");
-  const toggle = document.querySelector("#toggleMemoryWriterModelInput");
-  selectRow.classList.toggle("hidden", manual);
-  manualRow.classList.toggle("hidden", !manual);
-  toggle.classList.toggle("hidden", memoryWriterModels.length === 0);
-  toggle.textContent = manual ? "使用模型列表" : "手动输入模型 ID";
-  if (manual) {
-    document.querySelector("#memoryWriterModel").value = value;
-  } else if (value) {
-    const select = document.querySelector("#memoryWriterModelSelect");
-    if (![...select.options].some(option => option.value === value)) {
-      const option = document.createElement("option");
-      option.value = value;
-      option.textContent = `${value}（手动输入）`;
-      select.prepend(option);
-    }
-    select.value = value;
-  }
-}
-
-async function loadMemoryWriterModels(preferredModel = "") {
-  const requestId = ++memoryWriterModelRequest;
-  const provider = document.querySelector("#memoryWriterProvider").value;
-  const profileId = document.querySelector("#memoryWriterProfile").value;
-  const refresh = document.querySelector("#refreshMemoryWriterModels");
-  const message = document.querySelector("#memoryWriterModelMessage");
-  refresh.disabled = true;
-  message.textContent = "正在读取可用模型…";
-  let models = [];
-  let failure = "";
-  if (provider === "codex") {
-    models = codexModels;
-  } else if (provider === "claude_code_cli") {
-    failure = "Claude CLI 没有可复用的模型发现接口，请手动输入模型 ID。";
-  } else {
-    try {
-      const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ profile_id: profileId, base_url: "", api_key: "" }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "模型列表不可用");
-      models = result.models || [];
-    } catch (error) {
-      failure = `无法获取模型列表：${error.message}。可手动输入模型 ID。`;
-    }
-  }
-  if (requestId !== memoryWriterModelRequest) return;
-  memoryWriterModels = [...new Set(models.filter(Boolean))];
-  const preferredMissing = preferredModel && !memoryWriterModels.includes(preferredModel);
-  if (preferredMissing) memoryWriterModels.unshift(preferredModel);
-  const select = document.querySelector("#memoryWriterModelSelect");
-  select.replaceChildren(...memoryWriterModels.map(model => {
-    const option = document.createElement("option");
-    option.value = model;
-    option.textContent = preferredMissing && model === preferredModel
-      ? `${model}（当前模型）`
-      : model;
-    return option;
-  }));
-  refresh.disabled = false;
-  if (memoryWriterModels.length) {
-    select.value = preferredModel || memoryWriterModels[0];
-    showMemoryWriterModelInput(false, select.value);
-    message.textContent = provider === "codex"
-      ? "模型列表来自本机 Codex 目录。"
-      : preferredMissing
-        ? "当前模型不在最新列表中，已保留供继续使用。"
-        : `已获取 ${memoryWriterModels.length} 个可用模型。`;
-  } else {
-    showMemoryWriterModelInput(true, preferredModel);
-    message.textContent = failure || "没有可用模型列表，请手动输入模型 ID。";
-  }
-}
-
-function showMemoryWriterProviderFields(useSavedSelection = false) {
-  const provider = document.querySelector("#memoryWriterProvider").value;
-  const config = settingsData.find(item => item.provider_id === provider);
-  const profiles = config?.profiles || [];
-  const profileSelect = document.querySelector("#memoryWriterProfile");
-  profileSelect.replaceChildren(...profiles.map(profile => {
-    const option = document.createElement("option");
-    option.value = profile.id;
-    let host = profile.base_url;
-    try { host = new URL(profile.base_url).host; } catch {}
-    option.textContent = `${host} · ${profile.model}`;
-    return option;
-  }));
-  const api = isExternalProvider(provider);
-  document.querySelector("#memoryWriterProfileRow").classList.toggle("hidden", !api);
-  if (api) {
-    const selected = useSavedSelection && memoryWriterSettings.provider_id === provider
-      ? memoryWriterSettings.profile_id
-      : config?.active_profile_id;
-    profileSelect.value = selected || profiles[0]?.id || "";
-  }
-  const profile = profiles.find(item => item.id === profileSelect.value);
-  const preferredModel = (
-    useSavedSelection && memoryWriterSettings.provider_id === provider
-      ? memoryWriterSettings.model
-      : profile?.model || config?.model || ""
-  );
-  document.querySelector("#memoryWriterModel").placeholder = provider === "codex"
-    ? "留空使用当前 Codex 模型"
-    : "模型名称";
-  refreshMemoryWriterConsent();
-  loadMemoryWriterModels(preferredModel);
-}
-
-function showMemoryWriterSettings() {
-  const mode = memoryWriterSettings.mode || "dedicated";
-  const upstream = mode === "xinchao_native";
-  const modeSelect = document.querySelector("#memoryWriterMode");
-  const providerSelect = document.querySelector("#memoryWriterProvider");
-  modeSelect.value = mode;
-  modeSelect.disabled = upstream;
-  providerSelect.replaceChildren(...ROUTES.map(([id, label]) => {
-    const option = document.createElement("option");
-    option.value = id;
-    option.textContent = label;
-    return option;
-  }));
-  providerSelect.value = memoryWriterSettings.provider_id || "codex";
-  document.querySelector("#memoryWriterDedicated").classList.toggle(
-    "hidden", upstream || mode !== "dedicated",
-  );
-  document.querySelector("#memoryWriterConsent").classList.add("hidden");
-  document.querySelector("#saveMemoryWriter").classList.toggle("hidden", upstream);
-  if (!upstream) showMemoryWriterProviderFields(true);
-  showMemoryWriterRetryCount();
-  document.querySelector("#memoryWriterMessage").textContent = upstream
-    ? "当前由心潮念 / Ombre Brain upstream grow 负责拆分、门卫、合并与去重；Home 不再运行第二套记忆整理模型。"
-    : memoryWriterSettings.legacy_default
-      ? "当前沿用原有 Codex Writer；保存后才会切换。"
-      : mode === "follow" ? "每轮使用实际生成该回复的模型。" : "使用独立指定的模型整理记忆。";
-}
-
-function showMemoryWriterRetryCount() {
-  const retry = document.querySelector("#retryMemoryWriter");
-  retry.disabled = memoryWriterRetryableCount === 0;
-  retry.textContent = memoryWriterRetryableCount
-    ? `重试待处理任务（${memoryWriterRetryableCount}）`
-    : "没有待重试任务";
-}
-
-function renderPersonalityGrowth(items) {
-  updatePersonalityGrowthNotice(items);
-  const visible = items.filter(item => ["awaiting_sienna", "postponed", "approved_pending_result"].includes(item.state));
-  const pending = visible.filter(item => item.state === "awaiting_sienna");
-  personalityGrowthStatus.textContent = visible.length
-    ? `${pending.length} 条认识等待决定；暂缓和需要人工核对的记录也保留在这里。`
-    : "目前没有需要你确认的正式人格晋升。";
-  personalityGrowthList.replaceChildren(...visible.map(item => {
-    const card = document.createElement("article");
-    card.className = "personality-growth-card";
-    const title = document.createElement("strong");
-    title.textContent = item.statement;
-    const detail = document.createElement("p");
-    detail.className = "muted";
-    const stateNote = item.state === "postponed"
-      ? " · 已暂缓，可稍后重新决定"
-      : item.state === "approved_pending_result" ? " · 晋升结果不确定，需要人工核对，系统不会自动重试" : "";
-    detail.textContent = `${item.aspect} · dream 见证 ${item.dream_dates.length}/${item.promotion_threshold} · ${item.reason}${stateNote}`;
-    const source = document.createElement("p");
-    source.className = "muted";
-    source.textContent = `来源消息：${item.source_message_ids.join("、")}${item.supersedes ? ` · 拟取代：${item.supersedes}` : ""}`;
-    const actions = document.createElement("div");
-    actions.className = "personality-growth-actions";
-    const decisions = item.state === "approved_pending_result"
-      ? []
-      : [["approve", "同意晋升"], ["postpone", "暂缓"], ["reject", "拒绝"]];
-    for (const [decision, label] of decisions) {
-      const button = document.createElement("button");
-      button.type = "button";
-      button.className = decision === "approve" ? "primary-button" : "secondary-button";
-      button.textContent = label;
-      button.addEventListener("click", async () => {
-        if (decision === "approve" && !window.confirm(`确认把这条认识正式晋升为 Lucien 的人格？\n\n${item.statement}`)) return;
-        button.disabled = true;
-        personalityGrowthStatus.textContent = "正在保存你的决定…";
-        try {
-          const response = await fetch(`${API}/app/settings/personality-growth/${item.review_id}`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              decision,
-              confirmation: decision === "approve" ? `确认人格晋升 ${item.review_id}` : "",
-            }),
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || "保存失败");
-          renderPersonalityGrowth(result.candidates || []);
-        } catch (error) {
-          personalityGrowthStatus.textContent = `保存失败：${error.message}`;
-          button.disabled = false;
-        }
-      });
-      actions.append(button);
-    }
-    card.append(title, detail, source, actions);
-    return card;
-  }));
-}
-
-function updatePersonalityGrowthNotice(items) {
-  const uncertain = items.some(item => item.state === "approved_pending_result");
-  const ready = items.some(item => item.state === "awaiting_sienna");
-  personalityGrowthNotice.textContent = uncertain
-    ? "有一条人格晋升需要人工核对"
-    : ready ? "有一条成长认识，等你决定" : "";
-  personalityGrowthNotice.classList.toggle("hidden", !uncertain && !ready);
-}
-
-async function loadPersonalityGrowthNotice() {
-  try {
-    const response = await fetch(`${API}/app/settings/personality-growth`);
-    if (!response.ok) return;
-    updatePersonalityGrowthNotice((await response.json()).candidates || []);
-  } catch (_error) {
-    // A reminder must never interrupt ordinary chat.
-  }
-}
-
-async function loadPersonalityGrowth() {
-  personalityGrowthStatus.textContent = "正在查看成长候选…";
-  try {
-    const response = await fetch(`${API}/app/settings/personality-growth`);
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "读取失败");
-    renderPersonalityGrowth(result.candidates || []);
-  } catch (error) {
-    personalityGrowthStatus.textContent = `成长候选暂时不可用：${error.message}`;
-    personalityGrowthList.replaceChildren();
-  }
-}
-
-personalityGrowthNotice.addEventListener("click", () => openSettings("chat", "memory"));
-
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
@@ -668,16 +414,12 @@ async function loadSettings() {
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
-    memoryWriterSettings = result.memory_writer || {};
-    memoryWriterRetryableCount = result.memory_writer_retryable_count || 0;
     codexModels = result.codex_models || [];
     codexModelCapabilities = result.codex_model_capabilities || [];
     updateModelPill();
     document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
     document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
-    showMemoryWriterSettings();
-    loadPersonalityGrowth();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
@@ -935,16 +677,6 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
-document.querySelector("#memoryWriterMode").addEventListener("change", event => {
-  document.querySelector("#memoryWriterDedicated").classList.toggle("hidden", event.target.value !== "dedicated");
-  refreshMemoryWriterConsent();
-});
-document.querySelector("#memoryWriterProvider").addEventListener("change", () => showMemoryWriterProviderFields());
-document.querySelector("#memoryWriterProfile").addEventListener("change", event => {
-  const config = settingsData.find(item => item.provider_id === document.querySelector("#memoryWriterProvider").value);
-  const profile = config?.profiles?.find(item => item.id === event.target.value);
-  loadMemoryWriterModels(profile?.model || config?.model || "");
-});
 document.querySelector("#refreshChatModels").addEventListener("click", async () => {
   const button = document.querySelector("#refreshChatModels");
   const preferred = currentChatModel();
@@ -966,13 +698,6 @@ document.querySelector("#refreshChatModels").addEventListener("click", async () 
 document.querySelector("#toggleChatModelInput").addEventListener("click", () => {
   const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
   showChatModelInput(manual, currentChatModel());
-});
-document.querySelector("#refreshMemoryWriterModels").addEventListener("click", () => {
-  loadMemoryWriterModels(currentMemoryWriterModel());
-});
-document.querySelector("#toggleMemoryWriterModelInput").addEventListener("click", () => {
-  const manual = document.querySelector("#memoryWriterModelManualRow").classList.contains("hidden");
-  showMemoryWriterModelInput(manual, currentMemoryWriterModel());
 });
 document.querySelector("#loadModels").addEventListener("click", async () => {
   const button = document.querySelector("#loadModels");
@@ -1140,85 +865,7 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
       if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
     }
     setRoute(nextAgent, nextProvider, conversationBound);
-    refreshMemoryWriterConsent();
     settingsMessage.textContent = "已切换。下一条消息会使用这条线路。";
   } catch (error) { settingsMessage.textContent = error.message; }
-});
-
-document.querySelector("#memoryWriterForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = document.querySelector("#saveMemoryWriter");
-  const message = document.querySelector("#memoryWriterMessage");
-  const mode = document.querySelector("#memoryWriterMode").value;
-  if (mode === "xinchao_native") {
-    message.textContent = "记忆写入后端由心潮念管理，无需选择整理模型。";
-    return;
-  }
-  let targetProvider = document.querySelector("#memoryWriterProvider").value;
-  let profileId = document.querySelector("#memoryWriterProfile").value;
-  let model = currentMemoryWriterModel();
-  if (mode === "follow") {
-    if (isExternalProvider(providerId)) {
-      const config = settingsData.find(item => item.provider_id === providerId);
-      const profile = config?.profiles?.find(item => item.id === config?.active_profile_id);
-      targetProvider = providerId;
-      profileId = profile?.id || "";
-      model = profile?.model || config?.model || "";
-    } else {
-      targetProvider = "";
-      profileId = "";
-      model = "";
-    }
-  }
-  button.disabled = true;
-  message.textContent = "正在保存…";
-  try {
-    const response = await fetch(`${API}/app/settings/memory-writer`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        mode,
-        provider_id: targetProvider,
-        profile_id: profileId,
-        model,
-        confirm_external_evidence: document.querySelector("#memoryWriterConsentCheck").checked,
-      }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "保存失败");
-    memoryWriterSettings = result.memory_writer;
-    showMemoryWriterSettings();
-    message.textContent = "记忆整理设置已保存。";
-  } catch (error) {
-    message.textContent = error.message === "external memory evidence confirmation is required"
-      ? "请勾选确认第三方 evidence 传输范围后再保存。"
-      : `保存失败：${error.message}`;
-  } finally {
-    button.disabled = false;
-  }
-});
-
-document.querySelector("#retryMemoryWriter").addEventListener("click", async () => {
-  const button = document.querySelector("#retryMemoryWriter");
-  const message = document.querySelector("#memoryWriterMessage");
-  button.disabled = true;
-  try {
-    const response = await fetch(`${API}/app/settings/memory-writer/retry`, { method: "POST" });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "重试启动失败");
-    message.textContent = result.accepted
-      ? `已开始重试 ${result.accepted} 个任务；原聊天内容不会扩展到任务边界之后。`
-      : "目前没有可重试任务。";
-    const settingsResponse = await fetch(`${API}/app/settings`);
-    if (settingsResponse.ok) {
-      memoryWriterRetryableCount = (await settingsResponse.json()).memory_writer_retryable_count || 0;
-    } else {
-      memoryWriterRetryableCount = Math.max(0, memoryWriterRetryableCount - result.accepted);
-    }
-    showMemoryWriterRetryCount();
-  } catch (error) {
-    message.textContent = `重试启动失败：${error.message}`;
-    button.disabled = false;
-  }
 });
 
