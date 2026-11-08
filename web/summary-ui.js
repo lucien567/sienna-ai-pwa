@@ -1,5 +1,5 @@
 // A lightweight conversation-scoped summary viewer/editor. It does not manage memories.
-export function createSummaryUi({ api, button, dialog, getConversationId }) {
+export function createSummaryUi({ api, button, readingButton, dialog, getConversationId, getReadingConversationId }) {
   const status = dialog.querySelector("#summaryStatus");
   const items = dialog.querySelector("#summaryItems");
   const bridge = dialog.querySelector("#summaryBridge");
@@ -7,6 +7,7 @@ export function createSummaryUi({ api, button, dialog, getConversationId }) {
   const save = dialog.querySelector("#summarySave");
   const close = dialog.querySelector("#summaryClose");
   let current = null;
+  let activeConversationId = "";
 
   async function request(url, options) {
     const response = await fetch(url, options);
@@ -45,7 +46,7 @@ export function createSummaryUi({ api, button, dialog, getConversationId }) {
   async function refresh() {
     status.textContent = "正在加载当前会话摘要…";
     try {
-      const id = encodeURIComponent(getConversationId());
+      const id = encodeURIComponent(activeConversationId);
       show(await request(`${api}/app/conversations/${id}/summary`));
     } catch (error) {
       current = null;
@@ -57,19 +58,23 @@ export function createSummaryUi({ api, button, dialog, getConversationId }) {
     }
   }
 
-  button.addEventListener("click", async () => {
+  async function openFor(id) {
+    if (!id) return;
+    activeConversationId = id;
     if (!dialog.open) dialog.showModal();
     await refresh();
-  });
+  }
+  button.addEventListener("click", () => openFor(getConversationId()));
+  readingButton.addEventListener("click", () => openFor(getReadingConversationId()));
   close.addEventListener("click", () => dialog.close());
   compress.addEventListener("click", async () => {
-    const id = getConversationId();
+    const id = activeConversationId;
     compress.disabled = true;
     save.disabled = true;
     status.textContent = "正在整理较早的聊天记录，当前页面请勿切换会话…";
     try {
       const result = await request(`${api}/app/conversations/${encodeURIComponent(id)}/summary/compress`, { method: "POST" });
-      if (getConversationId() !== id) return;
+      if (activeConversationId !== id) return;
       show(result);
       if (!result.changed) status.textContent = "目前没有足够的较早消息需要压缩，或压缩没有成功。原有摘要未被覆盖。";
     } catch (error) {
@@ -82,7 +87,7 @@ export function createSummaryUi({ api, button, dialog, getConversationId }) {
   dialog.querySelector("#summaryEditForm").addEventListener("submit", async event => {
     event.preventDefault();
     if (!current?.updated_at) return;
-    const id = getConversationId();
+    const id = activeConversationId;
     save.disabled = true;
     try {
       const updated = await request(`${api}/app/conversations/${encodeURIComponent(id)}/summary`, {
@@ -94,7 +99,7 @@ export function createSummaryUi({ api, button, dialog, getConversationId }) {
           bridge: bridge.value,
         }),
       });
-      if (getConversationId() === id) show(updated);
+      if (activeConversationId === id) show(updated);
       status.textContent += " · 修改已保存";
     } catch (error) {
       status.textContent = `保存失败：${error.message}`;
