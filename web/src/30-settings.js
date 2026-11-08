@@ -23,11 +23,12 @@ const REASONING_LABELS = {
   xhigh: "极高", max: "最高", ultra: "极致",
 };
 const SETTINGS_TITLES = {
-  model: "模型与连接",
+  connections: "连接与服务",
+  model: "对话模型",
   memory: "记忆系统",
   personalization: "个性化",
   notifications: "通知",
-  voice: "语音设置",
+  voice: "语音服务",
   advanced: "诊断与高级设置",
 };
 
@@ -268,7 +269,7 @@ function showSettingsCategory(category = "") {
     section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
   });
   document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
@@ -320,6 +321,7 @@ function renderModelConnectionOverview() {
         current: providerId === id });
     }
   }
+  document.querySelector("#modelProfileCount").textContent = profiles.length + " 个连接";
   cards.replaceChildren(...profiles.map(profile => {
     const selected = selectedProvider === profile.provider
       && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
@@ -350,6 +352,8 @@ function renderModelConnectionOverview() {
         showProfileFields();
       }
       settingsMessage.textContent = "";
+      document.querySelector("#modelProfilesDrawer").open = false;
+      document.querySelector("#modelEditDrawer").open = true;
     });
     return button;
   }));
@@ -768,6 +772,8 @@ document.querySelector("#modelNewConfig").addEventListener("click", () => {
   showProviderFields();
   document.querySelector("#settingsProfile").value = "";
   showProfileFields();
+  document.querySelector("#modelProfilesDrawer").open = false;
+  document.querySelector("#modelEditDrawer").open = true;
   document.querySelector("#baseUrl").focus();
   settingsMessage.textContent = "";
 });

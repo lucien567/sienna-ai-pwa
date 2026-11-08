@@ -98,6 +98,7 @@ export function createVoiceSettings(root) {
           field("key").placeholder = "留空保留已保存的 Key";
           root.querySelector("#voiceFormTitle").textContent = "编辑语音服务";
           root.querySelector("#voiceCancelEdit").classList.remove("hidden");
+          root.querySelector("#voiceFormDrawer").open = true;
           form.scrollIntoView({ block: "nearest" });
         }),
         button("删除", async () => {
@@ -139,12 +140,17 @@ export function createVoiceSettings(root) {
     catch (error) { status.textContent = error.message; }
   });
   field("provider").addEventListener("change", defaults);
-  root.querySelector("#voiceCancelEdit").addEventListener("click", clear);
+  root.querySelector("#voiceCancelEdit").addEventListener("click", () => {
+    clear();
+    root.querySelector("#voiceFormDrawer").open = false;
+  });
   form.addEventListener("submit", async event => {
     event.preventDefault();
     const profile = Object.fromEntries(new FormData(form));
     try {
-      data = await request({ profile }); revision++; invalidateVoicePlayers(); render(); clear(); status.textContent = "语音服务已保存。";
+      data = await request({ profile }); revision++; invalidateVoicePlayers(); render(); clear();
+      root.querySelector("#voiceFormDrawer").open = false;
+      status.textContent = "语音服务已保存。";
     } catch (error) { status.textContent = error.message; }
   });
   return { load };

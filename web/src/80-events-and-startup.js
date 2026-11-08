@@ -262,7 +262,8 @@ document.querySelector("#homeSettings").addEventListener("click", () => openSett
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (activeSettingsCategory) showSettingsCategory();
+  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  else if (activeSettingsCategory) showSettingsCategory();
   else go(settingsReturnView);
 });
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
