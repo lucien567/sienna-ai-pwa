@@ -2060,3 +2060,13 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .memory-detail-body .memory-overview-table,
 .memory-detail-body .memory-overview-table tbody th { color: #334B61; }
 .memory-detail-body .memory-overview-table tbody tr + tr > * { border-top-color: #B3BDC1; }
+
+
+/* Memory write details: compact OB receipt, closed nested drawers by default. */
+.memory-detail-body .memory-write-drawer > .memory-card-summary { color: #334B61; }
+.memory-detail-body .memory-write-receipt { margin: 12px; display: grid; gap: 10px; }
+.memory-detail-body .memory-write-receipt > .memory-facts {
+  padding: 12px; border: 1px solid #D3DCDE; border-radius: 11px;
+  background: #FEFDF8; color: #334B61;
+}
+.memory-detail-body .memory-write-receipt > .memory-readable-raw { margin-top: 0; }

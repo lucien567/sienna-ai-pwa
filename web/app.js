@@ -935,6 +935,21 @@ function renderMemoryInjectionDetail(record) {
   memoryDetailBody.scrollTop = 0;
 }
 
+function memoryWriteReceipt(receipt) {
+  const block = memoryElement("div", "memory-write-receipt");
+  const rows = [];
+  if (receipt.success !== undefined) rows.push(["写入结果", receipt.success === true ? "成功" : receipt.success === false ? "失败" : String(receipt.success)]);
+  if (receipt.item_count !== undefined) rows.push(["有效条目", receipt.item_count + " 条"]);
+  if (receipt.created_count !== undefined) rows.push(["新增记忆", receipt.created_count + " 条"]);
+  if (receipt.merged_count !== undefined) rows.push(["合并记忆", receipt.merged_count + " 条"]);
+  if (rows.length) block.append(memoryFacts(rows));
+  const original = memoryElement("details", "memory-readable-raw");
+  original.append(memoryElement("summary", "", "查看完整 OB 回执"),
+    memoryTextBlock("OB 回执原文", JSON.stringify(receipt, null, 2)));
+  block.append(original);
+  return block;
+}
+
 function renderMemoryWriteDetail(record) {
   memoryDetailBody.replaceChildren();
   const summary = memoryElement("section", "memory-detail-section");
@@ -949,7 +964,6 @@ function renderMemoryWriteDetail(record) {
       ["目标存储", record.target_storage === "ombre_brain" ? "Ombre Brain" : record.target_storage],
     ]),
   );
-  if (record.reason) summary.append(memoryElement("p", "memory-note", `真实原因：${record.reason}`));
   summary.append(memoryTechnicalSection([
     ["最后更新", formatMemoryTime(record.updated_at)],
     ["会话 ID", record.conversation_id],
@@ -962,12 +976,11 @@ function renderMemoryWriteDetail(record) {
   ]));
   memoryDetailBody.append(summary);
 
-  const memoriesSection = memoryElement("section", "memory-detail-section");
-  memoriesSection.append(memoryElement("h3", "", record.mode === "native" ? "原生 grow 内容" : "Writer 记录的记忆正文"));
-  if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", record.mode === "native" ? "为避免复制私密聊天正文，观测记录只保留消息编号和安全回执摘要。" : "这条记录没有可展示的记忆正文。"));
+  if (record.memories.length) {
+    const memoriesSection = memoryElement("details", "memory-detail-section memory-write-drawer");
+    memoriesSection.append(memoryCardSummary(record.mode === "native" ? "原生 grow 内容" : "Writer 记录的记忆正文"));
   record.memories.forEach((memory, index) => {
     const details = memoryElement("details", "memory-item");
-    if (record.memories.length === 1) details.open = true;
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(memoryElement("span", "", memory.title || `记忆 ${index + 1}`));
     details.append(
@@ -989,24 +1002,24 @@ function renderMemoryWriteDetail(record) {
     }
     memoriesSection.append(details);
   });
-  memoryDetailBody.append(memoriesSection);
-
-  const evidence = memoryElement("section", "memory-detail-section");
-  evidence.append(memoryElement("h3", "", "原始对话证据"));
-  if (!record.evidence.length) {
-    evidence.append(memoryElement("p", "muted", record.evidence_status === "boundary_only" ? "只保留了任务边界，没有可展示的逐条证据。" : "原始证据不可用。"));
+    memoryDetailBody.append(memoriesSection);
   }
+
+  if (record.evidence.length) {
+    const evidence = memoryElement("details", "memory-detail-section memory-write-drawer");
+    evidence.append(memoryCardSummary("原始对话证据"));
   for (const message of record.evidence) {
     evidence.append(memoryTextBlock(
       `${message.role === "user" ? "Sienna" : "Lucien"} · #${message.id} · ${formatMemoryTime(message.created_at)}`,
       message.text,
     ));
   }
-  memoryDetailBody.append(evidence);
+    memoryDetailBody.append(evidence);
+  }
 
-  const execution = memoryElement("section", "memory-detail-section");
-  execution.append(memoryElement("h3", "", "执行记录"));
-  if (!record.attempts.length && !record.jobs.length) execution.append(memoryElement("p", "muted", "没有更细的执行记录。"));
+  if (record.attempts.length || record.jobs.length) {
+    const execution = memoryElement("details", "memory-detail-section memory-write-drawer");
+    execution.append(memoryCardSummary("执行记录"));
   for (const attempt of record.attempts) {
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
@@ -1019,7 +1032,7 @@ function renderMemoryWriteDetail(record) {
       ["原因", attempt.reason],
       ["失败原因", attempt.error],
     ]));
-    if (attempt.receipt && Object.keys(attempt.receipt).length) details.append(memoryTextBlock("OB 回执", JSON.stringify(attempt.receipt, null, 2)));
+    if (attempt.receipt && Object.keys(attempt.receipt).length) details.append(memoryWriteReceipt(attempt.receipt));
     execution.append(details);
   }
   for (const job of record.jobs) {
@@ -1032,10 +1045,11 @@ function renderMemoryWriteDetail(record) {
       ["来源消息", job.source_message_ids?.join(", ")],
       ["失败原因", job.error],
     ]));
-    if (job.receipt && Object.keys(job.receipt).length) details.append(memoryTextBlock("OB 回执", JSON.stringify(job.receipt, null, 2)));
+    if (job.receipt && Object.keys(job.receipt).length) details.append(memoryWriteReceipt(job.receipt));
     execution.append(details);
   }
-  memoryDetailBody.append(execution);
+    memoryDetailBody.append(execution);
+  }
   memoryDetailBody.scrollTop = 0;
 }
 

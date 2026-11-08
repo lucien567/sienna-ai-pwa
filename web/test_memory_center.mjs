@@ -272,3 +272,40 @@ test("memory run detail groups modules into closed drawers without repeating the
   );
   assert.ok(!source.includes("当前来源没有可可靠关联的逐条原始对话证据"));
 });
+
+test("write detail keeps raw receipts accessible without expanding verbose sections", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const receipt = { tool: "grow", success: true, item_count: 3, created_count: 3, merged_count: 0, batch_id: "batch-1" };
+  ui.context.renderMemoryWriteDetail({
+    title: "原生 grow 写入", mode: "native", status: "completed", outcome: "succeeded",
+    created_at: "2026-11-09T00:40:00Z", target_storage: "ombre_brain",
+    reason: "OB 已返回可验证的原生 grow 回执",
+    memories: [], evidence: [{ role: "user", id: 1556, created_at: "2026-11-09T00:40:00Z", text: "用于验收的对话" }],
+    attempts: [], jobs: [{ ob_tool: "grow", status: "completed", receipt, source_message_ids: [1556, 1557] }],
+  });
+  const labels = ui.elements.map(element => element.textContent).filter(Boolean);
+  assert.ok(!labels.some(label => label.includes("真实原因：") || label.includes("为避免复制私密聊天正文")));
+  assert.ok(!labels.includes("原生 grow 内容"), "empty native grow section should be omitted");
+  const drawer = title => ui.elements.find(element => element.tag === "details"
+    && element.className === "memory-detail-section memory-write-drawer"
+    && element.children[0]?.children[0]?.textContent === title);
+  assert.ok(drawer("原始对话证据"));
+  assert.ok(drawer("执行记录"));
+  assert.notEqual(drawer("原始对话证据").open, true);
+  assert.notEqual(drawer("执行记录").open, true);
+  const receiptView = ui.context.memoryWriteReceipt(receipt);
+  assert.equal(receiptView.children[0].length, 4);
+  assert.equal(receiptView.children[0][2][1], "3 条");
+  const rawDrawer = receiptView.children[1];
+  assert.equal(rawDrawer.tag, "details");
+  assert.equal(rawDrawer.children[0].textContent, "查看完整 OB 回执");
+  assert.notEqual(rawDrawer.open, true);
+  assert.ok(rawDrawer.children[1].text.includes('"batch_id": "batch-1"'));
+  ui.context.renderMemoryWriteDetail({
+    title: "Writer 写入", mode: "autonomous", memories: [{ title: "测试记忆" }],
+    evidence: [], attempts: [], jobs: [],
+  });
+  assert.ok(drawer("Writer 记录的记忆正文"));
+  assert.notEqual(drawer("Writer 记录的记忆正文").open, true);
+  assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
+});
