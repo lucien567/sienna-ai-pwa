@@ -347,5 +347,34 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 0)
 
 
+    async def test_manual_rotation_below_automatic_trigger_preserves_recent_raw(self):
+        messages = history(count=11, chars=2000)
+        self.assertLess(sum(estimate_text_tokens(str(row["text"])) + 8 for row in messages), 40000)
+
+        async def summarize(request):
+            return candidate(next(row["id"] for row in request.messages if row["role"] == "user"))
+
+        ordinary = await project_context(messages, None, summarize)
+        forced = await project_context(messages, None, summarize, force=True)
+        self.assertEqual(ordinary.mode, "plain")
+        self.assertEqual(forced.mode, "incremental")
+        self.assertIsNotNone(forced.state_to_persist)
+        self.assertEqual(forced.tail[-1]["id"], messages[-1]["id"])
+
+    async def test_failed_incremental_does_not_drop_uncovered_middle(self):
+        messages = history(count=30, chars=2000)
+        previous = state(1)
+
+        async def fail(_request):
+            raise TimeoutError("summary unavailable")
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, previous, fail)
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertEqual([row["id"] for row in result.tail], list(range(2, 31)))
+        self.assertIsNone(result.state_to_persist)
+
+
 if __name__ == "__main__":
     unittest.main()
