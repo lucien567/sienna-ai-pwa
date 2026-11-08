@@ -1414,6 +1414,7 @@ class LocalExecutor:
             config.get("bin") or "claude", "-p", "--output-format", "json", "--max-turns", "1",
             "--disallowedTools", "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write",
         ]
+        native_catalog: list[dict[str, object]] = []
         if self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
             try:
                 native_catalog = await self.memory_service.available_tools()
@@ -1437,7 +1438,11 @@ class LocalExecutor:
             args.extend(("--model", config["model"]))
         if thread_id:
             args.extend(("--resume", thread_id))
-        args.extend(("--append-system-prompt", _system_prompt(job)))
+        native_note = (
+            "\nHome 已自动提交真实对话的心潮事件和 OB grow，不必每轮重复记录。"
+            "重要瞬间可自主 hold；不得对外发布私密信息或凭据。"
+        ) if native_catalog else ""
+        args.extend(("--append-system-prompt", _system_prompt(job) + native_note))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):
             prompt = serialize_model_input(model_input, include_application=False)
