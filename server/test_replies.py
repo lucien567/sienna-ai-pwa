@@ -359,6 +359,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         )
         user_frame = await anext(stream)
         await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=1)
+        await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
         assistant_frame = await anext(stream)
 
         self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
