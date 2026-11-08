@@ -1929,3 +1929,48 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   .memory-overview-status { padding:4px 3px; font-size:.7rem; }
   .memory-overview-meta-item { padding:9px 10px; }
 }
+
+
+/* Consistent high-contrast styling for every memory detail level. */
+.memory-detail-body .memory-module-card:not(.memory-technical-card) > .memory-facts {
+  padding: 12px; border: 1px solid #d1e0ea; border-radius: 11px;
+  background: #ffffff; color: #294960;
+}
+.memory-detail-body .memory-item > summary,
+.memory-detail-body .memory-technical-group > summary {
+  color: #294c65; font-weight: 600;
+}
+.memory-detail-body .memory-item > summary .memory-pill {
+  background: #d5ece9; color: #225e60; font-weight: 600;
+}
+.memory-detail-body .memory-technical-card {
+  background: #edf4f9; border-color: #acc7da;
+}
+.memory-detail-body .memory-technical-card > .memory-facts {
+  padding: 12px; border: 1px solid #c8dce9; border-radius: 11px;
+  background: #ffffff; margin-top: 10px;
+}
+.memory-detail-body .memory-technical-group {
+  background: #e5f0f7; border-color: #bad0df;
+}
+.memory-detail-body .memory-technical-card .memory-item .memory-item {
+  background: #ffffff; border-color: #c3d8e6;
+}
+.memory-detail-body .memory-technical-card .memory-item > .memory-facts,
+.memory-detail-body .memory-technical-card .memory-readable-raw > .memory-facts {
+  padding: 12px; border: 1px solid #d1e1eb; border-radius: 10px;
+  background: #f9fcfe; color: #294960;
+}
+.memory-detail-body .memory-readable-raw { border-top-color: #c3d8e6; }
+.memory-detail-body .memory-readable-raw > summary {
+  color: #315d7c; font-weight: 600;
+}
+.memory-detail-body .memory-text-block h4,
+.memory-detail-body .memory-subheading { color: #365b75; }
+.memory-detail-body .memory-text {
+  background: #e8f1f8; color: #263e52;
+  border: 1px solid #d1e2ed; line-height: 1.78;
+}
+.memory-detail-body .memory-readable-part-name { color: #2b506b; }
+.memory-detail-body .memory-readable-part-body { color: #2b455b; }
+.memory-detail-body .memory-readable-part-note { color: #4c677b; }
