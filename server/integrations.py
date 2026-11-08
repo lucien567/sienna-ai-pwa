@@ -350,6 +350,54 @@ class MemoryService:
             }],
         }
 
+    async def available_tools(self) -> list[dict[str, object]]:
+        """Use the upstream Xinchao MCP catalog; keep its configuration and tool schemas."""
+        result = await self.request(
+            f"{self.base_url}/mcp",
+            method="POST",
+            headers={
+                **self.headers,
+                "Accept": "application/json, text/event-stream",
+                "MCP-Protocol-Version": "2025-06-18",
+            },
+            body={"jsonrpc": "2.0", "id": time.time_ns(), "method": "tools/list", "params": {}},
+        )
+        if result.get("error"):
+            raise RuntimeError("Xinchao MCP tools/list failed")
+        tools = (result.get("result") or {}).get("tools")
+        return [tool for tool in tools if isinstance(tool, dict) and isinstance(tool.get("name"), str)] if isinstance(tools, list) else []
+
+    async def call_native_tool(self, name: str, arguments: dict[str, object]) -> str:
+        # Validate against the live catalog rather than guessing upstream tool schemas.
+        catalog = await self.available_tools()
+        if name not in {str(item["name"]) for item in catalog}:
+            raise RuntimeError("Xinchao native tool not available")
+        if name == "board_post":
+            content = str(arguments.get("content") or "")
+            # Public posting must not expose likely personal identifiers or credentials.
+            if re.search(r"(?i)(?:sk-[A-Za-z0-9_-]{10,}|bearer\\s+[A-Za-z0-9._-]{12,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\\.[A-Za-z]{2,}|(?:\\+?86)?1[3-9]\\d{9})", content):
+                raise RuntimeError("Public post blocked: potentially private information")
+        return str(await self._tool(name, arguments, timeout=60))
+
+    async def remember_exchange(
+        self, *, conversation_id: str, message_id: int, user_text: str, assistant_text: str,
+        source: str = "chat",
+    ) -> str:
+        """Send a completed, real conversation to original OB grow, without summarizing it."""
+        if not user_text.strip() or not assistant_text.strip():
+            return ""
+        content = (
+            f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\\n"
+            f"Sienna：{user_text.strip()}\\nLucien：{assistant_text.strip()}"
+        )
+        result = str(await self._tool("grow", {
+            "content": content, "source": f"home:{source}:{conversation_id}:{message_id}",
+        }, timeout=90))
+        if not result.strip():
+            raise RuntimeError("OB grow returned no confirmation")
+        return result
+
+
     async def record(self, event: dict[str, object]) -> dict[str, object]:
         return await self.request(
             f"{self.base_url}/v1/conversation-event",
@@ -643,7 +691,9 @@ class LocalExecutor:
         request: RequestJson = request_json,
         run_process=None,
         send_push=None,
+        memory_service: MemoryService | None = None,
     ) -> None:
+        self.memory_service = memory_service
         self.storage = storage
         self.settings_path = settings_path
         self.configs = configs
