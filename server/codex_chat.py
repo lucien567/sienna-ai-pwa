@@ -291,15 +291,15 @@ async def summarize_context(request: SummaryRequest) -> str:
     previous = ""
     if not request.rebuild and request.previous_capsule is not None:
         previous = (
-            "Previous validated capsule (may include older source IDs):\\n"
+            "Previous validated capsule (may include older source IDs):\n"
             + json.dumps(request.previous_capsule, ensure_ascii=False, separators=(",", ":"))
-            + "\\n\\n"
+            + "\n\n"
         )
     chunks = _split_summary_evidence(request.messages)
     if len(chunks) <= 1:
         return await _generate_context_capsule(
-            _summary_rules() + "\\n\\n" + previous
-            + "Raw conversation evidence:\\n" + _serialize_messages(request.messages)
+            _summary_rules() + "\n\n" + previous
+            + "Raw conversation evidence:\n" + _serialize_messages(request.messages)
         )
 
     # Long rebuilds are split before summarization. Merge using source IDs,
@@ -309,8 +309,8 @@ async def summarize_context(request: SummaryRequest) -> str:
     async def compress_chunk(chunk: list[dict[str, object]]) -> str:
         async with semaphore:
             return await _generate_context_capsule(
-                _summary_rules() + "\\n\\nSummarize this chronological part only. "
-                "If there is no user-originated evidence, return empty items.\\n"
+                _summary_rules() + "\n\nSummarize this chronological part only. "
+                "If there is no user-originated evidence, return empty items.\n"
                 + _serialize_messages(chunk)
             )
 
@@ -319,14 +319,14 @@ async def summarize_context(request: SummaryRequest) -> str:
         value = json.loads(partial)
         if not isinstance(value, dict) or not isinstance(value.get("items"), list):
             raise ValueError("invalid partial summary")
-    merge_input = "\\n\\n".join(
-        f"Part {index + 1}:\\n{partial}" for index, partial in enumerate(partials)
+    merge_input = "\n\n".join(
+        f"Part {index + 1}:\n{partial}" for index, partial in enumerate(partials)
     )
     return await _generate_context_capsule(
         _summary_rules()
-        + "\\n\\nMerge these chronological partial summaries into ONE updated capsule. "
+        + "\n\nMerge these chronological partial summaries into ONE updated capsule. "
         "Remove duplicates, retain the latest correction, and preserve original source IDs; "
-        "do not invent or renumber source IDs.\\n\\n"
+        "do not invent or renumber source IDs.\n\n"
         + previous + merge_input
     )
 
