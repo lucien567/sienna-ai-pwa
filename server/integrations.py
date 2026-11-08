@@ -395,9 +395,9 @@ class MemoryService:
             f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\n"
             f"{source_line}\nLucien：{assistant_text.strip()}"
         )
-        result = str(await self._tool("grow", {
-            "content": content, "source": f"home:{source}:{conversation_id}:{message_id}",
-        }, timeout=90))
+        # OB's native grow accepts content/items/test_data; source is not a tool argument.
+        # The conversation reference is already embedded in content above.
+        result = str(await self._tool("grow", {"content": content}, timeout=90))
         if not result.strip():
             raise RuntimeError("OB grow returned no confirmation")
         return result
