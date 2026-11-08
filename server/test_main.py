@@ -167,7 +167,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
-        self.assertIn("Lucien 模型通道", html)
+        self.assertIn("模型与连接", html)
+        self.assertIn('id="modelSavedProfiles"', html)
+        self.assertIn('id="modelCurrentSummary"', html)
         self.assertNotIn('id="memoryWriterMode"', html)
         self.assertIn('id="chatModelSelect"', html)
         for control in ("personalizationForm", "personalizationText", "savePersonalization"):
