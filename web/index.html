@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=84">
+  <link rel="stylesheet" href="app.css?v=85">
 </head>
 <body>
   <section id="login" class="login">
@@ -72,6 +72,7 @@
         <span aria-hidden="true"></span>
         <div class="chat-header-actions">
           <button id="backHome" class="icon-button" type="button" aria-label="回到小家" title="回到小家"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11.5 12 5l8 6.5"/><path d="M6.5 10.5V20h11v-9.5M10 20v-5h4v5"/></svg></button>
+          <button id="summaryButton" class="icon-button" type="button" aria-label="会话摘要" aria-haspopup="dialog" aria-controls="summaryDialog" title="会话摘要"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16H6zM9 8h6M9 12h6M9 16h4"/></svg></button>
           <button id="chatSettingsButton" class="icon-button" type="button" aria-label="打开设置分类" aria-expanded="false" title="设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
         </div>
       </header>
@@ -405,6 +406,20 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=89"></script>
+  <dialog id="summaryDialog" class="summary-dialog" aria-labelledby="summaryTitle">
+    <div class="dialog-head"><strong id="summaryTitle">会话摘要</strong><button id="summaryClose" type="button">关闭</button></div>
+    <form id="summaryEditForm" class="summary-form">
+      <p id="summaryStatus" class="muted" role="status"></p>
+      <div id="summaryItems" class="summary-items"></div>
+      <label class="summary-item"><span>接续说明</span><textarea id="summaryBridge" rows="2" maxlength="1000" disabled></textarea></label>
+      <p class="muted summary-hint">摘要只属于当前会话。保留原始消息，修改内容时不改变来源编号；与长期记忆分开。</p>
+      <div class="dialog-footer">
+        <button id="summaryCompress" class="secondary-button" type="button">手动压缩较早消息</button>
+        <button id="summarySave" class="primary-button" type="submit" disabled>保存修订</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js?v=90"></script>
 </body>
 </html>
