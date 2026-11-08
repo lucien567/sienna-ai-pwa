@@ -1185,12 +1185,12 @@ class LocalExecutor:
         if anthropic:
             request_body["system"] = (
                 str(request_body.get("system") or "")
-                + "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
+                + "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
             )
         if not anthropic:
             request_body["messages"] = list(request_body["messages"])
             system_message = dict(request_body["messages"][0])
-            system_message["content"] += "\n可以自主使用心潮念原生工具；不要声称未成功的记忆写入，也不要向公共空间发布私人信息或凭据。"
+            system_message["content"] += "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
             request_body["messages"][0] = system_message
         else:
             request_body["messages"] = list(request_body["messages"])
