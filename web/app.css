@@ -1976,9 +1976,9 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .memory-detail-body .memory-readable-part-note { color: #4c677b; }
 
 
-/* Memory detail: warm white / muted teal-gray / mist gray, including all nested drawers. */
+/* Memory detail: restrained neutrals, with teal only as a small accent. */
 .memory-detail-body {
-  background: #E9EFF0;
+  background: #ECEFEE;
   color: #334B61;
 }
 .memory-detail-body .memory-detail-section,
@@ -1986,8 +1986,8 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .memory-detail-body .memory-technical-card {
   background: #FEFDF8;
   color: #334B61;
-  border: 1px solid #919CA3;
-  box-shadow: 0 3px 12px rgba(51,75,97,.07);
+  border: 1px solid #B6C0C4;
+  box-shadow: 0 3px 12px rgba(51,75,97,.05);
 }
 .memory-detail-body .memory-card-summary strong,
 .memory-detail-body .memory-item > summary,
@@ -2002,38 +2002,53 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .memory-detail-body .memory-readable-raw > .memory-facts {
   background: #FEFDF8;
   color: #334B61;
-  border: 1px solid #919CA3;
+  border: 1px solid #D3DCDE;
 }
 .memory-detail-body .memory-facts dt,
 .memory-detail-body .memory-overview-meta-label { color: #526573; }
 .memory-detail-body .memory-facts dd,
 .memory-detail-body .memory-overview-meta-value { color: #334B61; }
+/* Expanded cards stay white; only their headings use a soft tinted strip. */
 .memory-detail-body .memory-module-card > .memory-item,
 .memory-detail-body .memory-technical-card > .memory-item,
-.memory-detail-body .memory-technical-group,
 .memory-detail-body .memory-technical-card .memory-item .memory-item {
-  background: #A9C7D0;
+  background: #FEFDF8;
   color: #334B61;
-  border: 1px solid #919CA3;
+  border: 1px solid #B8C5C8;
+}
+.memory-detail-body .memory-technical-group {
+  background: #FEFDF8;
+  color: #334B61;
+  border: 1px solid #B8C5C8;
+  border-left: 3px solid #A9C7D0;
+}
+.memory-detail-body .memory-item > summary {
+  background: #EDF2F1;
 }
 .memory-detail-body .memory-readable-part {
   background: #FEFDF8;
   color: #334B61;
-  border: 1px solid #919CA3;
+  border: 1px solid #B8C5C8;
+}
+.memory-detail-body .memory-readable-part > summary {
+  background: #F0F3F1;
+}
+.memory-detail-body .memory-readable-part[open] > summary {
+  background: #E7EFED;
 }
 .memory-detail-body .memory-readable-part-preview,
 .memory-detail-body .memory-readable-part-note,
 .memory-detail-body .memory-readable-part-body {
   color: #405767;
 }
-.memory-detail-body .memory-readable-raw { border-top-color: #919CA3; }
+.memory-detail-body .memory-readable-raw { border-top-color: #D3DBDA; }
 .memory-detail-body .memory-readable-raw > summary {
   color: #334B61;
 }
 .memory-detail-body .memory-text {
-  background: #F4F6F5;
+  background: #F6F7F5;
   color: #334B61;
-  border: 1px solid #B1B7B8;
+  border: 1px solid #D3DBDA;
 }
 .memory-detail-body .memory-overview-table-wrap,
 .memory-detail-body .memory-overview-meta-item {
