@@ -1,3 +1,4 @@
+import { createSummaryUi } from "./summary-ui.js?v=1";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
 import { createReadingRoom } from "./reading.js?v=66";
@@ -99,6 +100,12 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+const summaryUi = createSummaryUi({
+  api: API,
+  button: document.querySelector("#summaryButton"),
+  dialog: document.querySelector("#summaryDialog"),
+  getConversationId: () => conversationId,
+});
 
 function updateStatusDot() {
   const text = status.textContent || "连接中";
