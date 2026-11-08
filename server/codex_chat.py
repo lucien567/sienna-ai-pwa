@@ -281,6 +281,8 @@ async def stream_chat_events(
                 "reconnect_started", "reconnect_ended",
             }:
                 yield {"type": "provider_diagnostic", "phase": event.kind}
+            elif event.kind == "mcp_board_post":
+                _LOG.warning("codex_mcp_board_post event=%s", event.text)
             elif event.kind == "usage" and isinstance(event.usage, dict):
                 yield {"type": "usage", "usage": event.usage}
             elif event.kind == "completed":
