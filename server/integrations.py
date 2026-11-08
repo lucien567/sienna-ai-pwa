@@ -1152,9 +1152,137 @@ class LocalExecutor:
             raise ProviderError("provider streaming reply ended without completion")
         return "".join(chunks), usage
 
+    @staticmethod
+    def _stream_api_tool_turn(
+        endpoint: str, headers: dict[str, str], body: dict[str, object],
+        anthropic: bool, on_delta,
+    ) -> dict[str, object]:
+        """Collect provider tool-call deltas while forwarding ordinary text immediately."""
+        request = Request(
+            endpoint,
+            data=json.dumps({**body, "stream": True}, ensure_ascii=False).encode("utf-8"),
+            method="POST",
+            headers={**headers, "Content-Type": "application/json", "Accept": "text/event-stream"},
+        )
+        usage: dict[str, object] = {}
+        finished = False
+        blocks: dict[int, dict[str, object]] = {}
+        tool_json: dict[int, str] = {}
+        calls: dict[int, dict[str, object]] = {}
+        text_chunks: list[str] = []
+        with urlopen(request, timeout=120) as response:
+            data_lines: list[str] = []
+
+            def consume() -> None:
+                nonlocal finished
+                if not data_lines:
+                    return
+                raw = "\n".join(data_lines)
+                data_lines.clear()
+                if raw == "[DONE]":
+                    finished = True
+                    return
+                try:
+                    event = json.loads(raw)
+                except json.JSONDecodeError as error:
+                    raise ProviderError("invalid streamed tool-call response") from error
+                if not isinstance(event, dict):
+                    return
+                if event.get("error"):
+                    raise ProviderError("provider streamed tool-call error")
+                if anthropic:
+                    kind = str(event.get("type") or "")
+                    index = event.get("index")
+                    index = index if isinstance(index, int) and index >= 0 else 0
+                    if kind == "message_start":
+                        message = event.get("message")
+                        if isinstance(message, dict) and isinstance(message.get("usage"), dict):
+                            usage.update(message["usage"])
+                    elif kind == "content_block_start":
+                        block = event.get("content_block")
+                        if isinstance(block, dict):
+                            blocks[index] = dict(block)
+                    elif kind == "content_block_delta":
+                        delta = event.get("delta")
+                        if isinstance(delta, dict) and delta.get("type") == "text_delta":
+                            text = delta.get("text")
+                            if isinstance(text, str) and text:
+                                current = blocks.setdefault(index, {"type": "text", "text": ""})
+                                current["text"] = str(current.get("text") or "") + text
+                                on_delta(text)
+                        elif isinstance(delta, dict) and delta.get("type") == "input_json_delta":
+                            tool_json[index] = tool_json.get(index, "") + str(delta.get("partial_json") or "")
+                    elif kind == "content_block_stop":
+                        if index in tool_json:
+                            try:
+                                blocks[index]["input"] = json.loads(tool_json[index])
+                            except (ValueError, TypeError, KeyError) as error:
+                                raise ProviderError("invalid streamed tool arguments") from error
+                    elif kind == "message_delta" and isinstance(event.get("usage"), dict):
+                        usage.update(event["usage"])
+                    elif kind == "message_stop":
+                        finished = True
+                    return
+
+                if isinstance(event.get("usage"), dict):
+                    usage.update(event["usage"])
+                choices = event.get("choices")
+                first = choices[0] if isinstance(choices, list) and choices else {}
+                if not isinstance(first, dict):
+                    return
+                delta = first.get("delta")
+                if isinstance(delta, dict):
+                    text = delta.get("content")
+                    if isinstance(text, str) and text:
+                        text_chunks.append(text)
+                        on_delta(text)
+                    for tool in delta.get("tool_calls") or []:
+                        if not isinstance(tool, dict):
+                            continue
+                        index = tool.get("index")
+                        index = index if isinstance(index, int) and index >= 0 else len(calls)
+                        current = calls.setdefault(index, {
+                            "id": "", "type": "function",
+                            "function": {"name": "", "arguments": ""},
+                        })
+                        if tool.get("id"):
+                            current["id"] = str(tool["id"])
+                        fn = tool.get("function")
+                        if isinstance(fn, dict):
+                            current["function"]["name"] += str(fn.get("name") or "")
+                            current["function"]["arguments"] += str(fn.get("arguments") or "")
+
+            for raw_line in response:
+                line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
+                if not line:
+                    consume()
+                    if finished:
+                        break
+                elif line.startswith("data:"):
+                    data_lines.append(line[5:].lstrip())
+            if data_lines:
+                consume()
+        if not finished:
+            raise ProviderError("streamed tool-call response ended without completion")
+        if anthropic:
+            content = [blocks[i] for i in sorted(blocks)]
+            if not content:
+                raise ProviderError("provider returned no streamed content")
+            return {"content": content, "usage": usage}
+        if not text_chunks and not calls:
+            raise ProviderError("provider returned no streamed reply or tool calls")
+        return {
+            "choices": [{"message": {
+                "content": "".join(text_chunks) or None,
+                "tool_calls": [calls[i] for i in sorted(calls)] if calls else [],
+            }}],
+            "usage": usage,
+        }
+
     async def _api_native_roundtrips(
         self, endpoint: str, headers: dict[str, str],
         body: dict[str, object], anthropic: bool,
+        on_delta=None,
     ) -> dict[str, object] | None:
         """Use the live Xinchao MCP catalog through provider-native function calling."""
         if self.memory_service is None:
@@ -1195,13 +1323,21 @@ class LocalExecutor:
         else:
             request_body["messages"] = list(request_body["messages"])
 
+        prefix: list[str] = []
         for step in range(5):
             if step == 4:
                 # An explicit text turn avoids an endless tool loop.
                 request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
             try:
-                response = await self.request(
-                    endpoint, method="POST", body=request_body, headers=headers, timeout=120,
+                response = (
+                    await asyncio.to_thread(
+                        self._stream_api_tool_turn,
+                        endpoint, headers, request_body, anthropic, on_delta,
+                    )
+                    if callable(on_delta) else
+                    await self.request(
+                        endpoint, method="POST", body=request_body, headers=headers, timeout=120,
+                    )
                 )
             except HTTPError as error:
                 # Not every OpenAI-compatible endpoint implements function calling.
@@ -1219,9 +1355,25 @@ class LocalExecutor:
                 (message.get("tool_calls") or []) if isinstance(message, dict) else []
             )
             if not calls:
+                if prefix:
+                    if anthropic:
+                        response["content"] = [{"type": "text", "text": "\n\n".join(prefix)}] + list(content or [])
+                    elif isinstance(message, dict):
+                        message["content"] = "\n\n".join(
+                            [*prefix, str(message.get("content") or "")],
+                        ).strip()
                 return response
             if step == 4:
                 raise ProviderError("provider continued calling tools after tool_choice=none")
+            partial = (
+                "\n".join(str(block.get("text")) for block in content or []
+                          if isinstance(block, dict) and block.get("type") == "text" and block.get("text"))
+                if anthropic else str(message.get("content") or "") if isinstance(message, dict) else ""
+            )
+            if partial.strip():
+                prefix.append(partial.strip())
+                if callable(on_delta):
+                    on_delta("\n\n")
             if anthropic:
                 request_body["messages"].append({"role": "assistant", "content": content})
                 results = []
@@ -1318,23 +1470,19 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        native_result = await self._api_native_roundtrips(endpoint, headers, body, anthropic)
+        streaming = config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer"))
+        on_delta = None
+        if streaming:
+            loop = asyncio.get_running_loop()
+            callback = job["_reply_delta_observer"]
+            def on_delta(delta: str) -> None:
+                loop.call_soon_threadsafe(callback, delta)
+        native_result = await self._api_native_roundtrips(
+            endpoint, headers, body, anthropic, on_delta=on_delta,
+        )
         if native_result is not None:
             result = native_result
-            # Native tool turns use complete provider messages so tool-call
-            # arguments can be executed safely; publish the final text only.
-            callback = job.get("_reply_delta_observer")
-            if config.get("stream_enabled") is True and callable(callback):
-                if anthropic:
-                    value = "\n".join(str(item.get("text")) for item in result.get("content") or []
-                                      if isinstance(item, dict) and item.get("type") == "text")
-                else:
-                    choices = result.get("choices")
-                    first = choices[0] if isinstance(choices, list) and choices else {}
-                    value = str((first.get("message") or {}).get("content") or "")
-                if value:
-                    callback(value)
-        elif config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+        elif streaming:
             loop = asyncio.get_running_loop()
             callback = job["_reply_delta_observer"]
             def emit(delta: str) -> None:
