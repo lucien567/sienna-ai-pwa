@@ -162,7 +162,9 @@ def _fallback(
     uncovered = [item for item in messages if int(item["id"]) > covered]
     return ProjectionResult(
         valid_state["capsule"],
-        _select_tail(uncovered, _TAIL_TOKENS),
+        # On summary failure, keep every uncovered message: silently dropping the
+        # middle would make an uncompressed discussion inaccessible this turn.
+        uncovered,
         None,
         "fallback",
     )
@@ -172,6 +174,8 @@ async def project_context(
     messages: list[dict[str, object]],
     stored_state: dict[str, object] | None,
     summarize: Callable[[SummaryRequest], Awaitable[str]],
+    *,
+    force: bool = False,
 ) -> ProjectionResult:
     if not messages:
         return ProjectionResult(None, [], None, "plain")
@@ -190,14 +194,14 @@ async def project_context(
     working_tokens = _messages_tokens(uncovered)
     if current_capsule:
         working_tokens += _capsule_tokens(current_capsule)
-    if working_tokens < _ROTATION_TOKENS:
+    if not force and working_tokens < _ROTATION_TOKENS:
         return ProjectionResult(current_capsule, uncovered, None, "plain")
 
     tail = _select_tail(uncovered, _TAIL_TOKENS)
     tail_start = int(tail[0]["id"])
     incremental_messages = [item for item in uncovered if int(item["id"]) < tail_start]
     if not incremental_messages:
-        return _fallback(messages, current_state)
+        return ProjectionResult(current_capsule, uncovered, None, "plain") if force else _fallback(messages, current_state)
 
     rebuild = bool(current_state and int(current_state["rotations_since_rebuild"]) >= 3)
     summary_messages = (
