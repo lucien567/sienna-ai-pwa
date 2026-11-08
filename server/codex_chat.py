@@ -46,6 +46,12 @@ def _native_memory_mcp_overrides() -> list[str]:
         'mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
         'mcp_servers.xinchao.default_tools_approval_mode="approve"',
         'mcp_servers.xinchao.tools.board_post.approval_mode="approve"',
+        # Home inherits the user's Codex config. Disable unrelated global MCP
+        # servers here instead of widening their approval permissions.
+        "mcp_servers.cua_repl.enabled=false",
+        "mcp_servers.lucien_-_-.enabled=false",
+        "mcp_servers.node_repl.enabled=false",
+        "mcp_servers.xinchao_nian.enabled=false",
     ]
 
 
