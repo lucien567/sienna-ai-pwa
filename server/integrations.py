@@ -902,7 +902,9 @@ class LocalExecutor:
             if provider == "claude_code_cli":
                 result = await self._execute_cli(job, {**config, "stream_enabled": self.chat.get("claude_stream_enabled") is True})
             else:
-                result = await self._execute_api(job, config, provider)
+                result = await self._execute_api(job, {
+                    **config, "stream_enabled": self.chat.get("claude_stream_enabled") is True,
+                }, provider)
             resolved_model = str(result.pop("resolved_model", "") or model)
             route = RouteSnapshot(
                 provider,
