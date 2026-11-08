@@ -519,6 +519,51 @@ function memoryRunLine(item, record, callItem = item) {
   return `调用 ${memoryCallEvidence(callItem)} · 返回 ${memoryReturnEvidence(item, callItem)} · 带入 ${memoryInjectionEvidence(item, record, callItem)}`;
 }
 
+function memoryOverviewStatusText(value) {
+  return { "使用缓存": "缓存", "已加入本轮请求": "已加入" }[value] || value;
+}
+
+function memoryOverviewStatus(value) {
+  const tone = ["异常", "失败", "部分返回"].includes(value) ? "danger"
+    : value === "无法确认" ? "unknown"
+    : ["未调用", "未返回", "未带入", "未发送"].includes(value) ? "neutral" : "ok";
+  return memoryElement("span", "memory-overview-status memory-overview-" + tone, memoryOverviewStatusText(value));
+}
+
+function memoryOverviewTable(record, modules) {
+  const wrapper = memoryElement("div", "memory-overview-table-wrap");
+  const table = memoryElement("table", "memory-overview-table");
+  const thead = memoryElement("thead", "");
+  const heading = memoryElement("tr", "");
+  for (const label of ["模块", "获取", "返回", "带入请求"]) heading.append(memoryElement("th", "", label));
+  thead.append(heading);
+  const body = memoryElement("tbody", "");
+  for (const [name, item, callItem] of modules) {
+    const row = memoryElement("tr", "");
+    row.append(memoryElement("th", "memory-overview-module", name));
+    for (const value of [memoryCallEvidence(callItem), memoryReturnEvidence(item, callItem), memoryInjectionEvidence(item, record, callItem)]) {
+      const cell = memoryElement("td", "");
+      cell.append(memoryOverviewStatus(value));
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(thead, body);
+  wrapper.append(table);
+  return wrapper;
+}
+
+function memoryOverviewMeta(rows) {
+  const grid = memoryElement("div", "memory-overview-meta");
+  for (const [name, value] of rows) {
+    const item = memoryElement("div", "memory-overview-meta-item");
+    item.append(memoryElement("span", "memory-overview-meta-label", name),
+      memoryElement("strong", "memory-overview-meta-value", String(value ?? "无法确认")));
+    grid.append(item);
+  }
+  return grid;
+}
+
 function memoryContinuityParts(text) {
   const source = String(text || "");
   const markers = [...source.matchAll(/\[bucket_id:[^\]\r\n]+\]/g)];
@@ -690,15 +735,17 @@ function renderMemoryInjectionDetail(record) {
   const count = record.actual_injected_count;
   conclusion.append(
     memoryCardSummary("本轮状态"),
-    memoryFacts([
-      ["单独长期记忆检索", memoryLabel(record.retrieval_status)],
-      ["心潮", memoryRunLine(heartPrimary, record, envelope || now)],
-      ["近期连续性（OB）", memoryRunLine(continuity, record, envelope)],
-      ["梦境残留", memoryRunLine(dream, record, envelope)],
-      ["跨空间", memoryRunLine(crossSpace, record)],
-      ["请求", memoryLabel(record.request_status)],
-      ["Provider 返回", memoryLabel(record.provider_status)],
-      ["加入请求的长期记忆", count === null ? "无法确认" : `${count} 条`],
+    memoryOverviewTable(record, [
+      ["心潮", heartPrimary, envelope || now],
+      ["近期连续性（OB）", continuity, envelope],
+      ["梦境残留", dream, envelope],
+      ["跨空间", crossSpace, crossSpace],
+    ]),
+    memoryOverviewMeta([
+      ["独立长期记忆检索", memoryLabel(record.retrieval_status)],
+      ["请求提交", memoryLabel(record.request_status)],
+      ["模型返回", memoryLabel(record.provider_status)],
+      ["长期记忆加入请求", count === null ? "无法确认" : String(count) + " 条"],
     ]),
 
   );
