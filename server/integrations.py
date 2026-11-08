@@ -1295,6 +1295,7 @@ class LocalExecutor:
             _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
             return None
         if not catalog:
+            _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
             return None
         tools = []
         for entry in catalog:
@@ -1310,7 +1311,17 @@ class LocalExecutor:
                     "name": name, "description": description, "parameters": schema,
                 }})
         if not tools:
+            _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
             return None
+        _LOG.warning(
+            "home_mcp_tools provider=%s outcome=offered count=%d board_read=%s",
+            "anthropic" if anthropic else "openai",
+            len(tools),
+            any(
+                (tool.get("name") if anthropic else tool.get("function", {}).get("name")) == "board_read"
+                for tool in tools
+            ),
+        )
         request_body = {**body, "tools": tools}
         if anthropic:
             request_body["system"] = (
@@ -1344,7 +1355,10 @@ class LocalExecutor:
             except HTTPError as error:
                 # Not every OpenAI-compatible endpoint implements function calling.
                 if step == 0 and error.code in {400, 422}:
-                    _LOG.warning("Compatible provider declined native tools; retrying ordinary chat")
+                    _LOG.warning(
+                        "home_mcp_tools provider=%s outcome=provider_rejected status=%s",
+                        "anthropic" if anthropic else "openai", error.code,
+                    )
                     return None
                 raise
             content = response.get("content") if anthropic else None
@@ -1355,6 +1369,16 @@ class LocalExecutor:
                 [block for block in content if isinstance(block, dict) and block.get("type") == "tool_use"]
                 if anthropic and isinstance(content, list) else
                 (message.get("tool_calls") or []) if isinstance(message, dict) else []
+            )
+            _LOG.warning(
+                "home_mcp_turn provider=%s outcome=%s tool_names=%s",
+                "anthropic" if anthropic else "openai",
+                "tool_calls" if calls else "text_only",
+                ",".join(
+                    str(call.get("name") if anthropic else
+                        ((call.get("function") or {}).get("name") if isinstance(call, dict) else ""))
+                    for call in calls
+                )[:300],
             )
             if not calls:
                 if prefix:
