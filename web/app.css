@@ -1868,3 +1868,14 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   align-self: center;
   justify-content: center;
 }
+
+/* Conversation summary is scoped to one chat; no changes to memory-center UI. */
+.summary-dialog { width: min(540px, calc(100% - 28px)); }
+.summary-form { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 0; max-height: calc(78dvh - 60px); overflow-y: auto; }
+.summary-items { display: grid; gap: 12px; }
+.summary-item { display: grid; gap: 6px; font-size: .84rem; color: #526a7c; }
+.summary-item textarea { min-height: 78px; resize: vertical; line-height: 1.55; font-size: .91rem; color: #344b60; }
+.summary-hint { font-size: .78rem; line-height: 1.55; margin: 0; }
+.summary-form > .dialog-footer { padding: 12px 0; }
+.summary-form > .dialog-footer button { flex: 1; }
+#summaryStatus { margin: 0; line-height: 1.55; font-size: .84rem; }
