@@ -1359,7 +1359,7 @@ class LocalExecutor:
             if not calls:
                 if prefix:
                     if anthropic:
-                        response["content"] = [{"type": "text", "text": "\n\n".join(prefix)}] + list(content or [])
+                        response["content"] = [{"type": "text", "text": "\n\n".join(prefix) + "\n"}] + list(content or [])
                     elif isinstance(message, dict):
                         message["content"] = "\n\n".join(
                             [*prefix, str(message.get("content") or "")],
