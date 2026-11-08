@@ -685,24 +685,17 @@ async def compress_conversation_summary(conversation_id: str):
     if latest_id is None:
         raise HTTPException(status_code=409, detail="这段会话还没有可整理的聊天")
     messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
+    original = storage.get_conversation(conversation_id)
+    expected_raw = str(original.get("context_state") or "") if original else ""
     projected = await project_context(messages, prior, summarize_context, force=True)
     if projected.state_to_persist is None:
         return {"changed": False, **_summary_public(conversation_id)}
     if reply_coordinator.is_busy(conversation_id):
         raise HTTPException(status_code=409, detail="会话状态已变化，请重试")
-    old = storage.get_conversation(conversation_id)
-    raw = str(old.get("context_state") or "") if old else ""
-    expected = json.dumps(prior, ensure_ascii=False, separators=(",", ":")) if prior else ""
-    if raw != expected:
+    if not storage.save_context_state_if_unchanged(
+        conversation_id, expected_raw, projected.state_to_persist,
+    ):
         raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
-    if raw:
-        accepted = storage.save_context_state_if_unchanged(
-            conversation_id, raw, projected.state_to_persist,
-        )
-        if not accepted:
-            raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
-    else:
-        storage.save_context_state(conversation_id, projected.state_to_persist)
     return {"changed": True, **_summary_public(conversation_id)}
 
 
