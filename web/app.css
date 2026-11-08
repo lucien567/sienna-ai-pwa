@@ -1564,7 +1564,7 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .avatar-zoom input { padding:0; }
 
 .settings-view { background:radial-gradient(ellipse at 86% 15%,rgba(255,255,255,.78),transparent 48%),linear-gradient(150deg,#eef4f8,#dde8ef); }
-.settings-content { min-height:calc(100% - 60px); }
+.settings-content { min-height:calc(100% - 60px); align-content:start; }
 .settings-categories { display:grid; gap:10px; }
 .settings-categories > button {
   width:100%;
