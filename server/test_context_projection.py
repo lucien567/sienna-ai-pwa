@@ -376,5 +376,43 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(result.state_to_persist)
 
 
+    async def test_manual_revision_is_retained_through_incremental_and_rebuild(self):
+        messages = history(count=25, chars=2000)
+        edited = capsule(1, "人工修订：原方案因复杂度高已否决")
+        previous = state(1, rotations=1)
+        previous["manual_revision"] = edited
+        previous["manually_edited"] = True
+        seen = []
+
+        async def summarize(request):
+            seen.append(request)
+            return candidate(3, text="new automatic summary")
+
+        incremental = await project_context(messages, previous, summarize)
+        self.assertEqual(incremental.mode, "incremental")
+        self.assertEqual(seen[-1].manual_revision, edited)
+        self.assertEqual(incremental.state_to_persist["manual_revision"], edited)
+        self.assertTrue(incremental.state_to_persist["manually_edited"])
+
+        previous["rotations_since_rebuild"] = 3
+        rebuilt = await project_context(messages, previous, summarize)
+        self.assertEqual(rebuilt.mode, "rebuild")
+        self.assertIsNone(seen[-1].previous_capsule)
+        self.assertEqual(seen[-1].manual_revision, edited)
+        self.assertEqual(rebuilt.state_to_persist["manual_revision"], edited)
+
+    async def test_invalid_manual_revision_is_not_trusted(self):
+        messages = history(count=3, chars=100)
+        previous = state(1)
+        previous["manual_revision"] = capsule(987654, "foreign source")
+
+        async def summarize(_request):
+            self.fail("short history should not need compression")
+
+        result = await project_context(messages, previous, summarize)
+        self.assertIsNone(result.capsule)
+        self.assertEqual(result.mode, "plain")
+
+
 if __name__ == "__main__":
     unittest.main()
