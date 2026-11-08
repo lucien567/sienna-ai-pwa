@@ -27,14 +27,39 @@ _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
+_NATIVE_MEMORY_NOTE = (
+    "你可以使用心潮念转发的 OB 原生 hold/grow 保存长期重要的共同经历、决定和用户明确要求记住的事实。"
+    "由你自行判断何时值得保存，普通闲聊不必逐条写入；只使用对话中有根据的内容，尽量保留重要原话。"
+    "只有工具明确返回成功后才告诉用户已经保存；工具不可用或失败时不要声称写入成功。"
+)
+
+
+def _native_memory_mcp_overrides() -> list[str]:
+    # Only ordinary Codex chat receives these tools. Do not persist MCP access
+    # in the user's global Codex config or give it to summarizers/other tasks.
+    if not os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
+        return []
+    base_url = (os.environ.get("XINCHAO_URL") or "http://127.0.0.1:18110").rstrip("/")
+    return [
+        f"mcp_servers.home_memory.url={json.dumps(base_url + '/mcp')}",
+        'mcp_servers.home_memory.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
+        'mcp_servers.home_memory.enabled_tools=["hold","grow"]',
+        'mcp_servers.home_memory.default_tools_approval_mode="auto"',
+    ]
+
+
 def build_codex_command(personalization: str = "") -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
 
+    memory_tools = _native_memory_mcp_overrides()
+    instructions = build_companion_instructions(personalization)
+    if memory_tools:
+        instructions += "\n\n" + _NATIVE_MEMORY_NOTE
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
-        f"developer_instructions={json.dumps(build_companion_instructions(personalization), ensure_ascii=False)}",
+        f"developer_instructions={json.dumps(instructions, ensure_ascii=False)}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
@@ -47,6 +72,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    overrides.extend(memory_tools)
     return build_codex_app_server_command(executable, None, overrides)
 
 
