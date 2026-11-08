@@ -47,6 +47,7 @@ class FakeMemory:
     def __init__(self):
         self.interactions = []
         self.held = []
+        self.grown = []
     async def read_now(self):
         return "NOW"
 
@@ -91,6 +92,10 @@ class FakeMemory:
 
     async def record(self, event):
         self.interactions.append(event)
+
+    async def remember_exchange(self, **kwargs):
+        self.grown.append(kwargs)
+        return "saved by native grow"
 
 
 class FakeExecutor:
@@ -340,7 +345,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third["xinchao_session"], {})
         self.assertEqual(third["xinchao_now"], {})
 
-    async def test_chat_does_not_start_home_memory_writes(self):
+    async def test_chat_uses_native_ob_grow_without_old_memory_writer(self):
         stream = self.events.stream("main")
         await anext(stream)
 
@@ -360,6 +365,9 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
         self.assertEqual(self.storage.list_memory_write_records("", "", 10), [])
         self.assertEqual(len(self.codex_calls), 1)
+        self.assertEqual(len(self.memory.grown), 1)
+        self.assertEqual(self.memory.grown[0]["user_text"], "记住这个：只由 FastAPI 决策")
+        self.assertEqual(self.memory.grown[0]["assistant_text"], "CODEX:ok")
         external = self.codex_calls[0][2]
         self.assertEqual(external["home_memory"], "")
         self.assertEqual(external["ob_memory"], "")
