@@ -28,7 +28,7 @@ from server.model_input import ModelInput, XinchaoContext, serialize_model_input
 
 class CodexChatConfigurationTest(unittest.TestCase):
     # Isolate the PATH fallback from a real CODEX_BIN set by the host shell.
-    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "", "DYNAMIC_MIND_TOKEN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
     def test_command_uses_existing_codex_and_disables_tools(self, _which):
         command = build_codex_command()
@@ -43,6 +43,31 @@ class CodexChatConfigurationTest(unittest.TestCase):
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
         developer_instructions = json.loads(instructions)
         self.assertEqual(developer_instructions, build_companion_instructions())
+
+    @patch.dict("server.codex_chat.os.environ", {
+        "CODEX_BIN": "codex",
+        "DYNAMIC_MIND_TOKEN": "test-token-not-a-secret",
+        "XINCHAO_URL": "http://127.0.0.1:18110",
+    }, clear=True)
+    def test_native_ob_write_tools_are_scoped_to_chat(self):
+        command = build_codex_command()
+        self.assertIn('mcp_servers.home_memory.url="http://127.0.0.1:18110/mcp"', command)
+        self.assertIn('mcp_servers.home_memory.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
+        self.assertIn('mcp_servers.home_memory.enabled_tools=["hold","grow"]', command)
+        self.assertIn('mcp_servers.home_memory.default_tools_approval_mode="auto"', command)
+        self.assertNotIn("test-token-not-a-secret", " ".join(command))
+        self.assertIn("features.shell_tool=false", command)
+        instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
+        self.assertIn("OB 原生 hold/grow", json.loads(instructions))
+        for other in (build_policy_command("policy"), build_context_summary_command()):
+            self.assertFalse(any(arg.startswith("mcp_servers.home_memory.") for arg in other))
+
+    @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex", "DYNAMIC_MIND_TOKEN": ""}, clear=True)
+    def test_no_native_memory_mcp_without_token(self):
+        command = build_codex_command()
+        self.assertFalse(any(arg.startswith("mcp_servers.home_memory.") for arg in command))
+        instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
+        self.assertEqual(json.loads(instructions), build_companion_instructions())
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": ""})
     @patch("server.codex_chat.shutil.which", return_value=r"C:\\Codex\\codex.exe")
