@@ -169,6 +169,7 @@ test("memory run detail groups modules into closed drawers without repeating the
     request_status: "attempted",
     provider_status: "succeeded",
     excluded_count: 1,
+    xinchao_settlement: { revision: 8562, interaction: { applied: false, reasonCode: "no_interaction_outcome", affectedDrives: [] } },
     items: [
       { classification: "xinchao_context", retrieval_status: "succeeded", selection_status: "selected", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
       { classification: "xinchao_now", retrieval_status: "succeeded", selection_status: "selected", original_text: "NOW", injected_text: "NOW" },
@@ -200,6 +201,16 @@ test("memory run detail groups modules into closed drawers without repeating the
   assert.ok(!labels.includes("Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"));
   assert.ok(!labels.includes("整封 xinchao_context 只作运行依据；下方按章节展示，不重复铺开同一份正文。"));
   assert.ok(ui.elements.filter(element => element.tag === "details").every(element => element.open !== true));
+  const heartRaw = ui.elements.find(element => element.tag === "details" && element.children[0]?.textContent === "心潮原始记录");
+  assert.ok(heartRaw, "raw heart entries should share one drawer");
+  assert.deepEqual(heartRaw.children.slice(1).map(element => element.children[0].children[0].textContent), [
+    "心潮总上下文", "本轮此刻状态", "动态状态", "近期连续性（OB）", "梦境残留",
+  ]);
+  const rawSettlement = ui.elements.find(element => element.tag === "details" && element.children[0]?.textContent === "查看原始心潮结算日志");
+  assert.ok(rawSettlement, "raw settlement JSON should be in a closed drawer");
+  assert.ok(rawSettlement.children[1]?.text.includes('"revision": 8562'));
+  assert.ok(!labels.includes("这条回复详情没有与 grow 一一关联的记录；是否写入请到“记忆写入”记录查看。"));
+  assert.ok(!labels.includes("Provider 已成功返回"));
   assert.equal(
     ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),
     "调用 无法确认 · 返回 无法确认 · 带入 无法确认",
