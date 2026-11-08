@@ -2070,3 +2070,41 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   background: #FEFDF8; color: #334B61;
 }
 .memory-detail-body .memory-write-receipt > .memory-readable-raw { margin-top: 0; }
+
+
+/* Model settings: separate current connection, saved configs and editable details. */
+.model-settings { display: grid; align-content: start; gap: 14px; }
+.model-settings > h2 { margin: 0 0 2px; color: #334B61; }
+.model-manager-panel { padding: 16px; background: #FEFDF8; border: 1px solid #BDC8CA; border-radius: 16px; }
+.model-manager-panel > h3, .model-manager-heading > h3 { margin: 0 0 12px; font-size: .98rem; color: #334B61; }
+.model-manager-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.model-manager-heading > h3 { margin: 0; }
+.model-manager-heading .secondary-button { margin: 0; flex: 0 0 auto; }
+.model-current-summary { display: grid; grid-template-columns: repeat(3, minmax(0,1fr)); gap: 10px; }
+.model-current-field { display: grid; align-content: start; gap: 5px; padding: 12px; background: #F1F4F3; border: 1px solid #D3DCDE; border-radius: 11px; min-width: 0; }
+.model-current-field small { color: #5A6F78; }
+.model-current-field strong { color: #334B61; overflow-wrap: anywhere; font-size: .91rem; }
+.model-saved-profiles { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
+.model-profile-card { display: grid; align-content: start; gap: 6px; min-width: 0; min-height: 112px; text-align: left; padding: 13px; border: 1px solid #C4CFD0; border-radius: 12px; background: #F8FAF8; color: #334B61; cursor: pointer; }
+.model-profile-card.selected { border: 2px solid #718F98; padding: 12px; background: #EAF2F0; }
+.model-profile-card:hover { border-color: #718F98; }
+.model-profile-type { font-size: .74rem; color: #546B75; }
+.model-profile-card strong { color: #334B61; font-size: .92rem; overflow-wrap: anywhere; }
+.model-profile-card small { color: #617580; overflow-wrap: anywhere; }
+.model-profile-current { justify-self: start; padding: 3px 8px; border-radius: 99px; background: #DAE8E1; color: #355C4C; font-size: .73rem; }
+.model-settings #settingsForm { margin: 0; gap: 12px; }
+.model-settings #settingsForm label { color: #334B61; }
+.model-settings #settingsForm fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.model-settings #codexModelFields:not(.hidden), .model-settings #apiFields:not(.hidden) { display: grid; gap: 12px; }
+.model-settings #settingsForm input:not([type="checkbox"]), .model-settings #settingsForm select { border: 1px solid #BBC9CB; background: #fff; color: #334B61; border-radius: 10px; min-width: 0; }
+.model-form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
+.model-form-actions > button { flex: 1 1 150px; }
+.model-settings #useProvider { width: 100%; }
+.model-settings .muted:empty { display: none; }
+.model-settings #settingsProfile[hidden] { display: none !important; }
+@media (max-width: 520px) {
+  .model-current-summary { grid-template-columns: 1fr; gap: 7px; }
+  .model-current-field { padding: 9px 11px; }
+  .model-saved-profiles { grid-template-columns: 1fr; }
+  .model-manager-panel { padding: 12px; }
+}

@@ -274,6 +274,91 @@ function showSettingsCategory(category = "") {
   });
 }
 
+function renderModelConnectionOverview() {
+  const summary = document.querySelector("#modelCurrentSummary");
+  const cards = document.querySelector("#modelSavedProfiles");
+  if (!summary || !cards) return;
+  const active = activeChatModel();
+  const activeConfig = settingsData.find(item => item.provider_id === providerId);
+  const activeProfile = activeConfig?.profiles?.find(profile => profile.id === activeConfig.active_profile_id);
+  const activeRoute = ROUTES.find(([id]) => id === providerId);
+  const activeName = providerId === "codex" ? "Codex 本地"
+    : providerId === "claude_code_cli" ? "Claude Code CLI"
+    : activeProfile?.model || "未配置";
+  summary.replaceChildren();
+  for (const [label, value] of [
+    ["接入类型", activeRoute?.[1] || providerId],
+    ["当前配置", activeName],
+    ["当前模型", active.model || "默认模型"],
+  ]) {
+    const field = document.createElement("div");
+    field.className = "model-current-field";
+    const caption = document.createElement("small");
+    caption.textContent = label;
+    const content = document.createElement("strong");
+    content.textContent = value;
+    field.append(caption, content);
+    summary.append(field);
+  }
+  const selectedProvider = settingsProvider.value;
+  const selectedProfile = document.querySelector("#settingsProfile").value;
+  const profiles = [];
+  for (const [id, label] of ROUTES) {
+    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+      const saved = settingsData.find(item => item.provider_id === id);
+      for (const profile of saved?.profiles || []) {
+        let host = profile.base_url || "";
+        try { host = new URL(profile.base_url).host; } catch {}
+        profiles.push({ provider: id, type: label, id: profile.id,
+          name: profile.model || "未命名模型", sub: host,
+          current: providerId === id && saved.active_profile_id === profile.id });
+      }
+    } else {
+      profiles.push({ provider: id, type: label, id: "",
+        name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
+        sub: id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接",
+        current: providerId === id });
+    }
+  }
+  cards.replaceChildren(...profiles.map(profile => {
+    const selected = selectedProvider === profile.provider
+      && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
+        || selectedProfile === profile.id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-profile-card" + (selected ? " selected" : "");
+    button.setAttribute("aria-pressed", String(selected));
+    const type = document.createElement("span");
+    type.className = "model-profile-type";
+    type.textContent = profile.type;
+    const name = document.createElement("strong");
+    name.textContent = profile.name;
+    const sub = document.createElement("small");
+    sub.textContent = profile.sub;
+    button.append(type, name, sub);
+    if (profile.current) {
+      const status = document.createElement("span");
+      status.className = "model-profile-current";
+      status.textContent = "正在使用";
+      button.append(status);
+    }
+    button.addEventListener("click", () => {
+      settingsProvider.value = profile.provider;
+      showProviderFields();
+      if (profile.id) {
+        document.querySelector("#settingsProfile").value = profile.id;
+        showProfileFields();
+      }
+      settingsMessage.textContent = "";
+    });
+    return button;
+  }));
+  const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
+  const add = document.querySelector("#modelNewConfig");
+  add.setAttribute("aria-pressed", String(isNew));
+  document.querySelector("#useProvider").disabled = isNew;
+}
+
 function showSettingsProviders() {
   settingsProvider.replaceChildren(...ROUTES.map(([id, label]) => {
     const option = document.createElement("option");
@@ -323,7 +408,7 @@ function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
   document.querySelector("#chatModelSelect").replaceChildren(defaultOption, ...options);
   if (models.length) {
     showChatModelInput(false, preferredModel);
-    document.querySelector("#chatModelMessage").textContent = "模型列表来自本机 Codex 目录；选择默认可继续沿用原有行为。";
+    document.querySelector("#chatModelMessage").textContent = "";
   } else {
     showChatModelInput(true, preferredModel);
     document.querySelector("#chatModelMessage").textContent = "本机模型列表暂不可用，可手动输入模型 ID，留空则沿用默认模型。";
@@ -355,11 +440,8 @@ function showProviderFields() {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = config?.active_profile_id || "";
   showProfileFields();
-  settingsMessage.textContent = provider === "codex"
-    ? "使用这台电脑已有的 Codex 登录。"
-    : provider === "claude_code_cli"
-      ? "使用这台电脑的 Claude Code 登录；需先安装并登录 CLI。"
-      : config?.ready ? "配置已保存；实际可用性取决于服务、Key 和模型权限。" : "请填写 Base URL、API Key 和 Model。";
+  settingsMessage.textContent = "";
+  renderModelConnectionOverview();
 }
 
 function showProfileFields() {
@@ -375,6 +457,7 @@ function showProfileFields() {
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
   document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
+  renderModelConnectionOverview();
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -677,6 +760,16 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelector("#modelNewConfig").addEventListener("click", () => {
+  const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
+    ? settingsProvider.value : "openai_compatible";
+  settingsProvider.value = preferred;
+  showProviderFields();
+  document.querySelector("#settingsProfile").value = "";
+  showProfileFields();
+  document.querySelector("#baseUrl").focus();
+  settingsMessage.textContent = "";
+});
 document.querySelector("#refreshChatModels").addEventListener("click", async () => {
   const button = document.querySelector("#refreshChatModels");
   const preferred = currentChatModel();
@@ -825,7 +918,8 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       chatModelSettings = result.chat_model;
       showChatModelSettings();
       updateModelPill();
-      settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
+      renderModelConnectionOverview();
+      settingsMessage.textContent = "模型设置已保存。";
       return;
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
@@ -838,7 +932,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
     settingsData = result.claude;
     showProviderFields();
-    settingsMessage.textContent = `已保存到本机后端。${settingsMessage.textContent}`;
+    settingsMessage.textContent = "配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
     apiKey.value = "";
@@ -865,7 +959,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
       if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
     }
     setRoute(nextAgent, nextProvider, conversationBound);
-    settingsMessage.textContent = "已切换。下一条消息会使用这条线路。";
+    renderModelConnectionOverview();
+    settingsMessage.textContent = "已设为当前使用，下一条回复生效。";
   } catch (error) { settingsMessage.textContent = error.message; }
 });
 
