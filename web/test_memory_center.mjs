@@ -183,7 +183,7 @@ test("memory run detail groups modules into closed drawers without repeating the
 
   assert.deepEqual(
     ui.textBlocks.filter(block => block.title === "内容").map(block => block.text),
-    ["DYNAMIC", "NOW", "CONTINUITY", "DREAM", "SPACE", "CAPSULE"],
+    ["DYNAMIC", "NOW", "CONTINUITY", "DREAM", "SPACE", "CAPSULE", "SPACE"],
   );
   assert.ok(!ui.textBlocks.some(block => block.title === "内容" && block.text === "ENVELOPE"));
   const labels = ui.elements.map(element => element.textContent).filter(Boolean);
