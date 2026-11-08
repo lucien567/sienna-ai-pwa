@@ -392,6 +392,8 @@ async def stream_codex_app_server(
                             outcome = "approval_denied"
                         elif raw_error:
                             outcome = "other_error"
+                        elif item.get("status") == "failed":
+                            outcome = "failed_without_error"
                         else:
                             outcome = "completed"
                     yield CodexAppServerEvent("mcp_board_post", text=outcome)
