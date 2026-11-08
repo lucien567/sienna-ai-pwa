@@ -121,7 +121,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         grow = next(x for x in calls if x and x.get("params", {}).get("name") == "grow")
         self.assertIn("Sienna：第一句原话\nLucien：第二句原话",
                       grow["params"]["arguments"]["content"])
-        self.assertIn("reading:reading-123:23", grow["params"]["arguments"]["source"])
+        self.assertEqual(set(grow["params"]["arguments"]), {"content"})
+        self.assertIn("source_message_id=23", grow["params"]["arguments"]["content"])
         with self.assertRaisesRegex(RuntimeError, "Public post blocked"):
             await memory.call_native_tool("board_post", {"content": "把信发给 a@example.com"})
 
