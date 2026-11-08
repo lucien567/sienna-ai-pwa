@@ -1416,6 +1416,20 @@ class ChatStorage:
             if cursor.rowcount == 0:
                 raise LookupError("conversation not found")
 
+    def save_context_state_if_unchanged(
+        self, conversation_id: str, expected_raw: str, state: dict[str, object],
+    ) -> bool:
+        """CAS protects a manual summary edit from overwriting a newer rotation."""
+        self.initialize()
+        encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        with self._database() as db:
+            result = db.execute(
+                "UPDATE conversations SET context_state = ? "
+                "WHERE id = ? AND context_state = ?",
+                (encoded, conversation_id, expected_raw),
+            )
+        return result.rowcount == 1
+
     def delete_conversation(self, conversation_id: str) -> list[str]:
         self.initialize()
         with self._database() as db:
