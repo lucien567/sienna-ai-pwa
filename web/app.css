@@ -177,7 +177,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .memory-readable-continuity { display: grid; gap: 10px; margin: 16px 12px 12px; }
 .memory-readable-continuity > .memory-subheading { margin-bottom: 2px; }
 .memory-readable-part { overflow: hidden; border: 1px solid rgba(120,151,173,.22); border-radius: 13px; background: rgba(236,245,250,.76); }
-.memory-readable-part > summary { display: grid; gap: 6px; padding: 12px 14px; cursor: pointer; list-style: none; }
+.memory-detail-body .memory-readable-part > summary { display: grid; align-items: stretch; justify-content: stretch; gap: 6px; padding: 12px 14px; cursor: pointer; list-style: none; }
 .memory-readable-part > summary::-webkit-details-marker { display: none; }
 .memory-readable-part > summary::after { content: "展开"; color: #65859b; font-size: .75rem; justify-self: end; }
 .memory-readable-part[open] > summary::after { content: "收起"; }
