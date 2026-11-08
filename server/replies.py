@@ -166,6 +166,7 @@ class ReplyCoordinator:
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
+        self._native_growth_tasks: set[asyncio.Task[None]] = set()
         self._bridge_lock = asyncio.Lock()
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
@@ -1060,16 +1061,26 @@ class ReplyCoordinator:
                         if source_sender_id == "co-reading" else text
                     )
                     if remembered_text and remembered_text != "[SKIP]":
-                        try:
-                            await asyncio.wait_for(remember(
-                                conversation_id=conversation_id,
-                                message_id=message_id,
-                                user_text=source_text,
-                                assistant_text=remembered_text,
-                                source="reading" if conversation_id.startswith("reading-") else "chat",
-                            ), timeout=90)
-                        except Exception:
-                            _LOG.warning("OB native grow failed; SQLite conversation remains available", exc_info=True)
+                        # A single best-effort task, not a writer queue or a
+                        # second summarization model. Never delay the chat queue.
+                        async def save_native_growth() -> None:
+                            try:
+                                await asyncio.wait_for(remember(
+                                    conversation_id=conversation_id,
+                                    message_id=message_id,
+                                    user_text=source_text,
+                                    assistant_text=remembered_text,
+                                    source="reading" if conversation_id.startswith("reading-") else "chat",
+                                ), timeout=90)
+                            except Exception:
+                                _LOG.warning(
+                                    "OB native grow failed; SQLite conversation remains available",
+                                    exc_info=True,
+                                )
+
+                        task = asyncio.create_task(save_native_growth())
+                        self._native_growth_tasks.add(task)
+                        task.add_done_callback(self._native_growth_tasks.discard)
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(
