@@ -138,6 +138,21 @@ def _valid_state(
     return value if validated is not None else None
 
 
+def validated_summary_state(
+    messages: list[dict[str, object]],
+    stored_state: dict[str, object] | None,
+) -> dict[str, object] | None:
+    """Inspect a persisted summary without running compression."""
+    if not messages:
+        return None
+    return _valid_state(
+        stored_state,
+        {int(row["id"]): row for row in messages},
+        str(messages[-1]["conversation_id"]),
+        int(messages[-1]["id"]),
+    )
+
+
 def _select_tail(messages: list[dict[str, object]], budget: int) -> list[dict[str, object]]:
     if not messages:
         return []
