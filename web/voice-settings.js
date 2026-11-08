@@ -7,6 +7,9 @@ export function createVoiceSettings(root) {
   const list = root.querySelector("#voiceProfiles");
   const status = root.querySelector("#voiceSettingsStatus");
   const emotion = root.querySelector("#voiceEmotionForm");
+  const modelPicker = root.querySelector("#voiceModelOptions");
+  const modelHint = root.querySelector("#voiceModelsStatus");
+  const modelLoad = root.querySelector("#voiceLoadModels");
   let tags = [];
   let data = null, revision = 0;
   const signature = items => JSON.stringify(items.filter(t => t.enabled).map(t => [t.id, t.tag, t.provider, t.models, t.semantic_id]).sort());
@@ -34,8 +37,14 @@ export function createVoiceSettings(root) {
     return result;
   }
   const field = name => form.elements.namedItem(name);
+  function clearModelChoices() {
+    modelPicker.replaceChildren(new Option("选择获取到的模型", ""));
+    modelPicker.classList.add("hidden");
+    modelHint.textContent = "";
+  }
   function clear() {
     form.reset();
+    clearModelChoices();
     field("id").value = "";
     root.querySelector("#voiceFormTitle").textContent = "添加语音服务";
     root.querySelector("#voiceCancelEdit").classList.add("hidden");
@@ -96,6 +105,7 @@ export function createVoiceSettings(root) {
           for (const key of ["id", "name", "provider", "url", "model", "voice"]) field(key).value = profile[key];
           field("key").value = "";
           field("key").placeholder = "留空保留已保存的 Key";
+          clearModelChoices();
           root.querySelector("#voiceFormTitle").textContent = "编辑语音服务";
           root.querySelector("#voiceCancelEdit").classList.remove("hidden");
           root.querySelector("#voiceFormDrawer").open = true;
@@ -139,7 +149,42 @@ export function createVoiceSettings(root) {
     try { data = await request({ emotion_mode: emotion.elements.emotion_mode.value, emotion_tag: emotion.elements.emotion_tag.value }); revision++; invalidateVoicePlayers(); render(); status.textContent = "语音表现已保存。"; }
     catch (error) { status.textContent = error.message; }
   });
-  field("provider").addEventListener("change", defaults);
+  field("provider").addEventListener("change", () => { defaults(); clearModelChoices(); });
+  modelPicker.addEventListener("change", () => {
+    if (modelPicker.value) field("model").value = modelPicker.value;
+  });
+  modelLoad.addEventListener("click", async () => {
+    modelLoad.disabled = true;
+    modelHint.textContent = "正在获取模型…";
+    modelPicker.classList.add("hidden");
+    try {
+      const response = await fetch("/relay/app/voice/models", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          provider: field("provider").value,
+          profile_id: field("id").value,
+          key: field("key").value,
+        }),
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "模型列表获取失败。");
+      const models = Array.isArray(result.models) ? result.models : [];
+      modelPicker.replaceChildren(
+        new Option("选择获取到的模型", ""),
+        ...models.filter(item => item && typeof item.id === "string")
+          .map(item => new Option(item.name && item.name !== item.id ? item.name + " · " + item.id : item.id, item.id))
+      );
+      modelPicker.classList.toggle("hidden", models.length === 0);
+      modelPicker.value = "";
+      modelHint.textContent = result.source === "live"
+        ? "已获取 " + models.length + " 个语音模型，请选择；也可以手动输入。"
+        : "这里提供 " + models.length + " 个常用模型供选择（非实时列表），也可以手动输入。";
+    } catch (error) {
+      modelHint.textContent = error.message;
+    } finally {
+      modelLoad.disabled = false;
+    }
+  });
   root.querySelector("#voiceCancelEdit").addEventListener("click", () => {
     clear();
     root.querySelector("#voiceFormDrawer").open = false;

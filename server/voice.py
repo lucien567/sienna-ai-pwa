@@ -13,7 +13,7 @@ from pathlib import Path
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from server.tts_providers import PRESETS, TTSError, elevenlabs_usage, synthesize, validate_url
+from server.tts_providers import PRESETS, TTSError, elevenlabs_usage, list_tts_models, synthesize, validate_url
 from server.voice_tags import TagLibrary
 from server.voice_director import apply_tags, select_tags
 
@@ -156,6 +156,22 @@ class VoiceService:
             temporary.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
             temporary.replace(self.settings_path)
         return self.settings()
+
+    async def models(self, body):
+        if not isinstance(body, dict):
+            raise TTSError("模型查询参数不正确。")
+        provider, profile_id, supplied_key = body.get("provider"), body.get("profile_id", ""), body.get("key", "")
+        if not isinstance(provider, str) or provider not in PRESETS:
+            raise TTSError("未知语音服务商。")
+        if not isinstance(profile_id, str) or not isinstance(supplied_key, str) or len(profile_id) > 100 or len(supplied_key) > 2000:
+            raise TTSError("模型查询参数不正确。")
+        old = None
+        if profile_id:
+            old = next((p for p in self._settings()["profiles"] if p["id"] == profile_id and p["provider"] == provider), None)
+            if old is None:
+                raise TTSError("语音服务配置不存在或服务商不匹配。", 404)
+        key = supplied_key.strip() or (old or {}).get("key", "")
+        return await asyncio.to_thread(list_tts_models, provider, key)
 
     def instructions(self, conversation_id: str):
         config = self._settings()
@@ -349,6 +365,14 @@ def voice_router(service: VoiceService):
         except ValueError:
             raise TTSError("语音设置格式不正确。") from None
         return service.update_settings(body)
+
+    @router.post("/models")
+    async def models(request: Request):
+        try:
+            body = await request.json()
+        except ValueError:
+            raise TTSError("模型查询参数不正确。") from None
+        return await service.models(body)
 
     @router.post("/messages/{message_id}/{mode}")
     async def generate(message_id: int, mode: str, legacy_choice: str = ""):

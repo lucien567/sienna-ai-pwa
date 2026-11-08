@@ -2135,3 +2135,47 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 #voiceSettings #voiceProfiles { gap: 9px; }
 #voiceSettings .voice-profile { background: #F3F6F4; border-color: #CFDADB; }
 @media (min-width: 760px) { .connection-service-links { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+
+/* Voice services: compact settings and an explicit voice-model picker. */
+#voiceSettings .voice-toggle-line {
+  display:flex; align-items:center; justify-content:space-between; gap:16px;
+  padding:4px 0 14px; color:#334B61; cursor:pointer;
+}
+#voiceSettings .voice-toggle-copy { font-size:.9rem; font-weight:500; line-height:1.45; }
+#voiceSettings .voice-toggle-control { position:relative; flex:0 0 42px; width:42px; height:25px; }
+#voiceSettings .voice-toggle-control input[type="checkbox"] {
+  position:absolute; z-index:1; inset:0; width:100%; height:100%;
+  padding:0; margin:0; opacity:0; cursor:pointer;
+}
+#voiceSettings .voice-toggle-track {
+  display:block; height:25px; border-radius:99px; border:1px solid #B4C8CA;
+  background:#DDE4E4; transition:background .15s; pointer-events:none;
+}
+#voiceSettings .voice-toggle-track::after {
+  content:""; position:absolute; left:3px; top:3px; width:19px; height:19px;
+  border-radius:50%; background:#fff; box-shadow:0 1px 4px #334B612B; transition:transform .15s;
+}
+#voiceSettings .voice-toggle-control input:checked + .voice-toggle-track { background:#7EA99E; border-color:#709A90; }
+#voiceSettings .voice-toggle-control input:checked + .voice-toggle-track::after { transform:translateX(17px); }
+#voiceSettings .voice-toggle-control input:focus-visible + .voice-toggle-track { outline:2px solid #48768B; outline-offset:3px; }
+#voiceSettings .voice-limit-line {
+  display:flex; align-items:center; justify-content:space-between; gap:12px;
+  padding:13px 0 7px; border-top:1px solid #E0E7E5;
+}
+#voiceSettings .voice-limit-line > label { display:grid; gap:5px; font-weight:500; color:#334B61; }
+#voiceSettings .voice-limit-line small { color:#637986; font-size:.78rem; font-weight:400; }
+#voiceSettings .voice-limit-input { display:flex; align-items:center; gap:6px; flex:0 0 auto; }
+#voiceSettings .voice-limit-input input[type="number"] { width:76px; max-width:76px; padding:8px; text-align:center; }
+#voiceSettings .voice-limit-input > span { font-size:.84rem; color:#637986; }
+#voiceSettings .voice-preferences-actions { justify-content:flex-end; margin-top:4px; }
+#voiceSettings .voice-preferences-actions button { min-height:38px; }
+#voiceSettings .voice-model-row { display:flex; align-items:center; gap:8px; min-width:0; }
+#voiceSettings .voice-model-row input { flex:1; min-width:0; width:0; }
+#voiceSettings .voice-model-row button { flex:0 0 auto; min-height:40px; white-space:nowrap; }
+#voiceSettings #voiceModelOptions { margin-top:4px; }
+#voiceSettings #voiceModelsStatus { display:block; font-size:.78rem; line-height:1.5; color:#607582; }
+#voiceSettings #voiceModelsStatus:empty { display:none; }
+@media(prefers-reduced-motion:reduce) {
+  #voiceSettings .voice-toggle-track, #voiceSettings .voice-toggle-track::after { transition:none; }
+}

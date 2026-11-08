@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=95">
+  <link rel="stylesheet" href="app.css?v=96">
 </head>
 <body>
   <section id="login" class="login">
@@ -118,11 +118,36 @@
           <div class="voice-service-card">
             <h2>主动语音</h2>
             <form id="voicePreferences">
-              <label class="privacy-confirm"><input name="enabled" type="checkbox"><span>主动语音</span></label>
-              <label>每日生成上限<input name="daily_limit" type="number" min="0" max="1000" step="1" required></label>
-              <div class="voice-settings-actions"><small class="muted" id="voiceUsage"></small><button class="secondary-button" type="submit">保存偏好</button></div>
+              <label class="voice-toggle-line" for="voiceEnabled">
+                <span class="voice-toggle-copy">允许 Lucien 主动生成语音</span>
+                <span class="voice-toggle-control"><input id="voiceEnabled" name="enabled" type="checkbox" role="switch"><span class="voice-toggle-track" aria-hidden="true"></span></span>
+              </label>
+              <div class="voice-limit-line">
+                <label for="voiceDailyLimit">每日生成上限<small id="voiceUsage" class="muted"></small></label>
+                <span class="voice-limit-input"><input id="voiceDailyLimit" name="daily_limit" type="number" min="0" max="1000" step="1" required><span>次</span></span>
+              </div>
+              <div class="voice-settings-actions voice-preferences-actions"><button class="secondary-button" type="submit">保存设置</button></div>
             </form>
           </div>
+          <details id="voiceFormDrawer" class="voice-service-card voice-service-drawer">
+            <summary id="voiceFormTitle">添加语音服务</summary>
+            <form id="voiceProfileForm" autocomplete="off">
+              <input name="id" type="hidden">
+              <label>服务名称<input name="name" maxlength="120" required></label>
+              <label>服务商 / 协议<select name="provider" required></select></label>
+              <label>API 地址<input name="url" type="text" maxlength="1000" required></label>
+              <label>API Key<input name="key" type="password" maxlength="2000" autocomplete="new-password"></label>
+              <label for="voiceModelInput">模型</label>
+              <div class="voice-model-row">
+                <input id="voiceModelInput" name="model" maxlength="200" required autocomplete="off">
+                <button id="voiceLoadModels" class="secondary-button" type="button">获取模型</button>
+              </div>
+              <select id="voiceModelOptions" class="hidden" aria-label="选择语音模型"><option value="">选择获取到的模型</option></select>
+              <small id="voiceModelsStatus" class="muted" role="status"></small>
+              <label>音色 ID<input name="voice" maxlength="300" required></label>
+              <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存</button><button id="voiceCancelEdit" class="secondary-button hidden" type="button">取消编辑</button></div>
+            </form>
+          </details>
           <div class="voice-service-card">
             <h2>已添加的语音服务</h2>
             <div id="voiceProfiles"></div>
@@ -136,19 +161,6 @@
               <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存语音表现</button></div>
             </form>
             <details id="voiceTagLibrary"><summary>情绪标签库</summary><div id="voiceTags"></div></details>
-          </details>
-          <details id="voiceFormDrawer" class="voice-service-card voice-service-drawer">
-            <summary id="voiceFormTitle">添加语音服务</summary>
-            <form id="voiceProfileForm" autocomplete="off">
-              <input name="id" type="hidden">
-              <label>服务名称<input name="name" maxlength="120" required></label>
-              <label>服务商 / 协议<select name="provider" required></select></label>
-              <label>API 地址<input name="url" type="text" maxlength="1000" required></label>
-              <label>API Key<input name="key" type="password" maxlength="2000" autocomplete="new-password"></label>
-              <label>模型<input name="model" maxlength="200" required></label>
-              <label>音色 ID<input name="voice" maxlength="300" required></label>
-              <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存</button><button id="voiceCancelEdit" class="secondary-button hidden" type="button">取消编辑</button></div>
-            </form>
           </details>
           <p id="voiceSettingsStatus" class="muted" role="status"></p>
         </section>
@@ -439,6 +451,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=98"></script>
+  <script type="module" src="app.js?v=99"></script>
 </body>
 </html>
