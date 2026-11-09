@@ -37,8 +37,13 @@ export function createVoiceSettings(root) {
     return result;
   }
   const field = name => form.elements.namedItem(name);
+  const hasLiveModelList = () => field("provider").value === "elevenlabs";
+  function syncModelAction() {
+    modelLoad.textContent = hasLiveModelList() ? "获取模型" : "选择常用模型";
+  }
   function clearModelChoices() {
-    modelPicker.replaceChildren(new Option("选择获取到的模型", ""));
+    syncModelAction();
+    modelPicker.replaceChildren(new Option(hasLiveModelList() ? "选择获取到的模型" : "选择常用模型", ""));
     modelPicker.classList.add("hidden");
     modelHint.textContent = "";
   }
@@ -78,6 +83,7 @@ export function createVoiceSettings(root) {
       const option = document.createElement("option"); option.value = id; option.textContent = item.label; return option;
     }));
     if (selectedProvider) field("provider").value = selectedProvider;
+    syncModelAction();
     renderEmotion();
     list.replaceChildren(...data.profiles.map(profile => {
       const card = document.createElement("div"); card.className = "voice-profile";
@@ -155,7 +161,7 @@ export function createVoiceSettings(root) {
   });
   modelLoad.addEventListener("click", async () => {
     modelLoad.disabled = true;
-    modelHint.textContent = "正在获取模型…";
+    modelHint.textContent = hasLiveModelList() ? "正在获取模型…" : "正在加载常用模型…";
     modelPicker.classList.add("hidden");
     try {
       const response = await fetch("/relay/app/voice/models", {
@@ -170,7 +176,7 @@ export function createVoiceSettings(root) {
       if (!response.ok) throw new Error(result.error || "模型列表获取失败。");
       const models = Array.isArray(result.models) ? result.models : [];
       modelPicker.replaceChildren(
-        new Option("选择获取到的模型", ""),
+        new Option(result.source === "live" ? "选择获取到的模型" : "选择常用模型", ""),
         ...models.filter(item => item && typeof item.id === "string")
           .map(item => new Option(item.name && item.name !== item.id ? item.name + " · " + item.id : item.id, item.id))
       );
