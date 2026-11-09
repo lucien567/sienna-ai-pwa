@@ -892,6 +892,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "api_key": "key-two", "model": "model-two",
             })
             config = next(item for item in second if item["provider_id"] == "openai_compatible")
+            self.assertEqual(config["active_profile_id"], first_id)
+            self.assertEqual(executor._config("openai_compatible")["model"], "model-one")
+            second_id = next(profile["id"] for profile in config["profiles"] if profile["id"] != first_id)
+            await executor.use_profile("openai_compatible", second_id)
+            self.assertEqual(executor._config("openai_compatible")["model"], "model-two")
             await executor.use_profile("openai_compatible", first_id)
 
         self.assertEqual(len(config["profiles"]), 2)

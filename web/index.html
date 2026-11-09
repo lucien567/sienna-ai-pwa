@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=84">
+  <link rel="stylesheet" href="app.css?v=96">
 </head>
 <body>
   <section id="login" class="login">
@@ -101,70 +101,116 @@
       </div>
       <div class="settings-content">
         <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
-          <button type="button" data-settings-target="model"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>模型与连接</strong><small>聊天通道、模型与连接配置</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆系统</strong><small>记忆中心、整理模型与成长</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好与个性化指令</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="voice"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 10v4h4l5 4V6L8 10H4Zm12-1a5 5 0 0 1 0 6m2-9a9 9 0 0 1 0 12"/></svg></span><span><strong>语音设置</strong><small>音色、朗读与主动语音</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
         </nav>
-        <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
-          <form id="voicePreferences">
-            <label class="privacy-confirm"><input name="enabled" type="checkbox"><span>主动语音</span></label>
-            <label>每日生成上限<input name="daily_limit" type="number" min="0" max="1000" step="1" required></label>
-            <div class="voice-settings-actions"><small class="muted" id="voiceUsage"></small><button class="secondary-button" type="submit">保存偏好</button></div>
-          </form>
-          <h2 id="voiceFormTitle">添加语音服务</h2>
-          <form id="voiceProfileForm" autocomplete="off">
-            <input name="id" type="hidden">
-            <label>服务名称<input name="name" maxlength="120" required></label>
-            <label>服务商 / 协议<select name="provider" required></select></label>
-            <label>API 地址<input name="url" type="text" maxlength="1000" required></label>
-            <label>API Key<input name="key" type="password" maxlength="2000" autocomplete="new-password"></label>
-            <label>模型<input name="model" maxlength="200" required></label>
-            <label>音色 ID<input name="voice" maxlength="300" required></label>
-            <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存</button><button id="voiceCancelEdit" class="secondary-button hidden" type="button">取消编辑</button></div>
-          </form>
-          <h2>语音表现</h2>
-          <p class="muted" id="voiceEmotionHint"></p>
-          <form id="voiceEmotionForm">
-            <label>情绪标签<select name="emotion_mode"><option value="off">关闭</option><option value="auto">自动</option><option value="manual">手动</option></select></label>
-            <label id="voiceManualRow">手动标签<select name="emotion_tag"></select></label>
-            <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存语音表现</button></div>
-          </form>
-          <details id="voiceTagLibrary"><summary>情绪标签库</summary><div id="voiceTags"></div></details>
-          <p id="voiceSettingsStatus" class="muted" role="status"></p>
-          <h2>已添加的语音服务</h2>
-          <div id="voiceProfiles"></div>
+        <section class="settings-section connection-hub hidden" data-settings-category="connections">
+          <h2>连接与服务</h2>
+          <nav class="connection-service-links" aria-label="连接与服务分类">
+            <button type="button" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
+          </nav>
         </section>
-        <section class="settings-section hidden" data-settings-category="model">
-          <h2>Lucien 模型通道</h2>
-          <p class="muted">这里只决定 Lucien 通过哪条线路与你说话。</p>
-          <form id="settingsForm" autocomplete="off">
-            <label>模型通道<select id="settingsProvider"></select></label>
-            <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>Codex 流式显示回复（默认关闭）</span></label>
-            <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>Claude CLI 流式显示回复（默认关闭）</span></label>
-            <fieldset id="codexModelFields" class="hidden">
-              <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
-              <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
-              <button id="refreshChatModels" class="secondary-button" type="button">刷新 Codex 模型</button>
-              <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
-              <p id="chatModelMessage" class="muted" role="status"></p>
-              <button id="saveChatModel" class="secondary-button" type="submit">保存 Codex 模型设置</button>
-            </fieldset>
-            <fieldset id="apiFields" class="hidden">
-              <label>已保存配置<select id="settingsProfile"></select></label>
-              <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
-              <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
-              <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
-              <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>当前模型支持图片输入</span></label>
-              <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复（默认关闭）</span></label>
-              <button id="loadModels" class="secondary-button" type="button">获取模型</button>
-              <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
-            </fieldset>
-            <p id="settingsMessage" class="muted" role="status"></p>
-            <button id="useProvider" class="primary-button" type="button">使用此接入方式</button>
-          </form>
+        <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
+          <div class="voice-service-card">
+            <h2>主动语音</h2>
+            <form id="voicePreferences">
+              <label class="voice-toggle-line" for="voiceEnabled">
+                <span class="voice-toggle-copy">允许 Lucien 主动生成语音</span>
+                <span class="voice-toggle-control"><input id="voiceEnabled" name="enabled" type="checkbox" role="switch"><span class="voice-toggle-track" aria-hidden="true"></span></span>
+              </label>
+              <div class="voice-limit-line">
+                <label for="voiceDailyLimit">每日生成上限<small id="voiceUsage" class="muted"></small></label>
+                <span class="voice-limit-input"><input id="voiceDailyLimit" name="daily_limit" type="number" min="0" max="1000" step="1" required><span>次</span></span>
+              </div>
+              <div class="voice-settings-actions voice-preferences-actions"><button class="secondary-button" type="submit">保存设置</button></div>
+            </form>
+          </div>
+          <details id="voiceFormDrawer" class="voice-service-card voice-service-drawer">
+            <summary id="voiceFormTitle">添加语音服务</summary>
+            <form id="voiceProfileForm" autocomplete="off">
+              <input name="id" type="hidden">
+              <label>服务名称<input name="name" maxlength="120" required></label>
+              <label>服务商 / 协议<select name="provider" required></select></label>
+              <label>API 地址<input name="url" type="text" maxlength="1000" required></label>
+              <label>API Key<input name="key" type="password" maxlength="2000" autocomplete="new-password"></label>
+              <label for="voiceModelInput">模型</label>
+              <div class="voice-model-row">
+                <input id="voiceModelInput" name="model" maxlength="200" required autocomplete="off">
+                <button id="voiceLoadModels" class="secondary-button" type="button">获取模型</button>
+              </div>
+              <select id="voiceModelOptions" class="hidden" aria-label="选择语音模型"><option value="">选择获取到的模型</option></select>
+              <small id="voiceModelsStatus" class="muted" role="status"></small>
+              <label>音色 ID<input name="voice" maxlength="300" required></label>
+              <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存</button><button id="voiceCancelEdit" class="secondary-button hidden" type="button">取消编辑</button></div>
+            </form>
+          </details>
+          <div class="voice-service-card">
+            <h2>已添加的语音服务</h2>
+            <div id="voiceProfiles"></div>
+          </div>
+          <details class="voice-service-card voice-service-drawer">
+            <summary>语音表现</summary>
+            <p class="muted" id="voiceEmotionHint"></p>
+            <form id="voiceEmotionForm">
+              <label>情绪标签<select name="emotion_mode"><option value="off">关闭</option><option value="auto">自动</option><option value="manual">手动</option></select></label>
+              <label id="voiceManualRow">手动标签<select name="emotion_tag"></select></label>
+              <div class="voice-settings-actions"><button class="secondary-button" type="submit">保存语音表现</button></div>
+            </form>
+            <details id="voiceTagLibrary"><summary>情绪标签库</summary><div id="voiceTags"></div></details>
+          </details>
+          <p id="voiceSettingsStatus" class="muted" role="status"></p>
+        </section>
+        <section class="settings-section model-settings hidden" data-settings-category="model">
+          <h2>对话模型</h2>
+          <div class="model-manager-panel">
+            <h3>当前使用</h3>
+            <div id="modelCurrentSummary" class="model-current-summary" aria-live="polite"></div>
+          </div>
+          <div class="model-manager-panel">
+            <details id="modelProfilesDrawer" class="model-config-drawer">
+              <summary><strong>可用连接</strong><small id="modelProfileCount"></small></summary>
+              <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新配置</button></div>
+              <div id="modelSavedProfiles" class="model-saved-profiles"></div>
+            </details>
+          </div>
+          <div class="model-manager-panel">
+            <details id="modelEditDrawer" class="model-config-drawer">
+              <summary><strong>配置详情</strong></summary>
+              <form id="settingsForm" autocomplete="off">
+              <label>接入类型<select id="settingsProvider"></select></label>
+              <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
+              <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
+              <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
+              <fieldset id="codexModelFields" class="hidden">
+                <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
+                <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
+                <div class="model-form-actions">
+                  <button id="refreshChatModels" class="secondary-button" type="button">刷新模型</button>
+                  <button id="toggleChatModelInput" class="secondary-button" type="button">手动输入模型 ID</button>
+                </div>
+                <p id="chatModelMessage" class="muted" role="status"></p>
+                <button id="saveChatModel" class="secondary-button" type="submit">保存模型设置</button>
+              </fieldset>
+              <fieldset id="apiFields" class="hidden">
+                <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
+                <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
+                <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
+                <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>支持图片输入</span></label>
+                <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
+                <div class="model-form-actions">
+                  <button id="loadModels" class="secondary-button" type="button">获取模型</button>
+                  <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
+                </div>
+              </fieldset>
+              <p id="settingsMessage" class="muted" role="status"></p>
+              <button id="useProvider" class="primary-button" type="button">设为当前使用</button>
+              </form>
+            </details>
+          </div>
         </section>
         <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
@@ -236,9 +282,9 @@
       </div>
       <div class="memory-content">
         <div class="memory-tabs" role="tablist" aria-label="记忆记录类型">
-          <button id="memoryAllTab" type="button" role="tab" aria-selected="false">全部记录</button>
+          <button id="memoryAllTab" type="button" role="tab" aria-selected="true">全部记录</button>
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
-          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="true">重点记录</button>
+          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="false">检索与注入</button>
         </div>
         <p class="memory-intro">按时间查看记忆的写入与检索过程。注入记录不等于模型一定引用了这段记忆。</p>
         <p id="memoryListStatus" class="muted" role="status"></p>
@@ -405,6 +451,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=89"></script>
+  <script type="module" src="app.js?v=100"></script>
 </body>
 </html>

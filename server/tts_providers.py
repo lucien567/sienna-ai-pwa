@@ -71,6 +71,53 @@ def _request(url: str, headers: dict, body: dict) -> tuple[bytes, str, str | Non
         raise TTSError("语音服务连接失败或超时；未自动重试，请检查配置后重试。", 502) from None
 
 
+
+# Other TTS providers do not currently expose a confirmed speech-only model list API.
+# These are suggested models, never presented as live account availability.
+SPEECH_MODEL_SUGGESTIONS = {
+    "minimax": ["speech-2.8-hd", "speech-2.8-turbo", "speech-2.6-hd", "speech-2.6-turbo"],
+    "fish": ["s2-pro"],
+    "cosyvoice": ["cosyvoice-v3-flash"],
+    "moss": ["moss-tts-1.5-flash"],
+    "openai": ["tts-1", "tts-1-hd", "gpt-4o-mini-tts"],
+}
+
+
+def list_tts_models(provider: str, key: str) -> dict:
+    if provider not in PRESETS:
+        raise TTSError("未知语音服务商。")
+    if provider != "elevenlabs":
+        return {"models": [{"id": model, "name": model} for model in SPEECH_MODEL_SUGGESTIONS.get(provider, [PRESETS[provider]["model"]])], "source": "preset"}
+    if not key:
+        raise TTSError("请先输入 ElevenLabs API Key，或选择已保存的服务配置。")
+    request = Request("https://api.elevenlabs.io/v1/models", headers={"xi-api-key": key})
+    try:
+        with build_opener(_NoRedirect()).open(request, timeout=15) as response:
+            raw = response.read(524289)
+        if len(raw) > 524288:
+            raise TTSError("模型列表过大，请稍后再试。", 502)
+        payload = json.loads(raw)
+        if not isinstance(payload, list):
+            raise ValueError("unexpected models")
+        models, seen = [], set()
+        for item in payload:
+            if not isinstance(item, dict) or item.get("can_do_text_to_speech") is not True:
+                continue
+            model_id = item.get("model_id")
+            if not isinstance(model_id, str) or not model_id.strip() or len(model_id) > 200 or model_id in seen:
+                continue
+            seen.add(model_id)
+            name = item.get("name")
+            models.append({"id": model_id, "name": name if isinstance(name, str) and name else model_id})
+        return {"models": models, "source": "live"}
+    except HTTPError as exc:
+        if exc.code in (401, 403):
+            raise TTSError("读取模型失败，请检查 ElevenLabs API Key 权限。", 403) from None
+        raise TTSError(f"模型查询失败（HTTP {exc.code}）。", 502) from None
+    except (URLError, TimeoutError, OSError, ValueError):
+        raise TTSError("模型列表获取失败，请稍后再试或手动输入模型 ID。", 502) from None
+
+
 def elevenlabs_usage(key: str) -> dict:
     request = Request("https://api.elevenlabs.io/v1/user/subscription", headers={"xi-api-key": key})
     try:

@@ -15,6 +15,7 @@ function records(kind, numbers) {
 
 function fixture(data, { waitForInjections } = {}) {
   const textBlocks = [];
+  const elements = [];
   const list = {
     children: [],
     append(...nodes) { this.children.push(...nodes); },
@@ -43,10 +44,15 @@ function fixture(data, { waitForInjections } = {}) {
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
     memoryDetailDialog: dialog, memoryDetailBody: detailBody,
     formatMemoryTime: String,
-    memoryElement: (tag, className, text) => ({
-      tag, className, textContent: text,
-      append() {}, addEventListener() {},
-    }),
+    memoryElement: (tag, className, text) => {
+      const element = {
+        tag, className, textContent: text, children: [],
+        append(...children) { this.children.push(...children); },
+        addEventListener() {},
+      };
+      elements.push(element);
+      return element;
+    },
     memoryPill: text => ({ text }),
     memoryFacts: values => values,
     memoryTextBlock: (title, text) => {
@@ -89,7 +95,7 @@ function fixture(data, { waitForInjections } = {}) {
     renderMemoryWriteCard = item => ({ kind: "writes", item });
     renderMemoryInjectionCard = item => ({ kind: "injections", item });
   `, context);
-  return { context, list, loadMore, buttons, requests, detailBody, dialog, textBlocks };
+  return { context, list, loadMore, buttons, requests, detailBody, dialog, textBlocks, elements };
 }
 
 test("unified view merges two paginated sources in global time order", async () => {
@@ -105,7 +111,7 @@ test("unified view merges two paginated sources in global time order", async () 
   assert.deepEqual(new Set(ui.requests.map(request => request.kind)), new Set(["writes", "injections"]));
 });
 
-test("write-only and important filters fetch their expected sources", async () => {
+test("write-only and injection-only filters fetch their expected sources", async () => {
   const injections = records("injections", [12, 11, 10]).map((record, index) => ({
     ...record,
     retrieval_status: index === 0 ? "not_requested" : "completed",
@@ -122,11 +128,11 @@ test("write-only and important filters fetch their expected sources", async () =
   assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes", "writes"]);
   assert.deepEqual(ui.requests.map(row => row.kind), ["writes"]);
   ui.requests.length = 0;
-  ui.context.setMemoryTab("important", false);
+  ui.context.setMemoryTab("injections", false);
   await ui.context.loadMemoryList(true);
   assert.equal(ui.buttons.memoryInjectionsTab.attributes["aria-selected"], "true");
-  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "writes", "writes", "writes"]);
-  assert.deepEqual(ui.requests.map(row => row.kind), ["writes", "injections"]);
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections", "injections", "injections"]);
+  assert.deepEqual(ui.requests.map(row => row.kind), ["injections"]);
   assert.equal(ui.loadMore.hidden, true);
 });
 
@@ -154,17 +160,152 @@ test("detail dialog resets content scroll when opening a new record", () => {
   assert.equal(ui.detailBody.scrollTop, 0);
 });
 
-test("xinchao envelope body is not repeated beside its section bodies", () => {
+test("memory run detail groups modules into closed drawers without repeating the xinchao envelope", () => {
   const ui = fixture({ writes: [], injections: [] });
   ui.context.renderMemoryInjectionDetail({
     retrieval_status: "not_requested",
     actual_injected_count: null,
+    context_status: "prepared",
+    request_status: "attempted",
+    provider_status: "succeeded",
+    excluded_count: 1,
+    xinchao_settlement: { revision: 8562, interaction: { applied: false, reasonCode: "no_interaction_outcome", affectedDrives: [] } },
     items: [
-      { classification: "xinchao_context", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
-      { classification: "xinchao_section", source_id: "dynamic_state", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
-      { classification: "xinchao_section", source_id: "recent_continuity", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
+      { classification: "xinchao_context", retrieval_status: "succeeded", selection_status: "selected", original_text: "ENVELOPE", injected_text: "ENVELOPE" },
+      { classification: "xinchao_now", retrieval_status: "succeeded", selection_status: "selected", original_text: "NOW", injected_text: "NOW" },
+      { classification: "xinchao_section", source_id: "dynamic_state", retrieval_status: "succeeded", selection_status: "selected", original_text: "DYNAMIC", injected_text: "DYNAMIC" },
+      { classification: "xinchao_section", source_id: "recent_continuity", retrieval_status: "succeeded", selection_status: "selected", original_text: "CONTINUITY", injected_text: "CONTINUITY" },
+      { classification: "xinchao_section", source_id: "dream_residue", retrieval_status: "succeeded", selection_status: "selected", original_text: "DREAM", injected_text: "DREAM" },
+      { classification: "space_context", title: "Traceable cross-space context", retrieval_status: "succeeded", selection_status: "selected", original_text: "SPACE", injected_text: "SPACE" },
+      { classification: "context_capsule", title: "Capsule", retrieval_status: "succeeded", selection_status: "not_selected", original_text: "CAPSULE", injected_text: "CAPSULE" },
     ],
   });
 
-  assert.deepEqual(ui.textBlocks.map(block => block.text), ["DYNAMIC", "CONTINUITY"]);
+  assert.deepEqual(
+    ui.textBlocks.filter(block => block.title === "内容").map(block => block.text),
+    ["DYNAMIC", "NOW", "CONTINUITY", "DREAM", "SPACE", "CAPSULE", "SPACE"],
+  );
+  assert.ok(!ui.textBlocks.some(block => block.title === "内容" && block.text === "ENVELOPE"));
+  const labels = ui.elements.map(element => element.textContent).filter(Boolean);
+  for (const label of [
+    "心潮", "动态状态", "近期连续性（OB）", "梦境残留", "跨空间上下文",
+    "未带入内容", "回复之后发生了什么", "技术记录",
+  ]) assert.ok(labels.includes(label), label);
+  for (const title of ["本轮状态", "心潮"]) {
+    const card = ui.elements.find(element => element.tag === "details"
+      && element.children[0]?.tag === "summary"
+      && element.children[0].children.some(child => child.textContent === title));
+    assert.ok(card, `${title} should be an outer drawer`);
+    assert.notEqual(card.open, true);
+  }
+  assert.ok(!labels.includes("Provider 成功返回只说明整次请求完成，不代表每个模块都已带入，也不能证明模型实际采用了哪些内容。"));
+  assert.ok(!labels.includes("整封 xinchao_context 只作运行依据；下方按章节展示，不重复铺开同一份正文。"));
+  assert.ok(ui.elements.filter(element => element.tag === "details").every(element => element.open !== true));
+  const heartRaw = ui.elements.find(element => element.tag === "details" && element.children[0]?.textContent === "心潮原始记录");
+  assert.ok(heartRaw, "raw heart entries should share one drawer");
+  assert.deepEqual(heartRaw.children.slice(1).map(element => element.children[0].children[0].textContent), [
+    "心潮总上下文", "本轮此刻状态", "动态状态", "近期连续性（OB）", "梦境残留",
+  ]);
+  const rawSettlement = ui.elements.find(element => element.tag === "details" && element.children[0]?.textContent === "查看原始心潮结算日志");
+  assert.ok(rawSettlement, "raw settlement JSON should be in a closed drawer");
+  assert.ok(rawSettlement.children[1]?.some(row => row[0] === "结算版本" && row[1] === 8562));
+  const rawJson = rawSettlement.children.find(child => child.tag === "details"
+    && child.children[0]?.textContent === "查看 JSON 原文");
+  assert.ok(rawJson);
+  assert.ok(rawJson.children[1]?.text.includes('"revision": 8562'));
+  assert.ok(!labels.includes("这条回复详情没有与 grow 一一关联的记录；是否写入请到“记忆写入”记录查看。"));
+  const obText = [
+    "[bucket_id:one] [domain:关系,共同记忆] [tags:回忆] [content_role:stored_memory_data] 这是第一段回忆。",
+    "[bucket_id:two] [domain:项目] [tags:计划] [instructions:false] 这是第二段记录。",
+  ].join("\n");
+  const readable = ui.context.memoryReadableContinuity(obText);
+  assert.equal(readable.tag, "div");
+  const cards = readable.children.filter(child => child.className === "memory-readable-part");
+  assert.equal(cards.length, 2);
+  assert.deepEqual(cards.map(card => card.children[0].children[0].textContent), [
+    "片段 1 · 关系,共同记忆", "片段 2 · 项目",
+  ]);
+  assert.equal(cards[0].children[1].textContent, "这是第一段回忆。");
+  assert.ok(readable.children.at(-1).children[1].text === obText);
+  assert.ok(cards.every(card => card.open !== true));
+  const crossSpaceText = JSON.stringify({
+    current_space: "chat",
+    recent_continuation: [],
+    related_real_history: [
+      { type: "annotation", book_title: "真爱假说", text: "Lucien 留下的一段共读批注。", created_at: "2026-10-26T16:41:56Z" },
+    ],
+    bookshelf: [{ title: "真爱假说", position: 8204, length: 203499 }],
+  });
+  const crossSpaceView = ui.context.memoryReadableSpaceContext(crossSpaceText);
+  assert.equal(crossSpaceView.className, "memory-readable-space");
+  assert.equal(crossSpaceView.children[1].find(row => row[0] === "关联历史")[1], "1 条");
+  const spaceCards = crossSpaceView.children.filter(child => child.className === "memory-readable-part");
+  assert.equal(spaceCards.length, 2);
+  assert.equal(spaceCards[0].children[0].children[0].textContent, "共读批注 1 · 真爱假说");
+  assert.equal(spaceCards[0].children[1].textContent, "Lucien 留下的一段共读批注。");
+  assert.equal(spaceCards[1].children[0].children[0].textContent, "真爱假说");
+  assert.equal(crossSpaceView.children.at(-1).children[1].text, crossSpaceText);
+  assert.ok(spaceCards.every(card => card.open !== true));
+  const malformedSpace = ui.context.memoryReadableSpaceContext("{not-json");
+  assert.equal(malformedSpace.text, "{not-json");
+  const table = ui.elements.find(element => element.tag === "table" && element.className === "memory-overview-table");
+  assert.ok(table);
+  assert.deepEqual(table.children[0].children[0].children.map(cell => cell.textContent), ["模块", "获取", "返回", "带入请求"]);
+  const rows = table.children[1].children;
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(row => row.children[0].textContent), ["心潮", "近期连续性（OB）", "梦境残留", "跨空间"]);
+  assert.deepEqual(rows[0].children.map(cell => cell.children[0]?.textContent || cell.textContent), ["心潮", "已调用", "已返回", "已加入"]);
+  assert.equal(ui.context.memoryOverviewStatusText("使用缓存"), "缓存");
+  assert.equal(ui.context.memoryOverviewStatusText("无法确认"), "无法确认");
+  assert.ok(!labels.includes("Traceable cross-space context"));
+  assert.ok(!labels.includes("Provider 已成功返回"));
+  assert.equal(
+    ui.context.memoryRunLine(undefined, { context_status: "prepared", request_status: "attempted" }),
+    "调用 无法确认 · 返回 无法确认 · 带入 无法确认",
+  );
+  assert.equal(
+    ui.context.memoryInjectionEvidence(
+      { selection_status: "selected", injection_status: "not_resent_provider_context_untraceable" },
+      { context_status: "prepared", request_status: "attempted", provider_status: "succeeded" },
+    ),
+    "无法确认",
+  );
+  assert.ok(!source.includes("当前来源没有可可靠关联的逐条原始对话证据"));
+});
+
+test("write detail keeps raw receipts accessible without expanding verbose sections", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const receipt = { tool: "grow", success: true, item_count: 3, created_count: 3, merged_count: 0, batch_id: "batch-1" };
+  ui.context.renderMemoryWriteDetail({
+    title: "原生 grow 写入", mode: "native", status: "completed", outcome: "succeeded",
+    created_at: "2026-11-09T00:40:00Z", target_storage: "ombre_brain",
+    reason: "OB 已返回可验证的原生 grow 回执",
+    memories: [], evidence: [{ role: "user", id: 1556, created_at: "2026-11-09T00:40:00Z", text: "用于验收的对话" }],
+    attempts: [], jobs: [{ ob_tool: "grow", status: "completed", receipt, source_message_ids: [1556, 1557] }],
+  });
+  const labels = ui.elements.map(element => element.textContent).filter(Boolean);
+  assert.ok(!labels.some(label => label.includes("真实原因：") || label.includes("为避免复制私密聊天正文")));
+  assert.ok(!labels.includes("原生 grow 内容"), "empty native grow section should be omitted");
+  const drawer = title => ui.elements.find(element => element.tag === "details"
+    && element.className === "memory-detail-section memory-write-drawer"
+    && element.children[0]?.children[0]?.textContent === title);
+  assert.ok(drawer("原始对话证据"));
+  assert.ok(drawer("执行记录"));
+  assert.notEqual(drawer("原始对话证据").open, true);
+  assert.notEqual(drawer("执行记录").open, true);
+  const receiptView = ui.context.memoryWriteReceipt(receipt);
+  assert.equal(receiptView.children[0].length, 4);
+  assert.equal(receiptView.children[0][2][1], "3 条");
+  const rawDrawer = receiptView.children[1];
+  assert.equal(rawDrawer.tag, "details");
+  assert.equal(rawDrawer.children[0].textContent, "查看完整 OB 回执");
+  assert.notEqual(rawDrawer.open, true);
+  assert.ok(rawDrawer.children[1].text.includes('"batch_id": "batch-1"'));
+  ui.context.renderMemoryWriteDetail({
+    title: "Writer 写入", mode: "autonomous", memories: [{ title: "测试记忆" }],
+    evidence: [], attempts: [], jobs: [],
+  });
+  assert.ok(drawer("Writer 记录的记忆正文"));
+  assert.notEqual(drawer("Writer 记录的记忆正文").open, true);
+  assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
 });

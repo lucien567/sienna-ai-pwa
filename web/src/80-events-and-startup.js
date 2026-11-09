@@ -262,14 +262,15 @@ document.querySelector("#homeSettings").addEventListener("click", () => openSett
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (activeSettingsCategory) showSettingsCategory();
+  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  else if (activeSettingsCategory) showSettingsCategory();
   else go(settingsReturnView);
 });
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
-document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
+document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 {
   const handle = document.querySelector("#modelSheetHandle");

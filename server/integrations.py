@@ -1021,7 +1021,9 @@ class LocalExecutor:
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
         profiles = [item for item in profiles if isinstance(item, dict) and item.get("id") != profile_id]
         profiles.append(updated)
-        self.saved[provider] = {"profiles": profiles, "active_profile_id": profile_id}
+        active_id = str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else ""
+        # Saving another profile must not switch the one currently in use.
+        self.saved[provider] = {"profiles": profiles, "active_profile_id": active_id or profile_id}
         self._save_settings()
         return await self.settings()
 
