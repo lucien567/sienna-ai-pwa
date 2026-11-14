@@ -1,4 +1,4 @@
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
+import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=3";
 
 // Shared mobile/desktop visual bookshelf and floating Lucien co-reading.
 const JSON_HEADERS = { "Content-Type": "application/json" };

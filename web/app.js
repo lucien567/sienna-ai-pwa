@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=3";
-import { createReadingRoom } from "./reading.js?v=66";
+import { createReadingRoom } from "./reading.js?v=67";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -2624,6 +2624,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
   }
   messageCache.set(message.id, { message });
+  // Turn the streamed preview into the saved message without replacing its DOM node.
+  const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  if (livePreview) cancelLiveReplyPaint();
+  const previewContent = livePreview?.querySelector(".message-content");
+  const previewBubbles = previewContent ? [...previewContent.children] : [];
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
@@ -2631,8 +2637,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ? [message.text || ""]
     : splitMarkdownBubbles(message.text);
   if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map(paragraph => {
-    const bubble = document.createElement("div");
+  const bubbles = paragraphs.map((paragraph, index) => {
+    const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     renderMarkdown(bubble, paragraph);
     return bubble;
@@ -2643,7 +2649,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const attachment of message.meta?.attachments || []) {
     appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
-  const group = document.createElement("div");
+  const group = livePreview || document.createElement("div");
+  if (livePreview) {
+    group.removeAttribute("id");
+    delete group.dataset.text;
+    delete group.dataset.sequence;
+  }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
@@ -2711,7 +2722,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   tools.addEventListener("click", event => {
     if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
   });
-  const content = document.createElement("div");
+  const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
     .map(presentationCard).filter(Boolean);
@@ -2730,15 +2741,17 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
-  if (isBridge) group.append(content);
-  else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
+  if (!livePreview) {
+    if (isBridge) group.append(content);
+    else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
   if (message.from === "ai") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
-  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
-  if (existing) existing.replaceWith(group);
-  else if (beforeNode) messages.insertBefore(group, beforeNode);
-  else messages.append(group);
+  if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
+  if (existing && existing !== group) existing.replaceWith(group);
+  else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
+  else if (!livePreview && !existing) messages.append(group);
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
@@ -2809,6 +2822,51 @@ async function loadOlderHistory() {
   }
 }
 
+// Keep receiving every SSE delta; only the DOM paint is capped at roughly 20 fps.
+const LIVE_REPLY_PAINT_INTERVAL_MS = 50;
+let liveReplyPaintTimer = null;
+let liveReplyLastPaintAt = -Infinity;
+
+function cancelLiveReplyPaint() {
+  if (liveReplyPaintTimer !== null) clearTimeout(liveReplyPaintTimer);
+  liveReplyPaintTimer = null;
+}
+
+function resetLiveReplyPaint() {
+  cancelLiveReplyPaint();
+  liveReplyLastPaintAt = -Infinity;
+}
+
+function paintLiveReply(preview) {
+  if (document.querySelector("#liveReplyPreview") !== preview) return;
+  const parts = splitMarkdownBubbles(preview.dataset.text || "");
+  const content = preview.querySelector(".message-content");
+  while (content.children.length < parts.length) {
+    const bubble = document.createElement("div");
+    bubble.className = "message ai";
+    content.append(bubble);
+  }
+  while (content.children.length > parts.length) content.lastElementChild.remove();
+  parts.forEach((part, index) => {
+    if (content.children[index].textContent !== part) content.children[index].textContent = part;
+  });
+  liveReplyLastPaintAt = performance.now();
+  schedulePinToLatest();
+}
+
+function scheduleLiveReplyPaint(preview) {
+  if (liveReplyPaintTimer !== null) return;
+  const remaining = LIVE_REPLY_PAINT_INTERVAL_MS - (performance.now() - liveReplyLastPaintAt);
+  if (remaining <= 0) {
+    paintLiveReply(preview);
+  } else {
+    liveReplyPaintTimer = setTimeout(() => {
+      liveReplyPaintTimer = null;
+      paintLiveReply(preview);
+    }, remaining);
+  }
+}
+
 function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
@@ -2819,11 +2877,11 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
-    let hadStreamingPreview = false;
-    if (message.from === "ai") {
-      const preview = document.querySelector("#liveReplyPreview");
-      hadStreamingPreview = Boolean(preview);
-      preview?.remove();
+    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+    const hadStreamingPreview = Boolean(preview);
+    if (preview && preview.dataset.messageId !== String(message.id)) {
+      resetLiveReplyPaint();
+      preview.remove();
     }
     render(message, { animate: !hadStreamingPreview });
   };
@@ -2832,6 +2890,7 @@ function connectStream() {
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
@@ -2844,6 +2903,7 @@ function connectStream() {
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
     if (update.sequence !== expected) {
+      resetLiveReplyPaint();
       preview.remove();
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
@@ -2851,19 +2911,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = splitMarkdownBubbles(preview.dataset.text);
-    if (!parts.length) parts.push("");
-    const content = preview.querySelector(".message-content");
-    while (content.children.length < parts.length) {
-      const bubble = document.createElement("div");
-      bubble.className = "message ai";
-      content.append(bubble);
-    }
-    while (content.children.length > parts.length) content.lastElementChild.remove();
-    parts.forEach((part, index) => {
-      if (content.children[index].textContent !== part) content.children[index].textContent = part;
-    });
-    schedulePinToLatest();
+    scheduleLiveReplyPaint(preview);
   });
   stream.onerror = () => {
     hideTypingIndicator();
@@ -2890,6 +2938,7 @@ async function loadConversation() {
   const requestedId = conversationId;
   send.disabled = true;
   stream?.close();
+  resetLiveReplyPaint();
   clearVoicePlayers();
   messageNodes.clear();
   messageCache.clear();
