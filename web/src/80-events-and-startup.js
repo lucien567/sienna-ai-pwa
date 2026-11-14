@@ -15,7 +15,8 @@ document.querySelector("#loginForm").addEventListener("submit", async event => {
 document.querySelector("#composer").addEventListener("submit", async event => {
   event.preventDefault();
   if (send.disabled) return;
-  const text = input.value.trim();
+  const draft = input.value;
+  const text = draft.trim();
   if (!text && !selectedFiles.length) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
@@ -39,12 +40,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     return;
   }
   const filesToSend = [...selectedFiles];
+  const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
   send.disabled = true;
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
+  input.value = "";
+  resizeComposer();
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
@@ -71,23 +75,35 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
-    render({
+    if (!messageNodes.has(result.id)) render({
       id: result.id,
       from: "human",
       text,
       meta: { conversation_id: conversationId, attachments },
     });
     showTypingIndicator();
-    input.value = "";
-    resizeComposer();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
     status.textContent = "等待模型响应";
   } catch (error) {
-    hideTypingIndicator();
-    if (phase === "upload") {
+    // A saved message may arrive over SSE before the HTTP response reaches us.
+    const savedByStream = lastHumanMessage?.from === "human"
+      && Number(lastHumanMessage.id) > beforeSendHumanId
+      && lastHumanMessage.meta?.conversation_id === conversationId
+      && (lastHumanMessage.text === text || (!text && filesToSend.length > 0));
+    if (savedByStream) {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      conversationBound = true;
+      showTypingIndicator();
+      status.textContent = "等待模型响应";
+    } else {
+      input.value = draft;
+      resizeComposer();
+      hideTypingIndicator();
+      if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
     } else {
@@ -96,6 +112,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       status.textContent = error.message === "provider_id is not configured"
         ? "这条线路尚未配置"
         : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
+      }
     }
   } finally {
     send.disabled = false;
