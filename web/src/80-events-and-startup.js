@@ -125,10 +125,17 @@ document.querySelector("#chatSettingsButton").addEventListener("click", () => {
   else showSettingsDrawer();
 });
 document.querySelector("#closeSettingsDrawer").addEventListener("click", () => closeDrawer(settingsDrawer));
-document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => closeSurfaceDialog(document.getElementById(button.dataset.close))));
 modelSheet.addEventListener("click", event => {
-  if (event.target === modelSheet) modelSheet.close();
+  if (event.target === modelSheet) closeSurfaceDialog(modelSheet);
 });
+for (const dialog of [modelSheet, memoryDetailDialog]) {
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => resetSurfaceDialog(dialog));
+}
 
 let drawerGesture = null;
 let suppressDrawerClick = false;
@@ -289,8 +296,8 @@ memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
     if (!dragging) return;
     dragging = false;
     const distance = Math.max(0, event.clientY - dragStart);
-    modelSheet.style.removeProperty("--sheet-drag");
-    if (distance > 90) modelSheet.close();
+    if (distance > 90) closeSurfaceDialog(modelSheet);
+    else modelSheet.style.removeProperty("--sheet-drag");
   };
   handle.addEventListener("pointerup", finishDrag);
   handle.addEventListener("pointercancel", finishDrag);

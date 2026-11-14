@@ -120,6 +120,47 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
 }
 
+const SURFACE_CLOSE_MS = 180;
+let surfaceCloseTimer;
+
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function transitionSurface(update) {
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(update);
+  else update();
+}
+
+function showSurfaceDialog(dialog, source = null) {
+  clearTimeout(surfaceCloseTimer);
+  dialog.classList.remove("dialog-closing");
+  if (source) {
+    const bounds = source.getBoundingClientRect();
+    const x = (bounds.left + bounds.width / 2) / window.innerWidth * 100;
+    const y = (bounds.top + bounds.height / 2) / window.innerHeight * 100;
+    dialog.style.setProperty("--dialog-origin", `${x}% ${y}%`);
+  } else dialog.style.removeProperty("--dialog-origin");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeSurfaceDialog(dialog) {
+  if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (reducedMotion()) {
+    dialog.close();
+    return;
+  }
+  dialog.classList.add("dialog-closing");
+  clearTimeout(surfaceCloseTimer);
+  surfaceCloseTimer = setTimeout(() => dialog.open && dialog.close(), SURFACE_CLOSE_MS);
+}
+
+function resetSurfaceDialog(dialog) {
+  dialog.classList.remove("dialog-closing");
+  dialog.style.removeProperty("--dialog-origin");
+  dialog.style.removeProperty("--sheet-drag");
+}
+
 function distanceFromBottom() {
   return Math.max(0, messages.scrollHeight - messages.clientHeight - messages.scrollTop);
 }
@@ -339,7 +380,7 @@ function renderMemoryWriteCard(item) {
     memoryElement("span", "memory-record-meta", `${result} · ${types}`),
     memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
-  card.addEventListener("click", () => openMemoryWriteDetail(item.id));
+  card.addEventListener("click", () => openMemoryWriteDetail(item.id, card));
   return card;
 }
 
@@ -363,7 +404,7 @@ function renderMemoryInjectionCard(item) {
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
     memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
-  card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
+  card.addEventListener("click", () => openMemoryInjectionDetail(item.id, card));
   return card;
 }
 
@@ -462,11 +503,11 @@ function memoryTechnicalSection(facts) {
   return details;
 }
 
-function beginMemoryDetail(title) {
+function beginMemoryDetail(title, source = null) {
   document.querySelector("#memoryDetailTitle").textContent = title;
   memoryDetailBody.replaceChildren(memoryElement("p", "muted", "正在读取真实记录…"));
   memoryDetailBody.scrollTop = 0;
-  if (!memoryDetailDialog.open) memoryDetailDialog.showModal();
+  showSurfaceDialog(memoryDetailDialog, source);
 }
 
 function memoryCallEvidence(item) {
@@ -1052,8 +1093,8 @@ function renderMemoryWriteDetail(record) {
   memoryDetailBody.scrollTop = 0;
 }
 
-async function openMemoryInjectionDetail(eventId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMemoryInjectionDetail(eventId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/injections/${eventId}`, { headers: auth() });
     if (!response.ok) throw new Error("这条注入记录不可用");
@@ -1063,8 +1104,8 @@ async function openMemoryInjectionDetail(eventId) {
   }
 }
 
-async function openMessageMemory(messageId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMessageMemory(messageId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/memory`, { headers: auth() });
     if (!response.ok) throw new Error("无法读取这条回复的记忆记录");
@@ -1082,8 +1123,8 @@ async function openMessageMemory(messageId) {
   }
 }
 
-async function openMemoryWriteDetail(recordId) {
-  beginMemoryDetail("记忆写入详情");
+async function openMemoryWriteDetail(recordId, source = null) {
+  beginMemoryDetail("记忆写入详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/writes/${encodeURIComponent(recordId)}`, { headers: auth() });
     if (!response.ok) throw new Error("这条写入记录不可用");
@@ -1126,6 +1167,7 @@ const SETTINGS_TITLES = {
   voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
@@ -1233,6 +1275,11 @@ function renderModelSheet(filter = "") {
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  if (signature === modelSheetSignature) return;
+  modelSheetSignature = signature;
   document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
   const list = document.querySelector("#modelChoiceList");
   list.replaceChildren(...visible.map(item => {
@@ -1252,8 +1299,6 @@ function renderModelSheet(filter = "") {
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
-  const efforts = capability?.supported_reasoning_efforts || [];
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
@@ -1346,11 +1391,12 @@ async function refreshModelPickerSettings() {
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
   renderModelSheet();
-  if (!modelSheet.open) modelSheet.showModal();
+  showSurfaceDialog(modelSheet, modelPill);
   try {
     await refreshModelPickerSettings();
     renderModelSheet();
   } catch (error) {
+    modelSheetSignature = null;
     document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
   }
 }
@@ -1359,12 +1405,16 @@ function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
-  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
-  document.querySelectorAll("[data-settings-category]").forEach(section => {
-    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
-  });
-  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  const update = () => {
+    document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+    document.querySelectorAll("[data-settings-category]").forEach(section => {
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+    });
+    document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  };
+  if (currentView() === "settings") transitionSurface(update);
+  else update();
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
@@ -1757,7 +1807,7 @@ function drawAvatarCrop() {
 function discardAvatarCrop(close = true) {
   if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
   avatarCropState = null;
-  if (close && avatarEditor.open) avatarEditor.close();
+  if (close) closeSurfaceDialog(avatarEditor);
 }
 
 function openAvatarEditor(owner, file) {
@@ -1773,7 +1823,7 @@ function openAvatarEditor(owner, file) {
     avatarZoom.value = "1";
     document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
     drawAvatarCrop();
-    avatarEditor.showModal();
+    showSurfaceDialog(avatarEditor);
   };
   image.onerror = () => {
     URL.revokeObjectURL(objectUrl);
@@ -1819,7 +1869,10 @@ avatarEditor.addEventListener("cancel", event => {
   event.preventDefault();
   discardAvatarCrop();
 });
-avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+avatarEditor.addEventListener("close", () => {
+  resetSurfaceDialog(avatarEditor);
+  discardAvatarCrop(false);
+});
 document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
   if (!avatarCropState) return;
   const { owner } = avatarCropState;
@@ -1855,7 +1908,7 @@ document.querySelectorAll("[data-settings-target]").forEach(button => {
 document.querySelector("#modelPill").addEventListener("click", openModelSheet);
 document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
 document.querySelector("#manageModels").addEventListener("click", () => {
-  modelSheet.close();
+  closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);
@@ -2078,6 +2131,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
 
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
+let conversationListSignature = null;
+let conversationRefreshId = 0;
 
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
@@ -2167,12 +2222,20 @@ function showSettingsDrawer() {
 }
 
 async function openConversations() {
-  conversationList.textContent = "加载中…";
+  const refreshId = ++conversationRefreshId;
+  if (conversationListSignature === null) conversationList.textContent = "加载中…";
+  conversationList.querySelectorAll(".conversation-item").forEach(button => {
+    button.setAttribute("aria-current", String(button.dataset.conversationId === conversationId));
+  });
   showConversationDrawer();
   try {
     const response = await fetch(`${API}/app/conversations`, { headers: auth() });
     if (!response.ok) throw new Error(String(response.status));
     const items = (await response.json()).conversations;
+    if (refreshId !== conversationRefreshId) return;
+    const signature = JSON.stringify(items);
+    if (signature === conversationListSignature) return;
+    const scrollTop = conversationList.scrollTop;
     conversationList.replaceChildren(...items.map(item => {
       const row = document.createElement("div");
       row.className = "conversation-row";
@@ -2181,6 +2244,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";
       title.textContent = item.title || item.id;
@@ -2212,8 +2276,10 @@ async function openConversations() {
       return row;
     }));
     if (!items.length) conversationList.textContent = "还没有历史会话。";
+    conversationList.scrollTop = scrollTop;
+    conversationListSignature = signature;
   } catch {
-    conversationList.textContent = "会话列表加载失败。";
+    if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
   }
 }
 
@@ -2603,7 +2669,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      tools.append(messageTool("记忆详情", MEMORY_ICON, () => openMessageMemory(message.id)));
+      tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
@@ -3121,10 +3187,17 @@ document.querySelector("#chatSettingsButton").addEventListener("click", () => {
   else showSettingsDrawer();
 });
 document.querySelector("#closeSettingsDrawer").addEventListener("click", () => closeDrawer(settingsDrawer));
-document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => closeSurfaceDialog(document.getElementById(button.dataset.close))));
 modelSheet.addEventListener("click", event => {
-  if (event.target === modelSheet) modelSheet.close();
+  if (event.target === modelSheet) closeSurfaceDialog(modelSheet);
 });
+for (const dialog of [modelSheet, memoryDetailDialog]) {
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => resetSurfaceDialog(dialog));
+}
 
 let drawerGesture = null;
 let suppressDrawerClick = false;
@@ -3285,8 +3358,8 @@ memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
     if (!dragging) return;
     dragging = false;
     const distance = Math.max(0, event.clientY - dragStart);
-    modelSheet.style.removeProperty("--sheet-drag");
-    if (distance > 90) modelSheet.close();
+    if (distance > 90) closeSurfaceDialog(modelSheet);
+    else modelSheet.style.removeProperty("--sheet-drag");
   };
   handle.addEventListener("pointerup", finishDrag);
   handle.addEventListener("pointercancel", finishDrag);

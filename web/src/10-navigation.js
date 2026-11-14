@@ -6,6 +6,47 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
 }
 
+const SURFACE_CLOSE_MS = 180;
+let surfaceCloseTimer;
+
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function transitionSurface(update) {
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(update);
+  else update();
+}
+
+function showSurfaceDialog(dialog, source = null) {
+  clearTimeout(surfaceCloseTimer);
+  dialog.classList.remove("dialog-closing");
+  if (source) {
+    const bounds = source.getBoundingClientRect();
+    const x = (bounds.left + bounds.width / 2) / window.innerWidth * 100;
+    const y = (bounds.top + bounds.height / 2) / window.innerHeight * 100;
+    dialog.style.setProperty("--dialog-origin", `${x}% ${y}%`);
+  } else dialog.style.removeProperty("--dialog-origin");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeSurfaceDialog(dialog) {
+  if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (reducedMotion()) {
+    dialog.close();
+    return;
+  }
+  dialog.classList.add("dialog-closing");
+  clearTimeout(surfaceCloseTimer);
+  surfaceCloseTimer = setTimeout(() => dialog.open && dialog.close(), SURFACE_CLOSE_MS);
+}
+
+function resetSurfaceDialog(dialog) {
+  dialog.classList.remove("dialog-closing");
+  dialog.style.removeProperty("--dialog-origin");
+  dialog.style.removeProperty("--sheet-drag");
+}
+
 function distanceFromBottom() {
   return Math.max(0, messages.scrollHeight - messages.clientHeight - messages.scrollTop);
 }

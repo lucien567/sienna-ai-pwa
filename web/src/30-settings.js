@@ -31,6 +31,7 @@ const SETTINGS_TITLES = {
   voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
@@ -138,6 +139,11 @@ function renderModelSheet(filter = "") {
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  if (signature === modelSheetSignature) return;
+  modelSheetSignature = signature;
   document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
   const list = document.querySelector("#modelChoiceList");
   list.replaceChildren(...visible.map(item => {
@@ -157,8 +163,6 @@ function renderModelSheet(filter = "") {
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
-  const efforts = capability?.supported_reasoning_efforts || [];
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
@@ -251,11 +255,12 @@ async function refreshModelPickerSettings() {
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
   renderModelSheet();
-  if (!modelSheet.open) modelSheet.showModal();
+  showSurfaceDialog(modelSheet, modelPill);
   try {
     await refreshModelPickerSettings();
     renderModelSheet();
   } catch (error) {
+    modelSheetSignature = null;
     document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
   }
 }
@@ -264,12 +269,16 @@ function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
-  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
-  document.querySelectorAll("[data-settings-category]").forEach(section => {
-    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
-  });
-  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  const update = () => {
+    document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+    document.querySelectorAll("[data-settings-category]").forEach(section => {
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+    });
+    document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  };
+  if (currentView() === "settings") transitionSurface(update);
+  else update();
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
@@ -662,7 +671,7 @@ function drawAvatarCrop() {
 function discardAvatarCrop(close = true) {
   if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
   avatarCropState = null;
-  if (close && avatarEditor.open) avatarEditor.close();
+  if (close) closeSurfaceDialog(avatarEditor);
 }
 
 function openAvatarEditor(owner, file) {
@@ -678,7 +687,7 @@ function openAvatarEditor(owner, file) {
     avatarZoom.value = "1";
     document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
     drawAvatarCrop();
-    avatarEditor.showModal();
+    showSurfaceDialog(avatarEditor);
   };
   image.onerror = () => {
     URL.revokeObjectURL(objectUrl);
@@ -724,7 +733,10 @@ avatarEditor.addEventListener("cancel", event => {
   event.preventDefault();
   discardAvatarCrop();
 });
-avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+avatarEditor.addEventListener("close", () => {
+  resetSurfaceDialog(avatarEditor);
+  discardAvatarCrop(false);
+});
 document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
   if (!avatarCropState) return;
   const { owner } = avatarCropState;
@@ -760,7 +772,7 @@ document.querySelectorAll("[data-settings-target]").forEach(button => {
 document.querySelector("#modelPill").addEventListener("click", openModelSheet);
 document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
 document.querySelector("#manageModels").addEventListener("click", () => {
-  modelSheet.close();
+  closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);

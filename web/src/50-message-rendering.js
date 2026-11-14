@@ -347,7 +347,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      tools.append(messageTool("记忆详情", MEMORY_ICON, () => openMessageMemory(message.id)));
+      tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {

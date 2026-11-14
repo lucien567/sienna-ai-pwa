@@ -43,6 +43,7 @@ function fixture(data, { waitForInjections } = {}) {
     memoryTab: "all", memoryFeed: null, memoryLoadToken: 0, memoryLoading: false,
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
     memoryDetailDialog: dialog, memoryDetailBody: detailBody,
+    showSurfaceDialog: target => target.showModal(),
     formatMemoryTime: String,
     memoryElement: (tag, className, text) => {
       const element = {

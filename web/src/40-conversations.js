@@ -1,5 +1,7 @@
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
+let conversationListSignature = null;
+let conversationRefreshId = 0;
 
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
@@ -89,12 +91,20 @@ function showSettingsDrawer() {
 }
 
 async function openConversations() {
-  conversationList.textContent = "加载中…";
+  const refreshId = ++conversationRefreshId;
+  if (conversationListSignature === null) conversationList.textContent = "加载中…";
+  conversationList.querySelectorAll(".conversation-item").forEach(button => {
+    button.setAttribute("aria-current", String(button.dataset.conversationId === conversationId));
+  });
   showConversationDrawer();
   try {
     const response = await fetch(`${API}/app/conversations`, { headers: auth() });
     if (!response.ok) throw new Error(String(response.status));
     const items = (await response.json()).conversations;
+    if (refreshId !== conversationRefreshId) return;
+    const signature = JSON.stringify(items);
+    if (signature === conversationListSignature) return;
+    const scrollTop = conversationList.scrollTop;
     conversationList.replaceChildren(...items.map(item => {
       const row = document.createElement("div");
       row.className = "conversation-row";
@@ -103,6 +113,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";
       title.textContent = item.title || item.id;
@@ -134,8 +145,10 @@ async function openConversations() {
       return row;
     }));
     if (!items.length) conversationList.textContent = "还没有历史会话。";
+    conversationList.scrollTop = scrollTop;
+    conversationListSignature = signature;
   } catch {
-    conversationList.textContent = "会话列表加载失败。";
+    if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
   }
 }
 
