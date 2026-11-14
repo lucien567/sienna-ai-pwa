@@ -36,11 +36,37 @@ test("markdown links allow normal navigation and reject script URLs", () => {
   assert.equal(safeMarkdownHref("data:text/html,bad"), "");
 });
 
-test("bubble splitting requires an explicit extra blank line and keeps fenced code intact", () => {
-  assert.deepEqual(splitMarkdownBubbles("一句话。\n\n同一气泡里换段。\n\n\n下一句。"), [
-    "一句话。\n\n同一气泡里换段。", "下一句。",
+test("a single blank line splits chat bubbles while a regular newline stays", () => {
+  assert.deepEqual(splitMarkdownBubbles("第一句。\n\n第二句。\n\n第三句。"), ["第一句。", "第二句。", "第三句。"]);
+  assert.deepEqual(splitMarkdownBubbles("第一行\n第二行"), ["第一行\n第二行"]);
+  assert.deepEqual(splitMarkdownBubbles("第一句。\n\n"), ["第一句。"]);
+});
+
+test("headings, lists, and quotations preserve their structure", () => {
+  assert.deepEqual(splitMarkdownBubbles("# 优化重点\n\n- 发送反馈\n- 滚动跟随\n\n最后总结。"), [
+    "# 优化重点\n\n- 发送反馈\n- 滚动跟随", "最后总结。",
   ]);
-  assert.deepEqual(splitMarkdownBubbles("第一段\n\n```js\na();\n\nb();\n```\n\n第二段"), [
-    "第一段\n\n```js\na();\n\nb();\n```\n\n第二段",
+  assert.deepEqual(splitMarkdownBubbles("优化重点\n\n- 发送反馈\n- 流式渲染\n\n这些一起看。"), [
+    "优化重点\n\n- 发送反馈\n- 流式渲染", "这些一起看。",
   ]);
+  assert.deepEqual(splitMarkdownBubbles("- 第一项\n\n- 第二项\n\n结束。"), [
+    "- 第一项\n\n- 第二项", "结束。",
+  ]);
+  assert.deepEqual(splitMarkdownBubbles("> 引用一\n\n> 引用二\n\n解释。"), [
+    "> 引用一\n\n> 引用二", "解释。",
+  ]);
+});
+
+test("code fences and markdown tables remain intact", () => {
+  assert.deepEqual(splitMarkdownBubbles("前言\n\n```js\nconst a = 1;\n\nconst b = 2;\n```\n\n结尾"), [
+    "前言", "```js\nconst a = 1;\n\nconst b = 2;\n```", "结尾",
+  ]);
+  assert.deepEqual(splitMarkdownBubbles("接口示例\n\n| 状态 | 说明 |\n| --- | --- |\n| idle | 等待 |\n\n结尾"), [
+    "接口示例", "| 状态 | 说明 |\n| --- | --- |\n| idle | 等待 |", "结尾",
+  ]);
+});
+
+test("dividers are independent markdown segments", () => {
+  assert.deepEqual(splitMarkdownBubbles("第一段\n---\n第二段"), ["第一段", "---", "第二段"]);
+  assert.deepEqual(parseMarkdownBlocks("---").map(block => block.type), ["divider"]);
 });

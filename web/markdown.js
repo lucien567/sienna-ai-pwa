@@ -9,33 +9,65 @@ function tableDivider(line) {
 
 function startsBlock(lines, index) {
   const line = lines[index] || "";
-  return /^\s*```/.test(line)
+  return isMarkdownDivider(line)
+    || /^\s*```/.test(line)
     || /^#{1,6}\s+/.test(line)
     || /^\s*>\s?/.test(line)
     || /^\s*(?:[-+*]|\d+[.)])\s+/.test(line)
     || (line.includes("|") && tableDivider(lines[index + 1] || ""));
 }
 
+function isMarkdownDivider(line) {
+  return /^\s{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(line);
+}
+
 export function splitMarkdownBubbles(value) {
-  const lines = String(value || "").trim().split(/\r?\n/);
+  const lines = String(value || "").trim().replace(/\r\n?/g, "\n").split("\n");
   const parts = [];
   let current = [];
-  let fenced = false;
+  let fence = null;
   let blankLines = 0;
+  const isList = line => /^\s*(?:[-+*]|\d+[.)])\s+\S/.test(line);
+  const isHeading = line => /^\s{0,3}#{1,6}\s+\S/.test(line);
+  const isQuote = line => /^\s*>/.test(line);
+  const flush = () => {
+    if (current.length) parts.push(current.join("\n").trim());
+    current = [];
+  };
   for (const line of lines) {
-    if (/^\s*```/.test(line)) fenced = !fenced;
-    if (!fenced && !line.trim()) {
+    const marker = /^\s{0,3}(`{3,}|~{3,})/.exec(line)?.[1] || null;
+    if (fence) {
+      if (blankLines) current.push(...Array(blankLines).fill(""));
+      blankLines = 0;
+      current.push(line);
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) fence = null;
+      continue;
+    }
+    if (!line.trim()) {
       blankLines += 1;
       continue;
     }
-    if (blankLines >= 2 && current.length) {
-      parts.push(current.join("\n").trim());
-      current = [];
-    } else if (blankLines && current.length) current.push("");
+    if (isMarkdownDivider(line)) {
+      flush();
+      parts.push(line.trim());
+      blankLines = 0;
+      continue;
+    }
+    if (blankLines && current.length) {
+      const previous = current[current.length - 1].trim();
+      const shortLead = current.length === 1 && previous.length <= 40
+        && !/[。！？!?，,；;]$/.test(previous);
+      const keepTogether = (isHeading(previous) && !isHeading(line))
+        || (isList(line) && (isList(previous) || shortLead))
+        || (isQuote(line) && isQuote(previous));
+      if (keepTogether) current.push("");
+      else flush();
+    }
     blankLines = 0;
     current.push(line);
+    if (marker) fence = marker;
   }
-  if (current.length) parts.push(current.join("\n").trim());
+  flush();
   return parts.length ? parts : [""];
 }
 
@@ -45,6 +77,11 @@ export function parseMarkdownBlocks(value) {
   for (let index = 0; index < lines.length;) {
     const line = lines[index];
     if (!line.trim()) { index += 1; continue; }
+    if (isMarkdownDivider(line)) {
+      blocks.push({ type: "divider" });
+      index += 1;
+      continue;
+    }
 
     const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(line);
     if (fence) {
@@ -233,6 +270,8 @@ export function renderMarkdown(target, value) {
       const heading = document.createElement(`h${block.level}`);
       appendInline(heading, block.text);
       fragment.append(heading);
+    } else if (block.type === "divider") {
+      fragment.append(document.createElement("hr"));
     } else if (block.type === "list") {
       const list = document.createElement(block.ordered ? "ol" : "ul");
       block.items.forEach(value => {
