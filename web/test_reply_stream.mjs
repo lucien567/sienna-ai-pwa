@@ -1,0 +1,153 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import test from "node:test";
+import vm from "node:vm";
+import { splitMarkdownBubbles } from "./markdown.js";
+
+const sources = ["50-message-rendering.js", "60-chat-history.js"]
+  .map(name => readFileSync(new URL("./src/" + name, import.meta.url), "utf8"))
+  .join("\n");
+
+class Element {
+  constructor() {
+    this.children = []; this.parent = null; this.id = ""; this.dataset = {};
+    this.className = ""; this._text = ""; this.attributes = {};
+    this.classList = {
+      add: (...names) => { this.className = [...new Set([...this.className.split(" ").filter(Boolean), ...names])].join(" "); },
+      remove: (...names) => { this.className = this.className.split(" ").filter(name => !names.includes(name)).join(" "); },
+    };
+  }
+  get textContent() { return this.children.length ? this.children.map(x => x.textContent).join("") : this._text; }
+  set textContent(value) { this.replaceChildren(); this._text = String(value); }
+  get lastElementChild() { return this.children.at(-1) || null; }
+  remove() {
+    if (!this.parent) return;
+    const siblings = this.parent.children;
+    siblings.splice(siblings.indexOf(this), 1);
+    this.parent = null;
+  }
+  append(...children) {
+    for (const child of children) { child.remove(); child.parent = this; this.children.push(child); }
+  }
+  replaceChildren(...children) {
+    for (const child of this.children) child.parent = null;
+    this.children = []; this._text = ""; this.append(...children);
+  }
+  replaceWith(child) {
+    if (!this.parent) return;
+    const owner = this.parent, index = owner.children.indexOf(this);
+    child.remove(); owner.children[index] = child; child.parent = owner; this.parent = null;
+  }
+  insertBefore(child, anchor) {
+    child.remove();
+    const index = this.children.indexOf(anchor);
+    this.children.splice(index < 0 ? this.children.length : index, 0, child); child.parent = this;
+  }
+  removeAttribute(name) { if (name === "id") this.id = ""; else delete this.attributes[name]; }
+  setAttribute(name, value) { this.attributes[name] = value; }
+  addEventListener() {}
+  querySelector(selector) {
+    return selector === ".message-content"
+      ? this.children.find(child => child.className === "message-content") || null : null;
+  }
+  querySelectorAll() { return []; }
+}
+
+function fixture() {
+  let now = 0, timerId = 0, stream, splits = 0;
+  const timers = new Map(), messages = new Element();
+  class EventSourceStub {
+    constructor() { stream = this; this.events = {}; }
+    close() {}
+    addEventListener(name, fn) { this.events[name] = fn; }
+    emit(name, data) { (name === "message" ? this.onmessage : this.events[name])({ data: JSON.stringify(data) }); }
+  }
+  const context = vm.createContext({
+    API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
+    messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
+    lastHumanMessage: null, followLatest: true, historyRendering: false, status: { textContent: "" },
+    document: {
+      createElement: () => new Element(),
+      querySelector: selector => selector === "#liveReplyPreview"
+        ? messages.children.find(child => child.id === "liveReplyPreview") || null : null,
+    },
+    splitMarkdownBubbles(value) { splits += 1; return splitMarkdownBubbles(value); },
+    renderMarkdown(node, value) { node.textContent = value; return node; },
+    messageAvatar: () => new Element(),
+    schedulePinToLatest() {}, hideTypingIndicator() {}, updateScrollButton() {},
+    reconcileMessagePlayers() {}, existingReadPlayer: () => null,
+    messageVoicePlayer: () => ({ root: new Element(), bind() {}, toggle() {} }),
+    performance: { now: () => now },
+    setTimeout(fn, ms) { const id = ++timerId; timers.set(id, { at: now + ms, fn }); return id; },
+    clearTimeout: id => timers.delete(id),
+    requestAnimationFrame: fn => fn(), EventSource: EventSourceStub, URLSearchParams,
+  });
+  vm.runInContext(sources, context);
+  vm.runInContext("rebuildMessageTimeline = () => {};", context);
+  context.connectStream();
+  return {
+    context, messages, timers, splits: () => splits,
+    delta: (sequence, delta, message_id = 11) => stream.emit("reply_delta", { sequence, delta, message_id }),
+    done: text => stream.emit("message", {
+      id: 11, from: "ai", kind: "reply", text, ts: "2026-11-15T01:00:00Z",
+      meta: { conversation_id: "main", reply_status: "succeeded" },
+    }),
+    advance(ms) {
+      const end = now + ms;
+      for (;;) {
+        const next = [...timers.entries()].filter(([, task]) => task.at <= end)
+          .sort((a, b) => a[1].at - b[1].at)[0];
+        if (!next) break;
+        now = next[1].at; timers.delete(next[0]); next[1].fn();
+      }
+      now = end;
+    },
+  };
+}
+
+test("deltas paint immediately once, then combine UI refreshes within 50ms", () => {
+  const ui = fixture();
+  ui.delta(1, "你");
+  const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
+  assert.equal(preview.querySelector(".message-content").children[0].textContent, "你");
+  ui.advance(10); ui.delta(2, "好");
+  ui.advance(10); ui.delta(3, "。");
+  assert.equal(ui.splits(), 1);
+  assert.equal(ui.timers.size, 1);
+  ui.advance(30);
+  assert.equal(ui.splits(), 2);
+  assert.equal(preview.querySelector(".message-content").children[0].textContent, "你好。");
+});
+
+test("final markdown message retains group and bubble identities, including queued final text", () => {
+  const ui = fixture();
+  ui.delta(1, "第一段");
+  ui.advance(50); ui.delta(2, "\n\n第二段");
+  const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
+  const before = [...preview.querySelector(".message-content").children];
+  assert.equal(before.length, 2);
+  ui.advance(10); ui.delta(3, "！");
+  assert.equal(ui.timers.size, 1);
+  ui.done("第一段\n\n第二段！");
+  assert.equal(ui.timers.size, 0);
+  assert.equal(ui.context.messageNodes.get(11), preview);
+  assert.equal(preview.id, "");
+  assert.equal(preview.dataset.text, undefined);
+  const after = preview.querySelector(".message-content").children;
+  assert.equal(after[0], before[0]);
+  assert.equal(after[1], before[1]);
+  assert.equal(after[1].textContent, "第二段！");
+  assert.equal(after.length, 3); // Two bubbles and one toolbar.
+  ui.advance(100);
+  assert.equal(after[1].textContent, "第二段！");
+});
+
+test("sequence gaps discard the preview and cancel delayed paints", () => {
+  const ui = fixture();
+  ui.delta(1, "甲");
+  ui.advance(10); ui.delta(2, "乙");
+  assert.equal(ui.timers.size, 1);
+  ui.delta(4, "跳号");
+  assert.equal(ui.timers.size, 0);
+  assert.ok(!ui.messages.children.some(child => child.id === "liveReplyPreview"));
+});
