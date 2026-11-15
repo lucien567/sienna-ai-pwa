@@ -11,6 +11,8 @@ const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
 const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const SHOW_CHAT_TOKEN_KEY = "sienna_chat_show_token_usage";
+let showChatTokenUsage = localStorage.getItem(SHOW_CHAT_TOKEN_KEY) === "1";
 const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
 const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
 let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
@@ -66,6 +68,7 @@ const views = {
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
   reading: document.querySelector("#readingView"),
+  stats: document.querySelector("#statsView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();
@@ -249,7 +252,7 @@ function hideTypingIndicator() {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats)$/)?.[1] || "home";
 }
 
 function showView() {
@@ -262,6 +265,7 @@ function showView() {
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
+  if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
 }
@@ -2047,7 +2051,40 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     checkbox.disabled = false;
   }
 });
-document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+/* The diagnostics screen is a short, readable view of per-reply metadata.
+   Detailed timing remains available, without putting raw technical logs on the page. */
+const usageNumber = number => Number.isFinite(number) ? Number(number).toLocaleString("zh-CN") : "未提供";
+const usageSeconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " 秒" : "未提供";
+const usagePercent = rate => Number.isFinite(rate) ? rate.toFixed(1) + "%" : "未提供";
+
+function usageTime(iso, full = false) {
+  if (!iso) return "时间未记录";
+  const date = new Date(iso);
+  if (Number.isNaN(date.valueOf())) return "时间未记录";
+  const opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false };
+  const now = new Date();
+  if (full) return date.toLocaleString("zh-CN", { year: "numeric", ...opts, second: "2-digit" });
+  const rendered = date.toLocaleString("zh-CN", opts);
+  return date.toDateString() === now.toDateString()
+    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+    : rendered;
+}
+function usageProviderLabel(id, model) {
+  const label = ROUTES.find(([route]) => route === id)?.[1] || id || "未知通道";
+  return model ? `${label} · ${model}` : label;
+}
+function usageField(label, value) {
+  const field = document.createElement("div");
+  field.className = "usage-data-field";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const detail = document.createElement("strong");
+  detail.textContent = value;
+  field.append(name, detail);
+  return field;
+}
+
+async function refreshReplyDiagnostics() {
   const target = document.querySelector("#replyDiagnostics");
   target.textContent = "正在读取…";
   try {
@@ -2055,25 +2092,97 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
     if (!response.ok) throw new Error("诊断数据不可用");
     const { items = [] } = await response.json();
     target.replaceChildren();
-    if (!items.length) {
-      target.textContent = "还没有本次服务启动后的回复记录。";
-      return;
-    }
-    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
+    if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
     for (const item of items) {
-      const line = document.createElement("p");
-      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
-      const providerTotal = item.provider_total_ms ?? item.model_ms;
-      const elapsed = item.elapsed_ms ?? ((item.queue_ms ?? 0) + (item.total_ms ?? 0));
-      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
-      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
-      line.textContent = `${item.provider} · ${item.status} · 完整等待 ${seconds(elapsed)} · 执行 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
-      target.append(line);
+      const card = document.createElement("article");
+      card.className = "reply-diagnostic-card";
+      const header = document.createElement("div");
+      header.className = "reply-diagnostic-head";
+      const title = document.createElement("strong");
+      title.textContent = `${item.status === "succeeded" ? "✓" : "!"} ${usageProviderLabel(item.provider_id || item.provider, item.model_id)}`;
+      const date = document.createElement("time");
+      date.textContent = usageTime(item.recorded_at);
+      date.dateTime = item.recorded_at || "";
+      header.append(title, date);
+      const row = document.createElement("div");
+      row.className = "reply-diagnostic-metrics";
+      const elapsed = item.elapsed_ms ?? (Number.isFinite(item.queue_ms) && Number.isFinite(item.total_ms) ? item.queue_ms + item.total_ms : null);
+      const inputDescription = Number.isFinite(item.input_tokens) ? usageNumber(item.input_tokens) : Number.isFinite(item.estimated_input_tokens) ? usageNumber(item.estimated_input_tokens) + "（估算）" : "未提供";
+      row.append(usageField("完整等待", usageSeconds(elapsed)), usageField("缓存命中", usagePercent(item.cache_hit_percent)), usageField("输入 Token", inputDescription));
+      const detail = document.createElement("details");
+      detail.className = "usage-details";
+      const summary = document.createElement("summary");
+      summary.textContent = "技术详情";
+      detail.append(summary);
+      const fields = document.createElement("div");
+      fields.className = "usage-details-grid";
+      for (const [label, value] of [
+        ["完整时间", usageTime(item.recorded_at, true)],
+        ["回复状态", item.status || "未提供"],
+        ["输出 Token", usageNumber(item.output_tokens)],
+        ["缓存 Token", usageNumber(item.cached_input_tokens)],
+        ["执行", usageSeconds(item.total_ms)],
+        ["排队", usageSeconds(item.queue_ms)],
+        ["记忆", usageSeconds(item.memory_ms)],
+        ["上下文", usageSeconds(item.context_ms)],
+        ["App Server 启动", usageSeconds(item.app_server_start_ms)],
+        ["请求提交", usageSeconds(item.request_submit_ms)],
+        ["原始首字", usageSeconds(item.first_raw_text_ms)],
+        ["发布首字", usageSeconds(item.first_published_delta_ms ?? item.first_delta_ms)],
+        ["通道总计", usageSeconds(item.provider_total_ms)],
+        ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
+        ["投影模式", item.projection_mode || "未记录"],
+        ["输入字符", usageNumber(item.input_chars)],
+        ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+      ]) fields.append(usageField(label, value));
+      detail.append(fields);
+      card.append(header, row, detail);
+      target.append(card);
     }
   } catch (error) {
-    target.textContent = error.message;
+    target.textContent = `读取失败：${error.message}`;
   }
+}
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", refreshReplyDiagnostics);
+document.querySelector("#openUsageStats").addEventListener("click", () => go("stats"));
+document.querySelector("#showChatTokenUsage").checked = showChatTokenUsage;
+document.querySelector("#showChatTokenUsage").addEventListener("change", event => {
+  showChatTokenUsage = event.target.checked;
+  localStorage.setItem(SHOW_CHAT_TOKEN_KEY, showChatTokenUsage ? "1" : "0");
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "ai") render(message, { autoScroll: false, animate: false });
+  }
+  messages.scrollTop = scrollTop;
 });
+async function loadUsageSettings() {
+  try {
+    const response = await fetch(`${API}/app/usage-settings`);
+    if (!response.ok) throw new Error("设置读取失败");
+    const { detail_logging } = await response.json();
+    document.querySelector("#detailLoggingToggle").checked = detail_logging === true;
+  } catch (error) {
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  }
+}
+document.querySelector("#detailLoggingToggle").addEventListener("change", async event => {
+  const element = event.target;
+  const value = element.checked;
+  element.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/usage-settings`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: value }),
+    });
+    if (!response.ok) throw new Error("保存失败");
+    document.querySelector("#usageSettingsStatus").textContent = value
+      ? "已开启新回复的详细诊断记录。" : "已关闭新回复的详细诊断记录；基本统计仍保存。";
+  } catch (error) {
+    element.checked = !value;
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  } finally { element.disabled = false; }
+});
+loadUsageSettings();
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
@@ -2155,6 +2264,220 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   } catch (error) { settingsMessage.textContent = error.message; }
 });
 
+/* Local-only usage analytics: query lightweight metrics aggregates, never message text. */
+let usageStatsRequest = 0;
+const usageModelFilter = document.querySelector("#statsModelFilter");
+const usagePeriod = document.querySelector("#statsPeriod");
+
+function usagePanelMessage(element, message) {
+  element.replaceChildren();
+  const note = document.createElement("p");
+  note.className = "stats-empty";
+  note.textContent = message;
+  element.append(note);
+}
+function usageTile(name, value) {
+  const tile = document.createElement("div");
+  tile.className = "stats-tile";
+  const label = document.createElement("small");
+  label.textContent = name;
+  const number = document.createElement("strong");
+  number.textContent = value;
+  tile.append(label, number);
+  return tile;
+}
+function usageModelName(provider, model) {
+  const label = ROUTES.find(([id]) => id === provider)?.[1] || provider || "未知通道";
+  return model ? label + " · " + model : label + " · 未报告模型名";
+}
+function usageCacheRate(row) {
+  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
+}
+function usageDailyLine(target, rows, field, format, fixedMax = 0) {
+  target.replaceChildren();
+  const points = rows.map((row, index) => {
+    const value = row[field];
+    return { date: row.day, index, value: Number.isFinite(value) ? value : null };
+  });
+  const available = points.filter(point => point.value !== null);
+  if (!available.length) return usagePanelMessage(target, "所选时间内尚无可用数据。");
+  const max = fixedMax || Math.max(1, ...available.map(point => point.value));
+  const w = 540, h = 190, left = 42, right = 12, top = 18, bottom = 38;
+  const plotWidth = w - left - right, plotHeight = h - top - bottom;
+  const spaceX = index => left + plotWidth * index / Math.max(1, points.length - 1);
+  const spaceY = value => top + plotHeight * (1 - value / max);
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 540 190");
+  svg.setAttribute("class", "stats-chart");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "每日" + (field === "cache_hit_percent" ? "缓存命中率" : "回复耗时") + "趋势");
+  const node = (name, attrs, value) => {
+    const item = document.createElementNS(ns, name);
+    for (const [key, val] of Object.entries(attrs)) item.setAttribute(key, String(val));
+    if (value != null) item.textContent = value;
+    svg.append(item);
+    return item;
+  };
+  for (let step = 0; step <= 4; step++) {
+    const v = max * step / 4;
+    const y = spaceY(v);
+    node("line", { x1: left, y1: y, x2: w-right, y2: y, stroke: "#d9e5ef", "stroke-width": 1 });
+    node("text", { x: left-7, y: y+4, "text-anchor": "end", class: "stats-chart-label" }, format(v));
+  }
+  let path = "";
+  let previous = -2;
+  for (const point of available) {
+    path += (point.index === previous + 1 ? " L" : " M") + spaceX(point.index).toFixed(2) + "," + spaceY(point.value).toFixed(2);
+    previous = point.index;
+  }
+  node("path", { d: path, fill: "none", stroke: "#639bcc", "stroke-width": 3, "stroke-linecap": "round", "stroke-linejoin": "round" });
+  for (const point of available) {
+    const circle = node("circle", { cx: spaceX(point.index), cy: spaceY(point.value), r: 3.5, fill: "#fff", stroke: "#6097c5", "stroke-width": 2 });
+    const tip = document.createElementNS(ns, "title");
+    tip.textContent = point.date + " · " + format(point.value);
+    circle.append(tip);
+  }
+  const first = rows[0]?.day || "";
+  const last = rows[rows.length - 1]?.day || "";
+  node("text", { x: left, y: h-9, class: "stats-chart-label" }, first.slice(5));
+  node("text", { x: w-right, y: h-9, "text-anchor": "end", class: "stats-chart-label" }, last.slice(5));
+  target.append(svg);
+}
+function usageModelBreakdown(target, models) {
+  target.replaceChildren();
+  if (!models.length) return usagePanelMessage(target, "暂无模型统计。");
+  const max = Math.max(1, ...models.map(item => item.replies || 0));
+  for (const item of models) {
+    const row = document.createElement("div");
+    row.className = "stats-model-row";
+    const head = document.createElement("div");
+    head.className = "stats-model-head";
+    const title = document.createElement("strong");
+    title.textContent = usageModelName(item.provider_id, item.model_id);
+    const count = document.createElement("span");
+    count.textContent = usageNumber(item.replies) + " 次回复";
+    head.append(title, count);
+    const track = document.createElement("div");
+    track.className = "stats-bar";
+    const fill = document.createElement("i");
+    fill.style.width = Math.max(0, Math.min(100, (item.replies || 0) / max * 100)) + "%";
+    track.append(fill);
+    const detail = document.createElement("div");
+    detail.className = "stats-model-detail";
+    const tokens = document.createElement("span");
+    tokens.textContent = "输入 " + usageNumber(item.input_tokens) + " · 输出 " + usageNumber(item.output_tokens);
+    const cache = document.createElement("span");
+    cache.textContent = "缓存 " + usageCacheRate(item);
+    detail.append(tokens, cache);
+    row.append(head, track, detail);
+    target.append(row);
+  }
+}
+function usageActivityHeatmap(target, data, period) {
+  target.replaceChildren();
+  if (!data.length) return usagePanelMessage(target, "暂无回复活跃记录。");
+  const byDay = new Map(data.map(item => [item.day, item.replies]));
+  const totalDays = period === 0 ? 365 : Math.min(period, 365);
+  const today = new Date();
+  const grid = document.createElement("div");
+  grid.className = "stats-heatmap";
+  for (let offset = totalDays - 1; offset >= 0; offset--) {
+    const date = new Date(today.getTime());
+    date.setUTCHours(12, 0, 0, 0);
+    date.setUTCDate(date.getUTCDate() - offset);
+    const key = date.toISOString().slice(0, 10);
+    const count = byDay.get(key) || 0;
+    const square = document.createElement("span");
+    square.dataset.level = String(count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 12 ? 3 : 4);
+    square.title = key + " · " + count + " 次回复（UTC）";
+    grid.append(square);
+  }
+  target.append(grid);
+  const footnote = document.createElement("p");
+  footnote.className = "stats-hint";
+  footnote.textContent = "近 " + totalDays + " 天；每天一格，颜色越深表示当日记录的回复越多。按 UTC 日期归档。";
+  target.append(footnote);
+}
+function usageHistoryTable(target, days) {
+  target.replaceChildren();
+  if (!days.length) return usagePanelMessage(target, "还没有缓存历史数据。");
+  const table = document.createElement("div");
+  table.className = "stats-daily-table";
+  const header = document.createElement("div");
+  header.className = "stats-daily-row";
+  for (const text of ["日期（UTC）", "缓存命中率", "有缓存统计/回复数"]) {
+    const cell = document.createElement("strong");
+    cell.textContent = text;
+    header.append(cell);
+  }
+  table.append(header);
+  for (const item of [...days].reverse()) {
+    const row = document.createElement("div");
+    row.className = "stats-daily-row";
+    for (const value of [
+      item.day,
+      usageCacheRate(item),
+      (item.cache_reported || 0) + " / " + (item.replies || 0),
+    ]) {
+      const cell = document.createElement("span");
+      cell.textContent = String(value);
+      row.append(cell);
+    }
+    table.append(row);
+  }
+  target.append(table);
+}
+async function loadUsageStats() {
+  if (currentView() !== "stats") return;
+  const token = ++usageStatsRequest;
+  const notice = document.querySelector("#statsNotice");
+  notice.textContent = "正在读取本地统计…";
+  let provider = "", model = "";
+  if (usageModelFilter.value) {
+    try { [provider, model] = JSON.parse(usageModelFilter.value); } catch {}
+  }
+  const params = new URLSearchParams({ days: usagePeriod.value, provider, model });
+  try {
+    const response = await fetch(API + "/app/usage-stats?" + params.toString());
+    if (!response.ok) throw new Error("统计接口不可用");
+    const result = await response.json();
+    if (token !== usageStatsRequest || currentView() !== "stats") return;
+    const previousChoice = usageModelFilter.value;
+    usageModelFilter.replaceChildren(new Option("全部模型", ""));
+    for (const item of result.model_options || []) {
+      const value = JSON.stringify([item.provider_id, item.model_id]);
+      usageModelFilter.add(new Option(usageModelName(item.provider_id, item.model_id), value));
+    }
+    if ([...usageModelFilter.options].some(opt => opt.value === previousChoice)) usageModelFilter.value = previousChoice;
+    const summary = result.summary || {};
+    notice.textContent = "已有 " + usageNumber(result.historical_conversations) + " 个会话、" + usageNumber(result.historical_messages) +
+      " 条历史消息。下方用量只统计升级后有记录的 AI 回复。";
+    const tiles = document.querySelector("#statsSummary");
+    tiles.replaceChildren(
+      usageTile("已记录 AI 回复", usageNumber(summary.replies)),
+      usageTile("成功回复", usageNumber(summary.succeeded)),
+      usageTile("输入 Token", usageNumber(summary.input_tokens)),
+      usageTile("输出 Token", usageNumber(summary.output_tokens)),
+      usageTile("缓存 Token", usageNumber(summary.cached_tokens)),
+      usageTile("总体缓存命中", usageCacheRate(summary)),
+      usageTile("平均回复耗时", usageSeconds(summary.avg_elapsed_ms)),
+      usageTile("有缓存统计的回复", usageNumber(summary.cache_reported)),
+    );
+    usageDailyLine(document.querySelector("#statsCacheTrend"), result.days || [], "cache_hit_percent", n => n.toFixed(0) + "%", 100);
+    usageDailyLine(document.querySelector("#statsLatencyTrend"), (result.days || []).map(item => ({
+      ...item, elapsed_seconds: Number.isFinite(item.avg_elapsed_ms) ? item.avg_elapsed_ms / 1000 : null,
+    })), "elapsed_seconds", n => n.toFixed(1) + "s");
+    usageModelBreakdown(document.querySelector("#statsModelSplit"), result.models || []);
+    usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [], Number(usagePeriod.value));
+    usageHistoryTable(document.querySelector("#statsCacheHistory"), result.days || []);
+  } catch (error) {
+    if (token === usageStatsRequest) notice.textContent = "读取失败：" + error.message;
+  }
+}
+usagePeriod.addEventListener("change", loadUsageStats);
+usageModelFilter.addEventListener("change", loadUsageStats);
+document.querySelector("#statsBack").addEventListener("click", () => go("settings"));
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
 let conversationListSignature = null;
@@ -2769,7 +3092,21 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
+  const usage = message.meta?.usage;
+  const usageLine = showChatTokenUsage && message.from === "ai" && usage
+    && [usage.input_tokens, usage.output_tokens, usage.elapsed_ms].some(Number.isFinite)
+    ? document.createElement("div") : null;
+  if (usageLine) {
+    usageLine.className = "message-usage-line";
+    const summary = [
+      Number.isFinite(usage.input_tokens) ? `输入 ${usage.input_tokens.toLocaleString()} tokens` : null,
+      Number.isFinite(usage.cached_input_tokens) ? `缓存 ${usage.cached_input_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.output_tokens) ? `输出 ${usage.output_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.elapsed_ms) ? `耗时 ${(usage.elapsed_ms / 1000).toFixed(1)}秒` : null,
+    ].filter(Boolean);
+    usageLine.textContent = summary.join(" · ");
+  }
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
