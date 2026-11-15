@@ -1566,7 +1566,10 @@ class LocalExecutor:
                 cached_tokens = details.get("cached_tokens")
             return {
                 "text": reply, "thread_id": thread_id,
-                "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
+                "usage": {
+                    "input_tokens": input_tokens, "cached_input_tokens": cached_tokens,
+                    "output_tokens": raw_usage.get("output_tokens" if anthropic else "completion_tokens"),
+                },
             }
         if native_result is None:
             try:
@@ -1608,6 +1611,7 @@ class LocalExecutor:
             "usage": {
                 "input_tokens": input_tokens,
                 "cached_input_tokens": cached_tokens,
+                "output_tokens": raw_usage.get("output_tokens" if anthropic else "completion_tokens"),
             },
         }
 
@@ -1712,6 +1716,7 @@ class LocalExecutor:
             "usage": {
                 "input_tokens": input_tokens,
                 "cached_input_tokens": cache_read if isinstance(cache_read, int) and cache_read >= 0 else None,
+                "output_tokens": reported_usage.get("output_tokens"),
             },
         }
 

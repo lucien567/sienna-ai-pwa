@@ -421,7 +421,21 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
+  const usage = message.meta?.usage;
+  const usageLine = showChatTokenUsage && message.from === "ai" && usage
+    && [usage.input_tokens, usage.output_tokens, usage.elapsed_ms].some(Number.isFinite)
+    ? document.createElement("div") : null;
+  if (usageLine) {
+    usageLine.className = "message-usage-line";
+    const summary = [
+      Number.isFinite(usage.input_tokens) ? `输入 ${usage.input_tokens.toLocaleString()} tokens` : null,
+      Number.isFinite(usage.cached_input_tokens) ? `缓存 ${usage.cached_input_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.output_tokens) ? `输出 ${usage.output_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.elapsed_ms) ? `耗时 ${(usage.elapsed_ms / 1000).toFixed(1)}秒` : null,
+    ].filter(Boolean);
+    usageLine.textContent = summary.join(" · ");
+  }
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

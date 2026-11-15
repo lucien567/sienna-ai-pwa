@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=98">
+  <link rel="stylesheet" href="app.css?v=100">
 </head>
 <body>
   <section id="login" class="login">
@@ -227,8 +227,13 @@
         <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
           <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
-          <button id="refreshReplyDiagnostics" class="secondary-button" type="button">查看最近回复</button>
-          <div id="replyDiagnostics" class="muted" role="status"></div>
+          <div class="usage-actions"><button id="refreshReplyDiagnostics" class="secondary-button" type="button">刷新最近回复</button><button id="openUsageStats" class="primary-button" type="button">查看使用统计</button></div>
+          <div id="replyDiagnostics" class="reply-diagnostics" role="status">点击“刷新最近回复”查看记录。</div>
+          <div class="usage-preferences">
+            <label class="usage-toggle"><span><strong>聊天中显示 Token 统计</strong><small>在 AI 回复下显示简短用量和耗时；仅本设备有效</small></span><input type="checkbox" id="showChatTokenUsage"></label>
+            <label class="usage-toggle"><span><strong>记录详细诊断日志</strong><small>关闭后仍保存基本用量与耗时，不再持久保存新的技术明细</small></span><input type="checkbox" id="detailLoggingToggle" checked></label>
+            <p id="usageSettingsStatus" class="muted" role="status"></p>
+          </div>
         </section>
         <section class="settings-section hidden" data-settings-category="personalization">
           <h2>个性化指令</h2>
@@ -302,6 +307,21 @@
         <p id="memoryListStatus" class="muted" role="status"></p>
         <div id="memoryList" class="memory-list"></div>
         <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
+      </div>
+    </section>
+
+    <section id="statsView" class="view stats-view hidden" aria-labelledby="statsTitle">
+      <header class="page-header"><button id="statsBack" class="plain-button" type="button" aria-label="返回诊断设置">‹</button><h1 id="statsTitle">使用统计</h1><span aria-hidden="true"></span></header>
+      <div class="stats-body">
+        <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label></div>
+        <p id="statsNotice" class="stats-notice" role="status">正在读取使用数据…</p>
+        <div id="statsSummary" class="stats-summary-grid"></div>
+        <section class="stats-panel"><h2>缓存命中率趋势</h2><p class="stats-hint">按日汇总实际报告缓存用量的请求；未报告缓存数据的不参与比例计算。</p><div id="statsCacheTrend"></div></section>
+        <section class="stats-panel"><h2>回复耗时趋势</h2><p class="stats-hint">成功回复的平均完整等待时间。</p><div id="statsLatencyTrend"></div></section>
+        <section class="stats-panel"><h2>模型使用分布</h2><p class="stats-hint">按实际调用时使用的模型分别记录，不随会话切换而改变。</p><div id="statsModelSplit"></div></section>
+        <section class="stats-panel"><h2>每日回复活跃度</h2><div id="statsActivity"></div></section>
+        <section class="stats-panel"><h2>缓存历史分析</h2><div id="statsCacheHistory"></div></section>
+        <p class="stats-footnote">统计来自本地 SQLite 中已记录的 AI 回复。升级前未保存的 Token 用量无法补回；模型未提供的缓存数据不会视为 0%。</p>
       </div>
     </section>
 
@@ -463,6 +483,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=103"></script>
+  <script type="module" src="app.js?v=105"></script>
 </body>
 </html>

@@ -11,6 +11,8 @@ const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
 const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const SHOW_CHAT_TOKEN_KEY = "sienna_chat_show_token_usage";
+let showChatTokenUsage = localStorage.getItem(SHOW_CHAT_TOKEN_KEY) === "1";
 const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
 const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
 let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
@@ -66,6 +68,7 @@ const views = {
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
   reading: document.querySelector("#readingView"),
+  stats: document.querySelector("#statsView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();

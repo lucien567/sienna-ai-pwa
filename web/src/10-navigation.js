@@ -131,7 +131,7 @@ function hideTypingIndicator() {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats)$/)?.[1] || "home";
 }
 
 function showView() {
@@ -144,6 +144,7 @@ function showView() {
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
+  if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
 }

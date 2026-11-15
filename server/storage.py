@@ -12,7 +12,8 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Iterator
 
@@ -94,6 +95,24 @@ class ChatStorage:
                       key TEXT PRIMARY KEY,
                       value TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS reply_metrics (
+                      assistant_message_id INTEGER PRIMARY KEY,
+                      conversation_id TEXT NOT NULL,
+                      user_message_id INTEGER NOT NULL,
+                      provider_id TEXT NOT NULL,
+                      model_id TEXT NOT NULL DEFAULT '',
+                      status TEXT NOT NULL,
+                      recorded_at TEXT NOT NULL,
+                      elapsed_ms INTEGER,
+                      input_tokens INTEGER,
+                      cached_input_tokens INTEGER,
+                      output_tokens INTEGER,
+                      detail_json TEXT NOT NULL DEFAULT '{}',
+                      FOREIGN KEY (assistant_message_id) REFERENCES messages(id) ON DELETE CASCADE
+                    );
+                    CREATE INDEX IF NOT EXISTS reply_metrics_recorded_at ON reply_metrics (recorded_at);
+                    CREATE INDEX IF NOT EXISTS reply_metrics_provider_model_date
+                      ON reply_metrics (provider_id, model_id, recorded_at);
                     CREATE TABLE IF NOT EXISTS push_subscriptions (
                       endpoint TEXT PRIMARY KEY,
                       p256dh TEXT NOT NULL,
@@ -892,6 +911,205 @@ class ChatStorage:
             )
         return text
 
+    def get_reply_detail_logging(self) -> bool:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT value FROM app_preferences WHERE key = 'reply_detail_logging'"
+            ).fetchone()
+        return row is None or row["value"] == "1"
+
+    def set_reply_detail_logging(self, enabled: bool) -> bool:
+        if not isinstance(enabled, bool):
+            raise ValueError("enabled must be boolean")
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO app_preferences(key, value) VALUES('reply_detail_logging', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                ("1" if enabled else "0",),
+            )
+        return enabled
+
+    def record_reply_metric(
+        self, assistant_message_id: int, conversation_id: str,
+        user_message_id: int, provider_id: str, model_id: str,
+        diagnostic: dict[str, object],
+    ) -> None:
+        """One compact metadata row per assistant message; no prompt or response text."""
+        self.initialize()
+        def count(key: str) -> int | None:
+            value = diagnostic.get(key)
+            return value if type(value) is int and value >= 0 else None
+        timestamp = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            pref = db.execute(
+                "SELECT value FROM app_preferences WHERE key = 'reply_detail_logging'"
+            ).fetchone()
+            log_details = pref is None or pref["value"] == "1"
+            detail = {
+                key: value for key, value in diagnostic.items()
+                if key not in {"provider", "message_id", "status"}
+            } if log_details else {}
+            db.execute(
+                """
+                INSERT INTO reply_metrics
+                  (assistant_message_id, conversation_id, user_message_id,
+                   provider_id, model_id, status, recorded_at, elapsed_ms,
+                   input_tokens, cached_input_tokens, output_tokens, detail_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(assistant_message_id) DO UPDATE SET
+                  user_message_id = excluded.user_message_id,
+                  provider_id = excluded.provider_id, model_id = excluded.model_id,
+                  status = excluded.status, recorded_at = excluded.recorded_at,
+                  elapsed_ms = excluded.elapsed_ms,
+                  input_tokens = excluded.input_tokens,
+                  cached_input_tokens = excluded.cached_input_tokens,
+                  output_tokens = excluded.output_tokens,
+                  detail_json = excluded.detail_json
+                """,
+                (
+                    assistant_message_id, conversation_id, user_message_id,
+                    provider_id, model_id, str(diagnostic.get("status") or "unknown"),
+                    timestamp, count("elapsed_ms"), count("input_tokens"),
+                    count("cached_input_tokens"), count("output_tokens"),
+                    json.dumps(detail, ensure_ascii=False, separators=(",", ":")),
+                ),
+            )
+
+    def recent_reply_metrics(self, limit: int = 50) -> list[dict[str, object]]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                "SELECT * FROM reply_metrics ORDER BY recorded_at DESC, assistant_message_id DESC LIMIT ?",
+                (max(1, min(int(limit), 100)),),
+            ).fetchall()
+        result = []
+        for row in rows:
+            item = dict(row)
+            details = json.loads(item.pop("detail_json") or "{}")
+            item.update(details if isinstance(details, dict) else {})
+            item["provider"] = item["provider_id"]
+            item["message_id"] = item["user_message_id"]
+            item["cache_hit_percent"] = (
+                round(100 * item["cached_input_tokens"] / item["input_tokens"], 1)
+                if isinstance(item["cached_input_tokens"], int)
+                and isinstance(item["input_tokens"], int) and item["input_tokens"] > 0
+                and 0 <= item["cached_input_tokens"] <= item["input_tokens"]
+                else None
+            )
+            result.append(item)
+        return result
+
+    def usage_overview(
+        self, days: int = 30, provider: str = "", model: str = "",
+        tz_name: str = "UTC",
+    ) -> dict[str, object]:
+        """Summarize recorded replies by the device's calendar day, not UTC date."""
+        if days not in {0, 7, 30, 90, 365}:
+            raise ValueError("invalid days")
+        if not isinstance(tz_name, str) or not tz_name or len(tz_name) > 100:
+            raise ValueError("invalid time zone")
+        try:
+            local_zone = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+            raise ValueError("invalid time zone") from exc
+        self.initialize()
+        today = datetime.now(local_zone).date()
+        start_day = today - timedelta(days=days - 1) if days else None
+        conditions = []
+        args: list[object] = []
+        if start_day is not None:
+            # Local midnight determines the UTC cutoff, including DST boundaries.
+            cutoff = datetime.combine(start_day, datetime_time.min, tzinfo=local_zone)
+            conditions.append("recorded_at >= ?")
+            args.append(cutoff.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"))
+        base_conditions = list(conditions)
+        base_args = list(args)
+        if provider:
+            conditions.append("provider_id = ?")
+            args.append(provider)
+        if model:
+            conditions.append("model_id = ?")
+            args.append(model)
+        where = " WHERE " + " AND ".join(conditions) if conditions else ""
+        base_where = " WHERE " + " AND ".join(base_conditions) if base_conditions else ""
+        aggregates = """
+          COUNT(*) AS replies,
+          COUNT(DISTINCT conversation_id) AS conversations,
+          SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
+          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
+          SUM(COALESCE(input_tokens, 0)) AS input_tokens,
+          SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+          SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS input_reported,
+          SUM(CASE WHEN output_tokens IS NOT NULL THEN 1 ELSE 0 END) AS output_reported,
+          SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
+                   THEN cached_input_tokens ELSE 0 END) AS cached_tokens,
+          SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
+                   THEN input_tokens ELSE 0 END) AS cache_eligible_tokens,
+          SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
+                   THEN 1 ELSE 0 END) AS cache_reported,
+          AVG(CASE WHEN status = 'succeeded' THEN elapsed_ms ELSE NULL END) AS avg_elapsed_ms
+        """
+        def normalize(record: object) -> dict[str, object]:
+            item = dict(record)
+            for key in ("replies", "conversations", "succeeded", "failed", "input_tokens",
+                        "output_tokens", "input_reported", "output_reported",
+                        "cached_tokens", "cache_eligible_tokens", "cache_reported"):
+                item[key] = int(item.get(key) or 0)
+            item["avg_elapsed_ms"] = (
+                round(float(item["avg_elapsed_ms"])) if item.get("avg_elapsed_ms") is not None else None
+            )
+            denom = item["cache_eligible_tokens"]
+            item["cache_hit_percent"] = (
+                round(100 * item["cached_tokens"] / denom, 1) if denom else None
+            )
+            return item
+        def local_day(instant: str) -> str:
+            return datetime.fromisoformat(instant.replace("Z", "+00:00")).astimezone(
+                local_zone
+            ).date().isoformat()
+
+        with self._database() as db:
+            db.create_function("usage_local_day", 1, local_day, deterministic=True)
+            total = normalize(db.execute(
+                f"SELECT {aggregates} FROM reply_metrics{where}", args
+            ).fetchone())
+            days_rows = db.execute(
+                f"SELECT usage_local_day(recorded_at) AS day, {aggregates} "
+                f"FROM reply_metrics{where} GROUP BY day ORDER BY day",
+                args,
+            ).fetchall()
+            model_rows = db.execute(
+                f"SELECT provider_id, model_id, {aggregates} "
+                f"FROM reply_metrics{where} GROUP BY provider_id, model_id "
+                f"ORDER BY replies DESC, provider_id, model_id",
+                args,
+            ).fetchall()
+            model_options = db.execute(
+                "SELECT provider_id, model_id, COUNT(*) AS replies FROM reply_metrics"
+                + base_where
+                + " GROUP BY provider_id, model_id ORDER BY replies DESC, provider_id, model_id",
+                base_args,
+            ).fetchall()
+            # Counts include all historical messages, but usage only includes recorded reply metrics.
+            conversation_count = db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
+            message_count = db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
+        return {
+            "period_days": days, "provider": provider, "model": model,
+            "time_zone": tz_name,
+            "start_day": (start_day.isoformat() if start_day is not None
+                          else (str(days_rows[0]["day"]) if days_rows else today.isoformat())),
+            "end_day": today.isoformat(),
+            "summary": total,
+            "days": [normalize(row) for row in days_rows],
+            "models": [normalize(row) for row in model_rows],
+            "model_options": [dict(row) for row in model_options],
+            "historical_conversations": conversation_count,
+            "historical_messages": message_count,
+            "note": "Token totals cover only replies recorded since this update; missing provider usage is not estimated.",
+        }
+
     def list_conversations(self) -> list[dict[str, object]]:
         self.initialize()
         with self._database() as db:
@@ -1162,9 +1380,14 @@ class ChatStorage:
         with self._database() as db:
             rows = db.execute(
                 """
-                SELECT * FROM messages
-                WHERE conversation_id = ? AND id > ?
-                ORDER BY id ASC
+                SELECT m.*, r.input_tokens AS metric_input_tokens,
+                  r.cached_input_tokens AS metric_cached_input_tokens,
+                  r.output_tokens AS metric_output_tokens,
+                  r.elapsed_ms AS metric_elapsed_ms, r.provider_id AS metric_provider_id,
+                  r.model_id AS metric_model_id
+                FROM messages AS m LEFT JOIN reply_metrics AS r ON r.assistant_message_id = m.id
+                WHERE m.conversation_id = ? AND m.id > ?
+                ORDER BY m.id ASC
                 LIMIT ?
                 """,
                 (conversation_id, since, limit),
@@ -1188,9 +1411,14 @@ class ChatStorage:
             rows = db.execute(
                 f"""
                 SELECT * FROM (
-                  SELECT * FROM messages
-                  WHERE conversation_id = ? {bound}
-                  ORDER BY id DESC
+                  SELECT m.*, r.input_tokens AS metric_input_tokens,
+                    r.cached_input_tokens AS metric_cached_input_tokens,
+                    r.output_tokens AS metric_output_tokens,
+                    r.elapsed_ms AS metric_elapsed_ms, r.provider_id AS metric_provider_id,
+                    r.model_id AS metric_model_id
+                  FROM messages AS m LEFT JOIN reply_metrics AS r ON r.assistant_message_id = m.id
+                  WHERE m.conversation_id = ? {bound.replace('id <', 'm.id <')}
+                  ORDER BY m.id DESC
                   LIMIT ?
                 )
                 ORDER BY id ASC
