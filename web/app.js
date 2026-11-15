@@ -1433,6 +1433,10 @@ async function openModelSheet() {
 
 function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
+  if (category === "advanced") {
+    loadUsageSettings();
+    refreshReplyDiagnostics();
+  }
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
   const update = () => {
@@ -2182,7 +2186,6 @@ document.querySelector("#detailLoggingToggle").addEventListener("change", async 
     document.querySelector("#usageSettingsStatus").textContent = error.message;
   } finally { element.disabled = false; }
 });
-loadUsageSettings();
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
@@ -2366,7 +2369,8 @@ function usageModelBreakdown(target, models) {
     const detail = document.createElement("div");
     detail.className = "stats-model-detail";
     const tokens = document.createElement("span");
-    tokens.textContent = "输入 " + usageNumber(item.input_tokens) + " · 输出 " + usageNumber(item.output_tokens);
+    tokens.textContent = "输入 " + (item.input_reported ? usageNumber(item.input_tokens) : "未提供") +
+      " · 输出 " + (item.output_reported ? usageNumber(item.output_tokens) : "未提供");
     const cache = document.createElement("span");
     cache.textContent = "缓存 " + usageCacheRate(item);
     detail.append(tokens, cache);
@@ -2450,6 +2454,7 @@ async function loadUsageStats() {
       usageModelFilter.add(new Option(usageModelName(item.provider_id, item.model_id), value));
     }
     if ([...usageModelFilter.options].some(opt => opt.value === previousChoice)) usageModelFilter.value = previousChoice;
+    else if (previousChoice) { usageModelFilter.value = ""; loadUsageStats(); return; }
     const summary = result.summary || {};
     notice.textContent = "已有 " + usageNumber(result.historical_conversations) + " 个会话、" + usageNumber(result.historical_messages) +
       " 条历史消息。下方用量只统计升级后有记录的 AI 回复。";
@@ -2457,9 +2462,9 @@ async function loadUsageStats() {
     tiles.replaceChildren(
       usageTile("已记录 AI 回复", usageNumber(summary.replies)),
       usageTile("成功回复", usageNumber(summary.succeeded)),
-      usageTile("输入 Token", usageNumber(summary.input_tokens)),
-      usageTile("输出 Token", usageNumber(summary.output_tokens)),
-      usageTile("缓存 Token", usageNumber(summary.cached_tokens)),
+      usageTile("输入 Token", summary.input_reported ? usageNumber(summary.input_tokens) : "未提供"),
+      usageTile("输出 Token", summary.output_reported ? usageNumber(summary.output_tokens) : "未提供"),
+      usageTile("缓存 Token", summary.cache_reported ? usageNumber(summary.cached_tokens) : "未提供"),
       usageTile("总体缓存命中", usageCacheRate(summary)),
       usageTile("平均回复耗时", usageSeconds(summary.avg_elapsed_ms)),
       usageTile("有缓存统计的回复", usageNumber(summary.cache_reported)),

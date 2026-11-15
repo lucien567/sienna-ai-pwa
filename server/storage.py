@@ -1031,6 +1031,8 @@ class ChatStorage:
           SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
           SUM(COALESCE(input_tokens, 0)) AS input_tokens,
           SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+          SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS input_reported,
+          SUM(CASE WHEN output_tokens IS NOT NULL THEN 1 ELSE 0 END) AS output_reported,
           SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
                    THEN cached_input_tokens ELSE 0 END) AS cached_tokens,
           SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
@@ -1042,7 +1044,8 @@ class ChatStorage:
         def normalize(record: object) -> dict[str, object]:
             item = dict(record)
             for key in ("replies", "conversations", "succeeded", "failed", "input_tokens",
-                        "output_tokens", "cached_tokens", "cache_eligible_tokens", "cache_reported"):
+                        "output_tokens", "input_reported", "output_reported",
+                        "cached_tokens", "cache_eligible_tokens", "cache_reported"):
                 item[key] = int(item.get(key) or 0)
             item["avg_elapsed_ms"] = (
                 round(float(item["avg_elapsed_ms"])) if item.get("avg_elapsed_ms") is not None else None

@@ -289,6 +289,10 @@ async function openModelSheet() {
 
 function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
+  if (category === "advanced") {
+    loadUsageSettings();
+    refreshReplyDiagnostics();
+  }
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
   const update = () => {
@@ -1038,7 +1042,6 @@ document.querySelector("#detailLoggingToggle").addEventListener("change", async 
     document.querySelector("#usageSettingsStatus").textContent = error.message;
   } finally { element.disabled = false; }
 });
-loadUsageSettings();
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
