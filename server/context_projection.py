@@ -24,7 +24,7 @@ _FALLBACK_TOKENS = 24_000
 _MAX_CAPSULE_TOKENS = 2_000
 _MAX_REBUILD_TOKENS = 200_000
 _MESSAGE_OVERHEAD = 8
-_SUMMARY_TIMEOUT_SECONDS = 45
+_SUMMARY_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)
@@ -119,7 +119,7 @@ def _valid_capsule(
         return None
     items = value.get("items")
     bridge = value.get("bridge")
-    if not isinstance(items, list) or len(items) > 12 or not isinstance(bridge, str):
+    if not isinstance(items, list) or not isinstance(bridge, str):
         return None
     for item in items:
         if not isinstance(item, dict):
