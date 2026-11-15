@@ -1076,6 +1076,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
+    async def test_manual_summary_saves_and_preserves_concurrent_edits(self):
+        from server.main import SummaryContentEdit, compress_conversation_summary, edit_conversation_summary
+
+        self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="一段摘要")):
+            result = await compress_conversation_summary("main")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["text"], "一段摘要")
+        self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+        edited = await edit_conversation_summary(
+            "main", SummaryContentEdit(updated_at=result["updated_at"], text="人工修订"),
+        )
+        self.assertEqual(edited["text"], "人工修订")
+        self.assertTrue(edited["manually_edited"])
+
+        # A new edit made while the model works must not be overwritten.
+        self.storage.save_context_state("main", {"edited": True})
+
+        async def concurrent_edit(*args):
+            self.storage.save_context_state("main", {"edited": "newer"})
+            return "另一段摘要"
+
+        with patch("server.main._summarize_for_conversation", new=concurrent_edit):
+            with self.assertRaises(HTTPException) as error:
+                await compress_conversation_summary("main")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(json.loads(self.storage.get_conversation("main")["context_state"]), {"edited": "newer"})
+
     async def test_long_reading_history_keeps_raw_sqlite_but_projects_one_current_excerpt(self):
         conversation_id = "reading-long-book"
         self.storage.bind_conversation(conversation_id, "codex", "codex")
