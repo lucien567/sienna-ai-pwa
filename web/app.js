@@ -2296,6 +2296,24 @@ function usageModelName(provider, model) {
 function usageCacheRate(row) {
   return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
 }
+// Date-only values are local calendar dates from the server. Use UTC arithmetic
+// here only to advance YYYY-MM-DD keys without browser DST shifts.
+const usageDate = day => new Date(day + "T12:00:00Z");
+const usageDayKey = date => date.toISOString().slice(0, 10);
+function usageShiftDay(day, delta) {
+  const date = usageDate(day);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return usageDayKey(date);
+}
+function usageDenseDays(rows, startDay, endDay) {
+  if (!startDay || !endDay || startDay > endDay) return [];
+  const byDay = new Map(rows.map(item => [item.day, item]));
+  const all = [];
+  for (let day = startDay; day <= endDay; day = usageShiftDay(day, 1)) {
+    all.push(byDay.get(day) || { day, replies: 0, cache_hit_percent: null, avg_elapsed_ms: null });
+  }
+  return all;
+}
 function usageDailyLine(target, rows, field, format, fixedMax = 0) {
   target.replaceChildren();
   const points = rows.map((row, index) => {
@@ -2378,29 +2396,75 @@ function usageModelBreakdown(target, models) {
     target.append(row);
   }
 }
-function usageActivityHeatmap(target, data, period) {
+function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) {
   target.replaceChildren();
-  if (!data.length) return usagePanelMessage(target, "暂无回复活跃记录。");
+  if (!data.length || !startDay || !endDay) return usagePanelMessage(target, "暂无回复活跃记录。");
   const byDay = new Map(data.map(item => [item.day, item.replies]));
+  // As in Jude, the heatmap is a compact calendar of weeks. For "all"
+  // statistics, keep the heatmap to the latest year (totals remain all-time).
   const totalDays = period === 0 ? 365 : Math.min(period, 365);
-  const today = new Date();
+  const chartStart = usageShiftDay(endDay, -(totalDays - 1));
+  const gridStart = usageShiftDay(chartStart, -usageDate(chartStart).getUTCDay());
+  const weekEnd = usageShiftDay(endDay, 6 - usageDate(endDay).getUTCDay());
+  const weeks = Math.round((usageDate(weekEnd) - usageDate(gridStart)) / 86400000 / 7) + 1;
+
+  const layout = document.createElement("div");
+  layout.className = "stats-heatmap-layout";
+  const weekdays = document.createElement("div");
+  weekdays.className = "stats-heatmap-weekdays";
+  for (const label of ["日", "一", "二", "三", "四", "五", "六"]) {
+    const item = document.createElement("span");
+    item.textContent = label;
+    weekdays.append(item);
+  }
+  const scroller = document.createElement("div");
+  scroller.className = "stats-heatmap-scroll";
+  scroller.setAttribute("aria-label", "按周滚动查看每日回复");
+  const calendar = document.createElement("div");
+  calendar.className = "stats-heatmap-calendar";
+  const months = document.createElement("div");
+  months.className = "stats-heatmap-months";
   const grid = document.createElement("div");
   grid.className = "stats-heatmap";
-  for (let offset = totalDays - 1; offset >= 0; offset--) {
-    const date = new Date(today.getTime());
-    date.setUTCHours(12, 0, 0, 0);
-    date.setUTCDate(date.getUTCDate() - offset);
-    const key = date.toISOString().slice(0, 10);
-    const count = byDay.get(key) || 0;
-    const square = document.createElement("span");
-    square.dataset.level = String(count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 12 ? 3 : 4);
-    square.title = key + " · " + count + " 次回复（UTC）";
-    grid.append(square);
+
+  for (let week = 0; week < weeks; week++) {
+    const start = usageShiftDay(gridStart, week * 7);
+    const month = document.createElement("span");
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+      const date = usageShiftDay(start, dayIndex);
+      if (date.slice(8) === "01") {
+        month.textContent = date.slice(5, 7) === "01" ? date.slice(0, 4) : Number(date.slice(5, 7)) + "月";
+        break;
+      }
+    }
+    months.append(month);
+    const column = document.createElement("div");
+    column.className = "stats-heatmap-week";
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+      const date = usageShiftDay(start, dayIndex);
+      const square = document.createElement("span");
+      if (date < chartStart || date > endDay) {
+        square.className = "stats-heatmap-outside";
+        square.setAttribute("aria-hidden", "true");
+      } else {
+        const count = byDay.get(date) || 0;
+        square.dataset.level = String(count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 12 ? 3 : 4);
+        square.title = date + " · " + count + " 次回复";
+      }
+      column.append(square);
+    }
+    grid.append(column);
   }
-  target.append(grid);
+  calendar.append(months, grid);
+  scroller.append(calendar);
+  layout.append(weekdays, scroller);
+  target.append(layout);
+  scroller.scrollLeft = scroller.scrollWidth;
   const footnote = document.createElement("p");
   footnote.className = "stats-hint";
-  footnote.textContent = "近 " + totalDays + " 天；每天一格，颜色越深表示当日记录的回复越多。按 UTC 日期归档。";
+  footnote.textContent = "每列一周、每行一个星期几；颜色越深，回复越多。"
+    + (period === 0 ? "全部记录模式只展示最近一年的热力图。" : "")
+    + " 日期按 " + (timeZone || "本地时区") + " 统计。";
   target.append(footnote);
 }
 function usageHistoryTable(target, days) {
@@ -2410,7 +2474,7 @@ function usageHistoryTable(target, days) {
   table.className = "stats-daily-table";
   const header = document.createElement("div");
   header.className = "stats-daily-row";
-  for (const text of ["日期（UTC）", "缓存命中率", "有缓存统计/回复数"]) {
+  for (const text of ["日期（本地）", "缓存命中率", "有缓存统计/回复数"]) {
     const cell = document.createElement("strong");
     cell.textContent = text;
     header.append(cell);
@@ -2441,7 +2505,8 @@ async function loadUsageStats() {
   if (usageModelFilter.value) {
     try { [provider, model] = JSON.parse(usageModelFilter.value); } catch {}
   }
-  const params = new URLSearchParams({ days: usagePeriod.value, provider, model });
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const params = new URLSearchParams({ days: usagePeriod.value, provider, model, tz });
   try {
     const response = await fetch(API + "/app/usage-stats?" + params.toString());
     if (!response.ok) throw new Error("统计接口不可用");
@@ -2457,7 +2522,7 @@ async function loadUsageStats() {
     else if (previousChoice) { usageModelFilter.value = ""; loadUsageStats(); return; }
     const summary = result.summary || {};
     notice.textContent = "已有 " + usageNumber(result.historical_conversations) + " 个会话、" + usageNumber(result.historical_messages) +
-      " 条历史消息。下方用量只统计升级后有记录的 AI 回复。";
+      " 条历史消息。下方用量只统计升级后有记录的 AI 回复，每日数据按 " + (result.time_zone || tz) + " 的本地日期汇总。";
     const tiles = document.querySelector("#statsSummary");
     tiles.replaceChildren(
       usageTile("已记录 AI 回复", usageNumber(summary.replies)),
@@ -2469,12 +2534,14 @@ async function loadUsageStats() {
       usageTile("平均回复耗时", usageSeconds(summary.avg_elapsed_ms)),
       usageTile("有缓存统计的回复", usageNumber(summary.cache_reported)),
     );
-    usageDailyLine(document.querySelector("#statsCacheTrend"), result.days || [], "cache_hit_percent", n => n.toFixed(0) + "%", 100);
-    usageDailyLine(document.querySelector("#statsLatencyTrend"), (result.days || []).map(item => ({
+    const calendarDays = usageDenseDays(result.days || [], result.start_day, result.end_day);
+    usageDailyLine(document.querySelector("#statsCacheTrend"), calendarDays, "cache_hit_percent", n => n.toFixed(0) + "%", 100);
+    usageDailyLine(document.querySelector("#statsLatencyTrend"), calendarDays.map(item => ({
       ...item, elapsed_seconds: Number.isFinite(item.avg_elapsed_ms) ? item.avg_elapsed_ms / 1000 : null,
     })), "elapsed_seconds", n => n.toFixed(1) + "s");
     usageModelBreakdown(document.querySelector("#statsModelSplit"), result.models || []);
-    usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [], Number(usagePeriod.value));
+    usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [],
+      result.start_day, result.end_day, Number(usagePeriod.value), result.time_zone);
     usageHistoryTable(document.querySelector("#statsCacheHistory"), result.days || []);
   } catch (error) {
     if (token === usageStatsRequest) notice.textContent = "读取失败：" + error.message;
