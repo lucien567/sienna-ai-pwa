@@ -1617,6 +1617,10 @@ class LocalExecutor:
             config.get("bin") or "claude", "-p", "--output-format", "json", "--max-turns", "1",
             "--disallowedTools", "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write",
         ]
+        if job.get("_summary_only") is True:
+            # Do not load global CLI MCP servers or expose private memory tools
+            # to the distinct history-compression task.
+            args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
         native_catalog: list[dict[str, object]] = []
         if job.get("_summary_only") is not True and self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
             try:
