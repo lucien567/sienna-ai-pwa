@@ -699,9 +699,21 @@ async def delete_reply_conversation(conversation_id: str):
     return {"ok": True}
 
 
+def _reading_book_for_summary(conversation_id: str) -> bool:
+    if not conversation_id.startswith("reading-"):
+        return False
+    try:
+        reading_library.get(conversation_id.removeprefix("reading-"), include_content=False)
+        return True
+    except (LookupError, ReadingError):
+        return False
+
+
 def _conversation_summary_details(conversation_id: str) -> tuple[dict[str, object] | None, str, list[dict[str, object]]]:
     conversation = storage.get_conversation(conversation_id)
     if conversation is None:
+        if _reading_book_for_summary(conversation_id):
+            return None, "", []
         raise HTTPException(status_code=404, detail="会话不存在")
     latest_id = storage.latest_user_message_id(conversation_id)
     if latest_id is None:
@@ -767,6 +779,9 @@ async def update_conversation_summary_preferences(
 ):
     if reply_coordinator.is_busy(conversation_id):
         raise HTTPException(status_code=409, detail="会话正在回复，请稍后再修改")
+    if storage.get_conversation(conversation_id) is None and _reading_book_for_summary(conversation_id):
+        # Allow a book's extra instructions to be saved before the first discussion.
+        storage.bind_conversation(conversation_id, "codex", "codex")
     try:
         additional = storage.set_summary_additional_prompt(
             conversation_id, body.additional_prompt.strip(),
