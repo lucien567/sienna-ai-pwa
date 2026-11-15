@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -104,7 +105,16 @@ def _valid_capsule(
         raw = value["text"]
         if not raw.strip() or _capsule_tokens(value) > max(12_000, target_tokens * 4):
             return None
-        return value if set(value) <= {"text"} else None
+        if set(value) != {"text"}:
+            return None
+        # Optional inline evidence markers can cite either participant. They
+        # must refer to real messages from this conversation and covered span.
+        for marker in re.findall(r"【消息#(\\d+)】", raw):
+            source = messages_by_id.get(int(marker))
+            if (source is None or source.get("conversation_id") != conversation_id
+                    or int(source["id"]) > covered_through):
+                return None
+        return value
     if _capsule_tokens(value) > _MAX_CAPSULE_TOKENS:
         return None
     items = value.get("items")
