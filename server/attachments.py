@@ -17,13 +17,13 @@ MIME = {
     ".txt": "text/plain",
     ".md": "text/markdown",
 }
-IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 STORED_NAME = re.compile(r"^[a-f0-9-]+(?:\.[a-z0-9]{1,10})?$", re.IGNORECASE)
 UPLOAD_URL = re.compile(r"^/relay/uploads/([a-f0-9-]+(?:\.[a-z0-9]{1,10})?)$", re.IGNORECASE)
 
 
 class AttachmentStore:
-    def __init__(self, root: str | Path, max_bytes: int = 10 * 1024 * 1024):
+    def __init__(self, root: str | Path, max_bytes: int = 50 * 1024 * 1024):
         self.root = Path(root)
         self.max_bytes = max_bytes
 
@@ -41,6 +41,7 @@ class AttachmentStore:
             "image/png": ".png",
             "image/jpeg": ".jpg",
             "image/webp": ".webp",
+            "image/gif": ".gif",
         }.get(content_type)
         original_extension = Path(name).suffix.lower()
         if not re.fullmatch(r"\.[a-z0-9]{1,10}", original_extension, re.IGNORECASE):
@@ -72,7 +73,7 @@ class AttachmentStore:
     def resolve(self, items: object) -> list[dict[str, object]]:
         if not isinstance(items, list):
             return []
-        if len(items) > 4:
+        if len(items) > 16:
             raise HTTPException(status_code=400, detail="too many attachments")
 
         resolved = []

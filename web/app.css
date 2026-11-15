@@ -83,6 +83,22 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .pending { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: #5e6d78; font-size: .84rem; }
 .pending span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending button { min-width: auto; padding: 2px 8px; background: transparent; color: #7b5550; }
+.pending-list { display:flex; min-width:0; gap:8px; overflow-x:auto; padding:3px 2px; }
+.pending-item { display:flex; flex:none; align-items:center; gap:6px; max-width:240px; padding:5px 7px; border:1px solid rgba(156,185,205,.35); border-radius:14px; background:rgba(239,247,252,.92); }
+.pending-item img { width:38px; height:38px; flex:none; border-radius:9px; object-fit:cover; }
+.pending-item span { max-width:110px; }
+.pending-item button { min-height:36px; min-width:36px; padding:4px; color:#527895; }
+.attachment-menu { position:relative; }
+.attachment-menu > summary { list-style:none; }
+.attachment-menu > summary::-webkit-details-marker { display:none; }
+.attachment-menu-options { position:absolute; z-index:8; left:0; bottom:calc(100% + 8px); display:flex; gap:6px; padding:8px; border:1px solid rgba(255,255,255,.9); border-radius:18px; background:#edf5fb; box-shadow:0 12px 30px rgba(45,75,98,.2); }
+.attachment-menu-options button { min-width:58px; min-height:44px; padding:8px; border-radius:12px; background:rgba(255,255,255,.75); color:#466c88; white-space:nowrap; }
+.image-crop-dialog { width:min(620px,calc(100% - 24px)); max-height:90dvh; overflow-y:auto; }
+.image-crop-hint { margin:12px 16px; color:#638198; font-size:.8rem; }
+#imageCropCanvas { display:block; width:auto; max-width:calc(100% - 24px); max-height:45dvh; margin:0 auto; touch-action:none; object-fit:contain; }
+.image-crop-controls { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; padding:12px 16px; }
+.image-crop-controls label { display:flex; gap:6px; align-items:center; color:#638198; font-size:.78rem; }
+.image-crop-controls input { min-width:0; width:100%; }
 
 :where(button, summary, .attach-button, [role="tab"]) { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
 :where(button, summary, .attach-button, [role="tab"]):focus-visible { outline: 2px solid #778c78; outline-offset: 2px; }

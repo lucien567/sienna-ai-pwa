@@ -48,6 +48,17 @@ class AttachmentStoreTest(unittest.TestCase):
             self.store.resolve([{"url": "/relay/uploads/../secret.txt"}])
         self.assertEqual(error.exception.status_code, 400)
 
+    def test_gif_is_resolved_as_an_image(self):
+        uploaded = self.store.upload("animation.gif", "image/gif", b"GIF8")
+        self.assertEqual(uploaded["kind"], "image")
+        self.assertEqual(self.store.resolve([uploaded])[0]["mime"], "image/gif")
+
+    def test_multiple_images_are_not_silently_truncated(self):
+        uploaded = [self.store.upload(f"{index}.png", "image/png", b"1234") for index in range(5)]
+        self.assertEqual(len(self.store.resolve(uploaded)), 5)
+        with self.assertRaises(HTTPException):
+            self.store.resolve(uploaded * 4)
+
 
 if __name__ == "__main__":
     unittest.main()

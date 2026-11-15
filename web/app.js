@@ -1722,7 +1722,7 @@ function showProfileFields() {
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
-  const hasImage = filesToSend.some(file => file.type.startsWith("image/"));
+  const hasImage = filesToSend.some(file => imageType(file));
   if (!hasImage || !isExternalProvider(providerId)) return;
   if (!settingsData.length) {
     const response = await fetch(`${API}/app/settings`);
@@ -3527,10 +3527,206 @@ async function switchConversation(id) {
   input.focus();
 }
 
-function showSelectedFiles() {
-  pendingFiles.classList.toggle("hidden", !selectedFiles.length);
-  pendingFiles.querySelector("span").textContent = selectedFiles.map(file => file.name).join("、");
+const imageFiles = document.querySelector("#imageFiles");
+const cameraFile = document.querySelector("#cameraFile");
+const attachmentMenu = document.querySelector("#attachmentMenu");
+const imageCropDialog = document.querySelector("#imageCropDialog");
+const imageCropCanvas = document.querySelector("#imageCropCanvas");
+const cropControls = ["cropLeft", "cropTop", "cropRight", "cropBottom"].map(id => document.getElementById(id));
+let previewUrls = [];
+let cropFile = null;
+let cropImage = null;
+let cropImageUrl = "";
+let cropDrag = null;
+
+function imageType(file) {
+  if (file.type.startsWith("image/")) return file.type.toLowerCase();
+  return ({jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", webp: "image/webp", gif: "image/gif", heic: "image/heic", heif: "image/heif"})[file.name.split(".").pop().toLowerCase()] || "";
 }
+
+function showSelectedFiles() {
+  previewUrls.forEach(URL.revokeObjectURL);
+  previewUrls = [];
+  pendingFiles.classList.toggle("hidden", !selectedFiles.length);
+  const list = document.querySelector("#pendingList");
+  list.replaceChildren();
+  for (const file of selectedFiles) {
+    const item = document.createElement("div");
+    item.className = "pending-item";
+    if (imageType(file)) {
+      const image = document.createElement("img");
+      image.src = URL.createObjectURL(file);
+      previewUrls.push(image.src);
+      image.alt = "";
+      item.append(image);
+    }
+    const name = document.createElement("span");
+    name.textContent = file.name;
+    item.append(name);
+    if (imageType(file) && imageType(file) !== "image/gif") {
+      const crop = document.createElement("button");
+      crop.type = "button";
+      crop.textContent = "裁剪";
+      crop.setAttribute("aria-label", `裁剪 ${file.name}`);
+      crop.addEventListener("click", () => openImageCrop(file));
+      item.append(crop);
+    }
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `移除 ${file.name}`);
+    remove.addEventListener("click", () => {
+      if (send.disabled) return;
+      selectedFiles.splice(selectedFiles.indexOf(file), 1);
+      showSelectedFiles();
+    });
+    item.append(remove);
+    list.append(item);
+  }
+}
+
+function selectAttachments(inputNode) {
+  const additions = Array.from(inputNode.files);
+  inputNode.value = "";
+  for (const file of additions) {
+    if (selectedFiles.length >= 16) {
+      showMemoryToast("一次最多添加 16 个附件", true, 4000);
+      break;
+    }
+    const mime = imageType(file);
+    if (mime && !["image/jpeg", "image/png", "image/webp", "image/gif"].includes(mime)) {
+      showMemoryToast(`${file.name} 暂不支持此图片格式，请选择 JPEG、PNG、WebP 或 GIF`, true, 4000);
+      continue;
+    }
+    if (file.size > 50 * 1024 * 1024) {
+      showMemoryToast(`${file.name} 超过 50 MB，请选择较小的文件`, true, 4000);
+      continue;
+    }
+    selectedFiles.push(mime && file.type !== mime ? new File([file], file.name, {type: mime, lastModified: file.lastModified}) : file);
+  }
+  showSelectedFiles();
+}
+
+function drawImageCrop() {
+  if (!cropImage) return;
+  const context = imageCropCanvas.getContext("2d");
+  const w = imageCropCanvas.width, h = imageCropCanvas.height;
+  const [left, top, right, bottom] = cropControls.map(control => Number(control.value) / 100);
+  context.drawImage(cropImage, 0, 0, w, h);
+  context.fillStyle = "rgba(20,37,52,.55)";
+  context.fillRect(0, 0, w, top * h);
+  context.fillRect(0, bottom * h, w, (1 - bottom) * h);
+  context.fillRect(0, top * h, left * w, (bottom - top) * h);
+  context.fillRect(right * w, top * h, (1 - right) * w, (bottom - top) * h);
+  context.strokeStyle = "white";
+  context.lineWidth = 2;
+  context.strokeRect(left * w, top * h, (right - left) * w, (bottom - top) * h);
+}
+
+function resetImageCrop() {
+  [0, 0, 100, 100].forEach((value, index) => { cropControls[index].value = value; });
+  drawImageCrop();
+}
+
+function cropImageSize() {
+  return [cropImage.naturalWidth || cropImage.width, cropImage.naturalHeight || cropImage.height];
+}
+
+function sizeCropPreview() {
+  const [width, height] = cropImageSize();
+  const ratio = Math.min(1, 1000 / Math.max(width, height));
+  imageCropCanvas.width = Math.max(1, Math.round(width * ratio));
+  imageCropCanvas.height = Math.max(1, Math.round(height * ratio));
+  resetImageCrop();
+}
+
+function openImageCrop(file) {
+  if (send.disabled || cropImage) return;
+  document.querySelector("#imageCropStatus").textContent = "";
+  cropFile = file;
+  cropImage = new Image();
+  cropImageUrl = URL.createObjectURL(file);
+  cropImage.onload = () => {
+    sizeCropPreview();
+    imageCropDialog.showModal();
+  };
+  cropImage.onerror = () => {
+    URL.revokeObjectURL(cropImageUrl);
+    cropImageUrl = "";
+    cropImage = null;
+    showMemoryToast("无法读取这张图片，请重新选择", true, 3000);
+  };
+  cropImage.src = cropImageUrl;
+}
+
+imageCropDialog.addEventListener("close", () => {
+  if (cropImageUrl) URL.revokeObjectURL(cropImageUrl);
+  cropImageUrl = "";
+  cropImage = null;
+  cropFile = null;
+  cropDrag = null;
+});
+document.querySelector("#imageCropCancel").addEventListener("click", () => imageCropDialog.close());
+document.querySelector("#imageCropReset").addEventListener("click", resetImageCrop);
+document.querySelector("#imageCropRotate").addEventListener("click", () => {
+  if (!cropImage) return;
+  const [width, height] = cropImageSize();
+  const scale = Math.min(1, 4096 / Math.max(width, height));
+  const rotated = document.createElement("canvas");
+  rotated.width = Math.max(1, Math.round(height * scale));
+  rotated.height = Math.max(1, Math.round(width * scale));
+  const context = rotated.getContext("2d");
+  context.translate(rotated.width, 0);
+  context.rotate(Math.PI / 2);
+  context.drawImage(cropImage, 0, 0, rotated.height, rotated.width);
+  cropImage = rotated;
+  sizeCropPreview();
+});
+cropControls.forEach(control => control.addEventListener("input", () => {
+  const [left, top, right, bottom] = cropControls.map(node => Number(node.value));
+  if (left >= right) (control === cropControls[0] ? cropControls[0] : cropControls[2]).value = control === cropControls[0] ? right - 1 : left + 1;
+  if (top >= bottom) (control === cropControls[1] ? cropControls[1] : cropControls[3]).value = control === cropControls[1] ? bottom - 1 : top + 1;
+  drawImageCrop();
+}));
+
+function cropPoint(event) {
+  const rect = imageCropCanvas.getBoundingClientRect();
+  return [Math.max(0, Math.min(100, (event.clientX - rect.left) / rect.width * 100)), Math.max(0, Math.min(100, (event.clientY - rect.top) / rect.height * 100))];
+}
+imageCropCanvas.addEventListener("pointerdown", event => {
+  if (!event.isPrimary) return;
+  cropDrag = cropPoint(event);
+  imageCropCanvas.setPointerCapture(event.pointerId);
+});
+imageCropCanvas.addEventListener("pointermove", event => {
+  if (!cropDrag) return;
+  event.preventDefault();
+  const point = cropPoint(event);
+  [Math.min(cropDrag[0], point[0]), Math.min(cropDrag[1], point[1]), Math.max(cropDrag[0], point[0]), Math.max(cropDrag[1], point[1])].forEach((value, index) => { cropControls[index].value = Math.round(value); });
+  drawImageCrop();
+});
+imageCropCanvas.addEventListener("pointerup", () => { cropDrag = null; });
+imageCropCanvas.addEventListener("pointercancel", () => { cropDrag = null; });
+document.querySelector("#imageCropApply").addEventListener("click", async () => {
+  const file = cropFile, image = cropImage;
+  if (!file || !image) return;
+  const [left, top, right, bottom] = cropControls.map(control => Number(control.value) / 100);
+  if (right - left < .01 || bottom - top < .01) { document.querySelector("#imageCropStatus").textContent = "请拖动选择裁剪范围"; return; }
+  const canvas = document.createElement("canvas");
+  const [imageWidth, imageHeight] = cropImageSize();
+  const width = imageWidth * (right - left), height = imageHeight * (bottom - top);
+  const scale = Math.min(1, 4096 / Math.max(width, height));
+  canvas.width = Math.max(1, Math.round(width * scale));
+  canvas.height = Math.max(1, Math.round(height * scale));
+  canvas.getContext("2d").drawImage(image, imageWidth * left, imageHeight * top, width, height, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/png"));
+  if (cropFile !== file || cropImage !== image || !imageCropDialog.open) return;
+  if (!blob || blob.size > 50 * 1024 * 1024) { document.querySelector("#imageCropStatus").textContent = "裁剪结果无法保存或超过 50 MB，请重新选择范围"; return; }
+  const index = selectedFiles.indexOf(file);
+  if (index >= 0) selectedFiles[index] = new File([blob], file.name.replace(/\.[^.]+$/, "") + ".png", {type: "image/png"});
+  imageCropDialog.close();
+  showSelectedFiles();
+});
 
 function showUploadFeedback(text, filesToSend) {
   uploadFeedback?.remove();
@@ -3547,7 +3743,7 @@ function showUploadFeedback(text, filesToSend) {
   for (const file of filesToSend) {
     const url = URL.createObjectURL(file);
     objectUrls.push(url);
-    appendAttachment(bubble, { name: file.name, kind: file.type.startsWith("image/") ? "image" : "file" }, url);
+    appendAttachment(bubble, { name: file.name, kind: imageType(file) ? "image" : "file" }, url);
   }
   state.className = "upload-state";
   state.textContent = "正在上传…";
@@ -3570,21 +3766,15 @@ function showUploadFeedback(text, filesToSend) {
 
 async function upload(file) {
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
-  let data;
-  try {
-    data = await file.arrayBuffer();
-  } catch {
-    throw new Error(`手机无法读取这张图片 · ${size} · 请重新选择原图`);
-  }
   let response;
   try {
     response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
-      body: data,
+      body: file,
     });
   } catch {
-    throw new Error(`图片已读取 · ${size} · 网络发送中断`);
+    throw new Error(`文件读取或网络发送失败 · ${size} · 请重试`);
   }
   if (!response.ok) {
     const result = await response.json().catch(() => null);
@@ -3708,6 +3898,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
+  imageFiles.disabled = true;
+  cameraFile.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
   input.value = "";
@@ -3717,7 +3909,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     await ensureSelectedProviderVision(filesToSend);
     if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
-    const attachments = await Promise.all(filesToSend.map(upload));
+    const attachments = [];
+    for (const file of filesToSend) attachments.push(await upload(file));
     phase = "send";
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
@@ -3759,6 +3952,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     if (savedByStream) {
       uploadFeedback?.remove();
       uploadFeedback = null;
+      selectedFiles = [];
+      files.value = "";
+      showSelectedFiles();
       conversationBound = true;
       showTypingIndicator();
       status.textContent = "等待模型响应";
@@ -3767,14 +3963,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       resizeComposer();
       hideTypingIndicator();
       if (phase === "upload") {
-      uploadFeedback?.fail(error.message);
-      status.textContent = error.message;
-    } else {
-      uploadFeedback?.remove();
-      uploadFeedback = null;
-      status.textContent = error.message === "provider_id is not configured"
-        ? "这条线路尚未配置"
-        : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
+        uploadFeedback?.fail(error.message);
+        if (!uploadFeedback) showMemoryToast(error.message, true, 4000);
+        status.textContent = error.message;
+      } else {
+        uploadFeedback?.remove();
+        uploadFeedback = null;
+        status.textContent = error.message === "provider_id is not configured"
+          ? "这条线路尚未配置"
+          : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
       }
     }
   } finally {
@@ -3782,6 +3979,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     input.readOnly = false;
     conversationsButton.disabled = false;
     files.disabled = false;
+    imageFiles.disabled = false;
+    cameraFile.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
     if (keepComposerFocus) input.focus();
@@ -4019,10 +4218,14 @@ if (window.visualViewport) {
   syncKeyboardViewport();
 }
 
-files.addEventListener("change", () => {
-  selectedFiles = Array.from(files.files).slice(0, 4);
-  showSelectedFiles();
-});
+[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", () => selectAttachments(inputNode)));
+for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
+  document.getElementById(button).addEventListener("click", () => {
+    if (send.disabled) return;
+    attachmentMenu.open = false;
+    inputNode.click();
+  });
+}
 clearFiles.addEventListener("click", () => {
   selectedFiles = [];
   files.value = "";

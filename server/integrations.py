@@ -19,6 +19,8 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from server.image_input import prepare_image
+
 from server.model_input import (
     ModelInput,
     provider_message_text,
@@ -632,10 +634,14 @@ def _image_source(item: dict[str, object]) -> dict[str, str]:
     path = Path(str(item.get("path") or ""))
     if not path.is_file():
         raise ProviderError("image attachment is unavailable")
+    try:
+        data, media_type = prepare_image(path, media_type)
+    except (OSError, ValueError) as error:
+        raise ProviderError("image attachment cannot be decoded") from error
     return {
         "type": "base64",
         "media_type": media_type,
-        "data": base64.b64encode(path.read_bytes()).decode("ascii"),
+        "data": base64.b64encode(data).decode("ascii"),
     }
 
 
@@ -923,7 +929,7 @@ class LocalExecutor:
             len(_images(item.get("attachments")))
             for item in _history(job.get("history"))
         ) + len(_images(job.get("attachments")))
-        if image_count > 4:
+        if image_count > 16:
             raise ProviderError("too many image attachments in model context")
         if image_count:
             self.ensure_vision(provider, profile_id)
