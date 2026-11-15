@@ -54,6 +54,7 @@ jobs:
           node --input-type=module --check < web/app.js
           node --input-type=module --check < web/reading.js
           node --input-type=module --check < web/memory-ui.js
+          node --input-type=module --check < web/summary-ui.js
       - name: Run co-reading streaming event replay
         run: node --test web/test_reading_streaming.mjs
       - name: Run memory center interaction regression tests
@@ -68,6 +69,7 @@ jobs:
         run: >-
           python -m unittest
           server.test_personalization
+          server.test_summary_settings
           server.test_main.StaticPwaBehaviorTest.test_model_settings_initialize_and_ship_fresh_assets
           server.test_main.StaticPwaBehaviorTest.test_pwa_keeps_upload_push_provider_and_speech_paths_without_secrets
           server.test_main.PublicApiBehaviorTest.test_settings_and_push_call_only_explicit_service_actions
