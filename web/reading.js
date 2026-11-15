@@ -2154,6 +2154,7 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   return {
+    activeConversationId() { return entered && book && !reader.classList.contains("hidden") ? `reading-${book.id}` : null; },
     async enter() {
       setup();
       if (entered) return;

@@ -6,6 +6,7 @@ import gzip
 import hmac
 import json
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlsplit
@@ -25,6 +26,7 @@ from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
     _codex_events,
+    _generate_context_capsule,
     build_policy_command,
     codex_route,
     list_codex_model_capabilities,
@@ -33,7 +35,7 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import estimate_text_tokens, project_context
+from server.context_projection import estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.memory_observability import MemoryObservability
@@ -48,6 +50,7 @@ from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
+from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
 from server.xinchao_bridge import parse_bridge_envelope
 
@@ -177,6 +180,26 @@ class ChatRequest(BaseModel):
     space_context: str = Field(default="", max_length=200_000)
 
 
+class SummaryContentEdit(BaseModel):
+    updated_at: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=40_000)
+
+
+class SummaryExtraRulesUpdate(BaseModel):
+    additional_prompt: str = Field(default="", max_length=4_000)
+
+
+class SummarySettingsUpdate(BaseModel):
+    enabled: bool = True
+    trigger_tokens: int = Field(default=40_000, ge=10_000, le=200_000)
+    recent_tokens: int = Field(default=12_000, ge=1_000, le=100_000)
+    target_tokens: int = Field(default=2_000, ge=500, le=8_000)
+    base_rules: str = Field(min_length=1, max_length=8_000)
+    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] = "follow"
+    model: str = Field(default="", max_length=200)
+    profile_id: str = Field(default="", max_length=200)
+
+
 class ReplySend(BaseModel):
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
     sender_id: str = Field(default="sienna", min_length=1, max_length=100)
@@ -284,6 +307,47 @@ def _reading_projection_messages(
     return projected
 
 
+async def _generate_summary_for_conversation(
+    prompt: str, conversation_id: str, options: dict[str, object],
+) -> str:
+    """Use a configured model without supplying Lucien's persona or memory tools."""
+    provider = str(options["model_provider"])
+    model = str(options["model"])
+    profile_id = str(options["profile_id"])
+    if provider == "follow":
+        conversation = storage.get_conversation(conversation_id) or {}
+        provider = str(conversation.get("provider_id") or "codex")
+        model, profile_id = "", ""
+    if provider == "codex":
+        selected = model or str(
+            local_executor.chat_settings(codex_route()["model"])["resolved_model"]
+        )
+        return await _generate_context_capsule(prompt, model=selected)
+    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+        raise ProviderError("unsupported summary provider")
+    answer = await local_executor.execute({
+        "_summary_only": True,
+        "provider_id": provider,
+        "profile_id": profile_id,
+        "model": model,
+        "text": prompt,
+        "history": [],
+        "attachments": [],
+    })
+    return str(answer.get("text") or "")
+
+
+async def _summarize_for_conversation(
+    request, conversation_id: str, options: dict[str, object],
+) -> str:
+    conversation = storage.get_conversation(conversation_id) or {}
+    extra = str(conversation.get("summary_additional_prompt") or "")
+    return await summarize_context(
+        request, settings=options, additional_prompt=extra,
+        generate=lambda prompt: _generate_summary_for_conversation(prompt, conversation_id, options),
+    )
+
+
 async def prepare_chat_prompt(
     body: ChatRequest,
     diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
@@ -303,7 +367,12 @@ async def prepare_chat_prompt(
     messages = _reading_projection_messages(
         body.conversation_id, body.current_message_id, messages,
     )
-    projection = await project_context(messages, context_state, summarize_context)
+    summary_options = storage.get_summary_settings()
+    projection = await project_context(
+        messages, context_state,
+        lambda request: _summarize_for_conversation(request, body.conversation_id, summary_options),
+        settings=summary_options,
+    )
     if persist_state and projection.state_to_persist is not None:
         storage.save_context_state(body.conversation_id, projection.state_to_persist)
     model_input = build_model_input(
@@ -631,6 +700,155 @@ async def delete_reply_conversation(conversation_id: str):
     return {"ok": True}
 
 
+def _reading_book_for_summary(conversation_id: str) -> bool:
+    if not conversation_id.startswith("reading-"):
+        return False
+    try:
+        reading_library.get(conversation_id.removeprefix("reading-"), include_content=False)
+        return True
+    except (LookupError, ReadingError):
+        return False
+
+
+def _conversation_summary_details(conversation_id: str) -> tuple[dict[str, object] | None, str, list[dict[str, object]]]:
+    conversation = storage.get_conversation(conversation_id)
+    if conversation is None:
+        if _reading_book_for_summary(conversation_id):
+            return None, "", []
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        return None, str(conversation.get("context_state") or ""), []
+    messages, raw_state = storage.load_projection_inputs(conversation_id, latest_id)
+    state = validated_summary_state(messages, raw_state)
+    return state, str(conversation.get("context_state") or ""), messages
+
+
+def _summary_public(conversation_id: str) -> dict[str, object]:
+    state, _, messages = _conversation_summary_details(conversation_id)
+    capsule = state["capsule"] if state else None
+    conversation = storage.get_conversation(conversation_id) or {}
+    return {
+        "conversation_id": conversation_id,
+        "scope": "reading" if conversation_id.startswith("reading-") else "chat",
+        "text": capsule_as_text(capsule),
+        "updated_at": state["updated_at"] if state else "",
+        "covered_through_message_id": state["covered_through_message_id"] if state else None,
+        "source_start_message_id": int(messages[0]["id"]) if state and messages else None,
+        "estimated_raw_tokens": sum(
+            estimate_text_tokens(str(row.get("text") or "")) + 8
+            for row in messages
+        ),
+        "estimated_summary_tokens": estimate_text_tokens(capsule_as_text(capsule)),
+        "manually_edited": bool(state.get("manually_edited")) if state else False,
+        "additional_prompt": str(conversation.get("summary_additional_prompt") or ""),
+    }
+
+
+@app.get("/relay/app/settings/summary")
+async def get_summary_settings():
+    return {"summary": storage.get_summary_settings(), "default_rules": DEFAULT_SUMMARY_RULES}
+
+
+@app.put("/relay/app/settings/summary")
+async def update_summary_settings(body: SummarySettingsUpdate):
+    if body.trigger_tokens <= body.recent_tokens + body.target_tokens:
+        raise HTTPException(status_code=422, detail="触发阈值需要大于最近原文与摘要目标之和")
+    if not body.base_rules.strip():
+        raise HTTPException(status_code=422, detail="基础规则不能为空")
+    if body.model_provider not in {"follow", "codex"}:
+        if body.model_provider == "claude_code_cli":
+            pass
+        else:
+            try:
+                local_executor.resolve_route(
+                    body.model_provider, body.profile_id, body.model,
+                )
+            except ProviderError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"summary": storage.set_summary_settings(body.model_dump())}
+
+
+@app.get("/relay/app/conversations/{conversation_id}/summary")
+async def get_conversation_summary(conversation_id: str):
+    return _summary_public(conversation_id)
+
+
+@app.put("/relay/app/conversations/{conversation_id}/summary/preferences")
+async def update_conversation_summary_preferences(
+    conversation_id: str, body: SummaryExtraRulesUpdate,
+):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话正在回复，请稍后再修改")
+    if storage.get_conversation(conversation_id) is None and _reading_book_for_summary(conversation_id):
+        # Allow a book's extra instructions to be saved before the first discussion.
+        storage.bind_conversation(conversation_id, "codex", "codex")
+    try:
+        additional = storage.set_summary_additional_prompt(
+            conversation_id, body.additional_prompt.strip(),
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="会话不存在") from error
+    return {"additional_prompt": additional}
+
+
+@app.post("/relay/app/conversations/{conversation_id}/summary/compress")
+async def compress_conversation_summary(conversation_id: str):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
+    if storage.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        raise HTTPException(status_code=409, detail="这段会话还没有可整理的聊天")
+    messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
+    original = storage.get_conversation(conversation_id)
+    expected_raw = str(original.get("context_state") or "") if original else ""
+    options = storage.get_summary_settings()
+    projected = await project_context(
+        messages, prior,
+        lambda request: _summarize_for_conversation(request, conversation_id, options),
+        force=True, settings=options,
+    )
+    if projected.state_to_persist is None:
+        return {"changed": False, **_summary_public(conversation_id)}
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话状态已变化，请重试")
+    if not storage.save_context_state_if_unchanged(
+        conversation_id, expected_raw, projected.state_to_persist,
+    ):
+        raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
+    return {"changed": True, **_summary_public(conversation_id)}
+
+
+@app.put("/relay/app/conversations/{conversation_id}/summary")
+async def edit_conversation_summary(conversation_id: str, body: SummaryContentEdit):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再修改摘要")
+    state, expected_raw, messages = _conversation_summary_details(conversation_id)
+    if state is None or state["updated_at"] != body.updated_at:
+        raise HTTPException(status_code=409, detail="摘要已更新，请重新打开后修改")
+    capsule = {"text": body.text.strip()}
+    indexed = {int(item["id"]): item for item in messages}
+    if _valid_capsule(
+        capsule, indexed, conversation_id,
+        int(state["covered_through_message_id"]),
+        target_tokens=int(storage.get_summary_settings()["target_tokens"]),
+    ) is None:
+        raise HTTPException(status_code=422, detail="摘要内容过长或内容无效")
+    new_state = {
+        **state,
+        "version": 2,
+        "capsule": capsule,
+        "manually_edited": True,
+        "manual_revision": capsule,
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if not storage.save_context_state_if_unchanged(conversation_id, expected_raw, new_state):
+        raise HTTPException(status_code=409, detail="摘要刚刚更新，请刷新后重试")
+    return _summary_public(conversation_id)
+
+
 @app.get("/relay/app/conversations")
 async def list_conversations() -> dict[str, object]:
     return {"conversations": [
@@ -826,6 +1044,7 @@ async def get_settings():
             "codex_models": list_codex_models(),
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
+            "summary_settings": storage.get_summary_settings(),
         }
     except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)

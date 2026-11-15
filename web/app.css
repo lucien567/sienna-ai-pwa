@@ -2292,3 +2292,26 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   .usage-data-field strong { font-size:.75rem; }
   .stats-body { padding-inline:12px; }
 }
+
+/* Conversation summary management lives beside Memory Center in settings. */
+.summary-dialog { width: min(620px, calc(100% - 28px)); max-height: 90dvh; overflow-y: auto; }
+.summary-global-settings { margin: 12px 16px 4px; padding: 11px 12px; border: 1px solid rgba(145,185,211,.38); border-radius: 14px; background: rgba(245,250,253,.66); }
+.summary-global-settings > summary { cursor: pointer; color: #4c6e88; font-size: .87rem; font-weight: 600; }
+.summary-global-settings .summary-form { padding: 12px 0 0; max-height: none; }
+.summary-control-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 10px; }
+.summary-control-grid label { min-width: 0; font-size: .8rem; }
+.summary-control-grid input { width: 100%; min-width: 0; box-sizing: border-box; }
+.summary-form textarea { width: 100%; box-sizing: border-box; border-radius: 12px; }
+#summaryText { min-height: 220px; line-height: 1.65; }
+#summaryModelSettings label { display: grid; gap: 8px; margin: 12px 0; }
+#summaryModelSelect { max-width: 100%; }
+.summary-conversation-picker { display: grid; gap: 6px; padding: 10px 16px 0; font-size: .85rem; color: #526a7c; }
+.summary-conversation-picker select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid rgba(128,169,198,.35); border-radius: 12px; color: #344b60; background: rgba(246,250,253,.9); }
+.summary-form { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 0; max-height: calc(78dvh - 60px); overflow-y: auto; }
+
+.summary-item { display: grid; gap: 6px; font-size: .84rem; color: #526a7c; }
+.summary-item textarea { min-height: 78px; resize: vertical; line-height: 1.55; font-size: .91rem; color: #344b60; }
+.summary-hint { font-size: .78rem; line-height: 1.55; margin: 0; }
+.summary-form > .dialog-footer { padding: 12px 0; }
+.summary-form > .dialog-footer button { flex: 1; }
+#summaryStatus { margin: 0; line-height: 1.55; font-size: .84rem; }

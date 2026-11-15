@@ -1,6 +1,7 @@
+import { createSummaryUi } from "./summary-ui.js?v=3";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=69";
+import { createReadingRoom } from "./reading.js?v=70";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -47,6 +48,7 @@ document.body.append(memoryToast);
 let memoryToastTimer;
 let settingsData = [];
 let chatModelSettings = {};
+let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
@@ -106,6 +108,14 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+
+const summaryUi = createSummaryUi({
+  api: API,
+  entryButton: document.querySelector("#openConversationSummary"),
+  dialog: document.querySelector("#summaryDialog"),
+  getConversationId: () => conversationId,
+  getReadingConversationId: () => readingRoom.activeConversationId(),
+});
 
 function updateStatusDot() {
   const text = status.textContent || "连接中";
