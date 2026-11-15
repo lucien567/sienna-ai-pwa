@@ -388,6 +388,7 @@ async def collect_codex_reply(
     return {"text": reply, "route": codex_route(selected_model), "usage": {
         "input_tokens": usage.get("inputTokens", usage.get("input_tokens")),
         "cached_input_tokens": usage.get("cachedInputTokens", usage.get("cached_input_tokens")),
+        "output_tokens": usage.get("outputTokens", usage.get("output_tokens")),
     }}
 
 
@@ -780,7 +781,30 @@ def download_avatar(avatar_id: str) -> FileResponse:
 
 @app.get("/relay/app/reply-diagnostics")
 async def get_reply_diagnostics():
-    return {"items": recent_reply_diagnostics()}
+    return {"items": storage.recent_reply_metrics()}
+
+
+@app.get("/relay/app/usage-stats")
+async def get_usage_stats(
+    days: int = 30, provider: str = "", model: str = "",
+):
+    if days not in {0, 7, 30, 90, 365} or len(provider) > 100 or len(model) > 200:
+        raise HTTPException(400, "invalid usage statistics filter")
+    return storage.usage_overview(days, provider, model)
+
+
+class UsageDetailLoggingUpdate(BaseModel):
+    enabled: bool
+
+
+@app.get("/relay/app/usage-settings")
+async def get_usage_settings():
+    return {"detail_logging": storage.get_reply_detail_logging()}
+
+
+@app.put("/relay/app/usage-settings")
+async def update_usage_settings(body: UsageDetailLoggingUpdate):
+    return {"detail_logging": storage.set_reply_detail_logging(body.enabled)}
 
 
 @app.get("/relay/app/settings")

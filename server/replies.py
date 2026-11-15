@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import time
+from datetime import datetime, timezone
 from collections import deque
 from collections.abc import Awaitable, Callable
 
@@ -80,6 +81,14 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
             "agent_id": row.get("agent_id") or "codex",
             "reply_to_message_id": row.get("reply_to_message_id"),
             "reply_status": row.get("reply_status") or "succeeded",
+            **({"usage": {
+                "input_tokens": row.get("metric_input_tokens"),
+                "cached_input_tokens": row.get("metric_cached_input_tokens"),
+                "output_tokens": row.get("metric_output_tokens"),
+                "elapsed_ms": row.get("metric_elapsed_ms"),
+                "provider_id": row.get("metric_provider_id"),
+                "model_id": row.get("metric_model_id"),
+            }} if row.get("metric_provider_id") else {}),
             **({"presentation": presentation} if presentation else {}),
             **({"attachments": attachments} if attachments else {}),
         },
@@ -649,9 +658,35 @@ class ReplyCoordinator:
                 "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
                 "cached_input_tokens": cached_tokens if isinstance(cached_tokens, int) else None,
                 "cache_hit_percent": cache_percent,
+                "output_tokens": (
+                    raw_usage["output_tokens"]
+                    if type(raw_usage.get("output_tokens")) is int and raw_usage["output_tokens"] >= 0
+                    else None
+                ),
+                "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+                "model_id": str(route.get("model") or ""),
             }
             _RECENT_REPLY_DIAGNOSTICS.append(item)
             return item
+
+        def persist_metric(diagnostic: dict[str, object], assistant_id: int) -> None:
+            try:
+                self.storage.record_reply_metric(
+                    assistant_id, conversation_id, message_id, provider_id,
+                    str(route.get("model") or ""), diagnostic,
+                )
+            except Exception:
+                _LOG.warning("Reply metrics write failed; chat reply remains available", exc_info=True)
+
+        def attach_usage(message: dict[str, object], diagnostic: dict[str, object]) -> None:
+            message["meta"]["usage"] = {
+                "input_tokens": diagnostic.get("input_tokens"),
+                "cached_input_tokens": diagnostic.get("cached_input_tokens"),
+                "output_tokens": diagnostic.get("output_tokens"),
+                "elapsed_ms": diagnostic.get("elapsed_ms"),
+                "provider_id": provider_id,
+                "model_id": str(route.get("model") or ""),
+            }
 
         phase_times["reply_started"] = reply_started
         try:
@@ -954,7 +989,10 @@ class ReplyCoordinator:
                     message_id,
                     presentation=presentation,
                 )
+            diagnostic = save_diagnostic("succeeded", time.monotonic(), usage)
+            persist_metric(diagnostic, int(assistant_row["id"]))
             assistant = public_message(assistant_row)
+            attach_usage(assistant, diagnostic)
             reading_outcome: dict[str, object] = {}
             if source_sender_id == "co-reading" and self.settle_reading_action:
                 try:
@@ -983,7 +1021,6 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
-            diagnostic = save_diagnostic("succeeded", time.monotonic(), usage)
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s "
                 "queue_ms=%s prefetch_ms=%s context_ms=%s provider_total_ms=%s total_ms=%s "
@@ -1123,7 +1160,10 @@ class ReplyCoordinator:
                     "failed",
                     message_id,
                 )
-                self.events.publish_message(conversation_id, public_message(cancelled))
+                persist_metric(diagnostic, int(cancelled["id"]))
+                public = public_message(cancelled)
+                attach_usage(public, diagnostic)
+                self.events.publish_message(conversation_id, public)
             raise
         except Exception as error:
             diagnostic = save_diagnostic("failed", time.monotonic())
@@ -1159,7 +1199,9 @@ class ReplyCoordinator:
                     "failed",
                     message_id,
                 )
+            persist_metric(diagnostic, int(failure_row["id"]))
             failure = public_message(failure_row)
+            attach_usage(failure, diagnostic)
             if self.memory_observability:
                 self.memory_observability.finish(
                     injection_event_id,
