@@ -3753,6 +3753,9 @@ function showUploadFeedback(text, filesToSend) {
   messages.append(group);
   schedulePinToLatest();
   return {
+    sending() {
+      state.textContent = "正在发送…";
+    },
     fail(message = "上传失败，请重试") {
       state.classList.add("upload-failed");
       state.textContent = message;
@@ -3918,6 +3921,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const attachments = [];
     for (const file of filesToSend) attachments.push(await upload(file));
     phase = "send";
+    uploadFeedback?.sending();
+    status.textContent = "正在发送…";
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },

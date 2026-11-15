@@ -224,6 +224,9 @@ function showUploadFeedback(text, filesToSend) {
   messages.append(group);
   schedulePinToLatest();
   return {
+    sending() {
+      state.textContent = "正在发送…";
+    },
     fail(message = "上传失败，请重试") {
       state.classList.add("upload-failed");
       state.textContent = message;
