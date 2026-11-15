@@ -1042,7 +1042,14 @@ async function refreshReplyDiagnostics() {
     const { items = [] } = await response.json();
     target.replaceChildren();
     if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
-    for (const item of items) {
+    const more = document.createElement("details");
+    more.className = "reply-diagnostics-more";
+    const moreLabel = document.createElement("summary");
+    moreLabel.textContent = `更多回复记录（${Math.max(0, items.length - 3)}）`;
+    const moreList = document.createElement("div");
+    moreList.className = "reply-diagnostics-more-list";
+    more.append(moreLabel, moreList);
+    for (const [index, item] of items.entries()) {
       const card = document.createElement("article");
       card.className = "reply-diagnostic-card";
       const header = document.createElement("div");
@@ -1086,8 +1093,9 @@ async function refreshReplyDiagnostics() {
       ]) fields.append(usageField(label, value));
       detail.append(fields);
       card.append(header, row, detail);
-      target.append(card);
+      (index < 3 ? target : moreList).append(card);
     }
+    if (items.length > 3) target.append(more);
   } catch (error) {
     target.textContent = `读取失败：${error.message}`;
   }
