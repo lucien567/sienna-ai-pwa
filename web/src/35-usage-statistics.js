@@ -137,7 +137,7 @@ function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) 
   const chartStart = usageShiftDay(endDay, -(totalDays - 1));
   const gridStart = usageShiftDay(chartStart, -usageDate(chartStart).getUTCDay());
   const weekEnd = usageShiftDay(endDay, 6 - usageDate(endDay).getUTCDay());
-  const weeks = Math.round((usageDate(weekEnd) - usageDate(gridStart)) / 86400000 / 7) + 1;
+  const weeks = Math.floor((usageDate(weekEnd) - usageDate(gridStart)) / 86400000 / 7) + 1;
 
   const layout = document.createElement("div");
   layout.className = "stats-heatmap-layout";
