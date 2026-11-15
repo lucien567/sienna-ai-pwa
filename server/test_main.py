@@ -163,7 +163,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"messageVoicePlayer", r"clearVoicePlayers", r"await file\.arrayBuffer\(\)",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"body: file",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
@@ -773,7 +773,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
                 "POST",
                 "/relay/app/upload?name=over-limit.png",
                 {**headers, "Content-Type": "image/png"},
-                bytes(10 * 1024 * 1024 + 1),
+                bytes(50 * 1024 * 1024 + 1),
             )
             self.assertEqual(too_large.status_code, 413)
             self.assertEqual(too_large.json(), {"error": "body too large"})

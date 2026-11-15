@@ -568,7 +568,7 @@ function showProfileFields() {
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
-  const hasImage = filesToSend.some(file => file.type.startsWith("image/"));
+  const hasImage = filesToSend.some(file => imageType(file));
   if (!hasImage || !isExternalProvider(providerId)) return;
   if (!settingsData.length) {
     const response = await fetch(`${API}/app/settings`);

@@ -7,6 +7,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
+from PIL import Image
 
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
 from server.model_input import ModelInput, XinchaoContext
@@ -691,8 +692,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             root = Path(directory)
             current_path = root / "current.png"
             earlier_path = root / "earlier.webp"
-            current_path.write_bytes(b"current-image-bytes")
-            earlier_path.write_bytes(b"earlier-image-bytes")
+            Image.new("RGB", (10, 10), "red").save(current_path)
+            Image.new("RGB", (10, 10), "blue").save(earlier_path)
             executor = LocalExecutor(
                 ChatStorage(root / "relay.db"),
                 root / "provider-settings.json",
@@ -739,10 +740,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
 
         anthropic_messages = api_calls[0][1]["messages"]
         self.assertEqual(anthropic_messages[0]["content"][0]["type"], "image")
-        self.assertEqual(anthropic_messages[-1]["content"][0]["source"]["media_type"], "image/png")
+        self.assertEqual(anthropic_messages[-1]["content"][0]["source"]["media_type"], "image/jpeg")
         openai_messages = api_calls[1][1]["messages"]
         self.assertEqual(openai_messages[1]["content"][0]["type"], "image_url")
-        self.assertTrue(openai_messages[-1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,"))
+        self.assertTrue(openai_messages[-1]["content"][0]["image_url"]["url"].startswith("data:image/jpeg;base64,"))
         cli_args, cli_input = cli_calls[0]
         self.assertIn("--input-format", cli_args)
         self.assertIn("stream-json", cli_args)

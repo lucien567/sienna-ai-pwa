@@ -45,6 +45,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
+  imageFiles.disabled = true;
+  cameraFile.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
   input.value = "";
@@ -54,7 +56,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     await ensureSelectedProviderVision(filesToSend);
     if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
-    const attachments = await Promise.all(filesToSend.map(upload));
+    const attachments = [];
+    for (const file of filesToSend) attachments.push(await upload(file));
     phase = "send";
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
@@ -96,6 +99,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     if (savedByStream) {
       uploadFeedback?.remove();
       uploadFeedback = null;
+      selectedFiles = [];
+      files.value = "";
+      showSelectedFiles();
       conversationBound = true;
       showTypingIndicator();
       status.textContent = "等待模型响应";
@@ -104,14 +110,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       resizeComposer();
       hideTypingIndicator();
       if (phase === "upload") {
-      uploadFeedback?.fail(error.message);
-      status.textContent = error.message;
-    } else {
-      uploadFeedback?.remove();
-      uploadFeedback = null;
-      status.textContent = error.message === "provider_id is not configured"
-        ? "这条线路尚未配置"
-        : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
+        uploadFeedback?.fail(error.message);
+        if (!uploadFeedback) showMemoryToast(error.message, true, 4000);
+        status.textContent = error.message;
+      } else {
+        uploadFeedback?.remove();
+        uploadFeedback = null;
+        status.textContent = error.message === "provider_id is not configured"
+          ? "这条线路尚未配置"
+          : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
       }
     }
   } finally {
@@ -119,6 +126,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     input.readOnly = false;
     conversationsButton.disabled = false;
     files.disabled = false;
+    imageFiles.disabled = false;
+    cameraFile.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
     if (keepComposerFocus) input.focus();
@@ -356,10 +365,14 @@ if (window.visualViewport) {
   syncKeyboardViewport();
 }
 
-files.addEventListener("change", () => {
-  selectedFiles = Array.from(files.files).slice(0, 4);
-  showSelectedFiles();
-});
+[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", () => selectAttachments(inputNode)));
+for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
+  document.getElementById(button).addEventListener("click", () => {
+    if (send.disabled) return;
+    attachmentMenu.open = false;
+    inputNode.click();
+  });
+}
 clearFiles.addEventListener("click", () => {
   selectedFiles = [];
   files.value = "";
