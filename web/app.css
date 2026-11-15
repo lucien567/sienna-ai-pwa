@@ -1267,8 +1267,8 @@ dialog::backdrop {
 /* Touch: always-visible, icon-only actions; long press remains for text selection. */
 @media (hover:none) and (pointer:coarse) {
   .message-tools { display:flex; flex-wrap:wrap; gap:1px; min-height:36px; opacity:1; visibility:visible; padding:0; margin-top:2px; border:0; background:transparent; box-shadow:none; }
-  .message-group .message-tools { align-self:flex-end; justify-content:flex-end; }
-  .message-group.human-group .message-tools { align-self:flex-start; justify-content:flex-start; }
+  .message-group .message-tools { align-self:flex-start; justify-content:flex-start; }
+  .message-group.human-group .message-tools { align-self:flex-end; justify-content:flex-end; }
   .message-tools .message-tool { display:grid; place-items:center; width:36px; min-width:36px; height:36px; padding:0; border-radius:11px; color:#7392aa; }
   .message-tools .message-tool::after { content:none; }
   .message-tools .message-tool svg { width:18px; height:18px; }
