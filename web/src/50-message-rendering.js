@@ -53,7 +53,6 @@ function messageTool(label, icon, action) {
   button.type = "button";
   button.className = "message-tool";
   button.setAttribute("aria-label", label);
-  button.title = label;
   button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
   button.addEventListener("click", () => action(button));
   return button;
@@ -66,7 +65,7 @@ const COPY_ICON = '<rect x="8" y="8" width="11" height="11" rx="2"/><path d="M16
 const MEMORY_ICON = '<path d="M7 6.5A3.5 3.5 0 0 1 10.5 3c.9 0 1.8.4 2.5 1a3.7 3.7 0 0 1 6 3c0 .5-.1 1-.3 1.4A3.5 3.5 0 0 1 18 15h-1v1.5A3.5 3.5 0 0 1 13.5 20c-1 0-1.8-.4-2.5-1a3.7 3.7 0 0 1-6-3c0-.5.1-1 .3-1.4A3.5 3.5 0 0 1 6 8h1V6.5Z"/><path d="M9 8.5c1.5.2 2.5 1.1 3 2.5m3-4c-1.5.2-2.5 1.1-3 2.5m0 1.5v5"/>';
 
 async function copyReply(text, button) {
-  const originalLabel = button.title || "复制";
+  const originalLabel = button.getAttribute("aria-label") || "复制";
   try {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
       await navigator.clipboard.writeText(text);
@@ -85,11 +84,9 @@ async function copyReply(text, button) {
       }
     }
     button.setAttribute("aria-label", "已复制");
-    button.title = "已复制";
     showMemoryToast("已复制", false, 1600);
     setTimeout(() => {
       button.setAttribute("aria-label", originalLabel);
-      button.title = originalLabel;
     }, 1600);
   } catch {
     showMemoryToast("复制失败，请长按正文复制", true, 2200);
@@ -378,30 +375,6 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
   }
-  let pressTimer = null;
-  let touchStart = null;
-  const clearPress = () => { clearTimeout(pressTimer); pressTimer = null; };
-  for (const bubble of bubbles) {
-    bubble.addEventListener("touchstart", event => {
-      if (event.touches.length !== 1) return;
-      touchStart = { x: event.touches[0].clientX, y: event.touches[0].clientY };
-      clearPress();
-      pressTimer = setTimeout(() => {
-        messages.querySelectorAll(".actions-open").forEach(node => node.classList.remove("actions-open"));
-        group.classList.add("actions-open");
-        group.scrollIntoView({ block: "nearest", behavior: "smooth" });
-      }, 480);
-    }, { passive: true });
-    bubble.addEventListener("touchmove", event => {
-      if (!touchStart || !event.touches.length) return;
-      if (Math.hypot(event.touches[0].clientX - touchStart.x, event.touches[0].clientY - touchStart.y) > 12) clearPress();
-    }, { passive: true });
-    bubble.addEventListener("touchend", clearPress);
-    bubble.addEventListener("touchcancel", clearPress);
-  }
-  tools.addEventListener("click", event => {
-    if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
-  });
   const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])

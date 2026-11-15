@@ -1264,14 +1264,14 @@ dialog::backdrop {
 @keyframes typing-bob { 0%,65%,100% { opacity:.45; transform:translateY(0); } 30% { opacity:1; transform:translateY(-4px); } }
 @media(prefers-reduced-motion:reduce) { .typing-dots i { animation:none; opacity:.8; } }
 
-/* Touch-only action reveal; desktop toolbar remains unchanged. */
+/* Touch: always-visible, icon-only actions; long press remains for text selection. */
 @media (hover:none) and (pointer:coarse) {
-  .message-tools { display:none; opacity:1; visibility:visible; min-height:0; }
-  .message-group.actions-open .message-tools { display:flex; flex-wrap:wrap; min-height:40px; padding:5px; border:1px solid rgba(178,201,222,.55); border-radius:16px; background:rgba(247,251,255,.92); box-shadow:0 10px 26px rgba(71,115,152,.16); backdrop-filter:blur(16px); -webkit-backdrop-filter:blur(16px); }
-  .message-tools .message-tool { width:auto; min-width:0; height:38px; padding:0 10px; gap:5px; display:flex; border-radius:11px; font-size:.76rem; }
-  .message-tools .message-tool::after { content:attr(aria-label); white-space:nowrap; }
-  .message-tools .message-tool svg { width:17px; height:17px; }
-  .message-group .message { -webkit-touch-callout:none; }
+  .message-tools { display:flex; flex-wrap:wrap; gap:1px; min-height:36px; opacity:1; visibility:visible; padding:0; margin-top:2px; border:0; background:transparent; box-shadow:none; }
+  .message-group .message-tools { align-self:flex-end; justify-content:flex-end; }
+  .message-group.human-group .message-tools { align-self:flex-start; justify-content:flex-start; }
+  .message-tools .message-tool { display:grid; place-items:center; width:36px; min-width:36px; height:36px; padding:0; border-radius:11px; color:#7392aa; }
+  .message-tools .message-tool::after { content:none; }
+  .message-tools .message-tool svg { width:18px; height:18px; }
 }
 
 /* Mobile visual viewport: composer stays within the visible area when keyboard opens. */
