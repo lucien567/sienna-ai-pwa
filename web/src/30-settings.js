@@ -907,7 +907,40 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     checkbox.disabled = false;
   }
 });
-document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+/* The diagnostics screen is a short, readable view of per-reply metadata.
+   Detailed timing remains available, without putting raw technical logs on the page. */
+const usageNumber = number => Number.isFinite(number) ? Number(number).toLocaleString("zh-CN") : "未提供";
+const usageSeconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " 秒" : "未提供";
+const usagePercent = rate => Number.isFinite(rate) ? rate.toFixed(1) + "%" : "未提供";
+
+function usageTime(iso, full = false) {
+  if (!iso) return "时间未记录";
+  const date = new Date(iso);
+  if (Number.isNaN(date.valueOf())) return "时间未记录";
+  const opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false };
+  const now = new Date();
+  if (full) return date.toLocaleString("zh-CN", { year: "numeric", ...opts, second: "2-digit" });
+  const rendered = date.toLocaleString("zh-CN", opts);
+  return date.toDateString() === now.toDateString()
+    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+    : rendered;
+}
+function usageProviderLabel(id, model) {
+  const label = ROUTES.find(([route]) => route === id)?.[1] || id || "未知通道";
+  return model ? `${label} · ${model}` : label;
+}
+function usageField(label, value) {
+  const field = document.createElement("div");
+  field.className = "usage-data-field";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const detail = document.createElement("strong");
+  detail.textContent = value;
+  field.append(name, detail);
+  return field;
+}
+
+async function refreshReplyDiagnostics() {
   const target = document.querySelector("#replyDiagnostics");
   target.textContent = "正在读取…";
   try {
@@ -915,25 +948,97 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
     if (!response.ok) throw new Error("诊断数据不可用");
     const { items = [] } = await response.json();
     target.replaceChildren();
-    if (!items.length) {
-      target.textContent = "还没有本次服务启动后的回复记录。";
-      return;
-    }
-    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
+    if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
     for (const item of items) {
-      const line = document.createElement("p");
-      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
-      const providerTotal = item.provider_total_ms ?? item.model_ms;
-      const elapsed = item.elapsed_ms ?? ((item.queue_ms ?? 0) + (item.total_ms ?? 0));
-      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
-      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
-      line.textContent = `${item.provider} · ${item.status} · 完整等待 ${seconds(elapsed)} · 执行 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
-      target.append(line);
+      const card = document.createElement("article");
+      card.className = "reply-diagnostic-card";
+      const header = document.createElement("div");
+      header.className = "reply-diagnostic-head";
+      const title = document.createElement("strong");
+      title.textContent = `${item.status === "succeeded" ? "✓" : "!"} ${usageProviderLabel(item.provider_id || item.provider, item.model_id)}`;
+      const date = document.createElement("time");
+      date.textContent = usageTime(item.recorded_at);
+      date.dateTime = item.recorded_at || "";
+      header.append(title, date);
+      const row = document.createElement("div");
+      row.className = "reply-diagnostic-metrics";
+      const elapsed = item.elapsed_ms ?? (Number.isFinite(item.queue_ms) && Number.isFinite(item.total_ms) ? item.queue_ms + item.total_ms : null);
+      const inputDescription = Number.isFinite(item.input_tokens) ? usageNumber(item.input_tokens) : Number.isFinite(item.estimated_input_tokens) ? usageNumber(item.estimated_input_tokens) + "（估算）" : "未提供";
+      row.append(usageField("完整等待", usageSeconds(elapsed)), usageField("缓存命中", usagePercent(item.cache_hit_percent)), usageField("输入 Token", inputDescription));
+      const detail = document.createElement("details");
+      detail.className = "usage-details";
+      const summary = document.createElement("summary");
+      summary.textContent = "技术详情";
+      detail.append(summary);
+      const fields = document.createElement("div");
+      fields.className = "usage-details-grid";
+      for (const [label, value] of [
+        ["完整时间", usageTime(item.recorded_at, true)],
+        ["回复状态", item.status || "未提供"],
+        ["输出 Token", usageNumber(item.output_tokens)],
+        ["缓存 Token", usageNumber(item.cached_input_tokens)],
+        ["执行", usageSeconds(item.total_ms)],
+        ["排队", usageSeconds(item.queue_ms)],
+        ["记忆", usageSeconds(item.memory_ms)],
+        ["上下文", usageSeconds(item.context_ms)],
+        ["App Server 启动", usageSeconds(item.app_server_start_ms)],
+        ["请求提交", usageSeconds(item.request_submit_ms)],
+        ["原始首字", usageSeconds(item.first_raw_text_ms)],
+        ["发布首字", usageSeconds(item.first_published_delta_ms ?? item.first_delta_ms)],
+        ["通道总计", usageSeconds(item.provider_total_ms)],
+        ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
+        ["投影模式", item.projection_mode || "未记录"],
+        ["输入字符", usageNumber(item.input_chars)],
+        ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+      ]) fields.append(usageField(label, value));
+      detail.append(fields);
+      card.append(header, row, detail);
+      target.append(card);
     }
   } catch (error) {
-    target.textContent = error.message;
+    target.textContent = `读取失败：${error.message}`;
   }
+}
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", refreshReplyDiagnostics);
+document.querySelector("#openUsageStats").addEventListener("click", () => go("stats"));
+document.querySelector("#showChatTokenUsage").checked = showChatTokenUsage;
+document.querySelector("#showChatTokenUsage").addEventListener("change", event => {
+  showChatTokenUsage = event.target.checked;
+  localStorage.setItem(SHOW_CHAT_TOKEN_KEY, showChatTokenUsage ? "1" : "0");
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "ai") render(message, { autoScroll: false, animate: false });
+  }
+  messages.scrollTop = scrollTop;
 });
+async function loadUsageSettings() {
+  try {
+    const response = await fetch(`${API}/app/usage-settings`);
+    if (!response.ok) throw new Error("设置读取失败");
+    const { detail_logging } = await response.json();
+    document.querySelector("#detailLoggingToggle").checked = detail_logging === true;
+  } catch (error) {
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  }
+}
+document.querySelector("#detailLoggingToggle").addEventListener("change", async event => {
+  const element = event.target;
+  const value = element.checked;
+  element.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/usage-settings`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: value }),
+    });
+    if (!response.ok) throw new Error("保存失败");
+    document.querySelector("#usageSettingsStatus").textContent = value
+      ? "已开启新回复的详细诊断记录。" : "已关闭新回复的详细诊断记录；基本统计仍保存。";
+  } catch (error) {
+    element.checked = !value;
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  } finally { element.disabled = false; }
+});
+loadUsageSettings();
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
   const save = document.querySelector("#saveSettings");
