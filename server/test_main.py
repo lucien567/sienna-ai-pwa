@@ -321,13 +321,19 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
         self.assertIn(".settings-content { min-height:calc(100% - 60px); align-content:start; }", styles)
-        self.assertIn('src="app.js?v=100"', html)
-        self.assertIn('href="app.css?v=96"', html)
-        self.assertIn('"sienna-ai-v107"', worker)
-        self.assertIn('"/app.js?v=100"', worker)
-        self.assertIn('"/app.css?v=96"', worker)
-        self.assertIn('"/markdown.js?v=2"', worker)
-        self.assertIn('"/reading.js?v=66"', worker)
+        # Verify the HTML entrypoints and the offline shell reference the same asset revisions.
+        # Avoid pinning the exact revision numbers: they change on frontend updates.
+        asset_versions = {
+            "app.js": re.search(r'src="app\.js\?v=(\d+)"', html),
+            "app.css": re.search(r'href="app\.css\?v=(\d+)"', html),
+            "markdown.js": re.search(r'from "\./markdown\.js\?v=(\d+)"', source),
+            "reading.js": re.search(r'from "\./reading\.js\?v=(\d+)"', source),
+        }
+        for asset, match in asset_versions.items():
+            with self.subTest(asset=asset):
+                self.assertIsNotNone(match)
+                self.assertIn(f'"/{asset}?v={match.group(1)}"', worker)
+        self.assertRegex(worker, r'const CACHE = "sienna-ai-v\d+"')
         self.assertIn('"/reading-note-babys-breath.png"', worker)
         self.assertIn('"/reading-note-lily-of-the-valley.png"', worker)
         self.assertIn('"/reading-note-forget-me-not.png"', worker)
