@@ -24,7 +24,7 @@ const REASONING_LABELS = {
 };
 const SETTINGS_TITLES = {
   model: "模型与连接",
-  memory: "记忆系统",
+  memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
   voice: "语音设置",
