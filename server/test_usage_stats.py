@@ -74,6 +74,49 @@ class UsageStatsTest(unittest.TestCase):
         other = ChatStorage(self.storage.path)
         self.assertFalse(other.get_reply_detail_logging())
 
+
+    def test_local_calendar_day_does_not_use_utc_midnight(self):
+        message_id = self.add_reply("codex", "model-a", {
+            "input_tokens": 10, "cached_input_tokens": 5,
+        })
+        with self.storage._database() as db:
+            db.execute(
+                "UPDATE reply_metrics SET recorded_at = ? WHERE assistant_message_id = ?",
+                ("2026-01-01T23:30:00Z", message_id),
+            )
+        utc = self.storage.usage_overview(0, tz_name="UTC")
+        tokyo = self.storage.usage_overview(0, tz_name="Asia/Tokyo")
+        self.assertEqual([row["day"] for row in utc["days"]], ["2026-01-01"])
+        self.assertEqual([row["day"] for row in tokyo["days"]], ["2026-01-02"])
+        self.assertEqual(tokyo["time_zone"], "Asia/Tokyo")
+        self.assertEqual(tokyo["summary"]["cache_hit_percent"], 50.0)
+
+    def test_calendar_grouping_accounts_for_daylight_saving(self):
+        first = self.add_reply("codex", "model-a", {
+            "input_tokens": 10, "cached_input_tokens": 2,
+        })
+        second = self.add_reply("codex", "model-a", {
+            "input_tokens": 20, "cached_input_tokens": 10,
+        })
+        with self.storage._database() as db:
+            db.execute(
+                "UPDATE reply_metrics SET recorded_at = ? WHERE assistant_message_id = ?",
+                ("2026-03-08T04:30:00Z", first),
+            )
+            db.execute(
+                "UPDATE reply_metrics SET recorded_at = ? WHERE assistant_message_id = ?",
+                ("2026-03-08T07:30:00Z", second),
+            )
+        ny = self.storage.usage_overview(0, tz_name="America/New_York")
+        self.assertEqual([row["day"] for row in ny["days"]],
+                         ["2026-03-07", "2026-03-08"])
+        self.assertEqual([row["replies"] for row in ny["days"]], [1, 1])
+        self.assertEqual(len(self.storage.usage_overview(0, tz_name="UTC")["days"]), 1)
+
+    def test_bad_timezone_is_rejected(self):
+        with self.assertRaises(ValueError):
+            self.storage.usage_overview(30, tz_name="../../unknown")
+
     def test_metric_rows_follow_deletion_of_messages(self):
         self.add_reply("codex", "gpt-6", {"input_tokens": 20, "cached_input_tokens": 10})
         self.assertEqual(self.storage.usage_overview(0)["summary"]["replies"], 1)

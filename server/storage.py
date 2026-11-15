@@ -12,7 +12,8 @@ import logging
 import sqlite3
 import threading
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, time as datetime_time, timedelta, timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Iterator
 
@@ -1001,19 +1002,28 @@ class ChatStorage:
         return result
 
     def usage_overview(
-        self, days: int = 30, provider: str = "", model: str = ""
+        self, days: int = 30, provider: str = "", model: str = "",
+        tz_name: str = "UTC",
     ) -> dict[str, object]:
-        """Aggregate only recorded reply metadata, excluding unreported cache usage."""
+        """Summarize recorded replies by the device's calendar day, not UTC date."""
         if days not in {0, 7, 30, 90, 365}:
             raise ValueError("invalid days")
+        if not isinstance(tz_name, str) or not tz_name or len(tz_name) > 100:
+            raise ValueError("invalid time zone")
+        try:
+            local_zone = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, ValueError, KeyError) as exc:
+            raise ValueError("invalid time zone") from exc
         self.initialize()
+        today = datetime.now(local_zone).date()
+        start_day = today - timedelta(days=days - 1) if days else None
         conditions = []
         args: list[object] = []
-        if days:
-            from datetime import timedelta
-            cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+        if start_day is not None:
+            # Local midnight determines the UTC cutoff, including DST boundaries.
+            cutoff = datetime.combine(start_day, datetime_time.min, tzinfo=local_zone)
             conditions.append("recorded_at >= ?")
-            args.append(cutoff.isoformat().replace("+00:00", "Z"))
+            args.append(cutoff.astimezone(timezone.utc).isoformat().replace("+00:00", "Z"))
         base_conditions = list(conditions)
         base_args = list(args)
         if provider:
@@ -1055,12 +1065,18 @@ class ChatStorage:
                 round(100 * item["cached_tokens"] / denom, 1) if denom else None
             )
             return item
+        def local_day(instant: str) -> str:
+            return datetime.fromisoformat(instant.replace("Z", "+00:00")).astimezone(
+                local_zone
+            ).date().isoformat()
+
         with self._database() as db:
+            db.create_function("usage_local_day", 1, local_day, deterministic=True)
             total = normalize(db.execute(
                 f"SELECT {aggregates} FROM reply_metrics{where}", args
             ).fetchone())
             days_rows = db.execute(
-                f"SELECT substr(recorded_at, 1, 10) AS day, {aggregates} "
+                f"SELECT usage_local_day(recorded_at) AS day, {aggregates} "
                 f"FROM reply_metrics{where} GROUP BY day ORDER BY day",
                 args,
             ).fetchall()
@@ -1081,6 +1097,10 @@ class ChatStorage:
             message_count = db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         return {
             "period_days": days, "provider": provider, "model": model,
+            "time_zone": tz_name,
+            "start_day": (start_day.isoformat() if start_day is not None
+                          else (str(days_rows[0]["day"]) if days_rows else today.isoformat())),
+            "end_day": today.isoformat(),
             "summary": total,
             "days": [normalize(row) for row in days_rows],
             "models": [normalize(row) for row in model_rows],

@@ -786,11 +786,14 @@ async def get_reply_diagnostics():
 
 @app.get("/relay/app/usage-stats")
 async def get_usage_stats(
-    days: int = 30, provider: str = "", model: str = "",
+    days: int = 30, provider: str = "", model: str = "", tz: str = "UTC",
 ):
     if days not in {0, 7, 30, 90, 365} or len(provider) > 100 or len(model) > 200:
         raise HTTPException(400, "invalid usage statistics filter")
-    return storage.usage_overview(days, provider, model)
+    try:
+        return storage.usage_overview(days, provider, model, tz)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
 
 
 class UsageDetailLoggingUpdate(BaseModel):
