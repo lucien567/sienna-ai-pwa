@@ -163,7 +163,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"messageVoicePlayer", r"clearVoicePlayers", r"body: file",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"body: data",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)

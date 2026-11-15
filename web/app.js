@@ -3766,15 +3766,21 @@ function showUploadFeedback(text, filesToSend) {
 
 async function upload(file) {
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
+  let data;
+  try {
+    data = await file.arrayBuffer();
+  } catch {
+    throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
+  }
   let response;
   try {
     response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
-      body: file,
+      body: data,
     });
   } catch {
-    throw new Error(`文件读取或网络发送失败 · ${size} · 请重试`);
+    throw new Error(`文件已读取 · ${size} · 网络发送中断，请重试`);
   }
   if (!response.ok) {
     const result = await response.json().catch(() => null);
