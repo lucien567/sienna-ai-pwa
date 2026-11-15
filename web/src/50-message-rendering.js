@@ -311,14 +311,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = isHuman || isBridge
-    ? [message.text || ""]
-    : splitMarkdownBubbles(message.text);
-  if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map((paragraph, index) => {
+  const segments = isBridge
+    ? [{ type: "paragraph", text: message.text || "" }]
+    : chatMessageSegments(message.text, chatBubbleStyle);
+  const bubbles = segments.map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
-    renderMarkdown(bubble, paragraph);
+    if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
+    delete bubble.dataset.segmentType;
+    renderMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -334,6 +335,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     delete group.dataset.sequence;
   }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
+  if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();

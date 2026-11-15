@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { splitMarkdownBubbles } from "./markdown.js";
+import { chatMessageSegments } from "./markdown.js";
 
 const sources = ["50-message-rendering.js", "60-chat-history.js"]
   .map(name => readFileSync(new URL("./src/" + name, import.meta.url), "utf8"))
@@ -65,13 +65,13 @@ function fixture() {
   const context = vm.createContext({
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
     messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
-    lastHumanMessage: null, followLatest: true, historyRendering: false, status: { textContent: "" },
+    lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
     document: {
       createElement: () => new Element(),
       querySelector: selector => selector === "#liveReplyPreview"
         ? messages.children.find(child => child.id === "liveReplyPreview") || null : null,
     },
-    splitMarkdownBubbles(value) { splits += 1; return splitMarkdownBubbles(value); },
+    chatMessageSegments(value, style) { splits += 1; return chatMessageSegments(value, style); },
     renderMarkdown(node, value) { node.textContent = value; return node; },
     messageAvatar: () => new Element(),
     schedulePinToLatest() {}, hideTypingIndicator() {}, updateScrollButton() {},

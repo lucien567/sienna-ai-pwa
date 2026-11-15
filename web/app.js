@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=3";
-import { createReadingRoom } from "./reading.js?v=67";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=4";
+import { createReadingRoom } from "./reading.js?v=68";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -10,6 +10,10 @@ const API = "/relay";
 const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
+const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
+const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
+let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
 const ROUTES = [
   ["codex", "Codex / 本地 CLI", "codex"],
   ["claude_code_cli", "Claude Code CLI", "claude"],
@@ -1163,10 +1167,32 @@ const SETTINGS_TITLES = {
   model: "对话模型",
   memory: "记忆系统",
   personalization: "个性化",
+  "chat-display": "聊天显示",
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
+chatBubbleStyleSelect.value = chatBubbleStyle;
+chatBubbleStyleSelect.addEventListener("change", () => {
+  if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
+  chatBubbleStyle = chatBubbleStyleSelect.value;
+  localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "human" || message.from === "ai") {
+      render(message, { autoScroll: false, animate: false });
+    }
+  }
+  const preview = document.querySelector("#liveReplyPreview");
+  if (preview) {
+    cancelLiveReplyPaint();
+    preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle}`;
+    paintLiveReply(preview);
+  }
+  if (followLatest) schedulePinToLatest();
+  else messages.scrollTop = scrollTop;
+});
 let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
@@ -2633,14 +2659,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = isHuman || isBridge
-    ? [message.text || ""]
-    : splitMarkdownBubbles(message.text);
-  if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map((paragraph, index) => {
+  const segments = isBridge
+    ? [{ type: "paragraph", text: message.text || "" }]
+    : chatMessageSegments(message.text, chatBubbleStyle);
+  const bubbles = segments.map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
-    renderMarkdown(bubble, paragraph);
+    if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
+    delete bubble.dataset.segmentType;
+    renderMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -2656,6 +2683,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     delete group.dataset.sequence;
   }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
+  if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
@@ -2839,7 +2867,7 @@ function resetLiveReplyPaint() {
 
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
-  const parts = splitMarkdownBubbles(preview.dataset.text || "");
+  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
   const content = preview.querySelector(".message-content");
   while (content.children.length < parts.length) {
     const bubble = document.createElement("div");
@@ -2848,7 +2876,15 @@ function paintLiveReply(preview) {
   }
   while (content.children.length > parts.length) content.lastElementChild.remove();
   parts.forEach((part, index) => {
-    if (content.children[index].textContent !== part) content.children[index].textContent = part;
+    const bubble = content.children[index];
+    bubble.className = "message ai";
+    if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
+    if (part.type === "divider") {
+      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
+    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
+      bubble.textContent = part.text;
+    }
+    bubble.dataset.segmentType = part.type;
   });
   liveReplyLastPaintAt = performance.now();
   schedulePinToLatest();
@@ -2895,7 +2931,7 @@ function connectStream() {
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply message-enter";
+      preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);

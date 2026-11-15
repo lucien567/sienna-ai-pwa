@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseMarkdownBlocks, safeMarkdownHref, splitMarkdownBubbles } from "./markdown.js";
+import { parseMarkdownBlocks, safeMarkdownHref, splitMarkdownBubbles, splitJudeChatSegments, chatMessageSegments } from "./markdown.js";
 
 test("markdown blocks cover chat formatting without interpreting raw HTML", () => {
   const blocks = parseMarkdownBlocks(`# 标题
@@ -69,4 +69,38 @@ test("code fences and markdown tables remain intact", () => {
 test("dividers are independent markdown segments", () => {
   assert.deepEqual(splitMarkdownBubbles("第一段\n---\n第二段"), ["第一段", "---", "第二段"]);
   assert.deepEqual(parseMarkdownBlocks("---").map(block => block.type), ["divider"]);
+});
+
+test("Jude chat segmentation separates blank-line paragraphs without title/list merging", () => {
+  assert.deepEqual(splitJudeChatSegments("# 标题\\n\\n- 第一项\\n- 第二项\\n\\n最后。"), [
+    { type: "paragraph", text: "# 标题" },
+    { type: "paragraph", text: "- 第一项\\n- 第二项" },
+    { type: "paragraph", text: "最后。" },
+  ]);
+  assert.deepEqual(splitJudeChatSegments("第一行\\n第二行"), [
+    { type: "paragraph", text: "第一行\\n第二行" },
+  ]);
+});
+
+test("Jude chat segments preserve fenced code, standalone dividers and unfinished fences", () => {
+  assert.deepEqual(splitJudeChatSegments("前言\\n```js\\nconst a = 1;\\n\\nconst b = 2;\\n```\\n---\\n尾声"), [
+    { type: "paragraph", text: "前言" },
+    { type: "code", text: "```js\\nconst a = 1;\\n\\nconst b = 2;\\n```" },
+    { type: "divider", text: "---" },
+    { type: "paragraph", text: "尾声" },
+  ]);
+  assert.deepEqual(splitJudeChatSegments("开头\\n~~~python\\nprint(1)"), [
+    { type: "paragraph", text: "开头" },
+    { type: "code", text: "~~~python\\nprint(1)" },
+  ]);
+  assert.equal(parseMarkdownBlocks("~~~python\\nprint(1)\\n~~~")[0].type, "code");
+  assert.equal(parseMarkdownBlocks("~~~python\\nprint(1)\\n~~~")[0].language, "python");
+});
+
+test("global chat styles reuse one message and preserve the original text", () => {
+  const source = "标题\\n\\n第二段";
+  assert.equal(chatMessageSegments(source, "paragraph").length, 2);
+  for (const style of ["whole", "plain"]) {
+    assert.deepEqual(chatMessageSegments(source, style), [{ type: "paragraph", text: source }]);
+  }
 });

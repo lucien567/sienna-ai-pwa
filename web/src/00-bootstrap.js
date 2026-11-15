@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=3";
-import { createReadingRoom } from "./reading.js?v=67";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=4";
+import { createReadingRoom } from "./reading.js?v=68";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -10,6 +10,10 @@ const API = "/relay";
 const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
+const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
+const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
+let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
 const ROUTES = [
   ["codex", "Codex / 本地 CLI", "codex"],
   ["claude_code_cli", "Claude Code CLI", "claude"],

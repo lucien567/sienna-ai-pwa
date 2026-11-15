@@ -27,10 +27,32 @@ const SETTINGS_TITLES = {
   model: "对话模型",
   memory: "记忆系统",
   personalization: "个性化",
+  "chat-display": "聊天显示",
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
+chatBubbleStyleSelect.value = chatBubbleStyle;
+chatBubbleStyleSelect.addEventListener("change", () => {
+  if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
+  chatBubbleStyle = chatBubbleStyleSelect.value;
+  localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "human" || message.from === "ai") {
+      render(message, { autoScroll: false, animate: false });
+    }
+  }
+  const preview = document.querySelector("#liveReplyPreview");
+  if (preview) {
+    cancelLiveReplyPaint();
+    preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle}`;
+    paintLiveReply(preview);
+  }
+  if (followLatest) schedulePinToLatest();
+  else messages.scrollTop = scrollTop;
+});
 let modelSheetSignature = null;
 
 function applySettingsPayload(result) {

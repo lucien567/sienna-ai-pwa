@@ -10,7 +10,7 @@ function tableDivider(line) {
 function startsBlock(lines, index) {
   const line = lines[index] || "";
   return isMarkdownDivider(line)
-    || /^\s*```/.test(line)
+    || /^\s{0,3}(?:`{3,}|~{3,})/.test(line)
     || /^#{1,6}\s+/.test(line)
     || /^\s*>\s?/.test(line)
     || /^\s*(?:[-+*]|\d+[.)])\s+/.test(line)
@@ -71,6 +71,60 @@ export function splitMarkdownBubbles(value) {
   return parts.length ? parts : [""];
 }
 
+// Jude-style chat segments: paragraph, standalone fenced code, and divider.
+// Co-reading keeps its existing splitMarkdownBubbles() presentation.
+export function splitJudeChatSegments(value) {
+  const source = String(value || "").trim().replace(/\r\n?/g, "\n");
+  const segments = [];
+  const paragraph = [];
+  const code = [];
+  let fence = null;
+  const flushParagraph = () => {
+    const text = paragraph.join("\n").trim();
+    if (text) segments.push({ type: "paragraph", text });
+    paragraph.length = 0;
+  };
+  const flushCode = () => {
+    const text = code.join("\n").trimEnd();
+    if (text) segments.push({ type: "code", text });
+    code.length = 0;
+  };
+
+  for (const rawLine of source.split("\n")) {
+    const marker = /^\s{0,3}(`{3,}|~{3,}).*$/.exec(rawLine)?.[1] || null;
+    if (fence) {
+      code.push(rawLine);
+      if (marker && marker[0] === fence[0] && marker.length >= fence.length) {
+        fence = null;
+        flushCode();
+      }
+      continue;
+    }
+    if (marker) {
+      flushParagraph();
+      fence = marker;
+      code.push(rawLine);
+    } else if (isMarkdownDivider(rawLine.trim())) {
+      flushParagraph();
+      segments.push({ type: "divider", text: rawLine.trim() });
+    } else if (!rawLine.trim()) {
+      flushParagraph();
+    } else {
+      paragraph.push(rawLine);
+    }
+  }
+  if (fence) flushCode();
+  flushParagraph();
+  return segments.length ? segments : [{ type: "paragraph", text: source }];
+}
+
+export function chatMessageSegments(value, style = "paragraph") {
+  const text = String(value ?? "");
+  return style === "paragraph"
+    ? splitJudeChatSegments(text)
+    : [{ type: "paragraph", text }];
+}
+
 export function parseMarkdownBlocks(value) {
   const lines = String(value || "").replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
@@ -83,13 +137,14 @@ export function parseMarkdownBlocks(value) {
       continue;
     }
 
-    const fence = /^\s*```\s*([\w+-]*)\s*$/.exec(line);
+    const fence = /^\s{0,3}(`{3,}|~{3,})\s*([\w+-]*)\s*$/.exec(line);
     if (fence) {
       const code = [];
+      const closingFence = new RegExp("^\\s{0,3}" + fence[1][0] + "{" + fence[1].length + ",}\\s*$");
       index += 1;
-      while (index < lines.length && !/^\s*```\s*$/.test(lines[index])) code.push(lines[index++]);
+      while (index < lines.length && !closingFence.test(lines[index])) code.push(lines[index++]);
       if (index < lines.length) index += 1;
-      blocks.push({ type: "code", language: fence[1], text: code.join("\n") });
+      blocks.push({ type: "code", language: fence[2], text: code.join("\n") });
       continue;
     }
 

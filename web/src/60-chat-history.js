@@ -71,7 +71,7 @@ function resetLiveReplyPaint() {
 
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
-  const parts = splitMarkdownBubbles(preview.dataset.text || "");
+  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
   const content = preview.querySelector(".message-content");
   while (content.children.length < parts.length) {
     const bubble = document.createElement("div");
@@ -80,7 +80,15 @@ function paintLiveReply(preview) {
   }
   while (content.children.length > parts.length) content.lastElementChild.remove();
   parts.forEach((part, index) => {
-    if (content.children[index].textContent !== part) content.children[index].textContent = part;
+    const bubble = content.children[index];
+    bubble.className = "message ai";
+    if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
+    if (part.type === "divider") {
+      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
+    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
+      bubble.textContent = part.text;
+    }
+    bubble.dataset.segmentType = part.type;
   });
   liveReplyLastPaintAt = performance.now();
   schedulePinToLatest();
@@ -127,7 +135,7 @@ function connectStream() {
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply message-enter";
+      preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);

@@ -576,6 +576,9 @@ dialog::backdrop {
 }
 
 
+/* Jude-like chat appearance: multiple visual segments share one message ID. */
+.chat-display-setting { display:grid; gap:8px; color:#426784; font-size:.9rem; }
+.chat-display-setting select { width:100%; min-height:44px; padding:10px 12px; border:1px solid #a9c3d455; border-radius:12px; background:rgba(255,255,255,.72); color:inherit; }
 /* WeChat-like paragraph bubbles: several visual bubbles, one real reply. */
 .message-group {
   display: flex;
@@ -1530,6 +1533,16 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   background:rgba(248,251,253,.94);
   backdrop-filter:none;
   -webkit-backdrop-filter:none;
+}
+/* Divider and fenced code are standalone in Jude paragraph mode. */
+.message-group.bubble-style-paragraph .message-code-segment,
+.message-group.bubble-style-paragraph .message-divider-segment {
+  width:100%; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none;
+}
+.message-group.bubble-style-paragraph .message-divider-segment hr { width:100%; margin:10px 0; border:0; border-top:1px solid rgba(120,153,176,.42); }
+/* No-background mode keeps Markdown and reply actions, not a bubble shell. */
+.message-group.bubble-style-plain .message:not(.voice-bubble) {
+  padding:0; border:0; border-radius:0; background:transparent; box-shadow:none;
 }
 
 .message-avatar,.avatar-current {
