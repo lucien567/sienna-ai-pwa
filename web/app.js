@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
-import { createReadingRoom } from "./reading.js?v=66";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
+import { createReadingRoom } from "./reading.js?v=69";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -10,6 +10,10 @@ const API = "/relay";
 const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
+const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
+const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
+let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
 const ROUTES = [
   ["codex", "Codex / 本地 CLI", "codex"],
   ["claude_code_cli", "Claude Code CLI", "claude"],
@@ -118,6 +122,47 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   memoryToast.classList.toggle("memory-toast-failed", failed);
   memoryToast.classList.add("memory-toast-visible");
   memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
+}
+
+const SURFACE_CLOSE_MS = 180;
+let surfaceCloseTimer;
+
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function transitionSurface(update) {
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(update);
+  else update();
+}
+
+function showSurfaceDialog(dialog, source = null) {
+  clearTimeout(surfaceCloseTimer);
+  dialog.classList.remove("dialog-closing");
+  if (source) {
+    const bounds = source.getBoundingClientRect();
+    const x = (bounds.left + bounds.width / 2) / window.innerWidth * 100;
+    const y = (bounds.top + bounds.height / 2) / window.innerHeight * 100;
+    dialog.style.setProperty("--dialog-origin", `${x}% ${y}%`);
+  } else dialog.style.removeProperty("--dialog-origin");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeSurfaceDialog(dialog) {
+  if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (reducedMotion()) {
+    dialog.close();
+    return;
+  }
+  dialog.classList.add("dialog-closing");
+  clearTimeout(surfaceCloseTimer);
+  surfaceCloseTimer = setTimeout(() => dialog.open && dialog.close(), SURFACE_CLOSE_MS);
+}
+
+function resetSurfaceDialog(dialog) {
+  dialog.classList.remove("dialog-closing");
+  dialog.style.removeProperty("--dialog-origin");
+  dialog.style.removeProperty("--sheet-drag");
 }
 
 function distanceFromBottom() {
@@ -339,7 +384,7 @@ function renderMemoryWriteCard(item) {
     memoryElement("span", "memory-record-meta", `${result} · ${types}`),
     memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
-  card.addEventListener("click", () => openMemoryWriteDetail(item.id));
+  card.addEventListener("click", () => openMemoryWriteDetail(item.id, card));
   return card;
 }
 
@@ -363,7 +408,7 @@ function renderMemoryInjectionCard(item) {
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
     memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
-  card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
+  card.addEventListener("click", () => openMemoryInjectionDetail(item.id, card));
   return card;
 }
 
@@ -462,11 +507,11 @@ function memoryTechnicalSection(facts) {
   return details;
 }
 
-function beginMemoryDetail(title) {
+function beginMemoryDetail(title, source = null) {
   document.querySelector("#memoryDetailTitle").textContent = title;
   memoryDetailBody.replaceChildren(memoryElement("p", "muted", "正在读取真实记录…"));
   memoryDetailBody.scrollTop = 0;
-  if (!memoryDetailDialog.open) memoryDetailDialog.showModal();
+  showSurfaceDialog(memoryDetailDialog, source);
 }
 
 function memoryCallEvidence(item) {
@@ -1052,8 +1097,8 @@ function renderMemoryWriteDetail(record) {
   memoryDetailBody.scrollTop = 0;
 }
 
-async function openMemoryInjectionDetail(eventId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMemoryInjectionDetail(eventId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/injections/${eventId}`, { headers: auth() });
     if (!response.ok) throw new Error("这条注入记录不可用");
@@ -1063,8 +1108,8 @@ async function openMemoryInjectionDetail(eventId) {
   }
 }
 
-async function openMessageMemory(messageId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMessageMemory(messageId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/memory`, { headers: auth() });
     if (!response.ok) throw new Error("无法读取这条回复的记忆记录");
@@ -1082,8 +1127,8 @@ async function openMessageMemory(messageId) {
   }
 }
 
-async function openMemoryWriteDetail(recordId) {
-  beginMemoryDetail("记忆写入详情");
+async function openMemoryWriteDetail(recordId, source = null) {
+  beginMemoryDetail("记忆写入详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/writes/${encodeURIComponent(recordId)}`, { headers: auth() });
     if (!response.ok) throw new Error("这条写入记录不可用");
@@ -1122,10 +1167,33 @@ const SETTINGS_TITLES = {
   model: "对话模型",
   memory: "记忆系统",
   personalization: "个性化",
+  "chat-display": "聊天显示",
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
+chatBubbleStyleSelect.value = chatBubbleStyle;
+chatBubbleStyleSelect.addEventListener("change", () => {
+  if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
+  chatBubbleStyle = chatBubbleStyleSelect.value;
+  localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "human" || message.from === "ai") {
+      render(message, { autoScroll: false, animate: false });
+    }
+  }
+  const preview = document.querySelector("#liveReplyPreview");
+  if (preview) {
+    cancelLiveReplyPaint();
+    preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle}`;
+    paintLiveReply(preview);
+  }
+  if (followLatest) schedulePinToLatest();
+  else messages.scrollTop = scrollTop;
+});
+let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
@@ -1233,6 +1301,11 @@ function renderModelSheet(filter = "") {
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  if (signature === modelSheetSignature) return;
+  modelSheetSignature = signature;
   document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
   const list = document.querySelector("#modelChoiceList");
   list.replaceChildren(...visible.map(item => {
@@ -1252,8 +1325,6 @@ function renderModelSheet(filter = "") {
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
-  const efforts = capability?.supported_reasoning_efforts || [];
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
@@ -1346,11 +1417,12 @@ async function refreshModelPickerSettings() {
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
   renderModelSheet();
-  if (!modelSheet.open) modelSheet.showModal();
+  showSurfaceDialog(modelSheet, modelPill);
   try {
     await refreshModelPickerSettings();
     renderModelSheet();
   } catch (error) {
+    modelSheetSignature = null;
     document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
   }
 }
@@ -1359,12 +1431,16 @@ function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
-  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
-  document.querySelectorAll("[data-settings-category]").forEach(section => {
-    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
-  });
-  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  const update = () => {
+    document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+    document.querySelectorAll("[data-settings-category]").forEach(section => {
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+    });
+    document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  };
+  if (currentView() === "settings") transitionSurface(update);
+  else update();
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
@@ -1757,7 +1833,7 @@ function drawAvatarCrop() {
 function discardAvatarCrop(close = true) {
   if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
   avatarCropState = null;
-  if (close && avatarEditor.open) avatarEditor.close();
+  if (close) closeSurfaceDialog(avatarEditor);
 }
 
 function openAvatarEditor(owner, file) {
@@ -1773,7 +1849,7 @@ function openAvatarEditor(owner, file) {
     avatarZoom.value = "1";
     document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
     drawAvatarCrop();
-    avatarEditor.showModal();
+    showSurfaceDialog(avatarEditor);
   };
   image.onerror = () => {
     URL.revokeObjectURL(objectUrl);
@@ -1819,7 +1895,10 @@ avatarEditor.addEventListener("cancel", event => {
   event.preventDefault();
   discardAvatarCrop();
 });
-avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+avatarEditor.addEventListener("close", () => {
+  resetSurfaceDialog(avatarEditor);
+  discardAvatarCrop(false);
+});
 document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
   if (!avatarCropState) return;
   const { owner } = avatarCropState;
@@ -1855,7 +1934,7 @@ document.querySelectorAll("[data-settings-target]").forEach(button => {
 document.querySelector("#modelPill").addEventListener("click", openModelSheet);
 document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
 document.querySelector("#manageModels").addEventListener("click", () => {
-  modelSheet.close();
+  closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);
@@ -2078,6 +2157,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
 
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
+let conversationListSignature = null;
+let conversationRefreshId = 0;
 
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
@@ -2167,12 +2248,20 @@ function showSettingsDrawer() {
 }
 
 async function openConversations() {
-  conversationList.textContent = "加载中…";
+  const refreshId = ++conversationRefreshId;
+  if (conversationListSignature === null) conversationList.textContent = "加载中…";
+  conversationList.querySelectorAll(".conversation-item").forEach(button => {
+    button.setAttribute("aria-current", String(button.dataset.conversationId === conversationId));
+  });
   showConversationDrawer();
   try {
     const response = await fetch(`${API}/app/conversations`, { headers: auth() });
     if (!response.ok) throw new Error(String(response.status));
     const items = (await response.json()).conversations;
+    if (refreshId !== conversationRefreshId) return;
+    const signature = JSON.stringify(items);
+    if (signature === conversationListSignature) return;
+    const scrollTop = conversationList.scrollTop;
     conversationList.replaceChildren(...items.map(item => {
       const row = document.createElement("div");
       row.className = "conversation-row";
@@ -2181,6 +2270,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";
       title.textContent = item.title || item.id;
@@ -2212,8 +2302,10 @@ async function openConversations() {
       return row;
     }));
     if (!items.length) conversationList.textContent = "还没有历史会话。";
+    conversationList.scrollTop = scrollTop;
+    conversationListSignature = signature;
   } catch {
-    conversationList.textContent = "会话列表加载失败。";
+    if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
   }
 }
 
@@ -2558,17 +2650,24 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
   }
   messageCache.set(message.id, { message });
+  // Turn the streamed preview into the saved message without replacing its DOM node.
+  const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  if (livePreview) cancelLiveReplyPaint();
+  const previewContent = livePreview?.querySelector(".message-content");
+  const previewBubbles = previewContent ? [...previewContent.children] : [];
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = isHuman || isBridge
-    ? [message.text || ""]
-    : splitMarkdownBubbles(message.text);
-  if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map(paragraph => {
-    const bubble = document.createElement("div");
+  const segments = isBridge
+    ? [{ type: "paragraph", text: message.text || "" }]
+    : chatMessageSegments(message.text, chatBubbleStyle);
+  const bubbles = segments.map((segment, index) => {
+    const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
-    renderMarkdown(bubble, paragraph);
+    if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
+    delete bubble.dataset.segmentType;
+    renderMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -2577,8 +2676,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const attachment of message.meta?.attachments || []) {
     appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
-  const group = document.createElement("div");
+  const group = livePreview || document.createElement("div");
+  if (livePreview) {
+    group.removeAttribute("id");
+    delete group.dataset.text;
+    delete group.dataset.sequence;
+  }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
+  if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
@@ -2603,7 +2708,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      tools.append(messageTool("记忆详情", MEMORY_ICON, () => openMessageMemory(message.id)));
+      tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
@@ -2645,7 +2750,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   tools.addEventListener("click", event => {
     if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
   });
-  const content = document.createElement("div");
+  const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
     .map(presentationCard).filter(Boolean);
@@ -2664,15 +2769,17 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
-  if (isBridge) group.append(content);
-  else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
+  if (!livePreview) {
+    if (isBridge) group.append(content);
+    else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
   if (message.from === "ai") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
-  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
-  if (existing) existing.replaceWith(group);
-  else if (beforeNode) messages.insertBefore(group, beforeNode);
-  else messages.append(group);
+  if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
+  if (existing && existing !== group) existing.replaceWith(group);
+  else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
+  else if (!livePreview && !existing) messages.append(group);
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
@@ -2743,6 +2850,59 @@ async function loadOlderHistory() {
   }
 }
 
+// Keep receiving every SSE delta; only the DOM paint is capped at roughly 20 fps.
+const LIVE_REPLY_PAINT_INTERVAL_MS = 50;
+let liveReplyPaintTimer = null;
+let liveReplyLastPaintAt = -Infinity;
+
+function cancelLiveReplyPaint() {
+  if (liveReplyPaintTimer !== null) clearTimeout(liveReplyPaintTimer);
+  liveReplyPaintTimer = null;
+}
+
+function resetLiveReplyPaint() {
+  cancelLiveReplyPaint();
+  liveReplyLastPaintAt = -Infinity;
+}
+
+function paintLiveReply(preview) {
+  if (document.querySelector("#liveReplyPreview") !== preview) return;
+  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const content = preview.querySelector(".message-content");
+  while (content.children.length < parts.length) {
+    const bubble = document.createElement("div");
+    bubble.className = "message ai";
+    content.append(bubble);
+  }
+  while (content.children.length > parts.length) content.lastElementChild.remove();
+  parts.forEach((part, index) => {
+    const bubble = content.children[index];
+    bubble.className = "message ai";
+    if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
+    if (part.type === "divider") {
+      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
+    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
+      bubble.textContent = part.text;
+    }
+    bubble.dataset.segmentType = part.type;
+  });
+  liveReplyLastPaintAt = performance.now();
+  schedulePinToLatest();
+}
+
+function scheduleLiveReplyPaint(preview) {
+  if (liveReplyPaintTimer !== null) return;
+  const remaining = LIVE_REPLY_PAINT_INTERVAL_MS - (performance.now() - liveReplyLastPaintAt);
+  if (remaining <= 0) {
+    paintLiveReply(preview);
+  } else {
+    liveReplyPaintTimer = setTimeout(() => {
+      liveReplyPaintTimer = null;
+      paintLiveReply(preview);
+    }, remaining);
+  }
+}
+
 function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
@@ -2753,11 +2913,11 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
-    let hadStreamingPreview = false;
-    if (message.from === "ai") {
-      const preview = document.querySelector("#liveReplyPreview");
-      hadStreamingPreview = Boolean(preview);
-      preview?.remove();
+    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+    const hadStreamingPreview = Boolean(preview);
+    if (preview && preview.dataset.messageId !== String(message.id)) {
+      resetLiveReplyPaint();
+      preview.remove();
     }
     render(message, { animate: !hadStreamingPreview });
   };
@@ -2766,11 +2926,12 @@ function connectStream() {
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply message-enter";
+      preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);
@@ -2778,6 +2939,7 @@ function connectStream() {
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
     if (update.sequence !== expected) {
+      resetLiveReplyPaint();
       preview.remove();
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
@@ -2785,19 +2947,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = splitMarkdownBubbles(preview.dataset.text);
-    if (!parts.length) parts.push("");
-    const content = preview.querySelector(".message-content");
-    while (content.children.length < parts.length) {
-      const bubble = document.createElement("div");
-      bubble.className = "message ai";
-      content.append(bubble);
-    }
-    while (content.children.length > parts.length) content.lastElementChild.remove();
-    parts.forEach((part, index) => {
-      if (content.children[index].textContent !== part) content.children[index].textContent = part;
-    });
-    schedulePinToLatest();
+    scheduleLiveReplyPaint(preview);
   });
   stream.onerror = () => {
     hideTypingIndicator();
@@ -2824,6 +2974,7 @@ async function loadConversation() {
   const requestedId = conversationId;
   send.disabled = true;
   stream?.close();
+  resetLiveReplyPaint();
   clearVoicePlayers();
   messageNodes.clear();
   messageCache.clear();
@@ -3011,7 +3162,8 @@ document.querySelector("#loginForm").addEventListener("submit", async event => {
 document.querySelector("#composer").addEventListener("submit", async event => {
   event.preventDefault();
   if (send.disabled) return;
-  const text = input.value.trim();
+  const draft = input.value;
+  const text = draft.trim();
   if (!text && !selectedFiles.length) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
@@ -3035,12 +3187,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     return;
   }
   const filesToSend = [...selectedFiles];
+  const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
   send.disabled = true;
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
+  input.value = "";
+  resizeComposer();
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
@@ -3067,23 +3222,35 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
-    render({
+    if (!messageNodes.has(result.id)) render({
       id: result.id,
       from: "human",
       text,
       meta: { conversation_id: conversationId, attachments },
     });
     showTypingIndicator();
-    input.value = "";
-    resizeComposer();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
     status.textContent = "等待模型响应";
   } catch (error) {
-    hideTypingIndicator();
-    if (phase === "upload") {
+    // A saved message may arrive over SSE before the HTTP response reaches us.
+    const savedByStream = lastHumanMessage?.from === "human"
+      && Number(lastHumanMessage.id) > beforeSendHumanId
+      && lastHumanMessage.meta?.conversation_id === conversationId
+      && (lastHumanMessage.text === text || (!text && filesToSend.length > 0));
+    if (savedByStream) {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      conversationBound = true;
+      showTypingIndicator();
+      status.textContent = "等待模型响应";
+    } else {
+      input.value = draft;
+      resizeComposer();
+      hideTypingIndicator();
+      if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
     } else {
@@ -3092,6 +3259,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       status.textContent = error.message === "provider_id is not configured"
         ? "这条线路尚未配置"
         : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
+      }
     }
   } finally {
     send.disabled = false;
@@ -3121,10 +3289,17 @@ document.querySelector("#chatSettingsButton").addEventListener("click", () => {
   else showSettingsDrawer();
 });
 document.querySelector("#closeSettingsDrawer").addEventListener("click", () => closeDrawer(settingsDrawer));
-document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => closeSurfaceDialog(document.getElementById(button.dataset.close))));
 modelSheet.addEventListener("click", event => {
-  if (event.target === modelSheet) modelSheet.close();
+  if (event.target === modelSheet) closeSurfaceDialog(modelSheet);
 });
+for (const dialog of [modelSheet, memoryDetailDialog]) {
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => resetSurfaceDialog(dialog));
+}
 
 let drawerGesture = null;
 let suppressDrawerClick = false;
@@ -3285,8 +3460,8 @@ memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
     if (!dragging) return;
     dragging = false;
     const distance = Math.max(0, event.clientY - dragStart);
-    modelSheet.style.removeProperty("--sheet-drag");
-    if (distance > 90) modelSheet.close();
+    if (distance > 90) closeSurfaceDialog(modelSheet);
+    else modelSheet.style.removeProperty("--sheet-drag");
   };
   handle.addEventListener("pointerup", finishDrag);
   handle.addEventListener("pointercancel", finishDrag);

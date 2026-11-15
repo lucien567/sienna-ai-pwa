@@ -54,6 +54,59 @@ async function loadOlderHistory() {
   }
 }
 
+// Keep receiving every SSE delta; only the DOM paint is capped at roughly 20 fps.
+const LIVE_REPLY_PAINT_INTERVAL_MS = 50;
+let liveReplyPaintTimer = null;
+let liveReplyLastPaintAt = -Infinity;
+
+function cancelLiveReplyPaint() {
+  if (liveReplyPaintTimer !== null) clearTimeout(liveReplyPaintTimer);
+  liveReplyPaintTimer = null;
+}
+
+function resetLiveReplyPaint() {
+  cancelLiveReplyPaint();
+  liveReplyLastPaintAt = -Infinity;
+}
+
+function paintLiveReply(preview) {
+  if (document.querySelector("#liveReplyPreview") !== preview) return;
+  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const content = preview.querySelector(".message-content");
+  while (content.children.length < parts.length) {
+    const bubble = document.createElement("div");
+    bubble.className = "message ai";
+    content.append(bubble);
+  }
+  while (content.children.length > parts.length) content.lastElementChild.remove();
+  parts.forEach((part, index) => {
+    const bubble = content.children[index];
+    bubble.className = "message ai";
+    if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
+    if (part.type === "divider") {
+      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
+    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
+      bubble.textContent = part.text;
+    }
+    bubble.dataset.segmentType = part.type;
+  });
+  liveReplyLastPaintAt = performance.now();
+  schedulePinToLatest();
+}
+
+function scheduleLiveReplyPaint(preview) {
+  if (liveReplyPaintTimer !== null) return;
+  const remaining = LIVE_REPLY_PAINT_INTERVAL_MS - (performance.now() - liveReplyLastPaintAt);
+  if (remaining <= 0) {
+    paintLiveReply(preview);
+  } else {
+    liveReplyPaintTimer = setTimeout(() => {
+      liveReplyPaintTimer = null;
+      paintLiveReply(preview);
+    }, remaining);
+  }
+}
+
 function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
@@ -64,11 +117,11 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
-    let hadStreamingPreview = false;
-    if (message.from === "ai") {
-      const preview = document.querySelector("#liveReplyPreview");
-      hadStreamingPreview = Boolean(preview);
-      preview?.remove();
+    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+    const hadStreamingPreview = Boolean(preview);
+    if (preview && preview.dataset.messageId !== String(message.id)) {
+      resetLiveReplyPaint();
+      preview.remove();
     }
     render(message, { animate: !hadStreamingPreview });
   };
@@ -77,11 +130,12 @@ function connectStream() {
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply message-enter";
+      preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);
@@ -89,6 +143,7 @@ function connectStream() {
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
     if (update.sequence !== expected) {
+      resetLiveReplyPaint();
       preview.remove();
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
@@ -96,19 +151,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = splitMarkdownBubbles(preview.dataset.text);
-    if (!parts.length) parts.push("");
-    const content = preview.querySelector(".message-content");
-    while (content.children.length < parts.length) {
-      const bubble = document.createElement("div");
-      bubble.className = "message ai";
-      content.append(bubble);
-    }
-    while (content.children.length > parts.length) content.lastElementChild.remove();
-    parts.forEach((part, index) => {
-      if (content.children[index].textContent !== part) content.children[index].textContent = part;
-    });
-    schedulePinToLatest();
+    scheduleLiveReplyPaint(preview);
   });
   stream.onerror = () => {
     hideTypingIndicator();
@@ -135,6 +178,7 @@ async function loadConversation() {
   const requestedId = conversationId;
   send.disabled = true;
   stream?.close();
+  resetLiveReplyPaint();
   clearVoicePlayers();
   messageNodes.clear();
   messageCache.clear();

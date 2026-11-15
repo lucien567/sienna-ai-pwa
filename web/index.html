@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=96">
+  <link rel="stylesheet" href="app.css?v=98">
 </head>
 <body>
   <section id="login" class="login">
@@ -103,10 +103,22 @@
         <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
           <button type="button" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆系统</strong><small>记忆中心、整理模型与成长</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="chat-display"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4V5Z"/><path d="M7 9h10M7 12h6"/></svg></span><span><strong>聊天显示</strong><small>全局气泡样式</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好与个性化指令</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
         </nav>
+        <section class="settings-section hidden" data-settings-category="chat-display">
+          <h2>消息气泡样式</h2>
+          <p class="muted">所有会话共用，切换后立即生效。共读显示保持原样。</p>
+          <label class="chat-display-setting" for="chatBubbleStyle">显示方式
+            <select id="chatBubbleStyle">
+              <option value="paragraph">逐段气泡 · Jude 风格</option>
+              <option value="whole">整条消息一个气泡</option>
+              <option value="plain">无气泡背景</option>
+            </select>
+          </label>
+        </section>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
@@ -451,6 +463,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=100"></script>
+  <script type="module" src="app.js?v=103"></script>
 </body>
 </html>

@@ -101,7 +101,7 @@ function renderMemoryWriteCard(item) {
     memoryElement("span", "memory-record-meta", `${result} · ${types}`),
     memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
-  card.addEventListener("click", () => openMemoryWriteDetail(item.id));
+  card.addEventListener("click", () => openMemoryWriteDetail(item.id, card));
   return card;
 }
 
@@ -125,7 +125,7 @@ function renderMemoryInjectionCard(item) {
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
     memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
-  card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
+  card.addEventListener("click", () => openMemoryInjectionDetail(item.id, card));
   return card;
 }
 
@@ -224,11 +224,11 @@ function memoryTechnicalSection(facts) {
   return details;
 }
 
-function beginMemoryDetail(title) {
+function beginMemoryDetail(title, source = null) {
   document.querySelector("#memoryDetailTitle").textContent = title;
   memoryDetailBody.replaceChildren(memoryElement("p", "muted", "正在读取真实记录…"));
   memoryDetailBody.scrollTop = 0;
-  if (!memoryDetailDialog.open) memoryDetailDialog.showModal();
+  showSurfaceDialog(memoryDetailDialog, source);
 }
 
 function memoryCallEvidence(item) {
@@ -814,8 +814,8 @@ function renderMemoryWriteDetail(record) {
   memoryDetailBody.scrollTop = 0;
 }
 
-async function openMemoryInjectionDetail(eventId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMemoryInjectionDetail(eventId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/injections/${eventId}`, { headers: auth() });
     if (!response.ok) throw new Error("这条注入记录不可用");
@@ -825,8 +825,8 @@ async function openMemoryInjectionDetail(eventId) {
   }
 }
 
-async function openMessageMemory(messageId) {
-  beginMemoryDetail("本轮记忆运行详情");
+async function openMessageMemory(messageId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/memory`, { headers: auth() });
     if (!response.ok) throw new Error("无法读取这条回复的记忆记录");
@@ -844,8 +844,8 @@ async function openMessageMemory(messageId) {
   }
 }
 
-async function openMemoryWriteDetail(recordId) {
-  beginMemoryDetail("记忆写入详情");
+async function openMemoryWriteDetail(recordId, source = null) {
+  beginMemoryDetail("记忆写入详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/writes/${encodeURIComponent(recordId)}`, { headers: auth() });
     if (!response.ok) throw new Error("这条写入记录不可用");

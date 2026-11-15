@@ -302,17 +302,24 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
   }
   messageCache.set(message.id, { message });
+  // Turn the streamed preview into the saved message without replacing its DOM node.
+  const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  if (livePreview) cancelLiveReplyPaint();
+  const previewContent = livePreview?.querySelector(".message-content");
+  const previewBubbles = previewContent ? [...previewContent.children] : [];
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = isHuman || isBridge
-    ? [message.text || ""]
-    : splitMarkdownBubbles(message.text);
-  if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map(paragraph => {
-    const bubble = document.createElement("div");
+  const segments = isBridge
+    ? [{ type: "paragraph", text: message.text || "" }]
+    : chatMessageSegments(message.text, chatBubbleStyle);
+  const bubbles = segments.map((segment, index) => {
+    const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
-    renderMarkdown(bubble, paragraph);
+    if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
+    delete bubble.dataset.segmentType;
+    renderMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -321,8 +328,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const attachment of message.meta?.attachments || []) {
     appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
-  const group = document.createElement("div");
+  const group = livePreview || document.createElement("div");
+  if (livePreview) {
+    group.removeAttribute("id");
+    delete group.dataset.text;
+    delete group.dataset.sequence;
+  }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
+  if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
@@ -347,7 +360,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      tools.append(messageTool("记忆详情", MEMORY_ICON, () => openMessageMemory(message.id)));
+      tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
@@ -389,7 +402,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   tools.addEventListener("click", event => {
     if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
   });
-  const content = document.createElement("div");
+  const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
     .map(presentationCard).filter(Boolean);
@@ -408,15 +421,17 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
-  if (isBridge) group.append(content);
-  else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
+  if (!livePreview) {
+    if (isBridge) group.append(content);
+    else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
   if (message.from === "ai") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
-  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
-  if (existing) existing.replaceWith(group);
-  else if (beforeNode) messages.insertBefore(group, beforeNode);
-  else messages.append(group);
+  if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
+  if (existing && existing !== group) existing.replaceWith(group);
+  else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
+  else if (!livePreview && !existing) messages.append(group);
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
