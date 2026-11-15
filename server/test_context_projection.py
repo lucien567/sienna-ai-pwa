@@ -414,5 +414,53 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.mode, "plain")
 
 
+    async def test_free_text_allows_more_than_twelve_points_and_both_speaker_citations(self):
+        messages = history(count=25, chars=2000)
+        narrative = "\n".join(
+            f"双方讨论的第{index}个重要细节【消息#1】【消息#2】"
+            for index in range(1, 21)
+        )
+        async def summarize(request):
+            self.assertEqual(request.target_tokens, 4_000)
+            return narrative
+
+        result = await project_context(
+            messages, None, summarize,
+            settings={"target_tokens": 4_000, "trigger_tokens": 40_000},
+        )
+        self.assertEqual(result.mode, "incremental")
+        self.assertEqual(result.state_to_persist["version"], 2)
+        self.assertEqual(result.capsule, {"text": narrative})
+        self.assertEqual(len(result.capsule["text"].splitlines()), 20)
+
+    async def test_auto_compression_off_keeps_raw_but_manual_force_still_works(self):
+        messages = history(count=25, chars=2000)
+        seen = []
+
+        async def summarize(request):
+            seen.append(request)
+            return "保留重要原话【消息#1】"
+
+        setting = {"enabled": False, "recent_tokens": 8_000, "trigger_tokens": 40_000}
+        ordinary = await project_context(messages, None, summarize, settings=setting)
+        self.assertEqual(ordinary.mode, "plain")
+        self.assertEqual(len(ordinary.tail), len(messages))
+        self.assertFalse(seen)
+        forced = await project_context(messages, None, summarize, force=True, settings=setting)
+        self.assertEqual(forced.mode, "incremental")
+        self.assertEqual(forced.capsule["text"], "保留重要原话【消息#1】")
+
+    async def test_invalid_inline_source_id_rejects_free_text_summary(self):
+        messages = history(count=25, chars=2000)
+
+        async def summarize(_request):
+            return "错误引用【消息#999999】"
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, None, summarize)
+        self.assertEqual(result.mode, "fallback")
+        self.assertIsNone(result.state_to_persist)
+
+
 if __name__ == "__main__":
     unittest.main()
