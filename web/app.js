@@ -1,4 +1,4 @@
-import { createSummaryUi } from "./summary-ui.js?v=2";
+import { createSummaryUi } from "./summary-ui.js?v=3";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
 import { createReadingRoom } from "./reading.js?v=67";
@@ -42,6 +42,7 @@ document.body.append(memoryToast);
 let memoryToastTimer;
 let settingsData = [];
 let chatModelSettings = {};
+let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
@@ -102,8 +103,6 @@ const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
 const summaryUi = createSummaryUi({
   api: API,
-  button: document.querySelector("#summaryButton"),
-  readingButton: document.querySelector("#readingSummaryButton"),
   entryButton: document.querySelector("#openConversationSummary"),
   dialog: document.querySelector("#summaryDialog"),
   getConversationId: () => conversationId,
@@ -796,6 +795,7 @@ const SETTINGS_TITLES = {
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
   chatModelSettings = result.chat_model || chatModelSettings;
+  summarySettingsData = result.summary_settings || summarySettingsData;
   codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
   codexModelCapabilities = Array.isArray(result.codex_model_capabilities)
     ? result.codex_model_capabilities
@@ -887,6 +887,74 @@ function availableChatModels() {
   }
   return items;
 }
+
+function summaryModelValue(item) {
+  return JSON.stringify({
+    model_provider: item.provider_id,
+    model: item.model || "",
+    profile_id: item.profile_id || "",
+  });
+}
+
+function renderSummaryModelSettings() {
+  const field = document.querySelector("#summaryModelSelect");
+  if (!field) return;
+  const follow = document.createElement("option");
+  follow.value = "follow";
+  follow.textContent = "跟随当前会话模型";
+  const choices = availableChatModels().map(item => {
+    const option = document.createElement("option");
+    option.value = summaryModelValue(item);
+    option.textContent = item.provider_label + " · " + item.display_name;
+    return option;
+  });
+  field.replaceChildren(follow, ...choices);
+  const configured = {
+    model_provider: summarySettingsData.model_provider || "follow",
+    model: summarySettingsData.model || "",
+    profile_id: summarySettingsData.profile_id || "",
+  };
+  const selected = configured.model_provider === "follow" ? "follow" : JSON.stringify(configured);
+  if (![...field.options].some(option => option.value === selected)) {
+    const missing = document.createElement("option");
+    missing.value = selected;
+    missing.textContent = "先前选择的模型（当前未在模型列表）";
+    field.append(missing);
+  }
+  field.value = selected;
+}
+
+document.querySelector("#saveSummaryModel").addEventListener("click", async () => {
+  const button = document.querySelector("#saveSummaryModel");
+  const field = document.querySelector("#summaryModelSelect");
+  const notice = document.querySelector("#summaryModelNotice");
+  button.disabled = true;
+  notice.textContent = "正在保存摘要模型…";
+  try {
+    const selection = field.value === "follow"
+      ? {model_provider: "follow", model: "", profile_id: ""}
+      : JSON.parse(field.value);
+    // Read the latest settings so this selection never overwrites rules
+    // saved from the separate memory-summary screen.
+    const original = await fetch(`${API}/app/settings/summary`);
+    const originalData = await original.json();
+    if (!original.ok) throw new Error(originalData.error || "无法读取摘要设置");
+    const response = await fetch(`${API}/app/settings/summary`, {
+      method: "PUT",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...originalData.summary, ...selection}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.detail || "保存失败");
+    summarySettingsData = result.summary;
+    renderSummaryModelSettings();
+    notice.textContent = "已保存摘要专用模型。之后生成摘要时生效。";
+  } catch (error) {
+    notice.textContent = "保存失败：" + error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function isActiveChatModel(item, active) {
   if (item.provider_id !== active.provider_id) return false;
@@ -1173,6 +1241,7 @@ async function loadSettings() {
     const result = await response.json();
     settingsData = result.claude;
     chatModelSettings = result.chat_model || {};
+    summarySettingsData = result.summary_settings || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
@@ -1182,6 +1251,7 @@ async function loadSettings() {
     document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
     document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
+    renderSummaryModelSettings();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
