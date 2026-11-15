@@ -1082,9 +1082,8 @@ class ChatStorage:
         return {
             "period_days": days, "provider": provider, "model": model,
             "summary": total,
-            "days": [dict(day=row["day"], **normalize(row)) for row in days_rows],
-            "models": [dict(provider_id=row["provider_id"], model_id=row["model_id"],
-                            **normalize(row)) for row in model_rows],
+            "days": [normalize(row) for row in days_rows],
+            "models": [normalize(row) for row in model_rows],
             "model_options": [dict(row) for row in model_options],
             "historical_conversations": conversation_count,
             "historical_messages": message_count,
