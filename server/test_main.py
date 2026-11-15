@@ -316,6 +316,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("<strong>记忆与摘要</strong>", html)
         self.assertIn('id="openConversationSummary"', html)
         self.assertIn('id="summaryConversationSelect"', html)
+        self.assertIn('id="summaryTargetTokens"', html)
+        self.assertIn('id="summaryBaseRules"', html)
+        self.assertIn('id="summaryModelSelect"', html)
+        self.assertIn('id="summaryAdditionalPrompt"', html)
         self.assertNotIn('id="summaryButton"', html)
         self.assertNotIn('id="readingSummaryButton"', html)
         self.assertIn("openFromMemory", script)
@@ -1009,7 +1013,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         messages = self.save_long_history()
         summary_requests = []
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             summary_requests.append(request)
             source_id = next(row["id"] for row in request.messages if row["role"] == "user")
             return json.dumps(
@@ -1075,7 +1079,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             "【已读原文结束】\n\n【Sienna 的话】\n当前问题", [],
         )
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             source_id = next(item["id"] for item in request.messages if item["role"] == "user")
             return json.dumps({
                 "items": [{"kind": "active", "text": "继续共读", "source_message_ids": [source_id]}],
@@ -1143,7 +1147,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         }
         self.storage.save_context_state("main", existing_state)
 
-        async def timed_out(_request):
+        async def timed_out(_request, **_kwargs):
             raise TimeoutError("late")
 
         with (
