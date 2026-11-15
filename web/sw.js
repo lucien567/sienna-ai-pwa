@@ -1,4 +1,4 @@
-const CACHE = "sienna-ai-v111";
+const CACHE = "sienna-ai-v112";
 const SHELL = ["/", "/index.html", "/app.css?v=101", "/app.js?v=106", "/voice-player.js?v=6", "/voice-settings.js?v=10", "/voice-tags.js?v=2", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=70", "/summary-ui.js?v=3", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=65", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
