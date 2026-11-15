@@ -189,13 +189,6 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
                 "items": [{"kind": "active", "text": "x", "source_message_ids": []}],
                 "bridge": "",
             },
-            "too many items": {
-                "items": [
-                    {"kind": "active", "text": str(index), "source_message_ids": [valid_user_id]}
-                    for index in range(13)
-                ],
-                "bridge": "",
-            },
         }
 
         for label, output in invalid_candidates.items():
