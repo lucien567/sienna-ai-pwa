@@ -1,4 +1,4 @@
-import { createSummaryUi } from "./summary-ui.js?v=2";
+import { createSummaryUi } from "./summary-ui.js?v=3";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
 import { createReadingRoom } from "./reading.js?v=67";
@@ -42,6 +42,7 @@ document.body.append(memoryToast);
 let memoryToastTimer;
 let settingsData = [];
 let chatModelSettings = {};
+let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
@@ -102,8 +103,6 @@ const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
 const summaryUi = createSummaryUi({
   api: API,
-  button: document.querySelector("#summaryButton"),
-  readingButton: document.querySelector("#readingSummaryButton"),
   entryButton: document.querySelector("#openConversationSummary"),
   dialog: document.querySelector("#summaryDialog"),
   getConversationId: () => conversationId,
