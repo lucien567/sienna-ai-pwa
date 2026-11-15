@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=100">
+  <link rel="stylesheet" href="app.css?v=101">
 </head>
 <body>
   <section id="login" class="login">
@@ -103,22 +103,10 @@
         <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
           <button type="button" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆系统</strong><small>记忆中心、整理模型与成长</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="chat-display"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 5h16v10H9l-5 4V5Z"/><path d="M7 9h10M7 12h6"/></svg></span><span><strong>聊天显示</strong><small>全局气泡样式</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好与个性化指令</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
         </nav>
-        <section class="settings-section hidden" data-settings-category="chat-display">
-          <h2>消息气泡样式</h2>
-          <p class="muted">所有会话共用，切换后立即生效。共读显示保持原样。</p>
-          <label class="chat-display-setting" for="chatBubbleStyle">显示方式
-            <select id="chatBubbleStyle">
-              <option value="paragraph">逐段气泡 · Jude 风格</option>
-              <option value="whole">整条消息一个气泡</option>
-              <option value="plain">无气泡背景</option>
-            </select>
-          </label>
-        </section>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
@@ -235,17 +223,28 @@
             <p id="usageSettingsStatus" class="muted" role="status"></p>
           </div>
         </section>
-        <section class="settings-section hidden" data-settings-category="personalization">
-          <h2>个性化指令</h2>
-          <p class="muted">只填写希望 Lucien 怎样聊天。所有对话共用；保存后下一轮回复生效。共同经历仍交给记忆系统。</p>
+        <section class="settings-section personalization-card preference-card hidden" data-settings-category="personalization">
+          <h2>聊天偏好</h2>
+          <p class="muted">告诉 Lucien 你喜欢的交流方式。所有对话共用，保存后从下一轮开始生效；共同经历仍由记忆系统保存。</p>
           <form id="personalizationForm">
             <label for="personalizationText">聊天偏好</label>
-            <textarea id="personalizationText" rows="5" maxlength="4000" placeholder="例如：少用 emoji；闲聊时自然一点，不要每次都总结。"></textarea>
-            <button id="savePersonalization" class="primary-button" type="submit">保存个性化指令</button>
+            <textarea id="personalizationText" rows="3" maxlength="4000" placeholder="例如：少用 emoji；闲聊时自然一点，不要每次都总结。"></textarea>
+            <div class="personalization-form-actions"><button id="savePersonalization" class="primary-button" type="submit">保存聊天偏好</button></div>
             <p id="personalizationMessage" class="muted" role="status"></p>
           </form>
         </section>
-        <section class="settings-section hidden" data-settings-category="personalization">
+        <section class="settings-section personalization-card chat-display-card hidden" data-settings-category="personalization">
+          <h2>聊天显示</h2>
+          <p class="muted">所有会话共用，切换后立即生效。共读显示保持原样。</p>
+          <label class="chat-display-setting" for="chatBubbleStyle">气泡显示方式
+            <select id="chatBubbleStyle">
+              <option value="paragraph">逐段气泡 · Jude 风格</option>
+              <option value="whole">整条消息一个气泡</option>
+              <option value="plain">无气泡背景</option>
+            </select>
+          </label>
+        </section>
+        <section class="settings-section personalization-card personalization-avatars hidden" data-settings-category="personalization">
           <h2>双人头像</h2>
           <p class="muted">聊天统一显示当前头像；历史消息正文和记忆不会改变。</p>
           <div class="avatar-profiles">
@@ -256,13 +255,21 @@
                 <label class="avatar-upload-button">上传并裁剪<input type="file" accept="image/png,image/jpeg,image/webp" data-avatar-upload="lucien" hidden></label>
               </div>
               <p class="avatar-status muted" data-avatar-status="lucien" role="status"></p>
-              <div class="avatar-gallery" data-avatar-gallery="lucien" aria-label="Lucien 头像收藏夹"></div>
+              <div class="avatar-collection">
+                <div class="avatar-collection-head"><strong>头像收藏</strong><button type="button" class="avatar-gallery-expand hidden" data-avatar-expand="lucien">查看全部</button></div>
+                <div class="avatar-gallery" data-avatar-gallery="lucien" aria-label="Lucien 头像收藏夹"></div>
+              </div>
+              <details class="avatar-extra">
+                <summary>更多头像设置</summary>
+                <div class="avatar-extra-body">
               <div class="avatar-ai-entry">
                 <label>AI 形象描述<textarea rows="2" maxlength="800" data-avatar-prompt="lucien" placeholder="描述希望 Lucien 呈现的形象"></textarea></label>
                 <button class="secondary-button" type="button" data-avatar-generate="lucien" disabled>暂未接入图片生成</button>
                 <small data-avatar-generation-note="lucien">当前聊天通道仅支持图片输入，尚未接入图片生成服务。</small>
               </div>
               <p class="avatar-tool-note">Lucien 暂不能在聊天中直接换头像；未来接入头像工具后，仍需 Sienna 在这里确认“设为当前”。</p>
+                </div>
+              </details>
             </article>
             <article class="avatar-profile" data-avatar-profile="sienna">
               <div class="avatar-profile-head">
@@ -271,12 +278,20 @@
                 <label class="avatar-upload-button">上传并裁剪<input type="file" accept="image/png,image/jpeg,image/webp" data-avatar-upload="sienna" hidden></label>
               </div>
               <p class="avatar-status muted" data-avatar-status="sienna" role="status"></p>
-              <div class="avatar-gallery" data-avatar-gallery="sienna" aria-label="Sienna 头像收藏夹"></div>
+              <div class="avatar-collection">
+                <div class="avatar-collection-head"><strong>头像收藏</strong><button type="button" class="avatar-gallery-expand hidden" data-avatar-expand="sienna">查看全部</button></div>
+                <div class="avatar-gallery" data-avatar-gallery="sienna" aria-label="Sienna 头像收藏夹"></div>
+              </div>
+              <details class="avatar-extra">
+                <summary>更多头像设置</summary>
+                <div class="avatar-extra-body">
               <div class="avatar-ai-entry">
                 <label>AI 形象描述<textarea rows="2" maxlength="800" data-avatar-prompt="sienna" placeholder="描述希望 Sienna 呈现的形象"></textarea></label>
                 <button class="secondary-button" type="button" data-avatar-generate="sienna" disabled>暂未接入图片生成</button>
                 <small data-avatar-generation-note="sienna">当前聊天通道仅支持图片输入，尚未接入图片生成服务。</small>
               </div>
+                </div>
+              </details>
             </article>
           </div>
         </section>
@@ -483,6 +498,6 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=105"></script>
+  <script type="module" src="app.js?v=107"></script>
 </body>
 </html>

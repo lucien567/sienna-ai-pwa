@@ -27,7 +27,6 @@ const SETTINGS_TITLES = {
   model: "对话模型",
   memory: "记忆系统",
   personalization: "个性化",
-  "chat-display": "聊天显示",
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
@@ -588,12 +587,30 @@ function applyAvatarPayload(payload) {
   renderAvatarSettings();
 }
 
+const avatarExpanded = { lucien: false, sienna: false };
+document.querySelectorAll("[data-avatar-expand]").forEach(button => {
+  button.addEventListener("click", () => {
+    const owner = button.dataset.avatarExpand;
+    avatarExpanded[owner] = !avatarExpanded[owner];
+    renderAvatarSettings();
+  });
+});
+
 function renderAvatarSettings() {
   for (const owner of ["lucien", "sienna"]) {
     const gallery = document.querySelector(`[data-avatar-gallery="${owner}"]`);
     if (!gallery) continue;
     const profile = avatarProfiles[owner];
-    gallery.replaceChildren(...profile.items.map(item => {
+    // Newest uploads first; show a short row unless the user opens the gallery.
+    const ordered = [...profile.items].reverse();
+    const items = avatarExpanded[owner] ? ordered : ordered.slice(0, 4);
+    const expand = document.querySelector(`[data-avatar-expand="${owner}"]`);
+    if (expand) {
+      expand.classList.toggle("hidden", ordered.length <= 4);
+      expand.textContent = avatarExpanded[owner] ? "收起" : `查看全部（${ordered.length}）`;
+      expand.setAttribute("aria-expanded", String(avatarExpanded[owner]));
+    }
+    gallery.replaceChildren(...items.map(item => {
       const favorite = document.createElement("div");
       favorite.className = "avatar-favorite";
       const select = document.createElement("button");
