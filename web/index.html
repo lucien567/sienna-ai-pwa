@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=86">
+  <link rel="stylesheet" href="app.css?v=87">
 </head>
 <body>
   <section id="login" class="login">
@@ -165,6 +165,13 @@
             <p id="settingsMessage" class="muted" role="status"></p>
             <button id="useProvider" class="primary-button" type="button">使用此接入方式</button>
           </form>
+        </section>
+        <section class="settings-section hidden" data-settings-category="model" id="summaryModelSettings">
+          <h2>摘要专用模型</h2>
+          <p class="muted">只为整理聊天历史选择模型。使用已有连接，不需要重复填写 API Key。</p>
+          <label>摘要使用的模型<select id="summaryModelSelect"><option value="follow">跟随当前会话模型</option></select></label>
+          <p class="muted" id="summaryModelNotice" role="status"></p>
+          <button id="saveSummaryModel" class="secondary-button" type="button">保存摘要模型</button>
         </section>
         <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
@@ -411,21 +418,45 @@
 
   <dialog id="summaryDialog" class="summary-dialog" aria-labelledby="summaryTitle">
     <div class="dialog-head"><strong id="summaryTitle">会话摘要</strong><button id="summaryClose" type="button">关闭</button></div>
+    <details class="summary-global-settings">
+      <summary>全家摘要规则与 Token 设置</summary>
+      <form id="summaryGlobalForm" class="summary-form">
+        <label class="privacy-confirm"><input id="summaryEnabled" type="checkbox"><span>自动滚动摘要</span></label>
+        <div class="summary-control-grid">
+          <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" min="10000" max="200000" step="1000" required></label>
+          <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" min="1000" max="100000" step="1000" required></label>
+          <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" min="500" max="8000" step="500" required></label>
+        </div>
+        <label>全家通用摘要规则<textarea id="summaryBaseRules" rows="7" maxlength="8000" required></textarea></label>
+        <p class="muted summary-hint">配置会影响后续压缩，不会立即重写已有摘要。摘要模型请到「模型与连接」设置。</p>
+        <p class="muted" id="summaryGlobalNotice" role="status"></p>
+        <div class="dialog-footer">
+          <button id="summaryRestoreRules" type="button" class="secondary-button">恢复默认规则</button>
+          <button id="summaryGlobalSave" type="submit" class="primary-button">保存全家设置</button>
+        </div>
+      </form>
+    </details>
     <label class="summary-conversation-picker">选择会话
       <select id="summaryConversationSelect" aria-label="选择要查看或编辑的会话"></select>
     </label>
     <form id="summaryEditForm" class="summary-form">
+      <label class="summary-item">本会话额外摘要要求（可留空）
+        <textarea id="summaryAdditionalPrompt" rows="3" maxlength="4000" placeholder="例如：保留双方讨论人物时的不同看法"></textarea>
+      </label>
+      <button id="summaryAdditionalSave" type="button" class="secondary-button">保存本会话要求</button>
       <p id="summaryStatus" class="muted" role="status"></p>
-      <div id="summaryItems" class="summary-items"></div>
-      <label class="summary-item"><span>接续说明</span><textarea id="summaryBridge" rows="2" maxlength="1000" disabled></textarea></label>
-      <p class="muted summary-hint">摘要只属于当前会话。保留原始消息，修改内容时不改变来源编号；与长期记忆分开。</p>
+      <label class="summary-item">历史会话摘要
+        <textarea id="summaryText" rows="9" maxlength="40000" placeholder="还没有生成摘要" disabled></textarea>
+      </label>
+      <p id="summarySource" class="muted summary-hint"></p>
+      <p class="muted summary-hint">摘要不删除原始消息，也不属于长期记忆。可以修改摘要文字；下次压缩会优先参考你的修订。</p>
       <div class="dialog-footer">
         <button id="summaryCompress" class="secondary-button" type="button">手动压缩较早消息</button>
-        <button id="summarySave" class="primary-button" type="submit" disabled>保存修订</button>
+        <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
       </div>
     </form>
   </dialog>
 
-  <script type="module" src="app.js?v=91"></script>
+  <script type="module" src="app.js?v=92"></script>
 </body>
 </html>
