@@ -69,6 +69,12 @@ jobs:
         run: python -m unittest server.test_reading server.test_space_context server.test_replies server.test_streaming server.test_main.ReplyRouteTest -v
       - name: Run memory source and provider protocol regression tests
         run: python -m unittest server.test_context_projection server.test_integrations server.test_codex_chat server.test_memory_observability server.test_main.XinchaoBridgeWebhookTest -v
+      - name: Verify summary regeneration preserves original until confirmation
+        run: >-
+          python -m unittest
+          server.test_main.ContextOrchestrationTest.test_regeneration_previews_original_messages_without_overwriting_until_confirmed
+          server.test_main.ContextOrchestrationTest.test_regeneration_rejects_invalid_generated_evidence_and_preserves_summary
+          -v
       - name: Run personalization and settings regression tests
         run: >-
           python -m unittest
