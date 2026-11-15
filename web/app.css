@@ -2332,6 +2332,10 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   background:transparent; border-radius:9px; white-space:nowrap;
 }
 .avatar-collection .avatar-gallery { min-height:52px; }
+.avatar-collection.expanded .avatar-gallery {
+  flex-wrap:wrap; align-content:start; max-height:268px;
+  overflow-x:hidden; overflow-y:auto;
+}
 .avatar-collection .avatar-gallery:empty::after { line-height:48px; }
 .avatar-extra { border-top:1px solid rgba(166,195,215,.36); padding-top:9px; }
 .avatar-extra > summary { cursor:pointer; padding:7px 3px; color:#68869e; font-size:.77rem; }

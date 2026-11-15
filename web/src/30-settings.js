@@ -605,6 +605,7 @@ function renderAvatarSettings() {
     const ordered = [...profile.items].reverse();
     const items = avatarExpanded[owner] ? ordered : ordered.slice(0, 4);
     const expand = document.querySelector(`[data-avatar-expand="${owner}"]`);
+    gallery.parentElement.classList.toggle("expanded", avatarExpanded[owner]);
     if (expand) {
       expand.classList.toggle("hidden", ordered.length <= 4);
       expand.textContent = avatarExpanded[owner] ? "收起" : `查看全部（${ordered.length}）`;
