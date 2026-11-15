@@ -189,13 +189,6 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
                 "items": [{"kind": "active", "text": "x", "source_message_ids": []}],
                 "bridge": "",
             },
-            "too many items": {
-                "items": [
-                    {"kind": "active", "text": str(index), "source_message_ids": [valid_user_id]}
-                    for index in range(13)
-                ],
-                "bridge": "",
-            },
         }
 
         for label, output in invalid_candidates.items():
@@ -274,7 +267,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         valid_source = 1
         outcomes = [
             "",
-            "not-json",
+            '{"items":',
             candidate(valid_source, text="界" * 2_001),
             TimeoutError("late"),
         ]
@@ -345,6 +338,121 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in result.tail], [1])
         self.assertEqual(result.tail[0]["text"], "界" * 45_000)
         self.assertEqual(calls, 0)
+
+
+    async def test_manual_rotation_below_automatic_trigger_preserves_recent_raw(self):
+        messages = history(count=11, chars=2000)
+        self.assertLess(sum(estimate_text_tokens(str(row["text"])) + 8 for row in messages), 40000)
+
+        async def summarize(request):
+            return candidate(next(row["id"] for row in request.messages if row["role"] == "user"))
+
+        ordinary = await project_context(messages, None, summarize)
+        forced = await project_context(messages, None, summarize, force=True)
+        self.assertEqual(ordinary.mode, "plain")
+        self.assertEqual(forced.mode, "incremental")
+        self.assertIsNotNone(forced.state_to_persist)
+        self.assertEqual(forced.tail[-1]["id"], messages[-1]["id"])
+
+    async def test_failed_incremental_does_not_drop_uncovered_middle(self):
+        messages = history(count=30, chars=2000)
+        previous = state(1)
+
+        async def fail(_request):
+            raise TimeoutError("summary unavailable")
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, previous, fail)
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertEqual([row["id"] for row in result.tail], list(range(2, 31)))
+        self.assertIsNone(result.state_to_persist)
+
+
+    async def test_manual_revision_is_retained_through_incremental_and_rebuild(self):
+        messages = history(count=25, chars=2000)
+        edited = capsule(1, "人工修订：原方案因复杂度高已否决")
+        previous = state(1, rotations=1)
+        previous["manual_revision"] = edited
+        previous["manually_edited"] = True
+        seen = []
+
+        async def summarize(request):
+            seen.append(request)
+            return candidate(3, text="new automatic summary")
+
+        incremental = await project_context(messages, previous, summarize)
+        self.assertEqual(incremental.mode, "incremental")
+        self.assertEqual(seen[-1].manual_revision, edited)
+        self.assertEqual(incremental.state_to_persist["manual_revision"], edited)
+        self.assertTrue(incremental.state_to_persist["manually_edited"])
+
+        previous["rotations_since_rebuild"] = 3
+        rebuilt = await project_context(messages, previous, summarize)
+        self.assertEqual(rebuilt.mode, "rebuild")
+        self.assertIsNone(seen[-1].previous_capsule)
+        self.assertEqual(seen[-1].manual_revision, edited)
+        self.assertEqual(rebuilt.state_to_persist["manual_revision"], edited)
+
+    async def test_invalid_manual_revision_is_not_trusted(self):
+        messages = history(count=3, chars=100)
+        previous = state(1)
+        previous["manual_revision"] = capsule(987654, "foreign source")
+
+        async def summarize(_request):
+            self.fail("short history should not need compression")
+
+        result = await project_context(messages, previous, summarize)
+        self.assertIsNone(result.capsule)
+        self.assertEqual(result.mode, "plain")
+
+
+    async def test_free_text_allows_more_than_twelve_points_and_both_speaker_citations(self):
+        messages = history(count=25, chars=2000)
+        narrative = "\n".join(
+            f"双方讨论的第{index}个重要细节【消息#1】【消息#2】"
+            for index in range(1, 21)
+        )
+        async def summarize(request):
+            self.assertEqual(request.target_tokens, 4_000)
+            return narrative
+
+        result = await project_context(
+            messages, None, summarize,
+            settings={"target_tokens": 4_000, "trigger_tokens": 40_000},
+        )
+        self.assertEqual(result.mode, "incremental")
+        self.assertEqual(result.state_to_persist["version"], 2)
+        self.assertEqual(result.capsule, {"text": narrative})
+        self.assertEqual(len(result.capsule["text"].splitlines()), 20)
+
+    async def test_auto_compression_off_keeps_raw_but_manual_force_still_works(self):
+        messages = history(count=25, chars=2000)
+        seen = []
+
+        async def summarize(request):
+            seen.append(request)
+            return "保留重要原话【消息#1】"
+
+        setting = {"enabled": False, "recent_tokens": 8_000, "trigger_tokens": 40_000}
+        ordinary = await project_context(messages, None, summarize, settings=setting)
+        self.assertEqual(ordinary.mode, "plain")
+        self.assertEqual(len(ordinary.tail), len(messages))
+        self.assertFalse(seen)
+        forced = await project_context(messages, None, summarize, force=True, settings=setting)
+        self.assertEqual(forced.mode, "incremental")
+        self.assertEqual(forced.capsule["text"], "保留重要原话【消息#1】")
+
+    async def test_invalid_inline_source_id_rejects_free_text_summary(self):
+        messages = history(count=25, chars=2000)
+
+        async def summarize(_request):
+            return "错误引用【消息#999999】"
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, None, summarize)
+        self.assertEqual(result.mode, "fallback")
+        self.assertIsNone(result.state_to_persist)
 
 
 if __name__ == "__main__":

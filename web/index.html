@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=101">
+  <link rel="stylesheet" href="app.css?v=102">
 </head>
 <body>
   <section id="login" class="login">
@@ -102,7 +102,7 @@
       <div class="settings-content">
         <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
           <button type="button" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆系统</strong><small>记忆中心、整理模型与成长</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆与摘要</strong><small>记忆中心与会话摘要管理</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
@@ -212,6 +212,13 @@
             </details>
           </div>
         </section>
+        <section class="settings-section hidden" data-settings-category="model" id="summaryModelSettings">
+          <h2>摘要专用模型</h2>
+          <p class="muted">只为整理聊天历史选择模型。使用已有连接，不需要重复填写 API Key。</p>
+          <label>摘要使用的模型<select id="summaryModelSelect"><option value="follow">跟随当前会话模型</option></select></label>
+          <p class="muted" id="summaryModelNotice" role="status"></p>
+          <button id="saveSummaryModel" class="secondary-button" type="button">保存摘要模型</button>
+        </section>
         <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
           <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
@@ -298,6 +305,10 @@
         <section class="settings-section settings-row hidden" data-settings-category="memory">
           <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
           <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
+        </section>
+        <section class="settings-section settings-row hidden" data-settings-category="memory">
+          <div><h2>会话摘要</h2><p class="muted">查看和编辑普通聊天、共读的会话摘要。</p></div>
+          <button id="openConversationSummary" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog">查看</button>
         </section>
         <section class="settings-section settings-row hidden" data-settings-category="notifications">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
@@ -498,6 +509,47 @@
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <script type="module" src="app.js?v=107"></script>
+  <dialog id="summaryDialog" class="summary-dialog" aria-labelledby="summaryTitle">
+    <div class="dialog-head"><strong id="summaryTitle">会话摘要</strong><button id="summaryClose" type="button">关闭</button></div>
+    <details class="summary-global-settings">
+      <summary>全家摘要规则与 Token 设置</summary>
+      <form id="summaryGlobalForm" class="summary-form">
+        <label class="privacy-confirm"><input id="summaryEnabled" type="checkbox"><span>自动滚动摘要</span></label>
+        <div class="summary-control-grid">
+          <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" min="10000" max="200000" step="1000" required></label>
+          <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" min="1000" max="100000" step="1000" required></label>
+          <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" min="500" max="8000" step="500" required></label>
+        </div>
+        <label>全家通用摘要规则<textarea id="summaryBaseRules" rows="7" maxlength="8000" required></textarea></label>
+        <p class="muted summary-hint">配置会影响后续压缩，不会立即重写已有摘要。摘要模型请到「连接与服务 → 对话模型」设置。</p>
+        <p class="muted" id="summaryGlobalNotice" role="status"></p>
+        <div class="dialog-footer">
+          <button id="summaryRestoreRules" type="button" class="secondary-button">恢复默认规则</button>
+          <button id="summaryGlobalSave" type="submit" class="primary-button">保存全家设置</button>
+        </div>
+      </form>
+    </details>
+    <label class="summary-conversation-picker">选择会话
+      <select id="summaryConversationSelect" aria-label="选择要查看或编辑的会话"></select>
+    </label>
+    <form id="summaryEditForm" class="summary-form">
+      <label class="summary-item">本会话额外摘要要求（可留空）
+        <textarea id="summaryAdditionalPrompt" rows="3" maxlength="4000" placeholder="例如：保留双方讨论人物时的不同看法"></textarea>
+      </label>
+      <button id="summaryAdditionalSave" type="button" class="secondary-button">保存本会话要求</button>
+      <p id="summaryStatus" class="muted" role="status"></p>
+      <label class="summary-item">历史会话摘要
+        <textarea id="summaryText" rows="9" maxlength="40000" placeholder="还没有生成摘要" disabled></textarea>
+      </label>
+      <p id="summarySource" class="muted summary-hint"></p>
+      <p class="muted summary-hint">摘要不删除原始消息，也不属于长期记忆。可以修改摘要文字；下次压缩会优先参考你的修订。</p>
+      <div class="dialog-footer">
+        <button id="summaryCompress" class="secondary-button" type="button">手动压缩较早消息</button>
+        <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="app.js?v=108"></script>
 </body>
 </html>

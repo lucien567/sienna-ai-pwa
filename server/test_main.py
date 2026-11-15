@@ -170,6 +170,12 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("模型与连接", html)
         self.assertIn('id="modelSavedProfiles"', html)
         self.assertIn('id="modelCurrentSummary"', html)
+        self.assertIn('id="openConversationSummary"', html)
+        self.assertIn('id="summaryConversationSelect"', html)
+        self.assertIn('id="summaryTargetTokens"', html)
+        self.assertIn('id="summaryBaseRules"', html)
+        self.assertIn('id="summaryModelSelect"', html)
+        self.assertIn('id="summaryAdditionalPrompt"', html)
         self.assertNotIn('id="memoryWriterMode"', html)
         self.assertIn('id="chatModelSelect"', html)
         for control in ("personalizationForm", "personalizationText", "savePersonalization"):
@@ -1023,7 +1029,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         messages = self.save_long_history()
         summary_requests = []
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             summary_requests.append(request)
             source_id = next(row["id"] for row in request.messages if row["role"] == "user")
             return json.dumps(
@@ -1070,6 +1076,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
+    async def test_manual_summary_saves_and_preserves_concurrent_edits(self):
+        from server.main import SummaryContentEdit, compress_conversation_summary, edit_conversation_summary
+
+        self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="一段摘要")):
+            result = await compress_conversation_summary("main")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["text"], "一段摘要")
+        self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+        edited = await edit_conversation_summary(
+            "main", SummaryContentEdit(updated_at=result["updated_at"], text="人工修订"),
+        )
+        self.assertEqual(edited["text"], "人工修订")
+        self.assertTrue(edited["manually_edited"])
+
+        # A new edit made while the model works must not be overwritten.
+        self.storage.save_context_state("main", {"edited": True})
+
+        async def concurrent_edit(*args):
+            self.storage.save_context_state("main", {"edited": "newer"})
+            return "另一段摘要"
+
+        with patch("server.main._summarize_for_conversation", new=concurrent_edit):
+            with self.assertRaises(HTTPException) as error:
+                await compress_conversation_summary("main")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(json.loads(self.storage.get_conversation("main")["context_state"]), {"edited": "newer"})
+
     async def test_long_reading_history_keeps_raw_sqlite_but_projects_one_current_excerpt(self):
         conversation_id = "reading-long-book"
         self.storage.bind_conversation(conversation_id, "codex", "codex")
@@ -1089,7 +1123,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             "【已读原文结束】\n\n【Sienna 的话】\n当前问题", [],
         )
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             source_id = next(item["id"] for item in request.messages if item["role"] == "user")
             return json.dumps({
                 "items": [{"kind": "active", "text": "继续共读", "source_message_ids": [source_id]}],
@@ -1157,7 +1191,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         }
         self.storage.save_context_state("main", existing_state)
 
-        async def timed_out(_request):
+        async def timed_out(_request, **_kwargs):
             raise TimeoutError("late")
 
         with (
