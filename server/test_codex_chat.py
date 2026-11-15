@@ -303,11 +303,10 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("role=user", prompt)
         self.assertIn("look at this", prompt)
         self.assertIn("[attachment sent: scan.png]", prompt)
-        self.assertIn("active, open, decision, correction", prompt)
-        self.assertIn("12 items", prompt)
-        self.assertIn("1,500", prompt)
-        self.assertIn("2,000", prompt)
-        self.assertIn("user-originated", prompt)
+        self.assertIn("free-text summary", prompt)
+        self.assertIn("approximately 2000", prompt)
+        self.assertIn("Shared house rules", prompt)
+        self.assertNotIn("12 items", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
     async def test_manual_edit_is_in_summary_prompt_even_during_rebuild(self):
@@ -337,7 +336,7 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             await summarize_context(request)
 
         self.assertIn("人工修改：先不做实时语音摘要", prompts[0])
-        self.assertIn("explicitly superseded by later user", prompts[0])
+        self.assertIn("explicitly supersedes it", prompts[0])
         self.assertIn("later user", prompts[0])
         self.assertIn("Raw conversation evidence:", prompts[0])
 
