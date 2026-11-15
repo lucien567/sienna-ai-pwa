@@ -1,4 +1,4 @@
-import { createSummaryUi } from "./summary-ui.js?v=1";
+import { createSummaryUi } from "./summary-ui.js?v=2";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
 import { createReadingRoom } from "./reading.js?v=67";
@@ -104,6 +104,7 @@ const summaryUi = createSummaryUi({
   api: API,
   button: document.querySelector("#summaryButton"),
   readingButton: document.querySelector("#readingSummaryButton"),
+  entryButton: document.querySelector("#openConversationSummary"),
   dialog: document.querySelector("#summaryDialog"),
   getConversationId: () => conversationId,
   getReadingConversationId: () => readingRoom.activeConversationId(),
