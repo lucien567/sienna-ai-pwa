@@ -72,6 +72,8 @@ jobs:
         run: node --test web/test_reading_streaming.mjs
       - name: Run memory center interaction regression tests
         run: node --test web/test_memory_center.mjs
+      - name: Run image upload regression tests
+        run: node --test web/test_image_upload.mjs
       - name: Install server dependencies
         run: python -m pip install -r requirements.txt
       - name: Run co-reading tests
