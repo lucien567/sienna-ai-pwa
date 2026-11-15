@@ -88,7 +88,8 @@ class ChatStorage:
                       agent_id TEXT NOT NULL DEFAULT 'codex',
                       provider_id TEXT NOT NULL DEFAULT 'codex',
                       title TEXT,
-                      context_state TEXT
+                      context_state TEXT,
+                      summary_additional_prompt TEXT NOT NULL DEFAULT ''
                     );
                     CREATE TABLE IF NOT EXISTS app_preferences (
                       key TEXT PRIMARY KEY,
@@ -865,6 +866,7 @@ class ChatStorage:
             "provider_id": "TEXT NOT NULL DEFAULT 'codex'",
             "title": "TEXT",
             "context_state": "TEXT",
+            "summary_additional_prompt": "TEXT NOT NULL DEFAULT ''",
         }.items():
             if name not in conversation_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
@@ -890,6 +892,44 @@ class ChatStorage:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 ("custom_instructions", text),
             )
+        return text
+
+    def get_summary_settings(self) -> dict[str, object]:
+        from server.summary_settings import normalize_summary_settings
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT value FROM app_preferences WHERE key = 'summary_settings'",
+            ).fetchone()
+        try:
+            raw = json.loads(row["value"]) if row else {}
+        except (TypeError, ValueError):
+            raw = {}
+        return normalize_summary_settings(raw)
+
+    def set_summary_settings(self, settings: dict[str, object]) -> dict[str, object]:
+        from server.summary_settings import normalize_summary_settings
+        normalized = normalize_summary_settings(settings)
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO app_preferences (key, value) VALUES ('summary_settings', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps(normalized, ensure_ascii=False),),
+            )
+        return normalized
+
+    def set_summary_additional_prompt(self, conversation_id: str, text: str) -> str:
+        if len(text) > 4_000:
+            raise ValueError("summary additional prompt exceeds 4000 characters")
+        self.initialize()
+        with self._database() as db:
+            cursor = db.execute(
+                "UPDATE conversations SET summary_additional_prompt=? WHERE id=?",
+                (text, conversation_id),
+            )
+            if cursor.rowcount == 0:
+                raise LookupError("conversation not found")
         return text
 
     def list_conversations(self) -> list[dict[str, object]]:
@@ -929,7 +969,7 @@ class ChatStorage:
         with self._database() as db:
             row = db.execute(
                 """
-                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title, context_state
+                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title, context_state, summary_additional_prompt
                 FROM conversations WHERE id = ?
                 """,
                 (conversation_id,),
