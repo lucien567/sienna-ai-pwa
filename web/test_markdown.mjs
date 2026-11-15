@@ -23,7 +23,7 @@ console.log(value);
 \`\`\``);
 
   assert.deepEqual(blocks.map(block => block.type), ["heading", "paragraph", "list", "quote", "table", "code"]);
-  assert.deepEqual(blocks[2].items, ["一", "二"]);
+  assert.deepEqual(blocks[2].items.map(item => item.text), ["一", "二"]);
   assert.deepEqual(blocks[4].align, ["left", "right"]);
   assert.equal(blocks[5].language, "js");
   assert.match(blocks[5].text, /<script>/);
@@ -103,4 +103,13 @@ test("global chat styles reuse one message and preserve the original text", () =
   for (const style of ["whole", "plain"]) {
     assert.deepEqual(chatMessageSegments(source, style), [{ type: "paragraph", text: source }]);
   }
+});
+
+test("nested task lists and ordered starts", () => {
+  const block = parseMarkdownBlocks("- [x] 已完成\n- [ ] 待办\n  - 子任务\n    1. 第一项\n- 结束")[0];
+  assert.equal(block.items[0].checked, true);
+  assert.equal(block.items[1].checked, false);
+  assert.equal(block.items[1].children[0].items[0].children[0].ordered, true);
+  assert.equal(block.items[2].text, "结束");
+  assert.equal(parseMarkdownBlocks("4. 四\n5. 五")[0].start, 4);
 });

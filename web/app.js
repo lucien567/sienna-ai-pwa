@@ -1,6 +1,6 @@
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=4";
-import { createReadingRoom } from "./reading.js?v=68";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
+import { createReadingRoom } from "./reading.js?v=69";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 

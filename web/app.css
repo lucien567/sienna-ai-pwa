@@ -2211,3 +2211,12 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 @media(prefers-reduced-motion:reduce) {
   #voiceSettings .voice-toggle-track, #voiceSettings .voice-toggle-track::after { transition:none; }
 }
+
+/* Markdown task lists, nested lists, and common-language code tokens. */
+.markdown-body .markdown-task-item { list-style:none; }
+.markdown-body .markdown-task-item > input[type="checkbox"] { width:15px; height:15px; margin:0 7px 0 -20px; vertical-align:-2px; accent-color:#6c97b1; pointer-events:none; }
+.markdown-body li > ul,.markdown-body li > ol { margin:.32em 0 .3em; }
+.markdown-code-block .code-token-keyword { color:#a8c8ff; }
+.markdown-code-block .code-token-string { color:#c6e1a2; }
+.markdown-code-block .code-token-number { color:#eac291; }
+.markdown-code-block .code-token-comment { color:#9faebc; }
