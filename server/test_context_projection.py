@@ -274,7 +274,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         valid_source = 1
         outcomes = [
             "",
-            "not-json",
+            '{"items":',
             candidate(valid_source, text="界" * 2_001),
             TimeoutError("late"),
         ]
