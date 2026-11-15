@@ -2266,6 +2266,12 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .stats-daily-row strong { color:#334B61; font-variant-numeric:tabular-nums; }
 .usage-actions { display:flex; gap:10px; margin:10px 0; flex-wrap:wrap; }
 .reply-diagnostics { display:grid; gap:12px; min-width:0; color:#334B61; }
+.reply-diagnostics-more { border:1px solid rgba(164,194,213,.45); border-radius:15px; background:rgba(239,247,252,.68); }
+.reply-diagnostics-more > summary { display:flex; align-items:center; justify-content:space-between; min-height:44px; padding:10px 14px; color:#527895; font-size:.82rem; cursor:pointer; list-style:none; }
+.reply-diagnostics-more > summary::-webkit-details-marker { display:none; }
+.reply-diagnostics-more > summary::after { content:"展开 ⌄"; color:#7794a9; }
+.reply-diagnostics-more[open] > summary::after { content:"收起 ⌃"; }
+.reply-diagnostics-more-list { display:grid; gap:10px; max-height: min(55dvh, 480px); overflow-y:auto; overscroll-behavior:contain; padding:0 10px 10px; }
 .reply-diagnostic-card { padding:14px; }
 .reply-diagnostic-head { display:flex; justify-content:space-between; align-items:flex-start; gap:10px; margin-bottom:11px; }
 .reply-diagnostic-head strong { color:#355876; font-size:.82rem; overflow-wrap:anywhere; }
