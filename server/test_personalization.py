@@ -186,8 +186,10 @@ class PersonalizationStaticTest(unittest.TestCase):
             source,
         ))
         self.assertGreater(len(selectors), 40)
-        self.assertEqual(sorted(selectors - ids), [])
         bundle = (root / "web/app.js").read_text(encoding="utf-8")
+        dynamic_ids = set(re.findall(r'\.id\s*=\s*"([A-Za-z][A-Za-z0-9_-]*)"', bundle))
+        self.assertIn("liveReplyPreview", dynamic_ids)
+        self.assertEqual(sorted(selectors - ids - dynamic_ids), [])
         self.assertIn('document.querySelector("#loginForm").addEventListener("submit"', bundle)
 
     def test_settings_ui_and_generated_bundle_are_consistent(self):

@@ -1,9 +1,9 @@
 import { createSummaryUi } from "./summary-ui.js?v=3";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
-import { createReadingRoom } from "./reading.js?v=67";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
+import { createReadingRoom } from "./reading.js?v=70";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
-import { createVoiceSettings } from "./voice-settings.js?v=7";
+import { createVoiceSettings } from "./voice-settings.js?v=10";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -11,6 +11,12 @@ const API = "/relay";
 const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
+const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const SHOW_CHAT_TOKEN_KEY = "sienna_chat_show_token_usage";
+let showChatTokenUsage = localStorage.getItem(SHOW_CHAT_TOKEN_KEY) === "1";
+const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
+const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
+let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
 const ROUTES = [
   ["codex", "Codex / 本地 CLI", "codex"],
   ["claude_code_cli", "Claude Code CLI", "claude"],
@@ -64,6 +70,7 @@ const views = {
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
   reading: document.querySelector("#readingView"),
+  stats: document.querySelector("#statsView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();
@@ -80,7 +87,7 @@ let leavingDeleted = false;
 let settingsReturnView = "home";
 let activeSettingsCategory = "";
 const settingsScrollPositions = new Map();
-let memoryTab = "important";
+let memoryTab = "all";
 let memoryFeed = null;
 let memoryLoadToken = 0;
 let memoryLoading = false;
@@ -101,6 +108,7 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+
 const summaryUi = createSummaryUi({
   api: API,
   entryButton: document.querySelector("#openConversationSummary"),
@@ -127,6 +135,47 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   memoryToast.classList.toggle("memory-toast-failed", failed);
   memoryToast.classList.add("memory-toast-visible");
   memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
+}
+
+const SURFACE_CLOSE_MS = 180;
+let surfaceCloseTimer;
+
+function reducedMotion() {
+  return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+}
+
+function transitionSurface(update) {
+  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(update);
+  else update();
+}
+
+function showSurfaceDialog(dialog, source = null) {
+  clearTimeout(surfaceCloseTimer);
+  dialog.classList.remove("dialog-closing");
+  if (source) {
+    const bounds = source.getBoundingClientRect();
+    const x = (bounds.left + bounds.width / 2) / window.innerWidth * 100;
+    const y = (bounds.top + bounds.height / 2) / window.innerHeight * 100;
+    dialog.style.setProperty("--dialog-origin", `${x}% ${y}%`);
+  } else dialog.style.removeProperty("--dialog-origin");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closeSurfaceDialog(dialog) {
+  if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (reducedMotion()) {
+    dialog.close();
+    return;
+  }
+  dialog.classList.add("dialog-closing");
+  clearTimeout(surfaceCloseTimer);
+  surfaceCloseTimer = setTimeout(() => dialog.open && dialog.close(), SURFACE_CLOSE_MS);
+}
+
+function resetSurfaceDialog(dialog) {
+  dialog.classList.remove("dialog-closing");
+  dialog.style.removeProperty("--dialog-origin");
+  dialog.style.removeProperty("--sheet-drag");
 }
 
 function distanceFromBottom() {
@@ -213,7 +262,7 @@ function hideTypingIndicator() {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory|reading)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats)$/)?.[1] || "home";
 }
 
 function showView() {
@@ -226,6 +275,7 @@ function showView() {
   }
   if (active === "settings") loadSettings();
   if (active === "memory") loadMemoryList(true);
+  if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
 }
@@ -262,7 +312,7 @@ const MEMORY_LABELS = {
   attempted: "已尝试提交",
   selected: "已选入上下文",
   not_selected: "未选入上下文",
-  provider_returned: "Provider 已成功返回",
+  provider_returned: "已返回",
   context_not_prepared: "上下文未准备完成",
   request_not_attempted: "请求未提交",
   submission_attempted_delivery_unconfirmed: "已尝试提交，送达无法确认",
@@ -313,8 +363,8 @@ function memoryLabel(value) {
 function memoryClassification(value) {
   return {
     long_term_memory: "长期记忆",
-    xinchao_context: "心潮上下文信封",
-    xinchao_section: "心潮上下文 section",
+    xinchao_context: "心潮总上下文",
+    xinchao_section: "心潮章节",
     xinchao_now: "心潮此刻状态",
     context_capsule: "Context capsule",
     space_context: "跨空间上下文",
@@ -322,9 +372,9 @@ function memoryClassification(value) {
 }
 
 function setMemoryTab(tab, load = true) {
-  memoryTab = ["all", "writes", "important"].includes(tab) ? tab : "important";
+  memoryTab = ["all", "writes", "injections"].includes(tab) ? tab : "all";
   for (const [name, id] of [
-    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["important", "memoryInjectionsTab"],
+    ["all", "memoryAllTab"], ["writes", "memoryWritesTab"], ["injections", "memoryInjectionsTab"],
   ]) {
     const button = document.getElementById(id);
     button.setAttribute("aria-selected", String(name === memoryTab));
@@ -348,7 +398,7 @@ function renderMemoryWriteCard(item) {
     memoryElement("span", "memory-record-meta", `${result} · ${types}`),
     memoryElement("span", "memory-record-meta", item.target_storage === "ombre_brain" ? "写入 Ombre Brain" : `目标：${item.target_storage || "未记录"}`),
   );
-  card.addEventListener("click", () => openMemoryWriteDetail(item.id));
+  card.addEventListener("click", () => openMemoryWriteDetail(item.id, card));
   return card;
 }
 
@@ -372,7 +422,7 @@ function renderMemoryInjectionCard(item) {
     memoryElement("span", "memory-record-meta", `检索：${memoryLabel(item.retrieval_status)} · ${injected}${excluded}`),
     memoryElement("span", "memory-record-meta", `请求：${memoryLabel(item.request_status)} · 返回：${memoryLabel(item.provider_status)}`),
   );
-  card.addEventListener("click", () => openMemoryInjectionDetail(item.id));
+  card.addEventListener("click", () => openMemoryInjectionDetail(item.id, card));
   return card;
 }
 
@@ -424,7 +474,7 @@ async function loadMemoryList(reset = false) {
   if (!memoryFeed) memoryFeed = emptyMemoryFeed();
   const token = memoryLoadToken;
   const feed = memoryFeed;
-  const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"];
+  const sources = memoryTab === "writes" ? ["writes"] : memoryTab === "injections" ? ["injections"] : ["writes", "injections"];
   memoryLoading = true;
   memoryLoadMore.disabled = true;
   memoryListStatus.textContent = reset ? "正在读取真实记录…" : "正在继续加载…";
@@ -443,7 +493,6 @@ async function loadMemoryList(reset = false) {
           ? candidate : newest,
       );
       const item = feed[source].buffer.shift();
-      if (memoryTab === "important" && source === "injections" && routineInjection(item)) continue;
       cards.push(source === "writes" ? renderMemoryWriteCard(item) : renderMemoryInjectionCard(item));
     }
     if (token !== memoryLoadToken) return;
@@ -472,62 +521,352 @@ function memoryTechnicalSection(facts) {
   return details;
 }
 
-function beginMemoryDetail(title) {
+function beginMemoryDetail(title, source = null) {
   document.querySelector("#memoryDetailTitle").textContent = title;
   memoryDetailBody.replaceChildren(memoryElement("p", "muted", "正在读取真实记录…"));
   memoryDetailBody.scrollTop = 0;
-  if (!memoryDetailDialog.open) memoryDetailDialog.showModal();
+  showSurfaceDialog(memoryDetailDialog, source);
+}
+
+function memoryCallEvidence(item) {
+  if (!item) return "无法确认";
+  if (item.retrieval_status === "cached") return "使用缓存";
+  if (["succeeded", "empty", "filtered", "partial", "failed", "timeout"].includes(item.retrieval_status)) return "已调用";
+  if (["not_started", "not_requested", "not_attempted"].includes(item.retrieval_status)) return "未调用";
+  return "无法确认";
+}
+
+function memoryReturnEvidence(item, callItem = item) {
+  if (!item) {
+    if (!callItem) return "无法确认";
+    return ["已返回", "已返回（无内容）", "部分返回"].includes(memoryReturnEvidence(callItem))
+      ? "未返回" : "无法确认";
+  }
+  if (item.error || ["failed", "timeout"].includes(item.retrieval_status)) return "异常";
+  if (item.retrieval_status === "partial") return "部分返回";
+  if (item.retrieval_status === "empty") return "已返回（无内容）";
+  if (["succeeded", "cached", "filtered"].includes(item.retrieval_status)) return "已返回";
+  if (["not_started", "not_requested", "not_attempted"].includes(item.retrieval_status)) return "未返回";
+  return "无法确认";
+}
+
+function memoryInjectionEvidence(item, record, callItem = item) {
+  if (!item) return memoryReturnEvidence(item, callItem) === "未返回" ? "未带入" : "无法确认";
+  if (item.injection_status === "not_resent_provider_context_untraceable") return "无法确认";
+  if (item.selection_status === "not_selected" || item.injection_status === "not_selected") return "未带入";
+  if (item.injection_status === "context_not_prepared") return "未带入";
+  if (item.injection_status === "request_not_attempted") return "未发送";
+  if (item.selection_status !== "selected") return "无法确认";
+  if (record.context_status === "failed") return "未带入";
+  if (record.context_status !== "prepared") return "无法确认";
+  if (record.request_status === "attempted") return "已加入本轮请求";
+  if (record.request_status === "not_attempted") return "未发送";
+  return "无法确认";
+}
+
+function memoryRunFacts(item, record, callItem = item) {
+  return memoryFacts([
+    ["调用", memoryCallEvidence(callItem)],
+    ["返回", memoryReturnEvidence(item, callItem)],
+    ["带入请求", memoryInjectionEvidence(item, record, callItem)],
+    ["异常", item?.error || callItem?.error || "未记录异常"],
+  ]);
+}
+
+function memoryRunLine(item, record, callItem = item) {
+  return `调用 ${memoryCallEvidence(callItem)} · 返回 ${memoryReturnEvidence(item, callItem)} · 带入 ${memoryInjectionEvidence(item, record, callItem)}`;
+}
+
+function memoryOverviewStatusText(value) {
+  return { "使用缓存": "缓存", "已加入本轮请求": "已加入" }[value] || value;
+}
+
+function memoryOverviewStatus(value) {
+  const tone = ["异常", "失败", "部分返回"].includes(value) ? "danger"
+    : value === "无法确认" ? "unknown"
+    : ["未调用", "未返回", "未带入", "未发送"].includes(value) ? "neutral" : "ok";
+  return memoryElement("span", "memory-overview-status memory-overview-" + tone, memoryOverviewStatusText(value));
+}
+
+function memoryOverviewTable(record, modules) {
+  const wrapper = memoryElement("div", "memory-overview-table-wrap");
+  const table = memoryElement("table", "memory-overview-table");
+  const thead = memoryElement("thead", "");
+  const heading = memoryElement("tr", "");
+  for (const label of ["模块", "获取", "返回", "带入请求"]) heading.append(memoryElement("th", "", label));
+  thead.append(heading);
+  const body = memoryElement("tbody", "");
+  for (const [name, item, callItem] of modules) {
+    const row = memoryElement("tr", "");
+    row.append(memoryElement("th", "memory-overview-module", name));
+    for (const value of [memoryCallEvidence(callItem), memoryReturnEvidence(item, callItem), memoryInjectionEvidence(item, record, callItem)]) {
+      const cell = memoryElement("td", "");
+      cell.append(memoryOverviewStatus(value));
+      row.append(cell);
+    }
+    body.append(row);
+  }
+  table.append(thead, body);
+  wrapper.append(table);
+  return wrapper;
+}
+
+function memoryOverviewMeta(rows) {
+  const grid = memoryElement("div", "memory-overview-meta");
+  for (const [name, value] of rows) {
+    const item = memoryElement("div", "memory-overview-meta-item");
+    item.append(memoryElement("span", "memory-overview-meta-label", name),
+      memoryElement("strong", "memory-overview-meta-value", String(value ?? "无法确认")));
+    grid.append(item);
+  }
+  return grid;
+}
+
+function memoryContinuityParts(text) {
+  const source = String(text || "");
+  const markers = [...source.matchAll(/\[bucket_id:[^\]\r\n]+\]/g)];
+  if (!markers.length || markers.length > 40) return [];
+  const parts = [];
+  const leading = source.slice(0, markers[0].index).trim();
+  if (leading) parts.push({ label: "前置内容", text: leading });
+  markers.forEach((marker, index) => {
+    const fragment = source.slice(marker.index + marker[0].length, index + 1 < markers.length ? markers[index + 1].index : source.length);
+    const metadata = fragment.match(/^\s*(?:\[(?:domain|tags|content_role|instructions):[^\]\r\n]*\]\s*)*/)?.[0] || "";
+    const domain = metadata.match(/\[domain:([^\]]+)\]/)?.[1]?.trim();
+    const body = fragment.slice(metadata.length).replace(/^\s*---\s*/, "").replace(/\s*---\s*$/, "").trim();
+    parts.push({ label: domain || "未分类", text: body || fragment.trim() });
+  });
+  return parts;
+}
+
+function memoryReadableContinuity(text) {
+  const parts = memoryContinuityParts(text);
+  if (!parts.length) return memoryTextBlock("内容", text, "无内容");
+  const content = memoryElement("div", "memory-readable-continuity");
+  content.append(memoryElement("h4", "memory-subheading", "OB 汇总内容 · " + parts.length + " 段"));
+  parts.forEach((part, index) => {
+    const card = memoryElement("details", "memory-readable-part");
+    const summary = memoryElement("summary", "memory-readable-part-summary");
+    summary.append(
+      memoryElement("span", "memory-readable-part-name", "片段 " + (index + 1) + " · " + part.label),
+      memoryElement("span", "memory-readable-part-preview", part.text.length > 90 ? part.text.slice(0, 90) + "…" : part.text),
+    );
+    card.append(summary, memoryElement("p", "memory-readable-part-body", part.text));
+    content.append(card);
+  });
+  const raw = memoryElement("details", "memory-readable-raw");
+  raw.append(memoryElement("summary", "", "查看完整原始汇总"), memoryTextBlock("原始汇总", text, "无内容"));
+  content.append(raw);
+  return content;
+}
+
+function memoryReadableSpaceContext(text) {
+  let data;
+  try { data = JSON.parse(text); } catch { return memoryTextBlock("内容", text, "无内容"); }
+  if (!data || typeof data !== "object" || Array.isArray(data)
+      || !["current_space", "recent_continuation", "related_real_history", "bookshelf"].some(key => key in data)) {
+    return memoryTextBlock("内容", text, "无内容");
+  }
+  const continuation = Array.isArray(data.recent_continuation) ? data.recent_continuation : [];
+  const history = Array.isArray(data.related_real_history) ? data.related_real_history : [];
+  const books = Array.isArray(data.bookshelf) ? data.bookshelf : [];
+  const label = value => typeof value === "string" ? value : "";
+  const excerpt = value => value.length > 105 ? value.slice(0, 105) + "…" : value;
+  const content = memoryElement("div", "memory-readable-space");
+  const spaceName = { chat: "聊天", reading: "共读" }[data.current_space] || data.current_space || "未记录";
+  const overview = [];
+  if ("current_space" in data) overview.push(["当前空间", spaceName]);
+  if (Array.isArray(data.recent_continuation)) overview.push(["近期接续", continuation.length + " 条"]);
+  if (Array.isArray(data.related_real_history)) overview.push(["关联历史", history.length + " 条"]);
+  if (Array.isArray(data.bookshelf)) overview.push(["关联书籍", books.length + " 本"]);
+  content.append(memoryElement("h4", "memory-subheading", "跨空间内容概览"), memoryFacts(overview));
+
+  function appendEntries(title, values, describe) {
+    if (!values.length) return;
+    content.append(memoryElement("h4", "memory-subheading", title));
+    values.forEach((entry, index) => {
+      const { name, body, note } = describe(entry, index);
+      const card = memoryElement("details", "memory-readable-part");
+      const summary = memoryElement("summary", "memory-readable-part-summary");
+      summary.append(
+        memoryElement("span", "memory-readable-part-name", name),
+        memoryElement("span", "memory-readable-part-preview", excerpt(body || note || "点击查看详情")),
+      );
+      card.append(summary);
+      if (body) card.append(memoryElement("p", "memory-readable-part-body", body));
+      if (note) card.append(memoryElement("p", "memory-readable-part-note", note));
+      content.append(card);
+    });
+  }
+  appendEntries("关联历史与批注", history, (entry, i) => {
+    const item = entry && typeof entry === "object" ? entry : {};
+    const kind = item.type === "annotation" || item.source_type === "annotation" ? "共读批注" : "关联记录";
+    const name = kind + " " + (i + 1) + (label(item.book_title) ? " · " + item.book_title : "");
+    const body = typeof entry === "string" ? entry : label(item.text || item.content || item.summary);
+    const note = item.created_at ? "记录时间：" + String(item.created_at).replace("T", " ").slice(0, 19) : "";
+    return { name, body, note };
+  });
+  appendEntries("近期接续", continuation, (entry, i) => ({
+    name: "接续内容 " + (i + 1),
+    body: typeof entry === "string" ? entry : label(entry?.text || entry?.content || entry?.summary),
+    note: "",
+  }));
+  appendEntries("书架上下文", books, (entry, i) => ({
+    name: label(entry?.title) || "关联书籍 " + (i + 1),
+    body: "",
+    note: label(entry?.author) ? "作者：" + entry.author : "已关联的书架记录",
+  }));
+  const raw = memoryElement("details", "memory-readable-raw");
+  raw.append(memoryElement("summary", "", "查看完整原始内容"), memoryTextBlock("原始跨空间内容", text, "无内容"));
+  content.append(raw);
+  return content;
+}
+
+function memorySettlementSummary(settlement) {
+  const interaction = settlement.interaction && typeof settlement.interaction === "object" ? settlement.interaction : {};
+  const awareness = settlement.pendingAwareness && typeof settlement.pendingAwareness === "object" ? settlement.pendingAwareness : {};
+  const rows = [];
+  if (settlement.revision !== undefined) rows.push(["结算版本", settlement.revision]);
+  if (settlement.consciousness !== undefined) rows.push(["当前意识状态", settlement.consciousness === "awake" ? "清醒" : settlement.consciousness]);
+  if (interaction.applied !== undefined) rows.push(["本轮互动是否应用", interaction.applied === true ? "是" : interaction.applied === false ? "否" : "未记录"]);
+  if (interaction.reasonCode) rows.push(["原因", interaction.reasonCode === "no_interaction_outcome" ? "本轮没有形成可结算的互动结果" : interaction.reasonCode]);
+  if (Array.isArray(interaction.affectedDrives)) rows.push(["影响驱力", interaction.affectedDrives.length ? interaction.affectedDrives.join(" · ") : "无"]);
+  if (awareness.residue) rows.push(["梦境残留", awareness.residue]);
+  if (settlement.settledHours !== undefined) rows.push(["结算经过小时", settlement.settledHours]);
+  return memoryFacts(rows);
+}
+
+function memoryModuleDrawer(title, item, record, callItem, extraItem = null) {
+  const details = memoryElement("details", "memory-item memory-module-drawer");
+  const summary = memoryElement("summary", "");
+  summary.append(
+    memoryElement("span", "", title),
+    memoryPill(memoryInjectionEvidence(item, record, callItem)),
+  );
+  details.append(summary, memoryRunFacts(item, record, callItem));
+  if (item) details.append(item.source_id === "recent_continuity"
+    ? memoryReadableContinuity(item.injected_text || item.original_text)
+    : memoryTextBlock("内容", item.injected_text || item.original_text, "无内容"));
+  else details.append(memoryElement("p", "muted", "本轮没有返回这一项。"));
+  if (extraItem) {
+    const extra = memoryElement("section", "memory-module-source");
+    extra.append(
+      memoryElement("h4", "", "本轮此刻（/v1/now）"),
+      memoryRunFacts(extraItem, record),
+      memoryTextBlock("内容", extraItem.injected_text || extraItem.original_text, "无内容"),
+    );
+    details.append(extra);
+  }
+  return details;
+}
+
+function memoryCardSummary(title, status) {
+  const summary = memoryElement("summary", "memory-card-summary");
+  summary.append(memoryElement("strong", "", title));
+  if (status !== undefined) summary.append(memoryPill(status));
+  return summary;
+}
+
+function memoryTechnicalHeartTitle(item) {
+  if (item.classification === "xinchao_context") return "心潮总上下文";
+  if (item.classification === "xinchao_now") return "本轮此刻状态";
+  if (item.source_id === "dynamic_state") return "动态状态";
+  if (item.source_id === "recent_continuity") return "近期连续性（OB）";
+  if (item.source_id === "dream_residue") return "梦境残留";
+  return item.title || "心潮其他章节";
 }
 
 function renderMemoryInjectionDetail(record) {
   memoryDetailBody.replaceChildren();
   const items = Array.isArray(record.items) ? record.items : [];
-  const conclusion = memoryElement("section", "memory-detail-section memory-conclusion");
+  const envelope = items.find(item => item.classification === "xinchao_context");
+  const now = items.find(item => item.classification === "xinchao_now");
+  const dynamic = items.find(item => item.classification === "xinchao_section" && item.source_id === "dynamic_state");
+  const continuity = items.find(item => item.classification === "xinchao_section" && item.source_id === "recent_continuity");
+  const dream = items.find(item => item.classification === "xinchao_section" && item.source_id === "dream_residue");
+  const crossSpace = items.find(item => item.classification === "space_context");
+  const longTermItems = items.filter(item => item.classification === "long_term_memory" && item.selection_status === "selected");
+  const handled = new Set([envelope, now, dynamic, continuity, dream, crossSpace, ...longTermItems].filter(Boolean));
+  const excludedItems = items.filter(item => item.selection_status === "not_selected" && !handled.has(item));
+  const heartPrimary = envelope || dynamic || now || continuity || dream;
+  const conclusion = memoryElement("details", "memory-detail-section memory-conclusion");
   const count = record.actual_injected_count;
-  const selectedItems = items.filter(item => item.selection_status === "selected");
-  const deliveredItems = items.filter(item => item.injection_status === "provider_returned");
-  const hasXinchaoSections = items.some(item => item.classification === "xinchao_section");
-  const continuity = items.find(item =>
-    item.classification === "xinchao_section" && item.source_id === "recent_continuity"
-  );
-  const conclusionText = record.retrieval_status === "not_requested"
-    ? "Home 本轮没有单独发起长期记忆检索；心潮念是否带入 OB 近期连续性请看下方 context sections。"
-    : count === null
-      ? "本轮是否把记忆加入发送上下文，现有记录无法确认。"
-      : count === 0
-        ? "本轮有检索或筛选记录，但没有记忆加入发送上下文。"
-        : `本轮记录到 ${count} 条记忆被加入发送上下文。`;
   conclusion.append(
-    memoryElement("h3", "", "结论"),
-    memoryElement("p", "memory-conclusion-text", conclusionText),
-    memoryFacts([
-      ["检索", memoryLabel(record.retrieval_status)],
-      ["请求", memoryLabel(record.request_status)],
-      ["Provider 返回", memoryLabel(record.provider_status)],
-      ["选入上下文来源", selectedItems.length],
-      ["随成功请求送达的来源", deliveredItems.length],
-      ["心潮信封包含 OB 近期连续性", continuity ? "是" : "否"],
+    memoryCardSummary("本轮状态"),
+    memoryOverviewTable(record, [
+      ["心潮", heartPrimary, envelope || now],
+      ["近期连续性（OB）", continuity, envelope],
+      ["梦境残留", dream, envelope],
+      ["跨空间", crossSpace, crossSpace],
     ]),
-    memoryElement("p", "memory-evidence-note", "“Provider 已成功返回”表示该来源已进入本轮发送上下文并完成一次成功请求；它不能证明模型内部实际采用或重视了这段内容。"),
+    memoryOverviewMeta([
+      ["独立长期记忆检索", memoryLabel(record.retrieval_status)],
+      ["请求提交", memoryLabel(record.request_status)],
+      ["模型返回", memoryLabel(record.provider_status)],
+      ["长期记忆加入请求", count === null ? "无法确认" : String(count) + " 条"],
+    ]),
+
   );
   if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
   memoryDetailBody.append(conclusion);
 
-  const sources = memoryElement("section", "memory-detail-section");
-  sources.append(memoryElement("h3", "", "来源摘要"));
-  if (!items.length) sources.append(memoryElement("p", "muted", "无内容"));
-  for (const item of items) {
-    const row = memoryElement("div", "memory-source-summary");
-    row.append(
-      memoryElement("strong", "", item.title || "未命名记录"),
-      memoryElement("span", "", `${SOURCE_LABELS[item.source_type] || item.source_type || "来源未记录"} · ${memoryLabel(item.injection_status)}`),
-    );
-    sources.append(row);
+  const heart = memoryElement("details", "memory-detail-section memory-module-card");
+  heart.append(
+    memoryCardSummary("心潮", memoryInjectionEvidence(heartPrimary, record, envelope || now)),
+    memoryRunFacts(heartPrimary, record, envelope || now),
+
+    memoryModuleDrawer("动态状态", dynamic, record, envelope, now),
+    memoryModuleDrawer("近期连续性（OB）", continuity, record, envelope),
+    memoryModuleDrawer("梦境残留", dream, record, envelope),
+  );
+  memoryDetailBody.append(heart);
+
+  const space = memoryElement("details", "memory-detail-section memory-module-card");
+  space.append(memoryCardSummary("跨空间上下文", memoryInjectionEvidence(crossSpace, record)));
+  space.append(memoryRunFacts(crossSpace, record));
+  if (crossSpace) space.append(memoryReadableSpaceContext(crossSpace.injected_text || crossSpace.original_text));
+  else space.append(memoryElement("p", "muted", "现有记录无法确认本轮是否调用了跨空间上下文。"));
+  memoryDetailBody.append(space);
+
+  if (longTermItems.length) {
+    const longTerm = memoryElement("details", "memory-detail-section memory-module-card");
+    longTerm.append(memoryCardSummary("长期记忆（OB）", `${longTermItems.length} 条`));
+    for (const item of longTermItems) {
+      const details = memoryElement("details", "memory-item");
+      details.append(
+        memoryCardSummary(item.title || "长期记忆", memoryInjectionEvidence(item, record)),
+        memoryRunFacts(item, record),
+        memoryTextBlock("内容", item.injected_text || item.original_text, "无内容"),
+      );
+      longTerm.append(details);
+    }
+    memoryDetailBody.append(longTerm);
   }
-  memoryDetailBody.append(sources);
+
+  const excluded = memoryElement("details", "memory-detail-section memory-module-card");
+  excluded.append(memoryCardSummary("未带入内容", `${excludedItems.length} 项`));
+  if (!excludedItems.length) {
+    excluded.append(memoryElement("p", "muted", record.excluded_count === 0 ? "没有记录到明确未带入的内容。" : "无法确认。"));
+  }
+  for (const item of excludedItems) {
+    const details = memoryElement("details", "memory-item");
+    details.append(
+      memoryCardSummary(item.title || "未命名来源", "未带入"),
+      memoryRunFacts(item, record),
+      memoryTextBlock("内容", item.original_text, "无内容"),
+    );
+    excluded.append(details);
+  }
+  memoryDetailBody.append(excluded);
 
   const settlement = record.xinchao_settlement;
+  const post = memoryElement("details", "memory-detail-section memory-module-card");
+  post.append(memoryCardSummary("回复之后发生了什么", settlement && typeof settlement === "object" ? "有心潮结算" : "无法确认"));
+  post.append(memoryFacts([
+    ["心潮结算", settlement && typeof settlement === "object" ? "已返回" : "无法确认"],
+    ["grow 写入", "无法确认"],
+  ]));
   if (settlement && typeof settlement === "object") {
     const interaction = settlement.interaction && typeof settlement.interaction === "object"
       ? settlement.interaction : {};
@@ -538,9 +877,8 @@ function renderMemoryInjectionDetail(record) {
           typeof item === "string" ? item : JSON.stringify(item)
         ).join(" · ")
       : "";
-    const post = memoryElement("section", "memory-detail-section");
     post.append(
-      memoryElement("h3", "", "回复后 · 心潮结算"),
+      memoryElement("h4", "memory-subheading", "心潮结算"),
       memoryFacts([
         ["结算时间", formatMemoryTime(record.xinchao_settled_at)],
         ["互动类型", interaction.type || classified.type || "未形成类型"],
@@ -553,15 +891,14 @@ function renderMemoryInjectionDetail(record) {
         ["结算经过小时", settlement.settledHours],
         ["重复事件", settlement.duplicate === true ? "是" : settlement.duplicate === false ? "否" : "未记录"],
       ]),
-      memoryElement("p", "memory-evidence-note", "这里展示的是心潮念上游对本轮真实事件的返回结果；Home 只保存并展示，不重新解释或改写它。"),
-      memoryTechnicalSection([
-        ["原始心潮回执", JSON.stringify(settlement, null, 2)],
-      ]),
     );
-    memoryDetailBody.append(post);
   }
 
-  const technical = memoryTechnicalSection([
+  memoryDetailBody.append(post);
+
+  const technical = memoryElement("details", "memory-detail-section memory-module-card memory-technical-card");
+  technical.append(memoryCardSummary("技术记录", memoryLabel(record.provider_status)));
+  technical.append(memoryFacts([
     ["回复时间", formatMemoryTime(record.created_at)],
     ["会话 ID", record.conversation_id],
     ["回复消息 ID", record.assistant_message_id],
@@ -575,43 +912,100 @@ function renderMemoryInjectionDetail(record) {
     ["记忆交付方式", memoryLabel(record.memory_delivery_mode)],
     ["上下文状态", memoryLabel(record.context_status)],
     ["提交尝试时间", formatMemoryTime(record.submission_attempted_at)],
-  ]);
+  ]));
+  const heartTechnicalItems = items.filter(item => ["xinchao_context", "xinchao_section", "xinchao_now"].includes(item.classification));
+  const technicalHeart = heartTechnicalItems.length ? memoryElement("details", "memory-item memory-technical-group") : null;
+  if (technicalHeart) {
+    technicalHeart.append(memoryElement("summary", "", "心潮原始记录"));
+    technical.append(technicalHeart);
+  }
   for (const item of items) {
+    const isHeart = ["xinchao_context", "xinchao_section", "xinchao_now"].includes(item.classification);
+    const title = isHeart ? memoryTechnicalHeartTitle(item)
+      : item.classification === "space_context" ? "跨空间上下文"
+      : (item.title || memoryClassification(item.classification));
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(
-      memoryElement("span", "", item.title),
-      memoryPill(memoryLabel(item.injection_status)),
+      memoryElement("span", "", title),
+      memoryPill(memoryInjectionEvidence(item, record)),
     );
     const original = item.original_text || "";
     const injected = item.injected_text || "";
-    details.append(summaryRow, memoryFacts([
-        ["分类", memoryClassification(item.classification)],
-        ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
-        ["来源 ID", item.source_id || "来源未提供唯一 ID"],
-        ["来源版本 / 指纹", item.source_version],
-        ["检索状态", memoryLabel(item.retrieval_status)],
-        ["选择状态", memoryLabel(item.selection_status)],
-        ["注入状态", memoryLabel(item.injection_status)],
-        ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
-        ["是否截断", item.was_truncated ? "是" : "否"],
-      ]));
-    if (item.classification === "xinchao_context" && hasXinchaoSections) {
-      details.append(memoryElement("p", "memory-evidence-note", "session_start 与下方 sections 是同一封上下文的汇总和拆分明细，并非多次注入；为避免重复展示，整封正文不在这里再次展开。"));
-    } else if (original === injected) {
-      details.append(memoryTextBlock("内容", original, "无内容"));
+    const facts = [
+      ...((isHeart || item.classification === "space_context") && item.title && item.title !== title ? [["原始名称", item.title]] : []),
+      ["分类", memoryClassification(item.classification)],
+      ["来源", SOURCE_LABELS[item.source_type] || item.source_type],
+      ["来源 ID", item.source_id || "来源未提供唯一 ID"],
+      ["来源版本 / 指纹", item.source_version],
+      ["检索状态", memoryLabel(item.retrieval_status)],
+      ["选择状态", memoryLabel(item.selection_status)],
+      ["注入状态", memoryLabel(item.injection_status)],
+      ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],
+      ["是否截断", item.was_truncated ? "是" : "否"],
+    ];
+    const metadata = memoryElement("details", "memory-readable-raw");
+    metadata.append(memoryElement("summary", "", "查看来源与运行字段"), memoryFacts(facts));
+    details.append(summaryRow, metadata);
+    if (item.classification === "xinchao_section" && item.source_id === "recent_continuity" && memoryContinuityParts(injected || original).length) {
+      details.append(memoryReadableContinuity(injected || original));
+      if (original !== injected) {
+        const sourceText = memoryElement("details", "memory-readable-raw");
+        sourceText.append(memoryElement("summary", "", "查看检索原文"), memoryTextBlock("检索原文", original, "无内容"));
+        details.append(sourceText);
+      }
+    } else if (item.classification === "space_context") {
+      details.append(memoryReadableSpaceContext(injected || original));
+      if (original !== injected) {
+        const sourceText = memoryElement("details", "memory-readable-raw");
+        sourceText.append(memoryElement("summary", "", "查看检索原文"), memoryTextBlock("检索原文", original, "无内容"));
+        details.append(sourceText);
+      }
     } else {
-      details.append(
-        memoryTextBlock("原始内容", original, "无内容"),
-        memoryTextBlock("实际加入请求上下文的内容", injected, "无内容"),
-      );
+      const logs = memoryElement("details", "memory-readable-raw");
+      logs.append(memoryElement("summary", "", "查看原始内容"));
+      if (original === injected) {
+        logs.append(memoryTextBlock("原始日志", original, "无内容"));
+      } else {
+        logs.append(memoryTextBlock("原始日志", original, "无内容"), memoryTextBlock("发送内容", injected, "无内容"));
+      }
+      details.append(logs);
     }
-    details.append(memoryElement("p", "memory-evidence-note", "当前来源没有可可靠关联的逐条原始对话证据，不作反向推断。"));
     if (item.error) details.append(memoryElement("p", "memory-error", item.error));
-    technical.append(details);
+    if (isHeart) technicalHeart.append(details);
+    else technical.append(details);
+  }
+  if (settlement && typeof settlement === "object") {
+    const rawSettlement = memoryElement("details", "memory-item");
+    rawSettlement.append(
+      memoryElement("summary", "", "查看原始心潮结算日志"),
+      memorySettlementSummary(settlement),
+      (() => {
+        const json = memoryElement("details", "memory-readable-raw");
+        json.append(memoryElement("summary", "", "查看 JSON 原文"),
+          memoryTextBlock("原始心潮结算日志", JSON.stringify(settlement, null, 2)));
+        return json;
+      })(),
+    );
+    technical.append(rawSettlement);
   }
   memoryDetailBody.append(technical);
   memoryDetailBody.scrollTop = 0;
+}
+
+function memoryWriteReceipt(receipt) {
+  const block = memoryElement("div", "memory-write-receipt");
+  const rows = [];
+  if (receipt.success !== undefined) rows.push(["写入结果", receipt.success === true ? "成功" : receipt.success === false ? "失败" : String(receipt.success)]);
+  if (receipt.item_count !== undefined) rows.push(["有效条目", receipt.item_count + " 条"]);
+  if (receipt.created_count !== undefined) rows.push(["新增记忆", receipt.created_count + " 条"]);
+  if (receipt.merged_count !== undefined) rows.push(["合并记忆", receipt.merged_count + " 条"]);
+  if (rows.length) block.append(memoryFacts(rows));
+  const original = memoryElement("details", "memory-readable-raw");
+  original.append(memoryElement("summary", "", "查看完整 OB 回执"),
+    memoryTextBlock("OB 回执原文", JSON.stringify(receipt, null, 2)));
+  block.append(original);
+  return block;
 }
 
 function renderMemoryWriteDetail(record) {
@@ -628,7 +1022,6 @@ function renderMemoryWriteDetail(record) {
       ["目标存储", record.target_storage === "ombre_brain" ? "Ombre Brain" : record.target_storage],
     ]),
   );
-  if (record.reason) summary.append(memoryElement("p", "memory-note", `真实原因：${record.reason}`));
   summary.append(memoryTechnicalSection([
     ["最后更新", formatMemoryTime(record.updated_at)],
     ["会话 ID", record.conversation_id],
@@ -641,12 +1034,11 @@ function renderMemoryWriteDetail(record) {
   ]));
   memoryDetailBody.append(summary);
 
-  const memoriesSection = memoryElement("section", "memory-detail-section");
-  memoriesSection.append(memoryElement("h3", "", record.mode === "native" ? "原生 grow 内容" : "Writer 记录的记忆正文"));
-  if (!record.memories.length) memoriesSection.append(memoryElement("p", "muted", record.mode === "native" ? "为避免复制私密聊天正文，观测记录只保留消息编号和安全回执摘要。" : "这条记录没有可展示的记忆正文。"));
+  if (record.memories.length) {
+    const memoriesSection = memoryElement("details", "memory-detail-section memory-write-drawer");
+    memoriesSection.append(memoryCardSummary(record.mode === "native" ? "原生 grow 内容" : "Writer 记录的记忆正文"));
   record.memories.forEach((memory, index) => {
     const details = memoryElement("details", "memory-item");
-    if (record.memories.length === 1) details.open = true;
     const summaryRow = memoryElement("summary", "");
     summaryRow.append(memoryElement("span", "", memory.title || `记忆 ${index + 1}`));
     details.append(
@@ -668,24 +1060,24 @@ function renderMemoryWriteDetail(record) {
     }
     memoriesSection.append(details);
   });
-  memoryDetailBody.append(memoriesSection);
-
-  const evidence = memoryElement("section", "memory-detail-section");
-  evidence.append(memoryElement("h3", "", "原始对话证据"));
-  if (!record.evidence.length) {
-    evidence.append(memoryElement("p", "muted", record.evidence_status === "boundary_only" ? "只保留了任务边界，没有可展示的逐条证据。" : "原始证据不可用。"));
+    memoryDetailBody.append(memoriesSection);
   }
+
+  if (record.evidence.length) {
+    const evidence = memoryElement("details", "memory-detail-section memory-write-drawer");
+    evidence.append(memoryCardSummary("原始对话证据"));
   for (const message of record.evidence) {
     evidence.append(memoryTextBlock(
       `${message.role === "user" ? "Sienna" : "Lucien"} · #${message.id} · ${formatMemoryTime(message.created_at)}`,
       message.text,
     ));
   }
-  memoryDetailBody.append(evidence);
+    memoryDetailBody.append(evidence);
+  }
 
-  const execution = memoryElement("section", "memory-detail-section");
-  execution.append(memoryElement("h3", "", "执行记录"));
-  if (!record.attempts.length && !record.jobs.length) execution.append(memoryElement("p", "muted", "没有更细的执行记录。"));
+  if (record.attempts.length || record.jobs.length) {
+    const execution = memoryElement("details", "memory-detail-section memory-write-drawer");
+    execution.append(memoryCardSummary("执行记录"));
   for (const attempt of record.attempts) {
     const details = memoryElement("details", "memory-item");
     const summaryRow = memoryElement("summary", "");
@@ -698,7 +1090,7 @@ function renderMemoryWriteDetail(record) {
       ["原因", attempt.reason],
       ["失败原因", attempt.error],
     ]));
-    if (attempt.receipt && Object.keys(attempt.receipt).length) details.append(memoryTextBlock("OB 回执", JSON.stringify(attempt.receipt, null, 2)));
+    if (attempt.receipt && Object.keys(attempt.receipt).length) details.append(memoryWriteReceipt(attempt.receipt));
     execution.append(details);
   }
   for (const job of record.jobs) {
@@ -711,15 +1103,16 @@ function renderMemoryWriteDetail(record) {
       ["来源消息", job.source_message_ids?.join(", ")],
       ["失败原因", job.error],
     ]));
-    if (job.receipt && Object.keys(job.receipt).length) details.append(memoryTextBlock("OB 回执", JSON.stringify(job.receipt, null, 2)));
+    if (job.receipt && Object.keys(job.receipt).length) details.append(memoryWriteReceipt(job.receipt));
     execution.append(details);
   }
-  memoryDetailBody.append(execution);
+    memoryDetailBody.append(execution);
+  }
   memoryDetailBody.scrollTop = 0;
 }
 
-async function openMemoryInjectionDetail(eventId) {
-  beginMemoryDetail("记忆注入详情");
+async function openMemoryInjectionDetail(eventId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/injections/${eventId}`, { headers: auth() });
     if (!response.ok) throw new Error("这条注入记录不可用");
@@ -729,8 +1122,8 @@ async function openMemoryInjectionDetail(eventId) {
   }
 }
 
-async function openMessageMemory(messageId) {
-  beginMemoryDetail("这次回复带着哪些记忆");
+async function openMessageMemory(messageId, source = null) {
+  beginMemoryDetail("本轮记忆运行详情", source);
   try {
     const response = await fetch(`${API}/app/messages/${messageId}/memory`, { headers: auth() });
     if (!response.ok) throw new Error("无法读取这条回复的记忆记录");
@@ -748,8 +1141,8 @@ async function openMessageMemory(messageId) {
   }
 }
 
-async function openMemoryWriteDetail(recordId) {
-  beginMemoryDetail("记忆写入详情");
+async function openMemoryWriteDetail(recordId, source = null) {
+  beginMemoryDetail("记忆写入详情", source);
   try {
     const response = await fetch(`${API}/app/memory-center/writes/${encodeURIComponent(recordId)}`, { headers: auth() });
     if (!response.ok) throw new Error("这条写入记录不可用");
@@ -784,13 +1177,37 @@ const REASONING_LABELS = {
   xhigh: "极高", max: "最高", ultra: "极致",
 };
 const SETTINGS_TITLES = {
-  model: "模型与连接",
+  connections: "连接与服务",
+  model: "对话模型",
   memory: "记忆与摘要",
   personalization: "个性化",
+  "chat-display": "聊天显示",
   notifications: "通知",
-  voice: "语音设置",
+  voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
+chatBubbleStyleSelect.value = chatBubbleStyle;
+chatBubbleStyleSelect.addEventListener("change", () => {
+  if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
+  chatBubbleStyle = chatBubbleStyleSelect.value;
+  localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "human" || message.from === "ai") {
+      render(message, { autoScroll: false, animate: false });
+    }
+  }
+  const preview = document.querySelector("#liveReplyPreview");
+  if (preview) {
+    cancelLiveReplyPaint();
+    preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle}`;
+    paintLiveReply(preview);
+  }
+  if (followLatest) schedulePinToLatest();
+  else messages.scrollTop = scrollTop;
+});
+let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
@@ -967,6 +1384,11 @@ function renderModelSheet(filter = "") {
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  if (signature === modelSheetSignature) return;
+  modelSheetSignature = signature;
   document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
   const list = document.querySelector("#modelChoiceList");
   list.replaceChildren(...visible.map(item => {
@@ -986,8 +1408,6 @@ function renderModelSheet(filter = "") {
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
-  const efforts = capability?.supported_reasoning_efforts || [];
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
@@ -1080,28 +1500,125 @@ async function refreshModelPickerSettings() {
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
   renderModelSheet();
-  if (!modelSheet.open) modelSheet.showModal();
+  showSurfaceDialog(modelSheet, modelPill);
   try {
     await refreshModelPickerSettings();
     renderModelSheet();
   } catch (error) {
+    modelSheetSignature = null;
     document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
   }
 }
 
 function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
+  if (category === "advanced") {
+    loadUsageSettings();
+    refreshReplyDiagnostics();
+  }
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
-  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
-  document.querySelectorAll("[data-settings-category]").forEach(section => {
-    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
-  });
-  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  const update = () => {
+    document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+    document.querySelectorAll("[data-settings-category]").forEach(section => {
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+    });
+    document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  };
+  if (currentView() === "settings") transitionSurface(update);
+  else update();
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
+}
+
+function renderModelConnectionOverview() {
+  const summary = document.querySelector("#modelCurrentSummary");
+  const cards = document.querySelector("#modelSavedProfiles");
+  if (!summary || !cards) return;
+  const active = activeChatModel();
+  const activeConfig = settingsData.find(item => item.provider_id === providerId);
+  const activeProfile = activeConfig?.profiles?.find(profile => profile.id === activeConfig.active_profile_id);
+  const activeRoute = ROUTES.find(([id]) => id === providerId);
+  const activeName = providerId === "codex" ? "Codex 本地"
+    : providerId === "claude_code_cli" ? "Claude Code CLI"
+    : activeProfile?.model || "未配置";
+  summary.replaceChildren();
+  for (const [label, value] of [
+    ["接入类型", activeRoute?.[1] || providerId],
+    ["当前配置", activeName],
+    ["当前模型", active.model || "默认模型"],
+  ]) {
+    const field = document.createElement("div");
+    field.className = "model-current-field";
+    const caption = document.createElement("small");
+    caption.textContent = label;
+    const content = document.createElement("strong");
+    content.textContent = value;
+    field.append(caption, content);
+    summary.append(field);
+  }
+  const selectedProvider = settingsProvider.value;
+  const selectedProfile = document.querySelector("#settingsProfile").value;
+  const profiles = [];
+  for (const [id, label] of ROUTES) {
+    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+      const saved = settingsData.find(item => item.provider_id === id);
+      for (const profile of saved?.profiles || []) {
+        let host = profile.base_url || "";
+        try { host = new URL(profile.base_url).host; } catch {}
+        profiles.push({ provider: id, type: label, id: profile.id,
+          name: profile.model || "未命名模型", sub: host,
+          current: providerId === id && saved.active_profile_id === profile.id });
+      }
+    } else {
+      profiles.push({ provider: id, type: label, id: "",
+        name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
+        sub: id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接",
+        current: providerId === id });
+    }
+  }
+  document.querySelector("#modelProfileCount").textContent = profiles.length + " 个连接";
+  cards.replaceChildren(...profiles.map(profile => {
+    const selected = selectedProvider === profile.provider
+      && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
+        || selectedProfile === profile.id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-profile-card" + (selected ? " selected" : "");
+    button.setAttribute("aria-pressed", String(selected));
+    const type = document.createElement("span");
+    type.className = "model-profile-type";
+    type.textContent = profile.type;
+    const name = document.createElement("strong");
+    name.textContent = profile.name;
+    const sub = document.createElement("small");
+    sub.textContent = profile.sub;
+    button.append(type, name, sub);
+    if (profile.current) {
+      const status = document.createElement("span");
+      status.className = "model-profile-current";
+      status.textContent = "正在使用";
+      button.append(status);
+    }
+    button.addEventListener("click", () => {
+      settingsProvider.value = profile.provider;
+      showProviderFields();
+      if (profile.id) {
+        document.querySelector("#settingsProfile").value = profile.id;
+        showProfileFields();
+      }
+      settingsMessage.textContent = "";
+      document.querySelector("#modelProfilesDrawer").open = false;
+      document.querySelector("#modelEditDrawer").open = true;
+    });
+    return button;
+  }));
+  const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
+  const add = document.querySelector("#modelNewConfig");
+  add.setAttribute("aria-pressed", String(isNew));
+  document.querySelector("#useProvider").disabled = isNew;
 }
 
 function showSettingsProviders() {
@@ -1153,7 +1670,7 @@ function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
   document.querySelector("#chatModelSelect").replaceChildren(defaultOption, ...options);
   if (models.length) {
     showChatModelInput(false, preferredModel);
-    document.querySelector("#chatModelMessage").textContent = "模型列表来自本机 Codex 目录；选择默认可继续沿用原有行为。";
+    document.querySelector("#chatModelMessage").textContent = "";
   } else {
     showChatModelInput(true, preferredModel);
     document.querySelector("#chatModelMessage").textContent = "本机模型列表暂不可用，可手动输入模型 ID，留空则沿用默认模型。";
@@ -1185,11 +1702,8 @@ function showProviderFields() {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = config?.active_profile_id || "";
   showProfileFields();
-  settingsMessage.textContent = provider === "codex"
-    ? "使用这台电脑已有的 Codex 登录。"
-    : provider === "claude_code_cli"
-      ? "使用这台电脑的 Claude Code 登录；需先安装并登录 CLI。"
-      : config?.ready ? "配置已保存；实际可用性取决于服务、Key 和模型权限。" : "请填写 Base URL、API Key 和 Model。";
+  settingsMessage.textContent = "";
+  renderModelConnectionOverview();
 }
 
 function showProfileFields() {
@@ -1205,6 +1719,7 @@ function showProfileFields() {
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
   document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
+  renderModelConnectionOverview();
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -1256,6 +1771,7 @@ async function loadSettings() {
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
+    renderModelConnectionOverview();
   } catch (error) { settingsMessage.textContent = error.message; }
 }
 document.querySelector("#personalizationForm").addEventListener("submit", async event => {
@@ -1406,7 +1922,7 @@ function drawAvatarCrop() {
 function discardAvatarCrop(close = true) {
   if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
   avatarCropState = null;
-  if (close && avatarEditor.open) avatarEditor.close();
+  if (close) closeSurfaceDialog(avatarEditor);
 }
 
 function openAvatarEditor(owner, file) {
@@ -1422,7 +1938,7 @@ function openAvatarEditor(owner, file) {
     avatarZoom.value = "1";
     document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
     drawAvatarCrop();
-    avatarEditor.showModal();
+    showSurfaceDialog(avatarEditor);
   };
   image.onerror = () => {
     URL.revokeObjectURL(objectUrl);
@@ -1468,7 +1984,10 @@ avatarEditor.addEventListener("cancel", event => {
   event.preventDefault();
   discardAvatarCrop();
 });
-avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+avatarEditor.addEventListener("close", () => {
+  resetSurfaceDialog(avatarEditor);
+  discardAvatarCrop(false);
+});
 document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
   if (!avatarCropState) return;
   const { owner } = avatarCropState;
@@ -1504,11 +2023,23 @@ document.querySelectorAll("[data-settings-target]").forEach(button => {
 document.querySelector("#modelPill").addEventListener("click", openModelSheet);
 document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
 document.querySelector("#manageModels").addEventListener("click", () => {
-  modelSheet.close();
+  closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelector("#modelNewConfig").addEventListener("click", () => {
+  const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
+    ? settingsProvider.value : "openai_compatible";
+  settingsProvider.value = preferred;
+  showProviderFields();
+  document.querySelector("#settingsProfile").value = "";
+  showProfileFields();
+  document.querySelector("#modelProfilesDrawer").open = false;
+  document.querySelector("#modelEditDrawer").open = true;
+  document.querySelector("#baseUrl").focus();
+  settingsMessage.textContent = "";
+});
 document.querySelector("#refreshChatModels").addEventListener("click", async () => {
   const button = document.querySelector("#refreshChatModels");
   const preferred = currentChatModel();
@@ -1605,7 +2136,40 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     checkbox.disabled = false;
   }
 });
-document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+/* The diagnostics screen is a short, readable view of per-reply metadata.
+   Detailed timing remains available, without putting raw technical logs on the page. */
+const usageNumber = number => Number.isFinite(number) ? Number(number).toLocaleString("zh-CN") : "未提供";
+const usageSeconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " 秒" : "未提供";
+const usagePercent = rate => Number.isFinite(rate) ? rate.toFixed(1) + "%" : "未提供";
+
+function usageTime(iso, full = false) {
+  if (!iso) return "时间未记录";
+  const date = new Date(iso);
+  if (Number.isNaN(date.valueOf())) return "时间未记录";
+  const opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false };
+  const now = new Date();
+  if (full) return date.toLocaleString("zh-CN", { year: "numeric", ...opts, second: "2-digit" });
+  const rendered = date.toLocaleString("zh-CN", opts);
+  return date.toDateString() === now.toDateString()
+    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+    : rendered;
+}
+function usageProviderLabel(id, model) {
+  const label = ROUTES.find(([route]) => route === id)?.[1] || id || "未知通道";
+  return model ? `${label} · ${model}` : label;
+}
+function usageField(label, value) {
+  const field = document.createElement("div");
+  field.className = "usage-data-field";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const detail = document.createElement("strong");
+  detail.textContent = value;
+  field.append(name, detail);
+  return field;
+}
+
+async function refreshReplyDiagnostics() {
   const target = document.querySelector("#replyDiagnostics");
   target.textContent = "正在读取…";
   try {
@@ -1613,24 +2177,95 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
     if (!response.ok) throw new Error("诊断数据不可用");
     const { items = [] } = await response.json();
     target.replaceChildren();
-    if (!items.length) {
-      target.textContent = "还没有本次服务启动后的回复记录。";
-      return;
-    }
-    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
+    if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
     for (const item of items) {
-      const line = document.createElement("p");
-      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
-      const providerTotal = item.provider_total_ms ?? item.model_ms;
-      const elapsed = item.elapsed_ms ?? ((item.queue_ms ?? 0) + (item.total_ms ?? 0));
-      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
-      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
-      line.textContent = `${item.provider} · ${item.status} · 完整等待 ${seconds(elapsed)} · 执行 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
-      target.append(line);
+      const card = document.createElement("article");
+      card.className = "reply-diagnostic-card";
+      const header = document.createElement("div");
+      header.className = "reply-diagnostic-head";
+      const title = document.createElement("strong");
+      title.textContent = `${item.status === "succeeded" ? "✓" : "!"} ${usageProviderLabel(item.provider_id || item.provider, item.model_id)}`;
+      const date = document.createElement("time");
+      date.textContent = usageTime(item.recorded_at);
+      date.dateTime = item.recorded_at || "";
+      header.append(title, date);
+      const row = document.createElement("div");
+      row.className = "reply-diagnostic-metrics";
+      const elapsed = item.elapsed_ms ?? (Number.isFinite(item.queue_ms) && Number.isFinite(item.total_ms) ? item.queue_ms + item.total_ms : null);
+      const inputDescription = Number.isFinite(item.input_tokens) ? usageNumber(item.input_tokens) : Number.isFinite(item.estimated_input_tokens) ? usageNumber(item.estimated_input_tokens) + "（估算）" : "未提供";
+      row.append(usageField("完整等待", usageSeconds(elapsed)), usageField("缓存命中", usagePercent(item.cache_hit_percent)), usageField("输入 Token", inputDescription));
+      const detail = document.createElement("details");
+      detail.className = "usage-details";
+      const summary = document.createElement("summary");
+      summary.textContent = "技术详情";
+      detail.append(summary);
+      const fields = document.createElement("div");
+      fields.className = "usage-details-grid";
+      for (const [label, value] of [
+        ["完整时间", usageTime(item.recorded_at, true)],
+        ["回复状态", item.status || "未提供"],
+        ["输出 Token", usageNumber(item.output_tokens)],
+        ["缓存 Token", usageNumber(item.cached_input_tokens)],
+        ["执行", usageSeconds(item.total_ms)],
+        ["排队", usageSeconds(item.queue_ms)],
+        ["记忆", usageSeconds(item.memory_ms)],
+        ["上下文", usageSeconds(item.context_ms)],
+        ["App Server 启动", usageSeconds(item.app_server_start_ms)],
+        ["请求提交", usageSeconds(item.request_submit_ms)],
+        ["原始首字", usageSeconds(item.first_raw_text_ms)],
+        ["发布首字", usageSeconds(item.first_published_delta_ms ?? item.first_delta_ms)],
+        ["通道总计", usageSeconds(item.provider_total_ms)],
+        ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
+        ["投影模式", item.projection_mode || "未记录"],
+        ["输入字符", usageNumber(item.input_chars)],
+        ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+      ]) fields.append(usageField(label, value));
+      detail.append(fields);
+      card.append(header, row, detail);
+      target.append(card);
     }
   } catch (error) {
-    target.textContent = error.message;
+    target.textContent = `读取失败：${error.message}`;
   }
+}
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", refreshReplyDiagnostics);
+document.querySelector("#openUsageStats").addEventListener("click", () => go("stats"));
+document.querySelector("#showChatTokenUsage").checked = showChatTokenUsage;
+document.querySelector("#showChatTokenUsage").addEventListener("change", event => {
+  showChatTokenUsage = event.target.checked;
+  localStorage.setItem(SHOW_CHAT_TOKEN_KEY, showChatTokenUsage ? "1" : "0");
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "ai") render(message, { autoScroll: false, animate: false });
+  }
+  messages.scrollTop = scrollTop;
+});
+async function loadUsageSettings() {
+  try {
+    const response = await fetch(`${API}/app/usage-settings`);
+    if (!response.ok) throw new Error("设置读取失败");
+    const { detail_logging } = await response.json();
+    document.querySelector("#detailLoggingToggle").checked = detail_logging === true;
+  } catch (error) {
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  }
+}
+document.querySelector("#detailLoggingToggle").addEventListener("change", async event => {
+  const element = event.target;
+  const value = element.checked;
+  element.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/usage-settings`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: value }),
+    });
+    if (!response.ok) throw new Error("保存失败");
+    document.querySelector("#usageSettingsStatus").textContent = value
+      ? "已开启新回复的详细诊断记录。" : "已关闭新回复的详细诊断记录；基本统计仍保存。";
+  } catch (error) {
+    element.checked = !value;
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  } finally { element.disabled = false; }
 });
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -1657,7 +2292,8 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       chatModelSettings = result.chat_model;
       showChatModelSettings();
       updateModelPill();
-      settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
+      renderModelConnectionOverview();
+      settingsMessage.textContent = "模型设置已保存。";
       return;
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
@@ -1669,8 +2305,14 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     const result = await response.json();
     if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
     settingsData = result.claude;
+    const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
+    const savedId = savedConfig?.profiles?.at(-1)?.id || document.querySelector("#settingsProfile").value;
     showProviderFields();
-    settingsMessage.textContent = `已保存到本机后端。${settingsMessage.textContent}`;
+    if (savedId) {
+      document.querySelector("#settingsProfile").value = savedId;
+      showProfileFields();
+    }
+    settingsMessage.textContent = "配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
     apiKey.value = "";
@@ -1678,6 +2320,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
+    renderModelConnectionOverview();
   }
 });
 document.querySelector("#useProvider").addEventListener("click", async () => {
@@ -1685,6 +2328,9 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
   try {
     const profileId = document.querySelector("#settingsProfile").value;
+    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
+      throw new Error("请先保存新配置。");
+    }
     if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && profileId) {
       const profileResponse = await fetch(`${API}/app/settings/claude/${nextProvider}/profiles/${profileId}/use`, { method: "POST" });
       if (!profileResponse.ok) throw new Error("配置切换失败，请稍后重试。");
@@ -1697,12 +2343,298 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
       if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
     }
     setRoute(nextAgent, nextProvider, conversationBound);
-    settingsMessage.textContent = "已切换。下一条消息会使用这条线路。";
+    renderModelConnectionOverview();
+    settingsMessage.textContent = "已设为当前使用，下一条回复生效。";
   } catch (error) { settingsMessage.textContent = error.message; }
 });
 
+/* Local-only usage analytics: query lightweight metrics aggregates, never message text. */
+let usageStatsRequest = 0;
+const usageModelFilter = document.querySelector("#statsModelFilter");
+const usagePeriod = document.querySelector("#statsPeriod");
+
+function usagePanelMessage(element, message) {
+  element.replaceChildren();
+  const note = document.createElement("p");
+  note.className = "stats-empty";
+  note.textContent = message;
+  element.append(note);
+}
+function usageTile(name, value) {
+  const tile = document.createElement("div");
+  tile.className = "stats-tile";
+  const label = document.createElement("small");
+  label.textContent = name;
+  const number = document.createElement("strong");
+  number.textContent = value;
+  tile.append(label, number);
+  return tile;
+}
+function usageModelName(provider, model) {
+  const label = ROUTES.find(([id]) => id === provider)?.[1] || provider || "未知通道";
+  return model ? label + " · " + model : label + " · 未报告模型名";
+}
+function usageCacheRate(row) {
+  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
+}
+// Date-only values are local calendar dates from the server. Use UTC arithmetic
+// here only to advance YYYY-MM-DD keys without browser DST shifts.
+const usageDate = day => new Date(day + "T12:00:00Z");
+const usageDayKey = date => date.toISOString().slice(0, 10);
+function usageShiftDay(day, delta) {
+  const date = usageDate(day);
+  date.setUTCDate(date.getUTCDate() + delta);
+  return usageDayKey(date);
+}
+function usageDenseDays(rows, startDay, endDay) {
+  if (!startDay || !endDay || startDay > endDay) return [];
+  const byDay = new Map(rows.map(item => [item.day, item]));
+  const all = [];
+  for (let day = startDay; day <= endDay; day = usageShiftDay(day, 1)) {
+    all.push(byDay.get(day) || { day, replies: 0, cache_hit_percent: null, avg_elapsed_ms: null });
+  }
+  return all;
+}
+function usageDailyLine(target, rows, field, format, fixedMax = 0) {
+  target.replaceChildren();
+  const points = rows.map((row, index) => {
+    const value = row[field];
+    return { date: row.day, index, value: Number.isFinite(value) ? value : null };
+  });
+  const available = points.filter(point => point.value !== null);
+  if (!available.length) return usagePanelMessage(target, "所选时间内尚无可用数据。");
+  const max = fixedMax || Math.max(1, ...available.map(point => point.value));
+  const w = 540, h = 190, left = 42, right = 12, top = 18, bottom = 38;
+  const plotWidth = w - left - right, plotHeight = h - top - bottom;
+  const spaceX = index => left + plotWidth * index / Math.max(1, points.length - 1);
+  const spaceY = value => top + plotHeight * (1 - value / max);
+  const ns = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(ns, "svg");
+  svg.setAttribute("viewBox", "0 0 540 190");
+  svg.setAttribute("class", "stats-chart");
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "每日" + (field === "cache_hit_percent" ? "缓存命中率" : "回复耗时") + "趋势");
+  const node = (name, attrs, value) => {
+    const item = document.createElementNS(ns, name);
+    for (const [key, val] of Object.entries(attrs)) item.setAttribute(key, String(val));
+    if (value != null) item.textContent = value;
+    svg.append(item);
+    return item;
+  };
+  for (let step = 0; step <= 4; step++) {
+    const v = max * step / 4;
+    const y = spaceY(v);
+    node("line", { x1: left, y1: y, x2: w-right, y2: y, stroke: "#d9e5ef", "stroke-width": 1 });
+    node("text", { x: left-7, y: y+4, "text-anchor": "end", class: "stats-chart-label" }, format(v));
+  }
+  let path = "";
+  let previous = -2;
+  for (const point of available) {
+    path += (point.index === previous + 1 ? " L" : " M") + spaceX(point.index).toFixed(2) + "," + spaceY(point.value).toFixed(2);
+    previous = point.index;
+  }
+  node("path", { d: path, fill: "none", stroke: "#639bcc", "stroke-width": 3, "stroke-linecap": "round", "stroke-linejoin": "round" });
+  for (const point of available) {
+    const circle = node("circle", { cx: spaceX(point.index), cy: spaceY(point.value), r: 3.5, fill: "#fff", stroke: "#6097c5", "stroke-width": 2 });
+    const tip = document.createElementNS(ns, "title");
+    tip.textContent = point.date + " · " + format(point.value);
+    circle.append(tip);
+  }
+  const first = rows[0]?.day || "";
+  const last = rows[rows.length - 1]?.day || "";
+  node("text", { x: left, y: h-9, class: "stats-chart-label" }, first.slice(5));
+  node("text", { x: w-right, y: h-9, "text-anchor": "end", class: "stats-chart-label" }, last.slice(5));
+  target.append(svg);
+}
+function usageModelBreakdown(target, models) {
+  target.replaceChildren();
+  if (!models.length) return usagePanelMessage(target, "暂无模型统计。");
+  const max = Math.max(1, ...models.map(item => item.replies || 0));
+  for (const item of models) {
+    const row = document.createElement("div");
+    row.className = "stats-model-row";
+    const head = document.createElement("div");
+    head.className = "stats-model-head";
+    const title = document.createElement("strong");
+    title.textContent = usageModelName(item.provider_id, item.model_id);
+    const count = document.createElement("span");
+    count.textContent = usageNumber(item.replies) + " 次回复";
+    head.append(title, count);
+    const track = document.createElement("div");
+    track.className = "stats-bar";
+    const fill = document.createElement("i");
+    fill.style.width = Math.max(0, Math.min(100, (item.replies || 0) / max * 100)) + "%";
+    track.append(fill);
+    const detail = document.createElement("div");
+    detail.className = "stats-model-detail";
+    const tokens = document.createElement("span");
+    tokens.textContent = "输入 " + (item.input_reported ? usageNumber(item.input_tokens) : "未提供") +
+      " · 输出 " + (item.output_reported ? usageNumber(item.output_tokens) : "未提供");
+    const cache = document.createElement("span");
+    cache.textContent = "缓存 " + usageCacheRate(item);
+    detail.append(tokens, cache);
+    row.append(head, track, detail);
+    target.append(row);
+  }
+}
+function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) {
+  target.replaceChildren();
+  if (!data.length || !startDay || !endDay) return usagePanelMessage(target, "暂无回复活跃记录。");
+  const byDay = new Map(data.map(item => [item.day, item.replies]));
+  // As in Jude, the heatmap is a compact calendar of weeks. For "all"
+  // statistics, keep the heatmap to the latest year (totals remain all-time).
+  const totalDays = period === 0 ? 365 : Math.min(period, 365);
+  const chartStart = usageShiftDay(endDay, -(totalDays - 1));
+  const gridStart = usageShiftDay(chartStart, -usageDate(chartStart).getUTCDay());
+  const weekEnd = usageShiftDay(endDay, 6 - usageDate(endDay).getUTCDay());
+  const weeks = Math.floor((usageDate(weekEnd) - usageDate(gridStart)) / 86400000 / 7) + 1;
+
+  const layout = document.createElement("div");
+  layout.className = "stats-heatmap-layout";
+  const weekdays = document.createElement("div");
+  weekdays.className = "stats-heatmap-weekdays";
+  for (const label of ["日", "一", "二", "三", "四", "五", "六"]) {
+    const item = document.createElement("span");
+    item.textContent = label;
+    weekdays.append(item);
+  }
+  const scroller = document.createElement("div");
+  scroller.className = "stats-heatmap-scroll";
+  scroller.setAttribute("aria-label", "按周滚动查看每日回复");
+  const calendar = document.createElement("div");
+  calendar.className = "stats-heatmap-calendar";
+  const months = document.createElement("div");
+  months.className = "stats-heatmap-months";
+  const grid = document.createElement("div");
+  grid.className = "stats-heatmap";
+
+  for (let week = 0; week < weeks; week++) {
+    const start = usageShiftDay(gridStart, week * 7);
+    const month = document.createElement("span");
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+      const date = usageShiftDay(start, dayIndex);
+      if (date.slice(8) === "01") {
+        month.textContent = date.slice(5, 7) === "01" ? date.slice(0, 4) : Number(date.slice(5, 7)) + "月";
+        break;
+      }
+    }
+    months.append(month);
+    const column = document.createElement("div");
+    column.className = "stats-heatmap-week";
+    for (let dayIndex = 0; dayIndex < 7; dayIndex++) {
+      const date = usageShiftDay(start, dayIndex);
+      const square = document.createElement("span");
+      if (date < chartStart || date > endDay) {
+        square.className = "stats-heatmap-outside";
+        square.setAttribute("aria-hidden", "true");
+      } else {
+        const count = byDay.get(date) || 0;
+        square.dataset.level = String(count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 12 ? 3 : 4);
+        square.title = date + " · " + count + " 次回复";
+      }
+      column.append(square);
+    }
+    grid.append(column);
+  }
+  calendar.append(months, grid);
+  scroller.append(calendar);
+  layout.append(weekdays, scroller);
+  target.append(layout);
+  scroller.scrollLeft = scroller.scrollWidth;
+  const footnote = document.createElement("p");
+  footnote.className = "stats-hint";
+  footnote.textContent = "每列一周、每行一个星期几；颜色越深，回复越多。"
+    + (period === 0 ? "全部记录模式只展示最近一年的热力图。" : "")
+    + " 日期按 " + (timeZone || "本地时区") + " 统计。";
+  target.append(footnote);
+}
+function usageHistoryTable(target, days) {
+  target.replaceChildren();
+  if (!days.length) return usagePanelMessage(target, "还没有缓存历史数据。");
+  const table = document.createElement("div");
+  table.className = "stats-daily-table";
+  const header = document.createElement("div");
+  header.className = "stats-daily-row";
+  for (const text of ["日期（本地）", "缓存命中率", "有缓存统计/回复数"]) {
+    const cell = document.createElement("strong");
+    cell.textContent = text;
+    header.append(cell);
+  }
+  table.append(header);
+  for (const item of [...days].reverse()) {
+    const row = document.createElement("div");
+    row.className = "stats-daily-row";
+    for (const value of [
+      item.day,
+      usageCacheRate(item),
+      (item.cache_reported || 0) + " / " + (item.replies || 0),
+    ]) {
+      const cell = document.createElement("span");
+      cell.textContent = String(value);
+      row.append(cell);
+    }
+    table.append(row);
+  }
+  target.append(table);
+}
+async function loadUsageStats() {
+  if (currentView() !== "stats") return;
+  const token = ++usageStatsRequest;
+  const notice = document.querySelector("#statsNotice");
+  notice.textContent = "正在读取本地统计…";
+  let provider = "", model = "";
+  if (usageModelFilter.value) {
+    try { [provider, model] = JSON.parse(usageModelFilter.value); } catch {}
+  }
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+  const params = new URLSearchParams({ days: usagePeriod.value, provider, model, tz });
+  try {
+    const response = await fetch(API + "/app/usage-stats?" + params.toString());
+    if (!response.ok) throw new Error("统计接口不可用");
+    const result = await response.json();
+    if (token !== usageStatsRequest || currentView() !== "stats") return;
+    const previousChoice = usageModelFilter.value;
+    usageModelFilter.replaceChildren(new Option("全部模型", ""));
+    for (const item of result.model_options || []) {
+      const value = JSON.stringify([item.provider_id, item.model_id]);
+      usageModelFilter.add(new Option(usageModelName(item.provider_id, item.model_id), value));
+    }
+    if ([...usageModelFilter.options].some(opt => opt.value === previousChoice)) usageModelFilter.value = previousChoice;
+    else if (previousChoice) { usageModelFilter.value = ""; loadUsageStats(); return; }
+    const summary = result.summary || {};
+    notice.textContent = "已有 " + usageNumber(result.historical_conversations) + " 个会话、" + usageNumber(result.historical_messages) +
+      " 条历史消息。下方用量只统计升级后有记录的 AI 回复，每日数据按 " + (result.time_zone || tz) + " 的本地日期汇总。";
+    const tiles = document.querySelector("#statsSummary");
+    tiles.replaceChildren(
+      usageTile("已记录 AI 回复", usageNumber(summary.replies)),
+      usageTile("成功回复", usageNumber(summary.succeeded)),
+      usageTile("输入 Token", summary.input_reported ? usageNumber(summary.input_tokens) : "未提供"),
+      usageTile("输出 Token", summary.output_reported ? usageNumber(summary.output_tokens) : "未提供"),
+      usageTile("缓存 Token", summary.cache_reported ? usageNumber(summary.cached_tokens) : "未提供"),
+      usageTile("总体缓存命中", usageCacheRate(summary)),
+      usageTile("平均回复耗时", usageSeconds(summary.avg_elapsed_ms)),
+      usageTile("有缓存统计的回复", usageNumber(summary.cache_reported)),
+    );
+    const calendarDays = usageDenseDays(result.days || [], result.start_day, result.end_day);
+    usageDailyLine(document.querySelector("#statsCacheTrend"), calendarDays, "cache_hit_percent", n => n.toFixed(0) + "%", 100);
+    usageDailyLine(document.querySelector("#statsLatencyTrend"), calendarDays.map(item => ({
+      ...item, elapsed_seconds: Number.isFinite(item.avg_elapsed_ms) ? item.avg_elapsed_ms / 1000 : null,
+    })), "elapsed_seconds", n => n.toFixed(1) + "s");
+    usageModelBreakdown(document.querySelector("#statsModelSplit"), result.models || []);
+    usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [],
+      result.start_day, result.end_day, Number(usagePeriod.value), result.time_zone);
+    usageHistoryTable(document.querySelector("#statsCacheHistory"), result.days || []);
+  } catch (error) {
+    if (token === usageStatsRequest) notice.textContent = "读取失败：" + error.message;
+  }
+}
+usagePeriod.addEventListener("change", loadUsageStats);
+usageModelFilter.addEventListener("change", loadUsageStats);
+document.querySelector("#statsBack").addEventListener("click", () => go("settings"));
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
+let conversationListSignature = null;
+let conversationRefreshId = 0;
 
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
@@ -1792,12 +2724,20 @@ function showSettingsDrawer() {
 }
 
 async function openConversations() {
-  conversationList.textContent = "加载中…";
+  const refreshId = ++conversationRefreshId;
+  if (conversationListSignature === null) conversationList.textContent = "加载中…";
+  conversationList.querySelectorAll(".conversation-item").forEach(button => {
+    button.setAttribute("aria-current", String(button.dataset.conversationId === conversationId));
+  });
   showConversationDrawer();
   try {
     const response = await fetch(`${API}/app/conversations`, { headers: auth() });
     if (!response.ok) throw new Error(String(response.status));
     const items = (await response.json()).conversations;
+    if (refreshId !== conversationRefreshId) return;
+    const signature = JSON.stringify(items);
+    if (signature === conversationListSignature) return;
+    const scrollTop = conversationList.scrollTop;
     conversationList.replaceChildren(...items.map(item => {
       const row = document.createElement("div");
       row.className = "conversation-row";
@@ -1806,6 +2746,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";
       title.textContent = item.title || item.id;
@@ -1837,8 +2778,10 @@ async function openConversations() {
       return row;
     }));
     if (!items.length) conversationList.textContent = "还没有历史会话。";
+    conversationList.scrollTop = scrollTop;
+    conversationListSignature = signature;
   } catch {
-    conversationList.textContent = "会话列表加载失败。";
+    if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
   }
 }
 
@@ -2183,17 +3126,24 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
   }
   messageCache.set(message.id, { message });
+  // Turn the streamed preview into the saved message without replacing its DOM node.
+  const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  if (livePreview) cancelLiveReplyPaint();
+  const previewContent = livePreview?.querySelector(".message-content");
+  const previewBubbles = previewContent ? [...previewContent.children] : [];
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const paragraphs = isHuman || isBridge
-    ? [message.text || ""]
-    : splitMarkdownBubbles(message.text);
-  if (!paragraphs.length) paragraphs.push("");
-  const bubbles = paragraphs.map(paragraph => {
-    const bubble = document.createElement("div");
+  const segments = isBridge
+    ? [{ type: "paragraph", text: message.text || "" }]
+    : chatMessageSegments(message.text, chatBubbleStyle);
+  const bubbles = segments.map((segment, index) => {
+    const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
-    renderMarkdown(bubble, paragraph);
+    if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
+    delete bubble.dataset.segmentType;
+    renderMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -2202,8 +3152,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const attachment of message.meta?.attachments || []) {
     appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
   }
-  const group = document.createElement("div");
+  const group = livePreview || document.createElement("div");
+  if (livePreview) {
+    group.removeAttribute("id");
+    delete group.dataset.text;
+    delete group.dataset.sequence;
+  }
   group.className = `message-group ${isBridge ? "bridge-group" : (isHuman ? "human-group" : "ai-reply")}`;
+  if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
@@ -2228,7 +3184,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      tools.append(messageTool("记忆详情", MEMORY_ICON, () => openMessageMemory(message.id)));
+      tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
     if (replyStatus === "succeeded") {
@@ -2270,7 +3226,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   tools.addEventListener("click", event => {
     if (!speaker?.contains(event.target)) group.classList.remove("actions-open");
   });
-  const content = document.createElement("div");
+  const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
     .map(presentationCard).filter(Boolean);
@@ -2289,15 +3245,31 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     previousPlayer.bind(speaker, bubbles);
     bubbles[bubbles.length - 1].append(previousPlayer.root);
   }
-  content.append(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), tools);
-  if (isBridge) group.append(content);
-  else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  const usage = message.meta?.usage;
+  const usageLine = showChatTokenUsage && message.from === "ai" && usage
+    && [usage.input_tokens, usage.output_tokens, usage.elapsed_ms].some(Number.isFinite)
+    ? document.createElement("div") : null;
+  if (usageLine) {
+    usageLine.className = "message-usage-line";
+    const summary = [
+      Number.isFinite(usage.input_tokens) ? `输入 ${usage.input_tokens.toLocaleString()} tokens` : null,
+      Number.isFinite(usage.cached_input_tokens) ? `缓存 ${usage.cached_input_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.output_tokens) ? `输出 ${usage.output_tokens.toLocaleString()}` : null,
+      Number.isFinite(usage.elapsed_ms) ? `耗时 ${(usage.elapsed_ms / 1000).toFixed(1)}秒` : null,
+    ].filter(Boolean);
+    usageLine.textContent = summary.join(" · ");
+  }
+  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...(usageLine ? [usageLine] : []), tools);
+  if (!livePreview) {
+    if (isBridge) group.append(content);
+    else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
+  }
   if (message.from === "ai") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
-  if (animate && !historyRendering && !existing && !beforeNode) group.classList.add("message-enter");
-  if (existing) existing.replaceWith(group);
-  else if (beforeNode) messages.insertBefore(group, beforeNode);
-  else messages.append(group);
+  if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
+  if (existing && existing !== group) existing.replaceWith(group);
+  else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
+  else if (!livePreview && !existing) messages.append(group);
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
@@ -2368,6 +3340,59 @@ async function loadOlderHistory() {
   }
 }
 
+// Keep receiving every SSE delta; only the DOM paint is capped at roughly 20 fps.
+const LIVE_REPLY_PAINT_INTERVAL_MS = 50;
+let liveReplyPaintTimer = null;
+let liveReplyLastPaintAt = -Infinity;
+
+function cancelLiveReplyPaint() {
+  if (liveReplyPaintTimer !== null) clearTimeout(liveReplyPaintTimer);
+  liveReplyPaintTimer = null;
+}
+
+function resetLiveReplyPaint() {
+  cancelLiveReplyPaint();
+  liveReplyLastPaintAt = -Infinity;
+}
+
+function paintLiveReply(preview) {
+  if (document.querySelector("#liveReplyPreview") !== preview) return;
+  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const content = preview.querySelector(".message-content");
+  while (content.children.length < parts.length) {
+    const bubble = document.createElement("div");
+    bubble.className = "message ai";
+    content.append(bubble);
+  }
+  while (content.children.length > parts.length) content.lastElementChild.remove();
+  parts.forEach((part, index) => {
+    const bubble = content.children[index];
+    bubble.className = "message ai";
+    if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
+    if (part.type === "divider") {
+      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
+    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
+      bubble.textContent = part.text;
+    }
+    bubble.dataset.segmentType = part.type;
+  });
+  liveReplyLastPaintAt = performance.now();
+  schedulePinToLatest();
+}
+
+function scheduleLiveReplyPaint(preview) {
+  if (liveReplyPaintTimer !== null) return;
+  const remaining = LIVE_REPLY_PAINT_INTERVAL_MS - (performance.now() - liveReplyLastPaintAt);
+  if (remaining <= 0) {
+    paintLiveReply(preview);
+  } else {
+    liveReplyPaintTimer = setTimeout(() => {
+      liveReplyPaintTimer = null;
+      paintLiveReply(preview);
+    }, remaining);
+  }
+}
+
 function connectStream() {
   stream?.close();
   const params = new URLSearchParams({ conversation_id: conversationId });
@@ -2378,11 +3403,11 @@ function connectStream() {
   };
   stream.onmessage = event => {
     const message = JSON.parse(event.data);
-    let hadStreamingPreview = false;
-    if (message.from === "ai") {
-      const preview = document.querySelector("#liveReplyPreview");
-      hadStreamingPreview = Boolean(preview);
-      preview?.remove();
+    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+    const hadStreamingPreview = Boolean(preview);
+    if (preview && preview.dataset.messageId !== String(message.id)) {
+      resetLiveReplyPaint();
+      preview.remove();
     }
     render(message, { animate: !hadStreamingPreview });
   };
@@ -2391,11 +3416,12 @@ function connectStream() {
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+      resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
       preview.dataset.messageId = String(update.message_id);
-      preview.className = "message-group ai-reply message-enter";
+      preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);
@@ -2403,6 +3429,7 @@ function connectStream() {
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
     if (update.sequence !== expected) {
+      resetLiveReplyPaint();
       preview.remove();
       status.textContent = "流式连接已重建，等待完整回复…";
       return;
@@ -2410,19 +3437,7 @@ function connectStream() {
     hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = (preview.dataset.text || "") + update.delta;
-    const parts = splitMarkdownBubbles(preview.dataset.text);
-    if (!parts.length) parts.push("");
-    const content = preview.querySelector(".message-content");
-    while (content.children.length < parts.length) {
-      const bubble = document.createElement("div");
-      bubble.className = "message ai";
-      content.append(bubble);
-    }
-    while (content.children.length > parts.length) content.lastElementChild.remove();
-    parts.forEach((part, index) => {
-      if (content.children[index].textContent !== part) content.children[index].textContent = part;
-    });
-    schedulePinToLatest();
+    scheduleLiveReplyPaint(preview);
   });
   stream.onerror = () => {
     hideTypingIndicator();
@@ -2449,6 +3464,7 @@ async function loadConversation() {
   const requestedId = conversationId;
   send.disabled = true;
   stream?.close();
+  resetLiveReplyPaint();
   clearVoicePlayers();
   messageNodes.clear();
   messageCache.clear();
@@ -2636,7 +3652,8 @@ document.querySelector("#loginForm").addEventListener("submit", async event => {
 document.querySelector("#composer").addEventListener("submit", async event => {
   event.preventDefault();
   if (send.disabled) return;
-  const text = input.value.trim();
+  const draft = input.value;
+  const text = draft.trim();
   if (!text && !selectedFiles.length) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
@@ -2660,12 +3677,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     return;
   }
   const filesToSend = [...selectedFiles];
+  const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
   send.disabled = true;
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
+  input.value = "";
+  resizeComposer();
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
@@ -2692,23 +3712,35 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
-    render({
+    if (!messageNodes.has(result.id)) render({
       id: result.id,
       from: "human",
       text,
       meta: { conversation_id: conversationId, attachments },
     });
     showTypingIndicator();
-    input.value = "";
-    resizeComposer();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
     status.textContent = "等待模型响应";
   } catch (error) {
-    hideTypingIndicator();
-    if (phase === "upload") {
+    // A saved message may arrive over SSE before the HTTP response reaches us.
+    const savedByStream = lastHumanMessage?.from === "human"
+      && Number(lastHumanMessage.id) > beforeSendHumanId
+      && lastHumanMessage.meta?.conversation_id === conversationId
+      && (lastHumanMessage.text === text || (!text && filesToSend.length > 0));
+    if (savedByStream) {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      conversationBound = true;
+      showTypingIndicator();
+      status.textContent = "等待模型响应";
+    } else {
+      input.value = draft;
+      resizeComposer();
+      hideTypingIndicator();
+      if (phase === "upload") {
       uploadFeedback?.fail(error.message);
       status.textContent = error.message;
     } else {
@@ -2717,6 +3749,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       status.textContent = error.message === "provider_id is not configured"
         ? "这条线路尚未配置"
         : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
+      }
     }
   } finally {
     send.disabled = false;
@@ -2746,10 +3779,17 @@ document.querySelector("#chatSettingsButton").addEventListener("click", () => {
   else showSettingsDrawer();
 });
 document.querySelector("#closeSettingsDrawer").addEventListener("click", () => closeDrawer(settingsDrawer));
-document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => document.getElementById(button.dataset.close).close()));
+document.querySelectorAll("[data-close]").forEach(button => button.addEventListener("click", () => closeSurfaceDialog(document.getElementById(button.dataset.close))));
 modelSheet.addEventListener("click", event => {
-  if (event.target === modelSheet) modelSheet.close();
+  if (event.target === modelSheet) closeSurfaceDialog(modelSheet);
 });
+for (const dialog of [modelSheet, memoryDetailDialog]) {
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => resetSurfaceDialog(dialog));
+}
 
 let drawerGesture = null;
 let suppressDrawerClick = false;
@@ -2883,14 +3923,15 @@ document.querySelector("#homeSettings").addEventListener("click", () => openSett
 document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (activeSettingsCategory) showSettingsCategory();
+  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  else if (activeSettingsCategory) showSettingsCategory();
   else go(settingsReturnView);
 });
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
 document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
-document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("important"));
+document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
 {
   const handle = document.querySelector("#modelSheetHandle");
@@ -2909,8 +3950,8 @@ memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
     if (!dragging) return;
     dragging = false;
     const distance = Math.max(0, event.clientY - dragStart);
-    modelSheet.style.removeProperty("--sheet-drag");
-    if (distance > 90) modelSheet.close();
+    if (distance > 90) closeSurfaceDialog(modelSheet);
+    else modelSheet.style.removeProperty("--sheet-drag");
   };
   handle.addEventListener("pointerup", finishDrag);
   handle.addEventListener("pointercancel", finishDrag);

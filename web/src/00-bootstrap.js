@@ -1,9 +1,9 @@
 import { createSummaryUi } from "./summary-ui.js?v=3";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, splitMarkdownBubbles } from "./markdown.js?v=2";
-import { createReadingRoom } from "./reading.js?v=67";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
+import { createReadingRoom } from "./reading.js?v=70";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
-import { createVoiceSettings } from "./voice-settings.js?v=7";
+import { createVoiceSettings } from "./voice-settings.js?v=10";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -11,6 +11,12 @@ const API = "/relay";
 const SENDER_ID = "sienna";
 const SECRET_KEY = "sienna_relay_secret";
 const CONVERSATION_KEY = "sienna_conversation_id";
+const CHAT_BUBBLE_STYLE_KEY = "sienna_chat_bubble_style";
+const SHOW_CHAT_TOKEN_KEY = "sienna_chat_show_token_usage";
+let showChatTokenUsage = localStorage.getItem(SHOW_CHAT_TOKEN_KEY) === "1";
+const CHAT_BUBBLE_STYLES = ["paragraph", "whole", "plain"];
+const storedChatBubbleStyle = localStorage.getItem(CHAT_BUBBLE_STYLE_KEY);
+let chatBubbleStyle = CHAT_BUBBLE_STYLES.includes(storedChatBubbleStyle) ? storedChatBubbleStyle : "paragraph";
 const ROUTES = [
   ["codex", "Codex / 本地 CLI", "codex"],
   ["claude_code_cli", "Claude Code CLI", "claude"],
@@ -64,6 +70,7 @@ const views = {
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
   reading: document.querySelector("#readingView"),
+  stats: document.querySelector("#statsView"),
 };
 const messageNodes = new Map();
 const messageCache = new Map();
@@ -80,7 +87,7 @@ let leavingDeleted = false;
 let settingsReturnView = "home";
 let activeSettingsCategory = "";
 const settingsScrollPositions = new Map();
-let memoryTab = "important";
+let memoryTab = "all";
 let memoryFeed = null;
 let memoryLoadToken = 0;
 let memoryLoading = false;
@@ -101,6 +108,7 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+
 const summaryUi = createSummaryUi({
   api: API,
   entryButton: document.querySelector("#openConversationSummary"),

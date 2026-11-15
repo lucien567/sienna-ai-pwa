@@ -16,6 +16,8 @@ on:
       - "server/codex_app_server.py"
       - "server/context_projection.py"
       - "server/test_context_projection.py"
+      - "server/test_usage_stats.py"
+      - "server/storage.py"
       - "web/**"
       - "scripts/build_web_app.py"
       - "requirements.txt"
@@ -28,6 +30,8 @@ on:
       - "server/space_context.py"
       - "server/context_projection.py"
       - "server/test_context_projection.py"
+      - "server/test_usage_stats.py"
+      - "server/storage.py"
       - "server/main.py"
       - "server/test_reading.py"
       - "server/test_replies.py"
@@ -70,6 +74,7 @@ jobs:
           python -m unittest
           server.test_personalization
           server.test_summary_settings
+          server.test_usage_stats
           server.test_main.StaticPwaBehaviorTest.test_model_settings_initialize_and_ship_fresh_assets
           server.test_main.StaticPwaBehaviorTest.test_pwa_keeps_upload_push_provider_and_speech_paths_without_secrets
           server.test_main.PublicApiBehaviorTest.test_settings_and_push_call_only_explicit_service_actions

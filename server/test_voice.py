@@ -34,6 +34,48 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temp.cleanup()
 
+
+    async def test_models_keep_keys_private_and_offer_provider_specific_choices(self):
+        result = await self.service.models({"provider": "minimax"})
+        self.assertEqual(result["source"], "preset")
+        self.assertIn("speech-2.8-hd", [item["id"] for item in result["models"]])
+        self.assertNotIn("key", result)
+        profile_id = self.configure()
+        with patch("server.voice.list_tts_models", return_value={
+            "models": [{"id": "eleven_v3", "name": "Eleven v3"}], "source": "live",
+        }) as loader:
+            self.service.update_settings({"profile": {
+                **self.profile, "id": profile_id, "provider": "elevenlabs",
+                "url": "https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps",
+            }})
+            models = await self.service.models({"provider": "elevenlabs", "profile_id": profile_id})
+            self.assertEqual(models["models"][0]["id"], "eleven_v3")
+            loader.assert_called_once_with("elevenlabs", "test-secret")
+        with self.assertRaises(TTSError):
+            await self.service.models({"provider": "elevenlabs", "profile_id": profile_id + "missing"})
+        with self.assertRaises(TTSError):
+            await self.service.models({"provider": "elevenlabs"})
+
+    def test_elevenlabs_model_list_filters_tts_and_does_not_echo_secrets(self):
+        from server.tts_providers import list_tts_models
+        import io
+        payload = json.dumps([
+            {"model_id": "eleven_v3", "name": "Eleven v3", "can_do_text_to_speech": True},
+            {"model_id": "only_stt", "can_do_text_to_speech": False},
+        ]).encode("utf-8")
+        response = io.BytesIO(payload)
+        class Client:
+            def open(self, request, timeout):
+                self.request = request
+                return response
+        client = Client()
+        with patch("server.tts_providers.build_opener", return_value=client):
+            models = list_tts_models("elevenlabs", "private-key")
+        self.assertEqual(models["source"], "live")
+        self.assertEqual([model["id"] for model in models["models"]], ["eleven_v3"])
+        self.assertEqual(client.request.full_url, "https://api.elevenlabs.io/v1/models")
+        self.assertNotIn("private-key", json.dumps(models))
+
     def test_voice_prompt_only_keeps_protocol_and_click_semantics(self):
         self.assertIn('"type":"voice"', VOICE_INSTRUCTIONS)
         self.assertIn("clicks the voice bubble", VOICE_INSTRUCTIONS)

@@ -23,13 +23,37 @@ const REASONING_LABELS = {
   xhigh: "极高", max: "最高", ultra: "极致",
 };
 const SETTINGS_TITLES = {
-  model: "模型与连接",
+  connections: "连接与服务",
+  model: "对话模型",
   memory: "记忆与摘要",
   personalization: "个性化",
+  "chat-display": "聊天显示",
   notifications: "通知",
-  voice: "语音设置",
+  voice: "语音服务",
   advanced: "诊断与高级设置",
 };
+const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
+chatBubbleStyleSelect.value = chatBubbleStyle;
+chatBubbleStyleSelect.addEventListener("change", () => {
+  if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
+  chatBubbleStyle = chatBubbleStyleSelect.value;
+  localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "human" || message.from === "ai") {
+      render(message, { autoScroll: false, animate: false });
+    }
+  }
+  const preview = document.querySelector("#liveReplyPreview");
+  if (preview) {
+    cancelLiveReplyPaint();
+    preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle}`;
+    paintLiveReply(preview);
+  }
+  if (followLatest) schedulePinToLatest();
+  else messages.scrollTop = scrollTop;
+});
+let modelSheetSignature = null;
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
@@ -206,6 +230,11 @@ function renderModelSheet(filter = "") {
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const efforts = capability?.supported_reasoning_efforts || [];
+  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  if (signature === modelSheetSignature) return;
+  modelSheetSignature = signature;
   document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
   const list = document.querySelector("#modelChoiceList");
   list.replaceChildren(...visible.map(item => {
@@ -225,8 +254,6 @@ function renderModelSheet(filter = "") {
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
-  const efforts = capability?.supported_reasoning_efforts || [];
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
@@ -319,28 +346,125 @@ async function refreshModelPickerSettings() {
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
   renderModelSheet();
-  if (!modelSheet.open) modelSheet.showModal();
+  showSurfaceDialog(modelSheet, modelPill);
   try {
     await refreshModelPickerSettings();
     renderModelSheet();
   } catch (error) {
+    modelSheetSignature = null;
     document.querySelector("#modelChoiceList").textContent = `模型列表读取失败：${error.message}`;
   }
 }
 
 function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
+  if (category === "advanced") {
+    loadUsageSettings();
+    refreshReplyDiagnostics();
+  }
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
-  document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
-  document.querySelectorAll("[data-settings-category]").forEach(section => {
-    section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
-  });
-  document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-  document.querySelector("#settingsHome").setAttribute("aria-label", category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  const update = () => {
+    document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
+    document.querySelectorAll("[data-settings-category]").forEach(section => {
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+    });
+    document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+  };
+  if (currentView() === "settings") transitionSurface(update);
+  else update();
   requestAnimationFrame(() => {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
+}
+
+function renderModelConnectionOverview() {
+  const summary = document.querySelector("#modelCurrentSummary");
+  const cards = document.querySelector("#modelSavedProfiles");
+  if (!summary || !cards) return;
+  const active = activeChatModel();
+  const activeConfig = settingsData.find(item => item.provider_id === providerId);
+  const activeProfile = activeConfig?.profiles?.find(profile => profile.id === activeConfig.active_profile_id);
+  const activeRoute = ROUTES.find(([id]) => id === providerId);
+  const activeName = providerId === "codex" ? "Codex 本地"
+    : providerId === "claude_code_cli" ? "Claude Code CLI"
+    : activeProfile?.model || "未配置";
+  summary.replaceChildren();
+  for (const [label, value] of [
+    ["接入类型", activeRoute?.[1] || providerId],
+    ["当前配置", activeName],
+    ["当前模型", active.model || "默认模型"],
+  ]) {
+    const field = document.createElement("div");
+    field.className = "model-current-field";
+    const caption = document.createElement("small");
+    caption.textContent = label;
+    const content = document.createElement("strong");
+    content.textContent = value;
+    field.append(caption, content);
+    summary.append(field);
+  }
+  const selectedProvider = settingsProvider.value;
+  const selectedProfile = document.querySelector("#settingsProfile").value;
+  const profiles = [];
+  for (const [id, label] of ROUTES) {
+    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+      const saved = settingsData.find(item => item.provider_id === id);
+      for (const profile of saved?.profiles || []) {
+        let host = profile.base_url || "";
+        try { host = new URL(profile.base_url).host; } catch {}
+        profiles.push({ provider: id, type: label, id: profile.id,
+          name: profile.model || "未命名模型", sub: host,
+          current: providerId === id && saved.active_profile_id === profile.id });
+      }
+    } else {
+      profiles.push({ provider: id, type: label, id: "",
+        name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
+        sub: id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接",
+        current: providerId === id });
+    }
+  }
+  document.querySelector("#modelProfileCount").textContent = profiles.length + " 个连接";
+  cards.replaceChildren(...profiles.map(profile => {
+    const selected = selectedProvider === profile.provider
+      && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
+        || selectedProfile === profile.id);
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "model-profile-card" + (selected ? " selected" : "");
+    button.setAttribute("aria-pressed", String(selected));
+    const type = document.createElement("span");
+    type.className = "model-profile-type";
+    type.textContent = profile.type;
+    const name = document.createElement("strong");
+    name.textContent = profile.name;
+    const sub = document.createElement("small");
+    sub.textContent = profile.sub;
+    button.append(type, name, sub);
+    if (profile.current) {
+      const status = document.createElement("span");
+      status.className = "model-profile-current";
+      status.textContent = "正在使用";
+      button.append(status);
+    }
+    button.addEventListener("click", () => {
+      settingsProvider.value = profile.provider;
+      showProviderFields();
+      if (profile.id) {
+        document.querySelector("#settingsProfile").value = profile.id;
+        showProfileFields();
+      }
+      settingsMessage.textContent = "";
+      document.querySelector("#modelProfilesDrawer").open = false;
+      document.querySelector("#modelEditDrawer").open = true;
+    });
+    return button;
+  }));
+  const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
+  const add = document.querySelector("#modelNewConfig");
+  add.setAttribute("aria-pressed", String(isNew));
+  document.querySelector("#useProvider").disabled = isNew;
 }
 
 function showSettingsProviders() {
@@ -392,7 +516,7 @@ function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
   document.querySelector("#chatModelSelect").replaceChildren(defaultOption, ...options);
   if (models.length) {
     showChatModelInput(false, preferredModel);
-    document.querySelector("#chatModelMessage").textContent = "模型列表来自本机 Codex 目录；选择默认可继续沿用原有行为。";
+    document.querySelector("#chatModelMessage").textContent = "";
   } else {
     showChatModelInput(true, preferredModel);
     document.querySelector("#chatModelMessage").textContent = "本机模型列表暂不可用，可手动输入模型 ID，留空则沿用默认模型。";
@@ -424,11 +548,8 @@ function showProviderFields() {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = config?.active_profile_id || "";
   showProfileFields();
-  settingsMessage.textContent = provider === "codex"
-    ? "使用这台电脑已有的 Codex 登录。"
-    : provider === "claude_code_cli"
-      ? "使用这台电脑的 Claude Code 登录；需先安装并登录 CLI。"
-      : config?.ready ? "配置已保存；实际可用性取决于服务、Key 和模型权限。" : "请填写 Base URL、API Key 和 Model。";
+  settingsMessage.textContent = "";
+  renderModelConnectionOverview();
 }
 
 function showProfileFields() {
@@ -444,6 +565,7 @@ function showProfileFields() {
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
   document.querySelector("#apiStreamEnabled").checked = profile?.stream_enabled === true;
+  renderModelConnectionOverview();
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
@@ -495,6 +617,7 @@ async function loadSettings() {
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
+    renderModelConnectionOverview();
   } catch (error) { settingsMessage.textContent = error.message; }
 }
 document.querySelector("#personalizationForm").addEventListener("submit", async event => {
@@ -645,7 +768,7 @@ function drawAvatarCrop() {
 function discardAvatarCrop(close = true) {
   if (avatarCropState?.objectUrl) URL.revokeObjectURL(avatarCropState.objectUrl);
   avatarCropState = null;
-  if (close && avatarEditor.open) avatarEditor.close();
+  if (close) closeSurfaceDialog(avatarEditor);
 }
 
 function openAvatarEditor(owner, file) {
@@ -661,7 +784,7 @@ function openAvatarEditor(owner, file) {
     avatarZoom.value = "1";
     document.querySelector("#avatarEditorTitle").textContent = `调整 ${avatarOwnerLabel(owner)} 头像`;
     drawAvatarCrop();
-    avatarEditor.showModal();
+    showSurfaceDialog(avatarEditor);
   };
   image.onerror = () => {
     URL.revokeObjectURL(objectUrl);
@@ -707,7 +830,10 @@ avatarEditor.addEventListener("cancel", event => {
   event.preventDefault();
   discardAvatarCrop();
 });
-avatarEditor.addEventListener("close", () => discardAvatarCrop(false));
+avatarEditor.addEventListener("close", () => {
+  resetSurfaceDialog(avatarEditor);
+  discardAvatarCrop(false);
+});
 document.querySelector("#avatarEditorSave").addEventListener("click", async event => {
   if (!avatarCropState) return;
   const { owner } = avatarCropState;
@@ -743,11 +869,23 @@ document.querySelectorAll("[data-settings-target]").forEach(button => {
 document.querySelector("#modelPill").addEventListener("click", openModelSheet);
 document.querySelector("#modelSearch").addEventListener("input", event => renderModelSheet(event.target.value));
 document.querySelector("#manageModels").addEventListener("click", () => {
-  modelSheet.close();
+  closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
 settingsProvider.addEventListener("change", showProviderFields);
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelector("#modelNewConfig").addEventListener("click", () => {
+  const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
+    ? settingsProvider.value : "openai_compatible";
+  settingsProvider.value = preferred;
+  showProviderFields();
+  document.querySelector("#settingsProfile").value = "";
+  showProfileFields();
+  document.querySelector("#modelProfilesDrawer").open = false;
+  document.querySelector("#modelEditDrawer").open = true;
+  document.querySelector("#baseUrl").focus();
+  settingsMessage.textContent = "";
+});
 document.querySelector("#refreshChatModels").addEventListener("click", async () => {
   const button = document.querySelector("#refreshChatModels");
   const preferred = currentChatModel();
@@ -844,7 +982,40 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     checkbox.disabled = false;
   }
 });
-document.querySelector("#refreshReplyDiagnostics").addEventListener("click", async () => {
+/* The diagnostics screen is a short, readable view of per-reply metadata.
+   Detailed timing remains available, without putting raw technical logs on the page. */
+const usageNumber = number => Number.isFinite(number) ? Number(number).toLocaleString("zh-CN") : "未提供";
+const usageSeconds = ms => Number.isFinite(ms) ? (ms / 1000).toFixed(1) + " 秒" : "未提供";
+const usagePercent = rate => Number.isFinite(rate) ? rate.toFixed(1) + "%" : "未提供";
+
+function usageTime(iso, full = false) {
+  if (!iso) return "时间未记录";
+  const date = new Date(iso);
+  if (Number.isNaN(date.valueOf())) return "时间未记录";
+  const opts = { month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hour12: false };
+  const now = new Date();
+  if (full) return date.toLocaleString("zh-CN", { year: "numeric", ...opts, second: "2-digit" });
+  const rendered = date.toLocaleString("zh-CN", opts);
+  return date.toDateString() === now.toDateString()
+    ? date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false })
+    : rendered;
+}
+function usageProviderLabel(id, model) {
+  const label = ROUTES.find(([route]) => route === id)?.[1] || id || "未知通道";
+  return model ? `${label} · ${model}` : label;
+}
+function usageField(label, value) {
+  const field = document.createElement("div");
+  field.className = "usage-data-field";
+  const name = document.createElement("span");
+  name.textContent = label;
+  const detail = document.createElement("strong");
+  detail.textContent = value;
+  field.append(name, detail);
+  return field;
+}
+
+async function refreshReplyDiagnostics() {
   const target = document.querySelector("#replyDiagnostics");
   target.textContent = "正在读取…";
   try {
@@ -852,24 +1023,95 @@ document.querySelector("#refreshReplyDiagnostics").addEventListener("click", asy
     if (!response.ok) throw new Error("诊断数据不可用");
     const { items = [] } = await response.json();
     target.replaceChildren();
-    if (!items.length) {
-      target.textContent = "还没有本次服务启动后的回复记录。";
-      return;
-    }
-    const seconds = value => value == null ? "未记录" : `${(value / 1000).toFixed(1)} 秒`;
+    if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
     for (const item of items) {
-      const line = document.createElement("p");
-      const cache = item.cache_hit_percent == null ? "缓存：未提供" : `缓存：${item.cache_hit_percent}%`;
-      const providerTotal = item.provider_total_ms ?? item.model_ms;
-      const elapsed = item.elapsed_ms ?? ((item.queue_ms ?? 0) + (item.total_ms ?? 0));
-      const firstPublished = item.first_published_delta_ms ?? item.first_delta_ms;
-      const input = item.input_chars == null ? "输入规模：未记录" : `输入 ${item.input_chars} 字符 / 估算 ${item.estimated_input_tokens ?? "?"} tokens`;
-      line.textContent = `${item.provider} · ${item.status} · 完整等待 ${seconds(elapsed)} · 执行 ${seconds(item.total_ms)} · 排队 ${seconds(item.queue_ms)} · 记忆 ${seconds(item.memory_ms)} · 上下文 ${seconds(item.context_ms)} · App Server 启动 ${seconds(item.app_server_start_ms)} · 请求提交 ${seconds(item.request_submit_ms)} · 原始首字 ${seconds(item.first_raw_text_ms)} · 发布首字 ${seconds(firstPublished)} · 通道总计 ${seconds(providerTotal)} · 重连 ${item.reconnect_count ?? 0} 次 / ${seconds(item.reconnect_ms)} · 投影 ${item.projection_mode ?? "未记录"} · ${input} · ${cache}`;
-      target.append(line);
+      const card = document.createElement("article");
+      card.className = "reply-diagnostic-card";
+      const header = document.createElement("div");
+      header.className = "reply-diagnostic-head";
+      const title = document.createElement("strong");
+      title.textContent = `${item.status === "succeeded" ? "✓" : "!"} ${usageProviderLabel(item.provider_id || item.provider, item.model_id)}`;
+      const date = document.createElement("time");
+      date.textContent = usageTime(item.recorded_at);
+      date.dateTime = item.recorded_at || "";
+      header.append(title, date);
+      const row = document.createElement("div");
+      row.className = "reply-diagnostic-metrics";
+      const elapsed = item.elapsed_ms ?? (Number.isFinite(item.queue_ms) && Number.isFinite(item.total_ms) ? item.queue_ms + item.total_ms : null);
+      const inputDescription = Number.isFinite(item.input_tokens) ? usageNumber(item.input_tokens) : Number.isFinite(item.estimated_input_tokens) ? usageNumber(item.estimated_input_tokens) + "（估算）" : "未提供";
+      row.append(usageField("完整等待", usageSeconds(elapsed)), usageField("缓存命中", usagePercent(item.cache_hit_percent)), usageField("输入 Token", inputDescription));
+      const detail = document.createElement("details");
+      detail.className = "usage-details";
+      const summary = document.createElement("summary");
+      summary.textContent = "技术详情";
+      detail.append(summary);
+      const fields = document.createElement("div");
+      fields.className = "usage-details-grid";
+      for (const [label, value] of [
+        ["完整时间", usageTime(item.recorded_at, true)],
+        ["回复状态", item.status || "未提供"],
+        ["输出 Token", usageNumber(item.output_tokens)],
+        ["缓存 Token", usageNumber(item.cached_input_tokens)],
+        ["执行", usageSeconds(item.total_ms)],
+        ["排队", usageSeconds(item.queue_ms)],
+        ["记忆", usageSeconds(item.memory_ms)],
+        ["上下文", usageSeconds(item.context_ms)],
+        ["App Server 启动", usageSeconds(item.app_server_start_ms)],
+        ["请求提交", usageSeconds(item.request_submit_ms)],
+        ["原始首字", usageSeconds(item.first_raw_text_ms)],
+        ["发布首字", usageSeconds(item.first_published_delta_ms ?? item.first_delta_ms)],
+        ["通道总计", usageSeconds(item.provider_total_ms)],
+        ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
+        ["投影模式", item.projection_mode || "未记录"],
+        ["输入字符", usageNumber(item.input_chars)],
+        ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+      ]) fields.append(usageField(label, value));
+      detail.append(fields);
+      card.append(header, row, detail);
+      target.append(card);
     }
   } catch (error) {
-    target.textContent = error.message;
+    target.textContent = `读取失败：${error.message}`;
   }
+}
+document.querySelector("#refreshReplyDiagnostics").addEventListener("click", refreshReplyDiagnostics);
+document.querySelector("#openUsageStats").addEventListener("click", () => go("stats"));
+document.querySelector("#showChatTokenUsage").checked = showChatTokenUsage;
+document.querySelector("#showChatTokenUsage").addEventListener("change", event => {
+  showChatTokenUsage = event.target.checked;
+  localStorage.setItem(SHOW_CHAT_TOKEN_KEY, showChatTokenUsage ? "1" : "0");
+  const scrollTop = messages.scrollTop;
+  for (const { message } of messageCache.values()) {
+    if (message.from === "ai") render(message, { autoScroll: false, animate: false });
+  }
+  messages.scrollTop = scrollTop;
+});
+async function loadUsageSettings() {
+  try {
+    const response = await fetch(`${API}/app/usage-settings`);
+    if (!response.ok) throw new Error("设置读取失败");
+    const { detail_logging } = await response.json();
+    document.querySelector("#detailLoggingToggle").checked = detail_logging === true;
+  } catch (error) {
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  }
+}
+document.querySelector("#detailLoggingToggle").addEventListener("change", async event => {
+  const element = event.target;
+  const value = element.checked;
+  element.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/usage-settings`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled: value }),
+    });
+    if (!response.ok) throw new Error("保存失败");
+    document.querySelector("#usageSettingsStatus").textContent = value
+      ? "已开启新回复的详细诊断记录。" : "已关闭新回复的详细诊断记录；基本统计仍保存。";
+  } catch (error) {
+    element.checked = !value;
+    document.querySelector("#usageSettingsStatus").textContent = error.message;
+  } finally { element.disabled = false; }
 });
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
@@ -896,7 +1138,8 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
       chatModelSettings = result.chat_model;
       showChatModelSettings();
       updateModelPill();
-      settingsMessage.textContent = "聊天模型设置已保存；下一条 Codex 回复会使用这个模型。";
+      renderModelConnectionOverview();
+      settingsMessage.textContent = "模型设置已保存。";
       return;
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
@@ -908,8 +1151,14 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     const result = await response.json();
     if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
     settingsData = result.claude;
+    const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
+    const savedId = savedConfig?.profiles?.at(-1)?.id || document.querySelector("#settingsProfile").value;
     showProviderFields();
-    settingsMessage.textContent = `已保存到本机后端。${settingsMessage.textContent}`;
+    if (savedId) {
+      document.querySelector("#settingsProfile").value = savedId;
+      showProfileFields();
+    }
+    settingsMessage.textContent = "配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
     apiKey.value = "";
@@ -917,6 +1166,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
+    renderModelConnectionOverview();
   }
 });
 document.querySelector("#useProvider").addEventListener("click", async () => {
@@ -924,6 +1174,9 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
   try {
     const profileId = document.querySelector("#settingsProfile").value;
+    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
+      throw new Error("请先保存新配置。");
+    }
     if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && profileId) {
       const profileResponse = await fetch(`${API}/app/settings/claude/${nextProvider}/profiles/${profileId}/use`, { method: "POST" });
       if (!profileResponse.ok) throw new Error("配置切换失败，请稍后重试。");
@@ -936,7 +1189,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
       if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
     }
     setRoute(nextAgent, nextProvider, conversationBound);
-    settingsMessage.textContent = "已切换。下一条消息会使用这条线路。";
+    renderModelConnectionOverview();
+    settingsMessage.textContent = "已设为当前使用，下一条回复生效。";
   } catch (error) { settingsMessage.textContent = error.message; }
 });
 

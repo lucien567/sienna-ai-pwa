@@ -1023,7 +1023,9 @@ class LocalExecutor:
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
         profiles = [item for item in profiles if isinstance(item, dict) and item.get("id") != profile_id]
         profiles.append(updated)
-        self.saved[provider] = {"profiles": profiles, "active_profile_id": profile_id}
+        active_id = str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else ""
+        # Saving another profile must not switch the one currently in use.
+        self.saved[provider] = {"profiles": profiles, "active_profile_id": active_id or profile_id}
         self._save_settings()
         return await self.settings()
 
@@ -1566,7 +1568,10 @@ class LocalExecutor:
                 cached_tokens = details.get("cached_tokens")
             return {
                 "text": reply, "thread_id": thread_id,
-                "usage": {"input_tokens": input_tokens, "cached_input_tokens": cached_tokens},
+                "usage": {
+                    "input_tokens": input_tokens, "cached_input_tokens": cached_tokens,
+                    "output_tokens": raw_usage.get("output_tokens" if anthropic else "completion_tokens"),
+                },
             }
         if native_result is None:
             try:
@@ -1608,6 +1613,7 @@ class LocalExecutor:
             "usage": {
                 "input_tokens": input_tokens,
                 "cached_input_tokens": cached_tokens,
+                "output_tokens": raw_usage.get("output_tokens" if anthropic else "completion_tokens"),
             },
         }
 
@@ -1716,6 +1722,7 @@ class LocalExecutor:
             "usage": {
                 "input_tokens": input_tokens,
                 "cached_input_tokens": cache_read if isinstance(cache_read, int) and cache_read >= 0 else None,
+                "output_tokens": reported_usage.get("output_tokens"),
             },
         }
 

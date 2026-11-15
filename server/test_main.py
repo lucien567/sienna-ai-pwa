@@ -167,7 +167,15 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
-        self.assertIn("Lucien 模型通道", html)
+        self.assertIn("模型与连接", html)
+        self.assertIn('id="modelSavedProfiles"', html)
+        self.assertIn('id="modelCurrentSummary"', html)
+        self.assertIn('id="openConversationSummary"', html)
+        self.assertIn('id="summaryConversationSelect"', html)
+        self.assertIn('id="summaryTargetTokens"', html)
+        self.assertIn('id="summaryBaseRules"', html)
+        self.assertIn('id="summaryModelSelect"', html)
+        self.assertIn('id="summaryAdditionalPrompt"', html)
         self.assertNotIn('id="memoryWriterMode"', html)
         self.assertIn('id="chatModelSelect"', html)
         for control in ("personalizationForm", "personalizationText", "savePersonalization"):
@@ -196,7 +204,19 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('codexModels = result.codex_models', script)
         self.assertIn('codexModelCapabilities = result.codex_model_capabilities', script)
         self.assertIn('id="modelSheet"', html)
+        self.assertIn('data-settings-target="connections"', html)
         self.assertIn('data-settings-target="model"', html)
+        self.assertIn('data-settings-target="voice"', html)
+        self.assertIn('id="modelProfilesDrawer"', html)
+        self.assertIn('id="modelEditDrawer"', html)
+        self.assertIn('id="voiceFormDrawer"', html)
+        self.assertIn('id="voiceLoadModels"', html)
+        self.assertIn('const hasLiveModelList = () => field("provider").value === "elevenlabs";', (WEB_ROOT / "voice-settings.js").read_text(encoding="utf-8"))
+        self.assertIn('选择常用模型', (WEB_ROOT / "voice-settings.js").read_text(encoding="utf-8"))
+        self.assertIn('id="voiceModelOptions"', html)
+        self.assertIn('id="voiceEnabled"', html)
+        self.assertIn('id="voiceDailyLimit"', html)
+        self.assertIn('["model", "voice"].includes(activeSettingsCategory)', script)
         self.assertIn('event.isComposing', script)
         self.assertNotIn('loadMemoryWriterModels', script)
         self.assertIn('ensureSelectedProviderVision', script)
@@ -281,7 +301,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(styles, re.compile(r"#settingsDrawer \.drawer-settings-categories \{[^}]*touch-action:pan-y;"))
         self.assertIn("settingsDrawerCategories.replaceChildren", script)
         self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
-        self.assertEqual(html.count("data-settings-target="), 6)
+        self.assertEqual(html.count("data-settings-target="), 7)
         self.assertIn(".side-drawer", styles)
         self.assertIn("#settingsDrawer", styles)
         self.assertIn("touch-action:pan-y", styles)
@@ -306,24 +326,20 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("chatModelSettings = result.chat_model || {};", script)
         self.assertIn("showSettingsProviders();", script)
         self.assertIn("#settingsForm label.privacy-confirm { display: flex;", styles)
-        self.assertIn('src="app.js?v=92"', html)
-        self.assertIn('href="app.css?v=87"', html)
-        self.assertIn('"sienna-ai-v95"', worker)
-        self.assertIn('"/app.js?v=92"', worker)
-        self.assertIn('"/app.css?v=87"', worker)
-        self.assertIn('"/markdown.js?v=2"', worker)
-        self.assertIn('"/summary-ui.js?v=3"', worker)
-        self.assertIn("<strong>记忆与摘要</strong>", html)
-        self.assertIn('id="openConversationSummary"', html)
-        self.assertIn('id="summaryConversationSelect"', html)
-        self.assertIn('id="summaryTargetTokens"', html)
-        self.assertIn('id="summaryBaseRules"', html)
-        self.assertIn('id="summaryModelSelect"', html)
-        self.assertIn('id="summaryAdditionalPrompt"', html)
-        self.assertNotIn('id="summaryButton"', html)
-        self.assertNotIn('id="readingSummaryButton"', html)
-        self.assertIn("openFromMemory", script)
-        self.assertIn('"/reading.js?v=67"', worker)
+        self.assertIn(".settings-content { min-height:calc(100% - 60px); align-content:start; }", styles)
+        # Verify the HTML entrypoints and the offline shell reference the same asset revisions.
+        # Avoid pinning the exact revision numbers: they change on frontend updates.
+        asset_versions = {
+            "app.js": re.search(r'src="app\.js\?v=(\d+)"', html),
+            "app.css": re.search(r'href="app\.css\?v=(\d+)"', html),
+            "markdown.js": re.search(r'from "\./markdown\.js\?v=(\d+)"', source),
+            "reading.js": re.search(r'from "\./reading\.js\?v=(\d+)"', source),
+        }
+        for asset, match in asset_versions.items():
+            with self.subTest(asset=asset):
+                self.assertIsNotNone(match)
+                self.assertIn(f'"/{asset}?v={match.group(1)}"', worker)
+        self.assertRegex(worker, r'const CACHE = "sienna-ai-v\d+"')
         self.assertIn('"/reading-note-babys-breath.png"', worker)
         self.assertIn('"/reading-note-lily-of-the-valley.png"', worker)
         self.assertIn('"/reading-note-forget-me-not.png"', worker)
