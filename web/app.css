@@ -1869,8 +1869,10 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
   justify-content: center;
 }
 
-/* Conversation summary is scoped to one chat; no changes to memory-center UI. */
+/* Conversation summary management lives beside Memory Center in settings. */
 .summary-dialog { width: min(540px, calc(100% - 28px)); }
+.summary-conversation-picker { display: grid; gap: 6px; padding: 10px 16px 0; font-size: .85rem; color: #526a7c; }
+.summary-conversation-picker select { width: 100%; min-height: 42px; padding: 8px 10px; border: 1px solid rgba(128,169,198,.35); border-radius: 12px; color: #344b60; background: rgba(246,250,253,.9); }
 .summary-form { display: flex; flex-direction: column; gap: 12px; padding: 14px 16px 0; max-height: calc(78dvh - 60px); overflow-y: auto; }
 .summary-items { display: grid; gap: 12px; }
 .summary-item { display: grid; gap: 6px; font-size: .84rem; color: #526a7c; }
