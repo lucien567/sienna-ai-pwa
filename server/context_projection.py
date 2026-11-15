@@ -109,7 +109,7 @@ def _valid_capsule(
             return None
         # Optional inline evidence markers can cite either participant. They
         # must refer to real messages from this conversation and covered span.
-        for marker in re.findall(r"【消息#(\\d+)】", raw):
+        for marker in re.findall(r"【消息#(\d+)】", raw):
             source = messages_by_id.get(int(marker))
             if (source is None or source.get("conversation_id") != conversation_id
                     or int(source["id"]) > covered_through):
