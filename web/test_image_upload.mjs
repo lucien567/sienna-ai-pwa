@@ -11,7 +11,7 @@ const selectionCode = [
 ].join("\n");
 
 function makeUpload(fetch) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent });
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa: value => Buffer.from(value, "binary").toString("base64") });
 }
 
 function makeSelector(context) {
@@ -65,8 +65,8 @@ test("uploads a stable copy of the selected image bytes", async () => {
   const bytes = new Uint8Array([1, 2, 3]).buffer;
   const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => bytes };
   const upload = makeUpload(async (_url, options) => {
-    assert.equal(options.body, bytes);
-    assert.notEqual(options.body, file);
+    assert.equal(options.headers["Content-Type"], "application/json");
+    assert.deepEqual(JSON.parse(options.body), { type: "image/jpeg", data: "AQID" });
     return { ok: true, json: async () => ({ name: file.name }) };
   });
   assert.equal((await upload(file)).name, "photo.jpg");
