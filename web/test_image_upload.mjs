@@ -5,10 +5,61 @@ import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
 const uploadCode = source.slice(source.indexOf("async function upload(file)"), source.indexOf("function urlBase64ToUint8Array"));
+const selectionCode = [
+  source.slice(source.indexOf("function imageType(file)"), source.indexOf("function showSelectedFiles")),
+  source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
+].join("\n");
 
 function makeUpload(fetch) {
   return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent });
 }
+
+function makeSelector(context) {
+  return runInNewContext(`${selectionCode}\nselectAttachments`, context);
+}
+
+test("copies selected bytes before clearing the platform file handle", async () => {
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  let cleared = false;
+  const platformFile = {
+    name: "photo.jpg", type: "image/jpeg", size: 3, lastModified: 7,
+    arrayBuffer: async () => {
+      assert.equal(cleared, false);
+      return bytes;
+    },
+  };
+  const input = {
+    files: [platformFile],
+    set value(value) {
+      assert.equal(value, "");
+      cleared = true;
+    },
+  };
+  const selectedFiles = [];
+  class StableFile {
+    constructor(parts, name, options) {
+      this.data = parts[0];
+      this.name = name;
+      Object.assign(this, options);
+    }
+  }
+  let rendered = false;
+  const selectAttachments = makeSelector({
+    selectedFiles,
+    File: StableFile,
+    showMemoryToast: () => assert.fail("unexpected error"),
+    showSelectedFiles: () => { rendered = true; },
+  });
+
+  await selectAttachments(input);
+
+  assert.equal(cleared, true);
+  assert.equal(rendered, true);
+  assert.equal(selectedFiles.length, 1);
+  assert.notEqual(selectedFiles[0], platformFile);
+  assert.equal(selectedFiles[0].data, bytes);
+  assert.equal(selectedFiles[0].type, "image/jpeg");
+});
 
 test("uploads a stable copy of the selected image bytes", async () => {
   const bytes = new Uint8Array([1, 2, 3]).buffer;

@@ -367,7 +367,14 @@ if (window.visualViewport) {
   syncKeyboardViewport();
 }
 
-[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", () => selectAttachments(inputNode)));
+[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", async () => {
+  send.disabled = true;
+  try {
+    await selectAttachments(inputNode);
+  } finally {
+    send.disabled = false;
+  }
+}));
 for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
   document.getElementById(button).addEventListener("click", () => {
     if (send.disabled) return;
