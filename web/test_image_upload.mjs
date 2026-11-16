@@ -10,8 +10,8 @@ const selectionCode = [
   source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
 ].join("\n");
 
-function makeUpload(fetch) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa: value => Buffer.from(value, "binary").toString("base64") });
+function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa });
 }
 
 function makeSelector(context) {
@@ -81,4 +81,12 @@ test("distinguishes an unreadable file from a network failure", async () => {
   file.arrayBuffer = async () => new ArrayBuffer(3);
   await assert.rejects(upload(file), /网络发送中断/);
   assert.equal(fetchCalled, true);
+});
+
+test("reports an encoding failure before attempting the network request", async () => {
+  let fetchCalled = false;
+  const upload = makeUpload(async () => { fetchCalled = true; }, () => { throw new Error("encoding failed"); });
+  const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  await assert.rejects(upload(file), /图片编码失败/);
+  assert.equal(fetchCalled, false);
 });
