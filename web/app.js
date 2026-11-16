@@ -3585,9 +3585,8 @@ function showSelectedFiles() {
   }
 }
 
-function selectAttachments(inputNode) {
+async function selectAttachments(inputNode) {
   const additions = Array.from(inputNode.files);
-  inputNode.value = "";
   for (const file of additions) {
     if (selectedFiles.length >= 16) {
       showMemoryToast("一次最多添加 16 个附件", true, 4000);
@@ -3602,8 +3601,14 @@ function selectAttachments(inputNode) {
       showMemoryToast(`${file.name} 超过 50 MB，请选择较小的文件`, true, 4000);
       continue;
     }
-    selectedFiles.push(mime && file.type !== mime ? new File([file], file.name, {type: mime, lastModified: file.lastModified}) : file);
+    try {
+      const data = await file.arrayBuffer();
+      selectedFiles.push(new File([data], file.name, {type: mime || file.type, lastModified: file.lastModified}));
+    } catch {
+      showMemoryToast(`${file.name} 无法读取，请重新选择`, true, 4000);
+    }
   }
+  inputNode.value = "";
   showSelectedFiles();
 }
 
@@ -4229,7 +4234,14 @@ if (window.visualViewport) {
   syncKeyboardViewport();
 }
 
-[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", () => selectAttachments(inputNode)));
+[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", async () => {
+  send.disabled = true;
+  try {
+    await selectAttachments(inputNode);
+  } finally {
+    send.disabled = false;
+  }
+}));
 for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
   document.getElementById(button).addEventListener("click", () => {
     if (send.disabled) return;
