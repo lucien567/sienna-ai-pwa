@@ -3780,10 +3780,9 @@ async function upload(file) {
   } catch {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
-  let response;
+  const type = imageType(file);
+  let body = data;
   try {
-    const type = imageType(file);
-    let body = data;
     if (type) {
       const bytes = new Uint8Array(data);
       let binary = "";
@@ -3792,6 +3791,11 @@ async function upload(file) {
       }
       body = JSON.stringify({ type, data: btoa(binary) });
     }
+  } catch {
+    throw new Error(`图片编码失败 · ${size} · 请重试`);
+  }
+  let response;
+  try {
     response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": type ? "application/json" : file.type || "application/octet-stream" },
