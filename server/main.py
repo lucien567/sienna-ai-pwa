@@ -1,6 +1,8 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import asyncio
+import base64
+import binascii
 import os
 import gzip
 import hmac
@@ -941,13 +943,25 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
 @app.post("/relay/app/upload", status_code=201)
 async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
     content = bytearray()
+    encoded = request.headers.get("content-type", "").split(";", 1)[0].lower() == "application/json"
+    limit = ((attachment_store.max_bytes + 2) // 3 * 4 + 1024) if encoded else attachment_store.max_bytes
     async for chunk in request.stream():
-        if len(content) + len(chunk) > attachment_store.max_bytes:
+        if len(content) + len(chunk) > limit:
             raise HTTPException(status_code=413, detail="body too large")
         content.extend(chunk)
+    content_type = request.headers.get("content-type", "application/octet-stream")
+    if encoded:
+        try:
+            payload = json.loads(content)
+            content_type = payload["type"]
+            if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+                raise ValueError("unsupported image type")
+            content = base64.b64decode(payload["data"], validate=True)
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            raise HTTPException(status_code=400, detail="invalid image data")
     return attachment_store.upload(
         name,
-        request.headers.get("content-type", "application/octet-stream"),
+        content_type,
         bytes(content),
     )
 

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import re
@@ -163,7 +164,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"messageVoicePlayer", r"clearVoicePlayers", r"body: data",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"body,",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
@@ -697,6 +698,29 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(too_large.json(), {"error": "body too large"})
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
+
+    async def test_json_image_upload_and_validation(self):
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        uploaded = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                      b'{"type":"image/png","data":"MTIzNA=="}')
+        self.assertEqual(uploaded.status_code, 201)
+        downloaded = await self.request("GET", uploaded.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, b"1234")
+        invalid = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                     b'{"type":"image/png","data":"!"}')
+        self.assertEqual(invalid.status_code, 400)
+        oversized = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                       b'{"type":"image/png","data":"MTIzNDU="}')
+        self.assertEqual(oversized.status_code, 413)
+
+        with patch("server.main.attachment_store", AttachmentStore(Path(self.temporary_directory.name) / "json-uploads")):
+            data = b"x" * 819200
+            encoded = base64.b64encode(data).decode("ascii")
+            body = json.dumps({"type": "image/jpeg", "data": encoded}).encode()
+            large = await asgi_request(app, "POST", "/relay/app/upload?name=large.jpg", headers, body)
+            self.assertEqual(large.status_code, 201)
+            downloaded = await self.request("GET", large.json()["url"], headers=headers)
+            self.assertEqual(downloaded.body, data)
 
     async def test_memory_observability_routes_are_authenticated_and_read_only(self):
         unauthorized = await self.request("GET", "/relay/app/memory-center/injections")

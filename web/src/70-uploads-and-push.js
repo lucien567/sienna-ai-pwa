@@ -253,10 +253,20 @@ async function upload(file) {
   }
   let response;
   try {
+    const type = imageType(file);
+    let body = data;
+    if (type) {
+      const bytes = new Uint8Array(data);
+      let binary = "";
+      for (let offset = 0; offset < bytes.length; offset += 32768) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+      }
+      body = JSON.stringify({ type, data: btoa(binary) });
+    }
     response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {
       method: "POST",
-      headers: { ...auth(), "Content-Type": file.type || "application/octet-stream" },
-      body: data,
+      headers: { ...auth(), "Content-Type": type ? "application/json" : file.type || "application/octet-stream" },
+      body,
     });
   } catch {
     throw new Error(`文件已读取 · ${size} · 网络发送中断，请重试`);
