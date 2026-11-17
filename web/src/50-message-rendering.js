@@ -1,6 +1,6 @@
 function imageThumbnailUrl(url) {
   // Uploaded images have immutable random filenames; keep external URLs unchanged.
-  return /\/relay\/uploads\/[a-f0-9]{32}\.(png|jpe?g|webp|gif)$/i.test(url)
+  return /\/relay\/uploads\/[a-f0-9-]+\.(png|jpe?g|webp|gif)$/i.test(url)
     ? url + "/thumbnail" : url;
 }
 
@@ -127,6 +127,7 @@ function appendImageGallery(bubbles, attachments) {
     wrapper.append(gallery);
     bubbles.push(wrapper);
   }
+  if (files.length && !bubbles.length) { const wrapper = document.createElement("div"); wrapper.className = "message"; bubbles.push(wrapper); }
   for (const item of files) appendAttachment(bubbles[bubbles.length - 1], item, item.url);
 }
 
@@ -424,7 +425,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
     : chatMessageSegments(message.text, chatBubbleStyle);
-  const bubbles = segments.map((segment, index) => {
+  const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
