@@ -7,6 +7,7 @@ import os
 import gzip
 import hmac
 import json
+import io
 import re
 import tempfile
 from datetime import datetime, timezone
@@ -992,6 +993,29 @@ async def cancel_image_chunk_upload(upload_id: str) -> Response:
         raise HTTPException(status_code=400, detail="invalid upload")
     attachment_store.pending_images.pop(upload_id, None)
     return Response(status_code=204)
+
+
+@app.get("/relay/uploads/{stored_name}/thumbnail")
+def thumbnail_attachment(stored_name: str) -> Response:
+    """Small preview only; the original remains unchanged for model vision and full view."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    path, mime = attachment_store.read(stored_name)
+    if not mime.startswith("image/"):
+        raise HTTPException(status_code=404, detail="not an image")
+    try:
+        with Image.open(path) as source:
+            # GIF thumbnails use the first frame; the original is still available.
+            preview = ImageOps.exif_transpose(source)
+            preview.thumbnail((480, 480))
+            if preview.mode not in ("RGB", "L"):
+                preview = preview.convert("RGB")
+            output = io.BytesIO()
+            preview.save(output, format="JPEG", quality=76, optimize=True)
+    except (OSError, ValueError, UnidentifiedImageError):
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+    return Response(content=output.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/relay/uploads/{stored_name}")

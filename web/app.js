@@ -2848,26 +2848,137 @@ async function leaveDeletedConversation() {
 
 setRoute();
 
-function appendAttachment(bubble, attachment, url) {
-  const link = document.createElement("a");
-  link.className = "attachment";
-  link.href = url;
-  link.target = "_blank";
-  link.rel = "noreferrer";
-  link.download = attachment.name;
-  link.textContent = `附件：${attachment.name}`;
-  if (attachment.kind === "image") {
-    const image = document.createElement("img");
-    image.src = url;
-    image.alt = attachment.name;
-    image.loading = "lazy";
-    image.addEventListener("load", () => {
-      if (followLatest) schedulePinToLatest();
-      else updateScrollButton();
-    });
-    link.append(image);
+function imageThumbnailUrl(url) {
+  // Uploaded images have immutable random filenames; keep external URLs unchanged.
+  return /\/relay\/uploads\/[a-f0-9-]+\.(png|jpe?g|webp|gif)$/i.test(url)
+    ? url + "/thumbnail" : url;
+}
+
+function openImageViewer(url, alt, allUrls = [url], startIndex = 0) {
+  const overlay = document.createElement("div");
+  overlay.className = "image-viewer";
+  overlay.setAttribute("role", "dialog");
+  overlay.setAttribute("aria-modal", "true");
+  overlay.setAttribute("aria-label", "图片预览");
+  const image = document.createElement("img");
+  image.alt = alt || "图片";
+  const close = document.createElement("button");
+  close.type = "button";
+  close.className = "image-viewer-close";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "关闭图片");
+  const save = document.createElement("a");
+  save.className = "image-viewer-save";
+  save.textContent = "查看原图";
+  save.target = "_blank";
+  save.rel = "noopener noreferrer";
+  const count = document.createElement("span");
+  count.className = "image-viewer-count";
+  let index = startIndex;
+  function show() {
+    image.src = allUrls[index];
+    save.href = allUrls[index];
+    count.textContent = allUrls.length > 1 ? `${index + 1} / ${allUrls.length}` : "";
+    image.classList.remove("zoomed");
   }
-  bubble.append(link);
+  const previous = document.createElement("button");
+  const next = document.createElement("button");
+  previous.className = "image-viewer-prev";
+  next.className = "image-viewer-next";
+  previous.textContent = "‹";
+  next.textContent = "›";
+  previous.setAttribute("aria-label", "上一张");
+  next.setAttribute("aria-label", "下一张");
+  previous.hidden = next.hidden = allUrls.length < 2;
+  previous.onclick = () => { index = (index + allUrls.length - 1) % allUrls.length; show(); };
+  next.onclick = () => { index = (index + 1) % allUrls.length; show(); };
+  image.addEventListener("dblclick", () => image.classList.toggle("zoomed"));
+  let touchX = null;
+  image.addEventListener("touchstart", e => { if (e.touches.length === 1) touchX = e.touches[0].clientX; }, {passive:true});
+  image.addEventListener("touchend", e => {
+    if (touchX === null || allUrls.length < 2 || image.classList.contains("zoomed")) return;
+    const delta = e.changedTouches[0].clientX - touchX;
+    touchX = null;
+    if (Math.abs(delta) > 55) (delta > 0 ? previous : next).click();
+  }, {passive:true});
+  function dismiss() { document.removeEventListener("keydown", keys); overlay.remove(); }
+  function keys(e) {
+    if (e.key === "Escape") dismiss();
+    if (e.key === "ArrowLeft" && allUrls.length > 1) previous.click();
+    if (e.key === "ArrowRight" && allUrls.length > 1) next.click();
+  }
+  close.onclick = dismiss;
+  overlay.addEventListener("click", e => { if (e.target === overlay) dismiss(); });
+  overlay.append(close, image, previous, next, count, save);
+  document.body.append(overlay);
+  document.addEventListener("keydown", keys);
+  show();
+  close.focus();
+}
+
+function appendAttachment(bubble, attachment, url) {
+  if (attachment.kind !== "image") {
+    const link = document.createElement("a");
+    link.className = "attachment";
+    link.href = url;
+    link.target = "_blank";
+    link.rel = "noreferrer";
+    link.download = attachment.name;
+    link.textContent = `附件：${attachment.name}`;
+    bubble.append(link);
+    return;
+  }
+  const image = document.createElement("img");
+  image.src = url.startsWith("blob:") ? url : imageThumbnailUrl(url);
+  image.alt = attachment.name || "图片";
+  image.loading = "lazy";
+  image.decoding = "async";
+  image.addEventListener("load", () => {
+    if (followLatest) schedulePinToLatest();
+    else updateScrollButton();
+  });
+  image.addEventListener("error", () => {
+    if (image.src.endsWith("/thumbnail")) image.src = url; // Old or unsupported formats.
+    else image.classList.add("image-load-error");
+  });
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "chat-image";
+  button.setAttribute("aria-label", "放大查看图片");
+  button.append(image);
+  button.addEventListener("click", () => openImageViewer(url, attachment.name));
+  bubble.append(button);
+}
+
+function appendImageGallery(bubbles, attachments) {
+  const images = attachments.filter(item => item.kind === "image");
+  const files = attachments.filter(item => item.kind !== "image");
+  if (images.length) {
+    const gallery = document.createElement("div");
+    gallery.className = `chat-image-gallery image-count-${Math.min(images.length, 5)}`;
+    const visible = images.slice(0, images.length > 4 ? 4 : images.length);
+    const urls = images.map(item => item.url);
+    visible.forEach((item, index) => {
+      const slot = document.createElement("div");
+      slot.className = "chat-image-slot";
+      appendAttachment(slot, item, item.url);
+      const button = slot.querySelector(".chat-image");
+      button.onclick = () => openImageViewer(item.url, item.name, urls, index);
+      if (images.length > 4 && index === 3) {
+        const more = document.createElement("span");
+        more.className = "chat-image-more";
+        more.textContent = `+${images.length - 4}`;
+        slot.append(more);
+      }
+      gallery.append(slot);
+    });
+    const wrapper = document.createElement("div");
+    wrapper.className = "message image-message";
+    wrapper.append(gallery);
+    bubbles.push(wrapper);
+  }
+  if (files.length && !bubbles.length) { const wrapper = document.createElement("div"); wrapper.className = "message"; bubbles.push(wrapper); }
+  for (const item of files) appendAttachment(bubbles[bubbles.length - 1], item, item.url);
 }
 
 function putMessageInComposer(message, sendNow) {
@@ -3164,7 +3275,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
     : chatMessageSegments(message.text, chatBubbleStyle);
-  const bubbles = segments.map((segment, index) => {
+  const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
@@ -3175,9 +3286,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
-  for (const attachment of message.meta?.attachments || []) {
-    appendAttachment(bubbles[bubbles.length - 1], attachment, attachment.url);
-  }
+  appendImageGallery(bubbles, message.meta?.attachments || []);
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
@@ -3550,39 +3659,47 @@ function showSelectedFiles() {
   pendingFiles.classList.toggle("hidden", !selectedFiles.length);
   const list = document.querySelector("#pendingList");
   list.replaceChildren();
-  for (const file of selectedFiles) {
+  selectedFiles.forEach((file, index) => {
     const item = document.createElement("div");
     item.className = "pending-item";
-    if (imageType(file)) {
+    const mime = imageType(file);
+    if (mime) {
       const image = document.createElement("img");
       image.src = URL.createObjectURL(file);
       previewUrls.push(image.src);
-      image.alt = "";
+      image.alt = file.name;
       item.append(image);
-    }
-    const name = document.createElement("span");
-    name.textContent = file.name;
-    item.append(name);
-    if (imageType(file) && imageType(file) !== "image/gif") {
-      const crop = document.createElement("button");
-      crop.type = "button";
-      crop.textContent = "裁剪";
-      crop.setAttribute("aria-label", `裁剪 ${file.name}`);
-      crop.addEventListener("click", () => openImageCrop(file));
-      item.append(crop);
+      if (mime !== "image/gif") {
+        image.addEventListener("click", () => openImageCrop(file));
+        item.title = "点击裁剪图片";
+      }
+    } else {
+      const icon = document.createElement("span");
+      icon.className = "pending-file-icon";
+      icon.textContent = "文件";
+      item.append(icon);
     }
     const remove = document.createElement("button");
     remove.type = "button";
+    remove.className = "pending-remove";
     remove.textContent = "×";
     remove.setAttribute("aria-label", `移除 ${file.name}`);
     remove.addEventListener("click", () => {
       if (send.disabled) return;
-      selectedFiles.splice(selectedFiles.indexOf(file), 1);
+      selectedFiles.splice(index, 1);
       showSelectedFiles();
     });
     item.append(remove);
     list.append(item);
-  }
+  });
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "pending-add";
+  add.textContent = "+";
+  add.setAttribute("aria-label", "继续添加图片");
+  add.onclick = () => imageFiles.click();
+  if (selectedFiles.length < 16) list.append(add);
+  clearFiles.classList.toggle("hidden", selectedFiles.length < 2);
 }
 
 async function selectAttachments(inputNode) {
@@ -3736,32 +3853,38 @@ document.querySelector("#imageCropApply").addEventListener("click", async () => 
 function showUploadFeedback(text, filesToSend) {
   uploadFeedback?.remove();
   empty.remove();
-  const bubble = document.createElement("div");
   const group = document.createElement("div");
-  const content = document.createElement("div");
-  const state = document.createElement("span");
-  const objectUrls = [];
   group.className = "message-group human-group pending-upload";
+  const content = document.createElement("div");
   content.className = "message-content";
-  bubble.className = "message human";
-  bubble.textContent = text || "请查看我发送的附件。";
-  for (const file of filesToSend) {
-    const url = URL.createObjectURL(file);
-    objectUrls.push(url);
-    appendAttachment(bubble, { name: file.name, kind: imageType(file) ? "image" : "file" }, url);
+  const objectUrls = filesToSend.map(file => URL.createObjectURL(file));
+  if (text) {
+    const bubble = document.createElement("div");
+    bubble.className = "message human";
+    bubble.textContent = text;
+    content.append(bubble);
   }
+  const attachments = filesToSend.map((file, index) => ({
+    name: file.name, kind: imageType(file) ? "image" : "file", url: objectUrls[index],
+  }));
+  const bubbles = [];
+  appendImageGallery(bubbles, attachments);
+  bubbles.forEach(bubble => content.append(bubble));
+  const state = document.createElement("span");
   state.className = "upload-state";
-  state.textContent = "正在上传…";
-  bubble.append(state);
-  content.append(bubble);
+  const spinner = document.createElement("span");
+  spinner.className = "upload-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  state.append(spinner);
+  state.setAttribute("aria-label", "正在上传图片");
+  content.append(state);
   group.append(messageAvatar("sienna"), content);
   messages.append(group);
   schedulePinToLatest();
   return {
-    sending() {
-      state.textContent = "正在发送…";
-    },
+    sending() { state.setAttribute("aria-label", "正在发送消息"); },
     fail(message = "上传失败，请重试") {
+      spinner.remove();
       state.classList.add("upload-failed");
       state.textContent = message;
     },
@@ -3772,7 +3895,11 @@ function showUploadFeedback(text, filesToSend) {
   };
 }
 
+const completedImageUploads = new WeakMap();
+
 async function upload(file) {
+  const cached = completedImageUploads.get(file);
+  if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
   try {
@@ -3812,7 +3939,10 @@ async function upload(file) {
         throw new Error(`上传被拒绝 · HTTP ${response.status} · ${result?.error || result?.detail || "服务器未提供错误说明"}`);
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
-      if (received === bytes.length && result?.url) return result;
+      if (received === bytes.length && result?.url) {
+        completedImageUploads.set(file, result);
+        return result;
+      }
       if (received < bytes.length && result?.received === received) continue;
       fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
       throw new Error("上传响应不完整，请重试");
@@ -4282,13 +4412,9 @@ if (window.visualViewport) {
     send.disabled = false;
   }
 }));
-for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
-  document.getElementById(button).addEventListener("click", () => {
-    if (send.disabled) return;
-    attachmentMenu.open = false;
-    inputNode.click();
-  });
-}
+document.querySelector("#pickAttachment").addEventListener("click", () => {
+  if (!send.disabled) files.click();
+});
 clearFiles.addEventListener("click", () => {
   selectedFiles = [];
   files.value = "";

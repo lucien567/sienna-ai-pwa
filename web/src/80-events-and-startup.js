@@ -375,13 +375,9 @@ if (window.visualViewport) {
     send.disabled = false;
   }
 }));
-for (const [button, inputNode] of [["pickPhoto", imageFiles], ["takePhoto", cameraFile], ["pickFile", files]]) {
-  document.getElementById(button).addEventListener("click", () => {
-    if (send.disabled) return;
-    attachmentMenu.open = false;
-    inputNode.click();
-  });
-}
+document.querySelector("#pickAttachment").addEventListener("click", () => {
+  if (!send.disabled) files.click();
+});
 clearFiles.addEventListener("click", () => {
   selectedFiles = [];
   files.value = "";

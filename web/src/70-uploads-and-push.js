@@ -21,39 +21,47 @@ function showSelectedFiles() {
   pendingFiles.classList.toggle("hidden", !selectedFiles.length);
   const list = document.querySelector("#pendingList");
   list.replaceChildren();
-  for (const file of selectedFiles) {
+  selectedFiles.forEach((file, index) => {
     const item = document.createElement("div");
     item.className = "pending-item";
-    if (imageType(file)) {
+    const mime = imageType(file);
+    if (mime) {
       const image = document.createElement("img");
       image.src = URL.createObjectURL(file);
       previewUrls.push(image.src);
-      image.alt = "";
+      image.alt = file.name;
       item.append(image);
-    }
-    const name = document.createElement("span");
-    name.textContent = file.name;
-    item.append(name);
-    if (imageType(file) && imageType(file) !== "image/gif") {
-      const crop = document.createElement("button");
-      crop.type = "button";
-      crop.textContent = "裁剪";
-      crop.setAttribute("aria-label", `裁剪 ${file.name}`);
-      crop.addEventListener("click", () => openImageCrop(file));
-      item.append(crop);
+      if (mime !== "image/gif") {
+        image.addEventListener("click", () => openImageCrop(file));
+        item.title = "点击裁剪图片";
+      }
+    } else {
+      const icon = document.createElement("span");
+      icon.className = "pending-file-icon";
+      icon.textContent = "文件";
+      item.append(icon);
     }
     const remove = document.createElement("button");
     remove.type = "button";
+    remove.className = "pending-remove";
     remove.textContent = "×";
     remove.setAttribute("aria-label", `移除 ${file.name}`);
     remove.addEventListener("click", () => {
       if (send.disabled) return;
-      selectedFiles.splice(selectedFiles.indexOf(file), 1);
+      selectedFiles.splice(index, 1);
       showSelectedFiles();
     });
     item.append(remove);
     list.append(item);
-  }
+  });
+  const add = document.createElement("button");
+  add.type = "button";
+  add.className = "pending-add";
+  add.textContent = "+";
+  add.setAttribute("aria-label", "继续添加图片");
+  add.onclick = () => imageFiles.click();
+  if (selectedFiles.length < 16) list.append(add);
+  clearFiles.classList.toggle("hidden", selectedFiles.length < 2);
 }
 
 async function selectAttachments(inputNode) {
@@ -207,32 +215,38 @@ document.querySelector("#imageCropApply").addEventListener("click", async () => 
 function showUploadFeedback(text, filesToSend) {
   uploadFeedback?.remove();
   empty.remove();
-  const bubble = document.createElement("div");
   const group = document.createElement("div");
-  const content = document.createElement("div");
-  const state = document.createElement("span");
-  const objectUrls = [];
   group.className = "message-group human-group pending-upload";
+  const content = document.createElement("div");
   content.className = "message-content";
-  bubble.className = "message human";
-  bubble.textContent = text || "请查看我发送的附件。";
-  for (const file of filesToSend) {
-    const url = URL.createObjectURL(file);
-    objectUrls.push(url);
-    appendAttachment(bubble, { name: file.name, kind: imageType(file) ? "image" : "file" }, url);
+  const objectUrls = filesToSend.map(file => URL.createObjectURL(file));
+  if (text) {
+    const bubble = document.createElement("div");
+    bubble.className = "message human";
+    bubble.textContent = text;
+    content.append(bubble);
   }
+  const attachments = filesToSend.map((file, index) => ({
+    name: file.name, kind: imageType(file) ? "image" : "file", url: objectUrls[index],
+  }));
+  const bubbles = [];
+  appendImageGallery(bubbles, attachments);
+  bubbles.forEach(bubble => content.append(bubble));
+  const state = document.createElement("span");
   state.className = "upload-state";
-  state.textContent = "正在上传…";
-  bubble.append(state);
-  content.append(bubble);
+  const spinner = document.createElement("span");
+  spinner.className = "upload-spinner";
+  spinner.setAttribute("aria-hidden", "true");
+  state.append(spinner);
+  state.setAttribute("aria-label", "正在上传图片");
+  content.append(state);
   group.append(messageAvatar("sienna"), content);
   messages.append(group);
   schedulePinToLatest();
   return {
-    sending() {
-      state.textContent = "正在发送…";
-    },
+    sending() { state.setAttribute("aria-label", "正在发送消息"); },
     fail(message = "上传失败，请重试") {
+      spinner.remove();
       state.classList.add("upload-failed");
       state.textContent = message;
     },
@@ -243,7 +257,11 @@ function showUploadFeedback(text, filesToSend) {
   };
 }
 
+const completedImageUploads = new WeakMap();
+
 async function upload(file) {
+  const cached = completedImageUploads.get(file);
+  if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
   try {
@@ -283,7 +301,10 @@ async function upload(file) {
         throw new Error(`上传被拒绝 · HTTP ${response.status} · ${result?.error || result?.detail || "服务器未提供错误说明"}`);
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
-      if (received === bytes.length && result?.url) return result;
+      if (received === bytes.length && result?.url) {
+        completedImageUploads.set(file, result);
+        return result;
+      }
       if (received < bytes.length && result?.received === received) continue;
       fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
       throw new Error("上传响应不完整，请重试");
