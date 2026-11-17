@@ -257,7 +257,11 @@ function showUploadFeedback(text, filesToSend) {
   };
 }
 
+const completedImageUploads = new WeakMap();
+
 async function upload(file) {
+  const cached = completedImageUploads.get(file);
+  if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
   try {
@@ -297,7 +301,10 @@ async function upload(file) {
         throw new Error(`上传被拒绝 · HTTP ${response.status} · ${result?.error || result?.detail || "服务器未提供错误说明"}`);
       }
       const received = offset + Math.min(128 * 1024, bytes.length - offset);
-      if (received === bytes.length && result?.url) return result;
+      if (received === bytes.length && result?.url) {
+        completedImageUploads.set(file, result);
+        return result;
+      }
       if (received < bytes.length && result?.received === received) continue;
       fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
       throw new Error("上传响应不完整，请重试");
