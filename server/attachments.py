@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import re
+import time
 from uuid import uuid4
 
 from fastapi import HTTPException
@@ -26,6 +27,37 @@ class AttachmentStore:
     def __init__(self, root: str | Path, max_bytes: int = 50 * 1024 * 1024):
         self.root = Path(root)
         self.max_bytes = max_bytes
+        self.pending_images = {}
+
+    def upload_image_chunk(self, upload_id: str, offset: int, total: int, name: str, mime: str, data: bytes):
+        now = time.monotonic()
+        self.pending_images = {key: value for key, value in self.pending_images.items() if now - value["updated"] < 600}
+        if not re.fullmatch(r"[0-9a-f]{32}", upload_id) or type(offset) is not int or type(total) is not int:
+            raise HTTPException(status_code=400, detail="invalid upload")
+        if not 0 < total <= self.max_bytes or not 0 <= offset < total or not 0 < len(data) <= 128 * 1024 or offset + len(data) > total:
+            raise HTTPException(status_code=400, detail="invalid image chunk")
+        if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"} or not isinstance(name, str) or not 0 < len(name) <= 120:
+            raise HTTPException(status_code=400, detail="invalid image metadata")
+        pending = self.pending_images.get(upload_id)
+        if pending is None:
+            if offset != 0 or len(self.pending_images) >= 4:
+                raise HTTPException(status_code=409, detail="upload unavailable")
+            pending = {"name": name, "mime": mime, "total": total, "data": bytearray(), "updated": now}
+            self.pending_images[upload_id] = pending
+        if (pending["name"], pending["mime"], pending["total"], len(pending["data"])) != (name, mime, total, offset):
+            raise HTTPException(status_code=409, detail="unexpected image chunk")
+        pending["data"].extend(data)
+        pending["updated"] = now
+        if len(pending["data"]) == total:
+            result = self.upload(name, mime, bytes(pending["data"]))
+            del self.pending_images[upload_id]
+            return result
+        return {"received": len(pending["data"])}
+
+    def expire_image_chunk(self, upload_id: str):
+        pending = self.pending_images.get(upload_id)
+        if pending is not None and time.monotonic() - pending["updated"] >= 600:
+            del self.pending_images[upload_id]
 
     def upload(self, original_name: str, content_type: str, data: bytes) -> dict[str, object]:
         name = Path(original_name).name[:120]

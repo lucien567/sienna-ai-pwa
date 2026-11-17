@@ -11,7 +11,7 @@ const selectionCode = [
 ].join("\n");
 
 function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa });
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
 }
 
 function makeSelector(context) {
@@ -66,10 +66,25 @@ test("uploads a stable copy of the selected image bytes", async () => {
   const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => bytes };
   const upload = makeUpload(async (_url, options) => {
     assert.equal(options.headers["Content-Type"], "application/json");
-    assert.deepEqual(JSON.parse(options.body), { type: "image/jpeg", data: "AQID" });
-    return { ok: true, json: async () => ({ name: file.name }) };
+    assert.deepEqual(JSON.parse(options.body), { id: "a".repeat(32), offset: 0, total: 3, name: "photo.jpg", type: "image/jpeg", data: "AQID" });
+    return { ok: true, json: async () => ({ name: file.name, url: "/relay/uploads/test.jpg" }) };
   });
   assert.equal((await upload(file)).name, "photo.jpg");
+});
+
+test("sends large images in order without changing their bytes", async () => {
+  const bytes = Uint8Array.from({ length: 300000 }, (_, index) => index % 256);
+  const chunks = [];
+  const upload = makeUpload(async (_url, options) => {
+    const chunk = JSON.parse(options.body);
+    assert.equal(chunk.offset, chunks.reduce((sum, item) => sum + item.length, 0));
+    chunks.push(Buffer.from(chunk.data, "base64"));
+    const received = chunk.offset + chunks.at(-1).length;
+    return { ok: true, json: async () => received === bytes.length ? { name: "photo.jpg", url: "/relay/uploads/test.jpg" } : { received } };
+  });
+  await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(chunks.length, 3);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(bytes));
 });
 
 test("distinguishes an unreadable file from a network failure", async () => {

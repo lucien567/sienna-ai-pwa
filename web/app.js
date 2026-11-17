@@ -3781,19 +3781,45 @@ async function upload(file) {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
   const type = imageType(file);
-  let body = data;
-  try {
-    if (type) {
-      const bytes = new Uint8Array(data);
-      let binary = "";
-      for (let offset = 0; offset < bytes.length; offset += 32768) {
-        binary += String.fromCharCode(...bytes.subarray(offset, offset + 32768));
+  if (type) {
+    const bytes = new Uint8Array(data);
+    const id = crypto.randomUUID().replaceAll("-", "");
+    for (let offset = 0; offset < bytes.length; offset += 128 * 1024) {
+      let body;
+      try {
+        const chunk = bytes.subarray(offset, offset + 128 * 1024);
+        let binary = "";
+        for (let index = 0; index < chunk.length; index += 8192) {
+          binary += String.fromCharCode(...chunk.subarray(index, index + 8192));
+        }
+        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(file.name).slice(0, 120).join(""), type, data: btoa(binary) });
+      } catch {
+        if (offset) fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
+        throw new Error(`图片编码失败 · ${size} · 请重试`);
       }
-      body = JSON.stringify({ type, data: btoa(binary) });
+      let response;
+      try {
+        response = await fetch(`${API}/app/upload/image-chunk`, {
+          method: "POST", headers: { ...auth(), "Content-Type": "application/json" }, body,
+        });
+      } catch {
+        fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
+        throw new Error(`文件已读取 · ${size} · 网络发送中断，请重试`);
+      }
+      const result = await response.json().catch(() => null);
+      if (!response.ok) {
+        fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
+        throw new Error(`上传被拒绝 · HTTP ${response.status} · ${result?.error || result?.detail || "服务器未提供错误说明"}`);
+      }
+      const received = offset + Math.min(128 * 1024, bytes.length - offset);
+      if (received === bytes.length && result?.url) return result;
+      if (received < bytes.length && result?.received === received) continue;
+      fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
+      throw new Error("上传响应不完整，请重试");
     }
-  } catch {
-    throw new Error(`图片编码失败 · ${size} · 请重试`);
+    throw new Error("文件为空，无法上传");
   }
+  const body = data;
   let response;
   try {
     response = await fetch(`${API}/app/upload?name=${encodeURIComponent(file.name)}`, {

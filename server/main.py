@@ -966,6 +966,34 @@ async def upload_attachment(request: Request, name: str = Query(min_length=1)) -
     )
 
 
+@app.post("/relay/app/upload/image-chunk")
+async def upload_image_chunk(request: Request) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 180_000:
+            raise HTTPException(status_code=413, detail="body too large")
+        content.extend(chunk)
+    try:
+        payload = json.loads(content)
+        data = base64.b64decode(payload["data"], validate=True)
+        result = attachment_store.upload_image_chunk(
+            payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
+        )
+        if "received" in result:
+            asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
+        return result
+    except (ValueError, TypeError, KeyError, binascii.Error):
+        raise HTTPException(status_code=400, detail="invalid image chunk")
+
+
+@app.delete("/relay/app/upload/image-chunk/{upload_id}", status_code=204)
+async def cancel_image_chunk_upload(upload_id: str) -> Response:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise HTTPException(status_code=400, detail="invalid upload")
+    attachment_store.pending_images.pop(upload_id, None)
+    return Response(status_code=204)
+
+
 @app.get("/relay/uploads/{stored_name}")
 def download_attachment(stored_name: str) -> FileResponse:
     path, mime = attachment_store.read(stored_name)
