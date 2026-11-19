@@ -177,12 +177,13 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         )
 
         async def fake_stream(message, image_paths, model, reasoning_effort):
-            calls.append((message, image_paths, model, reasoning_effort))
+            calls.append((message, [Path(path).read_bytes() for path in image_paths], model, reasoning_effort))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}
 
         with (
             patch("server.main.stream_chat_events", new=fake_stream),
+            patch("server.main.prepare_image", return_value=(b"prepared-image", "image/jpeg")),
             patch("server.main.local_executor.chat_settings", return_value={
                 "model": "gpt-selected", "resolved_model": "gpt-selected",
                 "reasoning_efforts": {"gpt-selected": "high"},
@@ -202,7 +203,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["route"]["model"], "gpt-selected")
         self.assertEqual(calls, [(
             serialize_model_input(model_input),
-            [r"C:\images\scan.png"], "gpt-selected", "high",
+            [b"prepared-image"], "gpt-selected", "high",
         )])
 
     async def test_stream_forwards_selected_model_to_codex_app_server(self):

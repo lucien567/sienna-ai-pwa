@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import re
@@ -163,7 +164,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"messageVoicePlayer", r"clearVoicePlayers", r"await file\.arrayBuffer\(\)",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"body,",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
@@ -701,6 +702,61 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
 
+    async def test_chunked_image_upload_is_authenticated_and_preserves_data(self):
+        payload = {"id": "a" * 32, "offset": 0, "total": 4, "name": "test.jpg", "type": "image/jpeg", "data": "MTI="}
+        body = json.dumps(payload).encode()
+        denied = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", {"Content-Type": "application/json"}, body)
+        self.assertEqual(denied.status_code, 401)
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        first = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, body)
+        self.assertEqual(first.json(), {"received": 2})
+        payload.update(offset=2, data="MzQ=")
+        last = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+        self.assertEqual(last.status_code, 200)
+        downloaded = await self.request("GET", last.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, b"1234")
+
+    async def test_chunked_image_upload_large_and_cancel(self):
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        with patch("server.main.attachment_store", AttachmentStore(Path(self.temporary_directory.name) / "chunk-uploads")):
+            data = bytes(range(256)) * 17531
+            payload = {"id": "b" * 32, "total": len(data), "name": "large.jpg", "type": "image/jpeg"}
+            for offset in range(0, len(data), 128 * 1024):
+                payload.update(offset=offset, data=base64.b64encode(data[offset:offset + 128 * 1024]).decode("ascii"))
+                response = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+                self.assertEqual(response.status_code, 200)
+            downloaded = await self.request("GET", response.json()["url"], headers=headers)
+            self.assertEqual(downloaded.body, data)
+            payload.update(id="c" * 32, offset=0, data=base64.b64encode(data[:128 * 1024]).decode("ascii"))
+            await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+            cancelled = await self.request("DELETE", "/relay/app/upload/image-chunk/" + "c" * 32, headers=headers)
+            self.assertEqual(cancelled.status_code, 204)
+            resumed = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps({**payload, "offset": 128 * 1024}).encode())
+            self.assertEqual(resumed.status_code, 409)
+
+    async def test_json_image_upload_and_validation(self):
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        uploaded = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                      b'{"type":"image/png","data":"MTIzNA=="}')
+        self.assertEqual(uploaded.status_code, 201)
+        downloaded = await self.request("GET", uploaded.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, b"1234")
+        invalid = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                     b'{"type":"image/png","data":"!"}')
+        self.assertEqual(invalid.status_code, 400)
+        oversized = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                       b'{"type":"image/png","data":"MTIzNDU="}')
+        self.assertEqual(oversized.status_code, 413)
+
+        with patch("server.main.attachment_store", AttachmentStore(Path(self.temporary_directory.name) / "json-uploads")):
+            data = b"x" * 819200
+            encoded = base64.b64encode(data).decode("ascii")
+            body = json.dumps({"type": "image/jpeg", "data": encoded}).encode()
+            large = await asgi_request(app, "POST", "/relay/app/upload?name=large.jpg", headers, body)
+            self.assertEqual(large.status_code, 201)
+            downloaded = await self.request("GET", large.json()["url"], headers=headers)
+            self.assertEqual(downloaded.body, data)
+
     async def test_memory_observability_routes_are_authenticated_and_read_only(self):
         unauthorized = await self.request("GET", "/relay/app/memory-center/injections")
         self.assertEqual(unauthorized.status_code, 401)
@@ -776,7 +832,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
                 "POST",
                 "/relay/app/upload?name=over-limit.png",
                 {**headers, "Content-Type": "image/png"},
-                bytes(10 * 1024 * 1024 + 1),
+                bytes(50 * 1024 * 1024 + 1),
             )
             self.assertEqual(too_large.status_code, 413)
             self.assertEqual(too_large.json(), {"error": "body too large"})

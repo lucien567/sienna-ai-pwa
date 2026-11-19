@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=104">
+  <link rel="stylesheet" href="app.css?v=108">
 </head>
 <body>
   <section id="login" class="login">
@@ -81,11 +81,14 @@
       <form id="composer" class="composer">
         <button id="scrollToLatest" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
         <div id="editNotice" class="edit-notice hidden"><span>正在编辑历史消息</span><button id="cancelEdit" type="button">取消</button></div>
-        <div id="pending" class="pending hidden"><span></span><button id="clearFiles" type="button" aria-label="清除附件">×</button></div>
+        <div id="pending" class="pending hidden"><div id="pendingList" class="pending-list"></div><button id="clearFiles" type="button" aria-label="清除所有附件">清除</button></div>
         <div class="composer-row">
           <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
           <div class="composer-toolbar">
-            <label class="attach-button" aria-label="添加附件">＋<input id="files" type="file" multiple hidden></label>
+            <button type="button" id="pickAttachment" class="attach-button" aria-label="添加图片或文件">＋</button>
+            <input id="files" type="file" multiple hidden>
+            <input id="imageFiles" type="file" accept="image/*" multiple hidden>
+            <input id="cameraFile" type="file" accept="image/*" capture="environment" hidden>
             <button id="modelPill" class="model-pill" type="button" aria-haspopup="dialog" aria-controls="modelSheet"><span id="modelPillLabel">模型默认</span><span aria-hidden="true">⌄</span></button>
             <button id="send" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
           </div>
@@ -460,6 +463,20 @@
 
   </main>
 
+  <dialog id="imageCropDialog" class="image-crop-dialog" aria-labelledby="imageCropTitle">
+    <div class="dialog-head"><strong id="imageCropTitle">裁剪图片</strong><button id="imageCropCancel" type="button">取消</button></div>
+    <p class="image-crop-hint">在图片上拖出想保留的范围；不裁剪则保留原图。</p>
+    <p id="imageCropStatus" role="status"></p>
+    <canvas id="imageCropCanvas" aria-label="裁剪图片预览"></canvas>
+    <div class="image-crop-controls">
+      <label>左 <input id="cropLeft" type="range" min="0" max="99" value="0"></label>
+      <label>上 <input id="cropTop" type="range" min="0" max="99" value="0"></label>
+      <label>右 <input id="cropRight" type="range" min="1" max="100" value="100"></label>
+      <label>下 <input id="cropBottom" type="range" min="1" max="100" value="100"></label>
+    </div>
+    <div class="dialog-footer"><button id="imageCropReset" class="secondary-button" type="button">重置范围</button><button id="imageCropRotate" class="secondary-button" type="button">旋转</button><button id="imageCropApply" type="button">使用裁剪</button></div>
+  </dialog>
+
   <dialog id="conversationDialog" class="side-drawer" data-drawer-side="left" aria-labelledby="conversationDrawerTitle">
     <div class="dialog-head">
       <button id="closeConversations" class="drawer-trigger" type="button" aria-label="关闭会话列表"><svg viewBox="0 0 28 28" aria-hidden="true"><rect x="5" y="7" width="15" height="14" rx="4"/><rect x="10" y="4" width="13" height="14" rx="4"/></svg></button>
@@ -578,6 +595,6 @@
     </section>
   </dialog>
 
-  <script type="module" src="app.js?v=110"></script>
+  <script type="module" src="app.js?v=120"></script>
 </body>
 </html>

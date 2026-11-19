@@ -1,11 +1,15 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import asyncio
+import base64
+import binascii
 import os
 import gzip
 import hmac
 import json
+import io
 import re
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
@@ -38,6 +42,7 @@ from server.codex_chat import (
 from server.context_projection import SummaryRequest, estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
 from server.model_input import (
     ModelInput,
@@ -104,7 +109,7 @@ async def voice_error(request: Request, error: TTSError):
 _UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
-    int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
+    int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 50 * 1024 * 1024),
 )
 avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
@@ -206,7 +211,7 @@ class ReplySend(BaseModel):
     agent_id: str = Field(default="codex", min_length=1, max_length=50)
     provider_id: str = Field(default="", max_length=50)
     text: str = Field(default="", max_length=100_000)
-    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
+    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=16)
 
 
 class ReplyRetry(BaseModel):
@@ -410,11 +415,6 @@ async def collect_codex_reply(
     reply = ""
     succeeded = False
     usage: dict[str, object] = {}
-    image_paths = [
-        str(item["path"])
-        for item in attachments
-        if item.get("kind") == "image" and item.get("path")
-    ]
     context_observer = external.get("_context_prepared_observer")
     if callable(context_observer):
         context_observer(context_items)
@@ -428,30 +428,39 @@ async def collect_codex_reply(
         selected_model, chat_settings.get("reasoning_efforts"), capabilities,
     )
     personalization = str(external.get("personalization") or "")
-    events = (
-        stream_chat_events(
-            prompt, image_paths, selected_model, selected_effort,
-            personalization=personalization,
+    with tempfile.TemporaryDirectory(prefix="sienna-model-images-") as directory:
+        image_paths = []
+        for item in attachments:
+            if item.get("kind") != "image" or not item.get("path"):
+                continue
+            data, mime = prepare_image(str(item["path"]), str(item.get("mime") or ""))
+            path = Path(directory) / f"{len(image_paths)}{'.gif' if mime == 'image/gif' else '.jpg'}"
+            path.write_bytes(data)
+            image_paths.append(str(path))
+        events = (
+            stream_chat_events(
+                prompt, image_paths, selected_model, selected_effort,
+                personalization=personalization,
+            )
+            if personalization else stream_chat_events(
+                prompt, image_paths, selected_model, selected_effort,
+            )
         )
-        if personalization else stream_chat_events(
-            prompt, image_paths, selected_model, selected_effort,
-        )
-    )
-    async for event in events:
-        if event.get("type") == "chunk" and isinstance(event.get("content"), str):
-            delta = str(event["content"])
-            reply += delta
-            observer = external.get("_reply_delta_observer")
-            if callable(observer):
-                observer(delta)
-        elif event.get("type") == "provider_diagnostic":
-            observer = external.get("_provider_diagnostic_observer")
-            if callable(observer):
-                observer(str(event.get("phase") or ""))
-        elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
-            usage = dict(event["usage"])
-        elif event.get("type") == "done":
-            succeeded = event.get("ok") is True
+        async for event in events:
+            if event.get("type") == "chunk" and isinstance(event.get("content"), str):
+                delta = str(event["content"])
+                reply += delta
+                observer = external.get("_reply_delta_observer")
+                if callable(observer):
+                    observer(delta)
+            elif event.get("type") == "provider_diagnostic":
+                observer = external.get("_provider_diagnostic_observer")
+                if callable(observer):
+                    observer(str(event.get("phase") or ""))
+            elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
+                usage = dict(event["usage"])
+            elif event.get("type") == "done":
+                succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
     return {"text": reply, "route": codex_route(selected_model), "usage": {
@@ -990,15 +999,78 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
 @app.post("/relay/app/upload", status_code=201)
 async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
     content = bytearray()
+    encoded = request.headers.get("content-type", "").split(";", 1)[0].lower() == "application/json"
+    limit = ((attachment_store.max_bytes + 2) // 3 * 4 + 1024) if encoded else attachment_store.max_bytes
     async for chunk in request.stream():
-        if len(content) + len(chunk) > attachment_store.max_bytes:
+        if len(content) + len(chunk) > limit:
             raise HTTPException(status_code=413, detail="body too large")
         content.extend(chunk)
+    content_type = request.headers.get("content-type", "application/octet-stream")
+    if encoded:
+        try:
+            payload = json.loads(content)
+            content_type = payload["type"]
+            if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+                raise ValueError("unsupported image type")
+            content = base64.b64decode(payload["data"], validate=True)
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            raise HTTPException(status_code=400, detail="invalid image data")
     return attachment_store.upload(
         name,
-        request.headers.get("content-type", "application/octet-stream"),
+        content_type,
         bytes(content),
     )
+
+
+@app.post("/relay/app/upload/image-chunk")
+async def upload_image_chunk(request: Request) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 180_000:
+            raise HTTPException(status_code=413, detail="body too large")
+        content.extend(chunk)
+    try:
+        payload = json.loads(content)
+        data = base64.b64decode(payload["data"], validate=True)
+        result = attachment_store.upload_image_chunk(
+            payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
+        )
+        if "received" in result:
+            asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
+        return result
+    except (ValueError, TypeError, KeyError, binascii.Error):
+        raise HTTPException(status_code=400, detail="invalid image chunk")
+
+
+@app.delete("/relay/app/upload/image-chunk/{upload_id}", status_code=204)
+async def cancel_image_chunk_upload(upload_id: str) -> Response:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise HTTPException(status_code=400, detail="invalid upload")
+    attachment_store.pending_images.pop(upload_id, None)
+    return Response(status_code=204)
+
+
+@app.get("/relay/uploads/{stored_name}/thumbnail")
+def thumbnail_attachment(stored_name: str) -> Response:
+    """Small preview only; the original remains unchanged for model vision and full view."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    path, mime = attachment_store.read(stored_name)
+    if not mime.startswith("image/"):
+        raise HTTPException(status_code=404, detail="not an image")
+    try:
+        with Image.open(path) as source:
+            # GIF thumbnails use the first frame; the original is still available.
+            preview = ImageOps.exif_transpose(source)
+            preview.thumbnail((480, 480))
+            if preview.mode not in ("RGB", "L"):
+                preview = preview.convert("RGB")
+            output = io.BytesIO()
+            preview.save(output, format="JPEG", quality=76, optimize=True)
+    except (OSError, ValueError, UnidentifiedImageError):
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+    return Response(content=output.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/relay/uploads/{stored_name}")

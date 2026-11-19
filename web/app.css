@@ -83,6 +83,22 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .pending { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; color: #5e6d78; font-size: .84rem; }
 .pending span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pending button { min-width: auto; padding: 2px 8px; background: transparent; color: #7b5550; }
+.pending-list { display:flex; min-width:0; gap:8px; overflow-x:auto; padding:3px 2px; }
+.pending-item { display:flex; flex:none; align-items:center; gap:6px; max-width:240px; padding:5px 7px; border:1px solid rgba(156,185,205,.35); border-radius:14px; background:rgba(239,247,252,.92); }
+.pending-item img { width:38px; height:38px; flex:none; border-radius:9px; object-fit:cover; }
+.pending-item span { max-width:110px; }
+.pending-item button { min-height:36px; min-width:36px; padding:4px; color:#527895; }
+.attachment-menu { position:relative; }
+.attachment-menu > summary { list-style:none; }
+.attachment-menu > summary::-webkit-details-marker { display:none; }
+.attachment-menu-options { position:absolute; z-index:8; left:0; bottom:calc(100% + 8px); display:flex; gap:6px; padding:8px; border:1px solid rgba(255,255,255,.9); border-radius:18px; background:#edf5fb; box-shadow:0 12px 30px rgba(45,75,98,.2); }
+.attachment-menu-options button { min-width:58px; min-height:44px; padding:8px; border-radius:12px; background:rgba(255,255,255,.75); color:#466c88; white-space:nowrap; }
+.image-crop-dialog { width:min(620px,calc(100% - 24px)); max-height:90dvh; overflow-y:auto; }
+.image-crop-hint { margin:12px 16px; color:#638198; font-size:.8rem; }
+#imageCropCanvas { display:block; width:auto; max-width:calc(100% - 24px); max-height:45dvh; margin:0 auto; touch-action:none; object-fit:contain; }
+.image-crop-controls { display:grid; grid-template-columns:1fr 1fr; gap:6px 12px; padding:12px 16px; }
+.image-crop-controls label { display:flex; gap:6px; align-items:center; color:#638198; font-size:.78rem; }
+.image-crop-controls input { min-width:0; width:100%; }
 
 :where(button, summary, .attach-button, [role="tab"]) { -webkit-tap-highlight-color: transparent; -webkit-user-select: none; user-select: none; }
 :where(button, summary, .attach-button, [role="tab"]):focus-visible { outline: 2px solid #778c78; outline-offset: 2px; }
@@ -2420,3 +2436,43 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .summary-preview { padding:14px; border:1px solid rgba(145,185,211,.38); border-radius:14px; background:rgba(245,250,253,.75); }
 .summary-preview textarea { min-height:210px; }
 .summary-preview .dialog-footer { padding:12px 0 0; }
+
+/* Compact image messages: keep the existing text bubbles untouched. */
+.message.image-message { padding: 0; background: transparent; box-shadow: none; border: 0; max-width: 100%; }
+.chat-image-gallery { display: grid; width: min(208px, 57vw); gap: 4px; overflow: hidden; border-radius: 13px; }
+.chat-image-gallery.image-count-1 { width: min(112px, 34vw); }
+.chat-image-gallery.image-count-2 { grid-template-columns: repeat(2, 1fr); }
+.chat-image-gallery.image-count-3, .chat-image-gallery.image-count-4, .chat-image-gallery.image-count-5 { grid-template-columns: repeat(2, 1fr); grid-template-rows: repeat(2, 96px); }
+.chat-image-gallery.image-count-3 .chat-image-slot:first-child { grid-row: span 2; }
+.chat-image-slot { position: relative; min-width: 0; overflow: hidden; border-radius: 9px; }
+.chat-image { display: block; width: 100%; height: 100%; padding: 0; border: 0; background: #cbddea55; cursor: zoom-in; overflow: hidden; border-radius: inherit; }
+.chat-image img { display: block; width: 100%; height: 100%; max-height: none; object-fit: cover; border-radius: inherit; }
+.image-count-1 .chat-image { max-height: 152px; }
+.image-count-1 .chat-image img { height: auto; max-height: 152px; object-fit: contain; }
+.image-count-2 .chat-image-slot { height: 104px; }
+.chat-image-more { position: absolute; inset: 0; display: grid; place-items: center; background: #203c57a3; color: white; font-size: 1.35rem; pointer-events: none; }
+.image-load-error { min-height: 70px; background: #e7edf3; }
+.image-viewer { position: fixed; inset: 0; z-index: 10000; display: flex; align-items: center; justify-content: center; background: #111b27ed; touch-action: pan-y; }
+.image-viewer img { max-width: 96vw; max-height: 86dvh; object-fit: contain; }
+.image-viewer img.zoomed { max-width: none; max-height: none; width: auto; height: auto; transform: scale(1.8); }
+.image-viewer button { position: absolute; z-index: 1; color: white; border: 0; background: #243b56a8; border-radius: 50%; width: 42px; height: 42px; font-size: 26px; }
+.image-viewer-close { top: max(18px, env(safe-area-inset-top)); right: 18px; }
+.image-viewer-prev { left: 8px; top: 50%; }
+.image-viewer-next { right: 8px; top: 50%; }
+.image-viewer-count { position: absolute; bottom: 27px; color: white; }
+.image-viewer-save { position: absolute; bottom: 22px; right: 18px; color: white; font-size: .85rem; }
+.pending { flex-wrap: wrap; padding: 6px 0; }
+.pending-list { display: flex; flex: 1 1 auto; gap: 8px; overflow-x: auto; padding: 4px; }
+.pending-item { position: relative; flex: 0 0 70px; height: 76px; border-radius: 12px; overflow: hidden; background: #d8e6f2; }
+.pending-item img { width: 100%; height: 100%; object-fit: cover; cursor: pointer; }
+.pending-file-icon { display: grid; place-items: center; height: 100%; font-size: .8rem; }
+.pending-item .pending-remove { position: absolute; top: 2px; right: 2px; min-width: 23px; width: 23px; height: 23px; padding: 0; border-radius: 50%; background: #1b324bbd; color: white; font-size: 18px; }
+.pending-add { flex: 0 0 62px; height: 76px; border: 1px dashed #8faec5; border-radius: 12px; background: #d9e8f466; color: #577993; font-size: 26px; }
+.pending-upload { opacity: 1; }
+.pending-upload .chat-image-gallery { opacity: .74; }
+.pending-upload .image-message { position: relative; }
+.pending-upload .upload-state { display: grid; place-items: center; pointer-events: none; }
+.pending-upload .image-upload-state { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; }
+.upload-spinner { display: block; width: 34px; height: 34px; border: 3px solid #ffffffa0; border-top-color: #6f99b8bb; border-radius: 50%; animation: image-upload-spin .9s linear infinite; }
+@keyframes image-upload-spin { to { transform: rotate(360deg); } }
+.pending-upload .upload-state.upload-failed { position: relative; width: auto; height: auto; margin: 6px 0; pointer-events: auto; }

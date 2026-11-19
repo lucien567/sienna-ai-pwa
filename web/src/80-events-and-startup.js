@@ -45,6 +45,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
+  imageFiles.disabled = true;
+  cameraFile.disabled = true;
   clearFiles.disabled = true;
   send.setAttribute("aria-busy", "true");
   input.value = "";
@@ -52,10 +54,17 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
-    if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
+    if (filesToSend.length) {
+      uploadFeedback = showUploadFeedback(text, filesToSend);
+      // Already shown in the chat: avoid a duplicate preview in the composer.
+      pendingFiles.classList.add("hidden");
+    }
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
-    const attachments = await Promise.all(filesToSend.map(upload));
+    const attachments = [];
+    for (const file of filesToSend) attachments.push(await upload(file));
     phase = "send";
+    uploadFeedback?.sending();
+    status.textContent = "正在发送…";
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
@@ -96,6 +105,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     if (savedByStream) {
       uploadFeedback?.remove();
       uploadFeedback = null;
+      selectedFiles = [];
+      files.value = "";
+      showSelectedFiles();
       conversationBound = true;
       showTypingIndicator();
       status.textContent = "等待模型响应";
@@ -103,22 +115,23 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       input.value = draft;
       resizeComposer();
       hideTypingIndicator();
-      if (phase === "upload") {
-      uploadFeedback?.fail(error.message);
-      status.textContent = error.message;
-    } else {
       uploadFeedback?.remove();
       uploadFeedback = null;
-      status.textContent = error.message === "provider_id is not configured"
-        ? "这条线路尚未配置"
-        : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
-      }
+      // Restore unchanged candidates on failure so retry needs no reselection.
+      if (filesToSend.length) pendingFiles.classList.remove("hidden");
+      showMemoryToast(error.message, true, 4000);
+      status.textContent = phase === "upload" ? error.message
+        : error.message === "provider_id is not configured"
+          ? "这条线路尚未配置"
+          : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
     }
   } finally {
     send.disabled = false;
     input.readOnly = false;
     conversationsButton.disabled = false;
     files.disabled = false;
+    imageFiles.disabled = false;
+    cameraFile.disabled = false;
     clearFiles.disabled = false;
     send.removeAttribute("aria-busy");
     if (keepComposerFocus) input.focus();
@@ -356,9 +369,16 @@ if (window.visualViewport) {
   syncKeyboardViewport();
 }
 
-files.addEventListener("change", () => {
-  selectedFiles = Array.from(files.files).slice(0, 4);
-  showSelectedFiles();
+[files, imageFiles, cameraFile].forEach(inputNode => inputNode.addEventListener("change", async () => {
+  send.disabled = true;
+  try {
+    await selectAttachments(inputNode);
+  } finally {
+    send.disabled = false;
+  }
+}));
+document.querySelector("#pickAttachment").addEventListener("click", () => {
+  if (!send.disabled) files.click();
 });
 clearFiles.addEventListener("click", () => {
   selectedFiles = [];

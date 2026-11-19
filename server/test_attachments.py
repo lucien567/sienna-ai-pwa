@@ -1,6 +1,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi import HTTPException
 
@@ -47,6 +48,37 @@ class AttachmentStoreTest(unittest.TestCase):
         with self.assertRaises(HTTPException) as error:
             self.store.resolve([{"url": "/relay/uploads/../secret.txt"}])
         self.assertEqual(error.exception.status_code, 400)
+
+    def test_gif_is_resolved_as_an_image(self):
+        uploaded = self.store.upload("animation.gif", "image/gif", b"GIF8")
+        self.assertEqual(uploaded["kind"], "image")
+        self.assertEqual(self.store.resolve([uploaded])[0]["mime"], "image/gif")
+
+    def test_image_chunks_require_order_and_preserve_original(self):
+        upload_id = "a" * 32
+        self.assertEqual(self.store.upload_image_chunk(upload_id, 0, 4, "x.jpg", "image/jpeg", b"12"), {"received": 2})
+        with self.assertRaises(HTTPException):
+            self.store.upload_image_chunk(upload_id, 3, 4, "x.jpg", "image/jpeg", b"4")
+        self.assertEqual(list(self.root.iterdir()), [])
+        result = self.store.upload_image_chunk(upload_id, 2, 4, "x.jpg", "image/jpeg", b"34")
+        path, mime = self.store.read(result["url"].removeprefix("/relay/uploads/"))
+        self.assertEqual(path.read_bytes(), b"1234")
+        self.assertEqual(mime, "image/jpeg")
+        self.assertEqual(self.store.pending_images, {})
+
+    def test_abandoned_image_chunks_expire(self):
+        with patch("server.attachments.time.monotonic", return_value=1):
+            self.store.upload_image_chunk("b" * 32, 0, 4, "x.jpg", "image/jpeg", b"12")
+        with patch("server.attachments.time.monotonic", return_value=602):
+            self.store.expire_image_chunk("b" * 32)
+        self.assertEqual(self.store.pending_images, {})
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_multiple_images_are_not_silently_truncated(self):
+        uploaded = [self.store.upload(f"{index}.png", "image/png", b"1234") for index in range(5)]
+        self.assertEqual(len(self.store.resolve(uploaded)), 5)
+        with self.assertRaises(HTTPException):
+            self.store.resolve(uploaded * 4)
 
 
 if __name__ == "__main__":

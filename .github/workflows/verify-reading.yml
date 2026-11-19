@@ -12,6 +12,10 @@ on:
       - "server/test_space_context.py"
       - "server/test_streaming.py"
       - "server/integrations.py"
+      - "server/image_input.py"
+      - "server/attachments.py"
+      - "server/test_image_input.py"
+      - "server/test_attachments.py"
       - "server/codex_chat.py"
       - "server/codex_app_server.py"
       - "server/context_projection.py"
@@ -29,6 +33,11 @@ on:
       - "server/replies.py"
       - "server/space_context.py"
       - "server/context_projection.py"
+      - "server/image_input.py"
+      - "server/attachments.py"
+      - "server/test_image_input.py"
+      - "server/test_attachments.py"
+      - "requirements.txt"
       - "server/test_context_projection.py"
       - "server/test_usage_stats.py"
       - "server/storage.py"
@@ -63,6 +72,8 @@ jobs:
         run: node --test web/test_reading_streaming.mjs
       - name: Run memory center interaction regression tests
         run: node --test web/test_memory_center.mjs
+      - name: Run image upload regression tests
+        run: node --test web/test_image_upload.mjs
       - name: Install server dependencies
         run: python -m pip install -r requirements.txt
       - name: Run co-reading tests
@@ -75,6 +86,8 @@ jobs:
           server.test_main.ContextOrchestrationTest.test_regeneration_previews_original_messages_without_overwriting_until_confirmed
           server.test_main.ContextOrchestrationTest.test_regeneration_rejects_invalid_generated_evidence_and_preserves_summary
           -v
+      - name: Run image attachment tests
+        run: python -m unittest server.test_image_input server.test_attachments -v
       - name: Run personalization and settings regression tests
         run: >-
           python -m unittest
