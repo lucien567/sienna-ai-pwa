@@ -25,9 +25,8 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   model: "对话模型",
-  memory: "记忆系统",
+  memory: "记忆与摘要",
   personalization: "个性化",
-  "chat-display": "聊天显示",
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
@@ -58,6 +57,7 @@ let modelSheetSignature = null;
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
   chatModelSettings = result.chat_model || chatModelSettings;
+  summarySettingsData = result.summary_settings || summarySettingsData;
   codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
   codexModelCapabilities = Array.isArray(result.codex_model_capabilities)
     ? result.codex_model_capabilities
@@ -149,6 +149,74 @@ function availableChatModels() {
   }
   return items;
 }
+
+function summaryModelValue(item) {
+  return JSON.stringify({
+    model_provider: item.provider_id,
+    model: item.model || "",
+    profile_id: item.profile_id || "",
+  });
+}
+
+function renderSummaryModelSettings() {
+  const field = document.querySelector("#summaryModelSelect");
+  if (!field) return;
+  const follow = document.createElement("option");
+  follow.value = "follow";
+  follow.textContent = "跟随当前会话模型";
+  const choices = availableChatModels().map(item => {
+    const option = document.createElement("option");
+    option.value = summaryModelValue(item);
+    option.textContent = item.provider_label + " · " + item.display_name;
+    return option;
+  });
+  field.replaceChildren(follow, ...choices);
+  const configured = {
+    model_provider: summarySettingsData.model_provider || "follow",
+    model: summarySettingsData.model || "",
+    profile_id: summarySettingsData.profile_id || "",
+  };
+  const selected = configured.model_provider === "follow" ? "follow" : JSON.stringify(configured);
+  if (![...field.options].some(option => option.value === selected)) {
+    const missing = document.createElement("option");
+    missing.value = selected;
+    missing.textContent = "先前选择的模型（当前未在模型列表）";
+    field.append(missing);
+  }
+  field.value = selected;
+}
+
+document.querySelector("#saveSummaryModel").addEventListener("click", async () => {
+  const button = document.querySelector("#saveSummaryModel");
+  const field = document.querySelector("#summaryModelSelect");
+  const notice = document.querySelector("#summaryModelNotice");
+  button.disabled = true;
+  notice.textContent = "正在保存摘要模型…";
+  try {
+    const selection = field.value === "follow"
+      ? {model_provider: "follow", model: "", profile_id: ""}
+      : JSON.parse(field.value);
+    // Read the latest settings so this selection never overwrites rules
+    // saved from the separate memory-summary screen.
+    const original = await fetch(`${API}/app/settings/summary`);
+    const originalData = await original.json();
+    if (!original.ok) throw new Error(originalData.error || "无法读取摘要设置");
+    const response = await fetch(`${API}/app/settings/summary`, {
+      method: "PUT",
+      headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({...originalData.summary, ...selection}),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || result.detail || "保存失败");
+    summarySettingsData = result.summary;
+    renderSummaryModelSettings();
+    notice.textContent = "已保存摘要专用模型。之后生成摘要时生效。";
+  } catch (error) {
+    notice.textContent = "保存失败：" + error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function isActiveChatModel(item, active) {
   if (item.provider_id !== active.provider_id) return false;
@@ -500,7 +568,7 @@ function showProfileFields() {
 }
 
 async function ensureSelectedProviderVision(filesToSend) {
-  const hasImage = filesToSend.some(file => file.type.startsWith("image/"));
+  const hasImage = filesToSend.some(file => imageType(file));
   if (!hasImage || !isExternalProvider(providerId)) return;
   if (!settingsData.length) {
     const response = await fetch(`${API}/app/settings`);
@@ -533,6 +601,7 @@ async function loadSettings() {
     const result = await response.json();
     settingsData = result.claude;
     chatModelSettings = result.chat_model || {};
+    summarySettingsData = result.summary_settings || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
@@ -542,6 +611,7 @@ async function loadSettings() {
     document.querySelector("#personalizationText").value = result.personalization?.instructions || "";
     document.querySelector("#personalizationMessage").textContent = "";
     showSettingsProviders();
+    renderSummaryModelSettings();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
     document.querySelector("#saveChatModel").disabled = false;
@@ -588,12 +658,31 @@ function applyAvatarPayload(payload) {
   renderAvatarSettings();
 }
 
+const avatarExpanded = { lucien: false, sienna: false };
+document.querySelectorAll("[data-avatar-expand]").forEach(button => {
+  button.addEventListener("click", () => {
+    const owner = button.dataset.avatarExpand;
+    avatarExpanded[owner] = !avatarExpanded[owner];
+    renderAvatarSettings();
+  });
+});
+
 function renderAvatarSettings() {
   for (const owner of ["lucien", "sienna"]) {
     const gallery = document.querySelector(`[data-avatar-gallery="${owner}"]`);
     if (!gallery) continue;
     const profile = avatarProfiles[owner];
-    gallery.replaceChildren(...profile.items.map(item => {
+    // Newest uploads first; show a short row unless the user opens the gallery.
+    const ordered = [...profile.items].reverse();
+    const items = avatarExpanded[owner] ? ordered : ordered.slice(0, 4);
+    const expand = document.querySelector(`[data-avatar-expand="${owner}"]`);
+    gallery.parentElement.classList.toggle("expanded", avatarExpanded[owner]);
+    if (expand) {
+      expand.classList.toggle("hidden", ordered.length <= 4);
+      expand.textContent = avatarExpanded[owner] ? "收起" : `查看全部（${ordered.length}）`;
+      expand.setAttribute("aria-expanded", String(avatarExpanded[owner]));
+    }
+    gallery.replaceChildren(...items.map(item => {
       const favorite = document.createElement("div");
       favorite.className = "avatar-favorite";
       const select = document.createElement("button");
@@ -953,7 +1042,14 @@ async function refreshReplyDiagnostics() {
     const { items = [] } = await response.json();
     target.replaceChildren();
     if (!items.length) { target.textContent = "还没有可用的回复诊断。新的回复会持续记录。"; return; }
-    for (const item of items) {
+    const more = document.createElement("details");
+    more.className = "reply-diagnostics-more";
+    const moreLabel = document.createElement("summary");
+    moreLabel.textContent = `更多回复记录（${Math.max(0, items.length - 3)}）`;
+    const moreList = document.createElement("div");
+    moreList.className = "reply-diagnostics-more-list";
+    more.append(moreLabel, moreList);
+    for (const [index, item] of items.entries()) {
       const card = document.createElement("article");
       card.className = "reply-diagnostic-card";
       const header = document.createElement("div");
@@ -997,8 +1093,9 @@ async function refreshReplyDiagnostics() {
       ]) fields.append(usageField(label, value));
       detail.append(fields);
       card.append(header, row, detail);
-      target.append(card);
+      (index < 3 ? target : moreList).append(card);
     }
+    if (items.length > 3) target.append(more);
   } catch (error) {
     target.textContent = `读取失败：${error.message}`;
   }

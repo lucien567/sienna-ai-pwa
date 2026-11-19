@@ -6,12 +6,14 @@ import asyncio
 import json
 import logging
 import math
+import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
 from server.xinchao_bridge import is_user_originated_sender
+from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_settings
 
 
 _LOG = logging.getLogger(__name__)
@@ -22,7 +24,7 @@ _FALLBACK_TOKENS = 24_000
 _MAX_CAPSULE_TOKENS = 2_000
 _MAX_REBUILD_TOKENS = 200_000
 _MESSAGE_OVERHEAD = 8
-_SUMMARY_TIMEOUT_SECONDS = 45
+_SUMMARY_TIMEOUT_SECONDS = 180
 
 
 @dataclass(frozen=True)
@@ -31,6 +33,8 @@ class SummaryRequest:
     messages: list[dict[str, object]]
     proposed_covered_through_message_id: int
     rebuild: bool
+    manual_revision: dict[str, object] | None = None
+    target_tokens: int = 2_000
 
 
 @dataclass(frozen=True)
@@ -69,17 +73,53 @@ def _capsule_tokens(value: dict[str, object]) -> int:
     return estimate_text_tokens(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
+def capsule_as_text(value: dict[str, object] | None) -> str:
+    """Render either the legacy structured capsule or a new free-text summary."""
+    if not value:
+        return ""
+    if isinstance(value.get("text"), str):
+        return str(value["text"]).strip()
+    blocks = [
+        str(item.get("text") or "").strip()
+        for item in value.get("items", [])
+        if isinstance(item, dict)
+    ]
+    bridge = str(value.get("bridge") or "").strip()
+    if bridge:
+        blocks.append("接续说明：" + bridge)
+    return "\n\n".join(block for block in blocks if block)
+
+
 def _valid_capsule(
     value: object,
     messages_by_id: dict[int, dict[str, object]],
     conversation_id: str,
     covered_through: int,
+    target_tokens: int = 2_000,
 ) -> dict[str, object] | None:
-    if not isinstance(value, dict) or _capsule_tokens(value) > _MAX_CAPSULE_TOKENS:
+    if not isinstance(value, dict):
+        return None
+    if isinstance(value.get("text"), str):
+        # Free text has no 12-item schema. Keep a broad safety ceiling rather
+        # than treating the requested target length as a strict rejection limit.
+        raw = value["text"]
+        if not raw.strip() or _capsule_tokens(value) > max(12_000, target_tokens * 4):
+            return None
+        if set(value) != {"text"}:
+            return None
+        # Optional inline evidence markers can cite either participant. They
+        # must refer to real messages from this conversation and covered span.
+        for marker in re.findall(r"【消息#(\d+)】", raw):
+            source = messages_by_id.get(int(marker))
+            if (source is None or source.get("conversation_id") != conversation_id
+                    or int(source["id"]) > covered_through):
+                return None
+        return value
+    if _capsule_tokens(value) > _MAX_CAPSULE_TOKENS:
         return None
     items = value.get("items")
     bridge = value.get("bridge")
-    if not isinstance(items, list) or len(items) > 12 or not isinstance(bridge, str):
+    if not isinstance(items, list) or not isinstance(bridge, str):
         return None
     for item in items:
         if not isinstance(item, dict):
@@ -120,7 +160,7 @@ def _valid_state(
     conversation_id: str,
     current_message_id: int,
 ) -> dict[str, object] | None:
-    if not isinstance(value, dict) or value.get("version") != 1:
+    if not isinstance(value, dict) or value.get("version") not in {1, 2}:
         return None
     covered = value.get("covered_through_message_id")
     rotations = value.get("rotations_since_rebuild")
@@ -135,7 +175,29 @@ def _valid_state(
     ):
         return None
     validated = _valid_capsule(value.get("capsule"), messages_by_id, conversation_id, covered)
-    return value if validated is not None else None
+    if validated is None or (value["version"] == 2) != ("text" in validated):
+        return None
+    manual_revision = value.get("manual_revision")
+    if manual_revision is not None and _valid_capsule(
+        manual_revision, messages_by_id, conversation_id, covered,
+    ) is None:
+        return None
+    return value
+
+
+def validated_summary_state(
+    messages: list[dict[str, object]],
+    stored_state: dict[str, object] | None,
+) -> dict[str, object] | None:
+    """Inspect a persisted summary without running compression."""
+    if not messages:
+        return None
+    return _valid_state(
+        stored_state,
+        {int(row["id"]): row for row in messages},
+        str(messages[-1]["conversation_id"]),
+        int(messages[-1]["id"]),
+    )
 
 
 def _select_tail(messages: list[dict[str, object]], budget: int) -> list[dict[str, object]]:
@@ -157,12 +219,14 @@ def _fallback(
     valid_state: dict[str, object] | None,
 ) -> ProjectionResult:
     if valid_state is None:
-        return ProjectionResult(None, _select_tail(messages, _FALLBACK_TOKENS), None, "fallback")
+        return ProjectionResult(None, messages, None, "fallback")
     covered = int(valid_state["covered_through_message_id"])
     uncovered = [item for item in messages if int(item["id"]) > covered]
     return ProjectionResult(
         valid_state["capsule"],
-        _select_tail(uncovered, _TAIL_TOKENS),
+        # On summary failure, keep every uncovered message: silently dropping the
+        # middle would make an uncompressed discussion inaccessible this turn.
+        uncovered,
         None,
         "fallback",
     )
@@ -172,9 +236,13 @@ async def project_context(
     messages: list[dict[str, object]],
     stored_state: dict[str, object] | None,
     summarize: Callable[[SummaryRequest], Awaitable[str]],
+    *,
+    force: bool = False,
+    settings: dict[str, object] | None = None,
 ) -> ProjectionResult:
     if not messages:
         return ProjectionResult(None, [], None, "plain")
+    options = normalize_summary_settings(settings)
 
     conversation_id = str(messages[-1]["conversation_id"])
     messages_by_id = {int(item["id"]): item for item in messages}
@@ -190,14 +258,14 @@ async def project_context(
     working_tokens = _messages_tokens(uncovered)
     if current_capsule:
         working_tokens += _capsule_tokens(current_capsule)
-    if working_tokens < _ROTATION_TOKENS:
+    if not force and (not options["enabled"] or working_tokens < options["trigger_tokens"]):
         return ProjectionResult(current_capsule, uncovered, None, "plain")
 
-    tail = _select_tail(uncovered, _TAIL_TOKENS)
+    tail = _select_tail(uncovered, int(options["recent_tokens"]))
     tail_start = int(tail[0]["id"])
     incremental_messages = [item for item in uncovered if int(item["id"]) < tail_start]
     if not incremental_messages:
-        return _fallback(messages, current_state)
+        return ProjectionResult(current_capsule, uncovered, None, "plain") if force else _fallback(messages, current_state)
 
     rebuild = bool(current_state and int(current_state["rotations_since_rebuild"]) >= 3)
     summary_messages = (
@@ -215,17 +283,30 @@ async def project_context(
         messages=summary_messages,
         proposed_covered_through_message_id=proposed_covered,
         rebuild=rebuild,
+        target_tokens=int(options["target_tokens"]),
+        # A manually revised capsule is a separate source of context. Pass it even
+        # during rebuilds, which otherwise reread only the original chat messages.
+        manual_revision=(
+            current_state.get("manual_revision") or (
+                current_capsule if current_state.get("manually_edited") else None
+            )
+        ) if current_state else None,
     )
     mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
     try:
         async with asyncio.timeout(_SUMMARY_TIMEOUT_SECONDS):
             raw_candidate = await summarize(request)
-        parsed_candidate = json.loads(raw_candidate)
+        # V1 JSON results are still accepted for older callers/tests.
+        # The new summarizer returns ordinary, unnumbered prose.
+        if not isinstance(raw_candidate, str) or not raw_candidate.strip():
+            raise ValueError("empty summary")
+        if raw_candidate.lstrip().startswith("{"):
+            parsed_candidate = json.loads(raw_candidate)
+        else:
+            parsed_candidate = {"text": raw_candidate.strip()}
         validated_capsule = _valid_capsule(
-            parsed_candidate,
-            messages_by_id,
-            conversation_id,
-            proposed_covered,
+            parsed_candidate, messages_by_id, conversation_id, proposed_covered,
+            target_tokens=int(options["target_tokens"]),
         )
         if validated_capsule is None:
             raise ValueError("invalid capsule")
@@ -234,7 +315,7 @@ async def project_context(
         return _fallback(messages, current_state)
 
     next_state = {
-        "version": 1,
+        "version": 2 if "text" in validated_capsule else 1,
         "capsule": validated_capsule,
         "covered_through_message_id": proposed_covered,
         "rotations_since_rebuild": 0
@@ -242,4 +323,7 @@ async def project_context(
         else (int(current_state["rotations_since_rebuild"]) + 1 if current_state else 1),
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    if request.manual_revision is not None:
+        next_state["manual_revision"] = request.manual_revision
+        next_state["manually_edited"] = True
     return ProjectionResult(validated_capsule, tail, next_state, mode)

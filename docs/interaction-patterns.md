@@ -73,6 +73,53 @@
 - **可借鉴**：主题联动的详情页、阅读式长文、悬浮交互。
 - **边界**：不把读书主题自动扩散到整个 PWA；适配不同设备的安全区域须实测。
 
+## 9. 会话列表先可用、再刷新：保持滚动与选择状态
+
+- **解决问题**：打开会话列表总是清空重载，会造成闪烁、滚动位置丢失，过期请求也可能覆盖新结果。
+- **方法**：保留已经显示的列表，后台刷新；根据请求序号丢弃过期响应，内容签名未变化时不重建；有变化才替换 DOM，随后恢复滚动位置，及时同步当前会话选中态。
+- **现有代码**：`web/src/40-conversations.js` 的 `openConversations`、`conversationRefreshId`、`conversationListSignature`。
+- **可借鉴**：会话抽屉、记忆列表、需要反复打开的设置列表。
+- **边界**：首次加载仍需等待；这是**已有界面的即时显示**，不是额外离线缓存。删除、切换等操作必须以服务端实际结果为准，不能提前宣称成功。
+
+## 10. 抽屉与弹层过渡：跟手、收尾与降级
+
+- **解决问题**：抽屉滑动不跟手、松手跳位，弹层忽然消失，影响整体连贯感。
+- **方法**：统一抽屉的打开、拖动、吸附及关闭状态；弹层使用点击入口的位置作为动画参考；适合的设置页面切换使用 View Transitions，不支持或开启减少动态效果时直接切换。
+- **现有代码**：`web/src/40-conversations.js` 的 `showDrawer`、`settleDrawer`、`closeDrawer`；`web/src/80-events-and-startup.js` 的 `startDrawerGesture`、`moveDrawerGesture`、`finishDrawerGesture`；`web/src/10-navigation.js` 的 `transitionSurface`、`showSurfaceDialog`、`closeSurfaceDialog`；相关样式见 `web/app.css`。
+- **可借鉴**：会话/设置抽屉、模型选择、记忆详情等有明确返回路径的界面。
+- **边界**：避免和正文滚动、选区、软键盘手势冲突；动画不是操作的前置条件，不应为了过渡阻塞点击或改变现有导航逻辑。
+
+## 11. 流式回复按节奏绘制：避免反复重建整条消息
+
+- **解决问题**：模型不断输出文字时，每个增量都重建消息会增加无谓 DOM 操作和视觉跳动。
+- **方法**：接收 `reply_delta` 后累积文本，以约 50ms 的间隔安排绘制；尽量沿用已存在的气泡 DOM；正式回复到达后接管流式预览节点，避免重复展示同一条消息。
+- **现有代码**：`web/src/60-chat-history.js` 的 `LIVE_REPLY_PAINT_INTERVAL_MS`、`scheduleLiveReplyPaint`、`paintLiveReply`；`web/src/50-message-rendering.js` 的 `render` 与 `liveReplyPreview`。
+- **可借鉴**：流式聊天、实时生成的长文本。
+- **边界**：50ms 是当前实现参数，不是通用性能标准；必须保持增量顺序、最终正文和断流重连的一致性，静态页面无需照搬。
+
+## 12. 多视觉气泡与单条真实消息分离
+
+- **解决问题**：希望长回复能按段呈现，但把每个气泡存成独立消息会破坏原有消息 ID、操作按钮、引用和记忆来源。
+- **方法**：由 `chatMessageSegments` 只在**展示层**切分内容，保持一条真实回复对应一个消息 ID、原文和整条回复的操作；流式预览与历史显示沿用相同分段逻辑。
+- **现有代码**：`web/src/markdown.js` 的 `chatMessageSegments`；`web/src/50-message-rendering.js` 的 `render`、`group.dataset.messageId`；`web/src/30-settings.js` 的气泡样式选项。
+- **可借鉴**：长篇对话、不同阅读密度的消息排版。
+- **边界**：视觉气泡不等于消息轮次；不能将每段分别保存或独立计算记忆证据。代码块、列表等结构必须遵守分段规则。
+
+## 13. 发送即时反馈：草稿可恢复，成功必须经确认
+
+- **解决问题**：点击发送后输入框迟迟不变容易造成重复提交；失败时丢失草稿会迫使用户重写。
+- **方法**：保留本地草稿后立刻清空输入框并标记发送状态；以服务端返回或已收到的 SSE 消息判断是否真的保存。若请求失败但 SSE 已确认消息存在，不重复恢复；未确认成功时恢复草稿并显示失败。
+- **现有代码**：`web/src/80-events-and-startup.js` 的 `composer` 提交、`savedByStream` 与失败恢复；消息展示见 `web/src/50-message-rendering.js`。
+- **可借鉴**：聊天输入框与有明确失败反馈的异步操作。
+- **边界**：**输入框清空不等于已写入数据库**。批注、记忆等必须逐项保存的操作不可直接照搬；附件上传及断线场景仍需核对，不能虚报成功。
+
+### 本次补充的参考与验收状态
+
+- **参考来源**：Jude（`rikkahub-Jude`）的流畅列表、转场、消息呈现思路；上述条目记录的是**小家自己的原生 JS/CSS 实现**，并非直接移植其 Android 源代码。
+- **实现依据**：[小家 PR #57](https://github.com/lucien567/sienna-ai-pwa/pull/57)，已于 2026-11-15 合并到 `main`。
+- **已知实测**：Sienna 使用 Android 手机测试后反馈整体“都很流畅”；这是**整体体验反馈**，不代表每项的软键盘、手势冲突、断网等边界都通过专项验收。
+- **复用原则**：新功能优先明确目标体验，再从本经验库挑选合适方法；保持交互质感的一致性，不等于要求所有页面做成同一种动画或增加无关改造。
+
 ## 来源、许可和交付边界
 
 - 参考项目：**NEST 书架 UI**（nonchaiovo / Chai），https://github.com/nonchaiovo/nest-bookshelf-ui 。本仓库的移植范围见 `docs/reading-v6-nest-attribution.md`，许可证全文见 `docs/licenses/NEST-UI-LICENSE.txt`。

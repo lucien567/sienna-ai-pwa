@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 import os
 import re
@@ -163,13 +164,19 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
-            r"messageVoicePlayer", r"clearVoicePlayers", r"await file\.arrayBuffer\(\)",
+            r"messageVoicePlayer", r"clearVoicePlayers", r"body,",
             r"/models", r"获取模型",
         ):
             self.assertRegex(script, pattern)
         self.assertIn("模型与连接", html)
         self.assertIn('id="modelSavedProfiles"', html)
         self.assertIn('id="modelCurrentSummary"', html)
+        self.assertIn('id="openConversationSummary"', html)
+        self.assertIn('id="summaryConversationSelect"', html)
+        self.assertIn('id="summaryTargetTokens"', html)
+        self.assertIn('id="summaryBaseRules"', html)
+        self.assertIn('id="summaryModelSelect"', html)
+        self.assertIn('id="summaryAdditionalPrompt"', html)
         self.assertNotIn('id="memoryWriterMode"', html)
         self.assertIn('id="chatModelSelect"', html)
         for control in ("personalizationForm", "personalizationText", "savePersonalization"):
@@ -692,6 +699,61 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         invalid = await self.request("GET", "/relay/uploads/not-valid.exe", headers=headers)
         self.assertEqual(invalid.status_code, 404)
 
+    async def test_chunked_image_upload_is_authenticated_and_preserves_data(self):
+        payload = {"id": "a" * 32, "offset": 0, "total": 4, "name": "test.jpg", "type": "image/jpeg", "data": "MTI="}
+        body = json.dumps(payload).encode()
+        denied = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", {"Content-Type": "application/json"}, body)
+        self.assertEqual(denied.status_code, 401)
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        first = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, body)
+        self.assertEqual(first.json(), {"received": 2})
+        payload.update(offset=2, data="MzQ=")
+        last = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+        self.assertEqual(last.status_code, 200)
+        downloaded = await self.request("GET", last.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, b"1234")
+
+    async def test_chunked_image_upload_large_and_cancel(self):
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        with patch("server.main.attachment_store", AttachmentStore(Path(self.temporary_directory.name) / "chunk-uploads")):
+            data = bytes(range(256)) * 17531
+            payload = {"id": "b" * 32, "total": len(data), "name": "large.jpg", "type": "image/jpeg"}
+            for offset in range(0, len(data), 128 * 1024):
+                payload.update(offset=offset, data=base64.b64encode(data[offset:offset + 128 * 1024]).decode("ascii"))
+                response = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+                self.assertEqual(response.status_code, 200)
+            downloaded = await self.request("GET", response.json()["url"], headers=headers)
+            self.assertEqual(downloaded.body, data)
+            payload.update(id="c" * 32, offset=0, data=base64.b64encode(data[:128 * 1024]).decode("ascii"))
+            await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps(payload).encode())
+            cancelled = await self.request("DELETE", "/relay/app/upload/image-chunk/" + "c" * 32, headers=headers)
+            self.assertEqual(cancelled.status_code, 204)
+            resumed = await asgi_request(app, "POST", "/relay/app/upload/image-chunk", headers, json.dumps({**payload, "offset": 128 * 1024}).encode())
+            self.assertEqual(resumed.status_code, 409)
+
+    async def test_json_image_upload_and_validation(self):
+        headers = {**await self.login_headers(), "Content-Type": "application/json"}
+        uploaded = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                      b'{"type":"image/png","data":"MTIzNA=="}')
+        self.assertEqual(uploaded.status_code, 201)
+        downloaded = await self.request("GET", uploaded.json()["url"], headers=headers)
+        self.assertEqual(downloaded.body, b"1234")
+        invalid = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                     b'{"type":"image/png","data":"!"}')
+        self.assertEqual(invalid.status_code, 400)
+        oversized = await asgi_request(app, "POST", "/relay/app/upload?name=tiny.png", headers,
+                                       b'{"type":"image/png","data":"MTIzNDU="}')
+        self.assertEqual(oversized.status_code, 413)
+
+        with patch("server.main.attachment_store", AttachmentStore(Path(self.temporary_directory.name) / "json-uploads")):
+            data = b"x" * 819200
+            encoded = base64.b64encode(data).decode("ascii")
+            body = json.dumps({"type": "image/jpeg", "data": encoded}).encode()
+            large = await asgi_request(app, "POST", "/relay/app/upload?name=large.jpg", headers, body)
+            self.assertEqual(large.status_code, 201)
+            downloaded = await self.request("GET", large.json()["url"], headers=headers)
+            self.assertEqual(downloaded.body, data)
+
     async def test_memory_observability_routes_are_authenticated_and_read_only(self):
         unauthorized = await self.request("GET", "/relay/app/memory-center/injections")
         self.assertEqual(unauthorized.status_code, 401)
@@ -767,7 +829,7 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
                 "POST",
                 "/relay/app/upload?name=over-limit.png",
                 {**headers, "Content-Type": "image/png"},
-                bytes(10 * 1024 * 1024 + 1),
+                bytes(50 * 1024 * 1024 + 1),
             )
             self.assertEqual(too_large.status_code, 413)
             self.assertEqual(too_large.json(), {"error": "body too large"})
@@ -1023,7 +1085,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         messages = self.save_long_history()
         summary_requests = []
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             summary_requests.append(request)
             source_id = next(row["id"] for row in request.messages if row["role"] == "user")
             return json.dumps(
@@ -1070,6 +1132,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
+    async def test_manual_summary_saves_and_preserves_concurrent_edits(self):
+        from server.main import SummaryContentEdit, compress_conversation_summary, edit_conversation_summary
+
+        self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="一段摘要")):
+            result = await compress_conversation_summary("main")
+        self.assertTrue(result["changed"])
+        self.assertEqual(result["text"], "一段摘要")
+        self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+        edited = await edit_conversation_summary(
+            "main", SummaryContentEdit(updated_at=result["updated_at"], text="人工修订"),
+        )
+        self.assertEqual(edited["text"], "人工修订")
+        self.assertTrue(edited["manually_edited"])
+
+        # A new edit made while the model works must not be overwritten.
+        self.storage.save_context_state("main", {"edited": True})
+
+        async def concurrent_edit(*args):
+            self.storage.save_context_state("main", {"edited": "newer"})
+            return "另一段摘要"
+
+        with patch("server.main._summarize_for_conversation", new=concurrent_edit):
+            with self.assertRaises(HTTPException) as error:
+                await compress_conversation_summary("main")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(json.loads(self.storage.get_conversation("main")["context_state"]), {"edited": "newer"})
+
     async def test_long_reading_history_keeps_raw_sqlite_but_projects_one_current_excerpt(self):
         conversation_id = "reading-long-book"
         self.storage.bind_conversation(conversation_id, "codex", "codex")
@@ -1089,7 +1179,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             "【已读原文结束】\n\n【Sienna 的话】\n当前问题", [],
         )
 
-        async def fake_summary(request):
+        async def fake_summary(request, **_kwargs):
             source_id = next(item["id"] for item in request.messages if item["role"] == "user")
             return json.dumps({
                 "items": [{"kind": "active", "text": "继续共读", "source_message_ids": [source_id]}],
@@ -1157,7 +1247,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         }
         self.storage.save_context_state("main", existing_state)
 
-        async def timed_out(_request):
+        async def timed_out(_request, **_kwargs):
             raise TimeoutError("late")
 
         with (

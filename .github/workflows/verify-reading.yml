@@ -12,6 +12,10 @@ on:
       - "server/test_space_context.py"
       - "server/test_streaming.py"
       - "server/integrations.py"
+      - "server/image_input.py"
+      - "server/attachments.py"
+      - "server/test_image_input.py"
+      - "server/test_attachments.py"
       - "server/codex_chat.py"
       - "server/codex_app_server.py"
       - "server/context_projection.py"
@@ -29,6 +33,11 @@ on:
       - "server/replies.py"
       - "server/space_context.py"
       - "server/context_projection.py"
+      - "server/image_input.py"
+      - "server/attachments.py"
+      - "server/test_image_input.py"
+      - "server/test_attachments.py"
+      - "requirements.txt"
       - "server/test_context_projection.py"
       - "server/test_usage_stats.py"
       - "server/storage.py"
@@ -58,20 +67,26 @@ jobs:
           node --input-type=module --check < web/app.js
           node --input-type=module --check < web/reading.js
           node --input-type=module --check < web/memory-ui.js
+          node --input-type=module --check < web/summary-ui.js
       - name: Run co-reading streaming event replay
         run: node --test web/test_reading_streaming.mjs
       - name: Run memory center interaction regression tests
         run: node --test web/test_memory_center.mjs
+      - name: Run image upload regression tests
+        run: node --test web/test_image_upload.mjs
       - name: Install server dependencies
         run: python -m pip install -r requirements.txt
       - name: Run co-reading tests
         run: python -m unittest server.test_reading server.test_space_context server.test_replies server.test_streaming server.test_main.ReplyRouteTest -v
       - name: Run memory source and provider protocol regression tests
         run: python -m unittest server.test_context_projection server.test_integrations server.test_codex_chat server.test_memory_observability server.test_main.XinchaoBridgeWebhookTest -v
+      - name: Run image attachment tests
+        run: python -m unittest server.test_image_input server.test_attachments -v
       - name: Run personalization and settings regression tests
         run: >-
           python -m unittest
           server.test_personalization
+          server.test_summary_settings
           server.test_usage_stats
           server.test_main.StaticPwaBehaviorTest.test_model_settings_initialize_and_ship_fresh_assets
           server.test_main.StaticPwaBehaviorTest.test_pwa_keeps_upload_push_provider_and_speech_paths_without_secrets

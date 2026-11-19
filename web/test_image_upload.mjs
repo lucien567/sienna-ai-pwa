@@ -1,0 +1,129 @@
+import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { test } from "node:test";
+import assert from "node:assert/strict";
+
+const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
+const uploadCode = source.slice(source.indexOf("async function upload(file)"), source.indexOf("function urlBase64ToUint8Array"));
+const selectionCode = [
+  source.slice(source.indexOf("function imageType(file)"), source.indexOf("function showSelectedFiles")),
+  source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
+].join("\n");
+
+function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
+}
+
+function makeSelector(context) {
+  return runInNewContext(`${selectionCode}\nselectAttachments`, context);
+}
+
+test("copies selected bytes before clearing the platform file handle", async () => {
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  let cleared = false;
+  const platformFile = {
+    name: "photo.jpg", type: "image/jpeg", size: 3, lastModified: 7,
+    arrayBuffer: async () => {
+      assert.equal(cleared, false);
+      return bytes;
+    },
+  };
+  const input = {
+    files: [platformFile],
+    set value(value) {
+      assert.equal(value, "");
+      cleared = true;
+    },
+  };
+  const selectedFiles = [];
+  class StableFile {
+    constructor(parts, name, options) {
+      this.data = parts[0];
+      this.name = name;
+      Object.assign(this, options);
+    }
+  }
+  let rendered = false;
+  const selectAttachments = makeSelector({
+    selectedFiles,
+    File: StableFile,
+    showMemoryToast: () => assert.fail("unexpected error"),
+    showSelectedFiles: () => { rendered = true; },
+  });
+
+  await selectAttachments(input);
+
+  assert.equal(cleared, true);
+  assert.equal(rendered, true);
+  assert.equal(selectedFiles.length, 1);
+  assert.notEqual(selectedFiles[0], platformFile);
+  assert.equal(selectedFiles[0].data, bytes);
+  assert.equal(selectedFiles[0].type, "image/jpeg");
+});
+
+test("uploads a stable copy of the selected image bytes", async () => {
+  const bytes = new Uint8Array([1, 2, 3]).buffer;
+  const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => bytes };
+  const upload = makeUpload(async (_url, options) => {
+    assert.equal(options.headers["Content-Type"], "application/json");
+    assert.deepEqual(JSON.parse(options.body), { id: "a".repeat(32), offset: 0, total: 3, name: "photo.jpg", type: "image/jpeg", data: "AQID" });
+    return { ok: true, json: async () => ({ name: file.name, url: "/relay/uploads/test.jpg" }) };
+  });
+  assert.equal((await upload(file)).name, "photo.jpg");
+});
+
+test("sends large images in order without changing their bytes", async () => {
+  const bytes = Uint8Array.from({ length: 300000 }, (_, index) => index % 256);
+  const chunks = [];
+  const upload = makeUpload(async (_url, options) => {
+    const chunk = JSON.parse(options.body);
+    assert.equal(chunk.offset, chunks.reduce((sum, item) => sum + item.length, 0));
+    chunks.push(Buffer.from(chunk.data, "base64"));
+    const received = chunk.offset + chunks.at(-1).length;
+    return { ok: true, json: async () => received === bytes.length ? { name: "photo.jpg", url: "/relay/uploads/test.jpg" } : { received } };
+  });
+  await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(chunks.length, 3);
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(bytes));
+});
+
+test("reuses a completed image when a later image is retried", async () => {
+  const attempts = [];
+  let failSecond = true;
+  const upload = makeUpload(async (_url, options) => {
+    if (options.method === "DELETE") return { ok: true };
+    const { name } = JSON.parse(options.body);
+    attempts.push(name);
+    if (name === "second.jpg" && failSecond) {
+      failSecond = false;
+      throw new Error("offline");
+    }
+    return { ok: true, json: async () => ({ name, url: "/relay/uploads/test.jpg" }) };
+  });
+  const first = { name: "first.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  const second = { name: "second.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  await upload(first);
+  await assert.rejects(upload(second), /网络发送中断/);
+  await upload(first);
+  await upload(second);
+  assert.deepEqual(attempts, ["first.jpg", "second.jpg", "second.jpg"]);
+});
+
+test("distinguishes an unreadable file from a network failure", async () => {
+  let fetchCalled = false;
+  const upload = makeUpload(async () => { fetchCalled = true; throw new Error("offline"); });
+  const file = { name: "photo.jpg", size: 3, arrayBuffer: async () => { throw new Error("unreadable"); } };
+  await assert.rejects(upload(file), /手机无法读取文件/);
+  assert.equal(fetchCalled, false);
+  file.arrayBuffer = async () => new ArrayBuffer(3);
+  await assert.rejects(upload(file), /网络发送中断/);
+  assert.equal(fetchCalled, true);
+});
+
+test("reports an encoding failure before attempting the network request", async () => {
+  let fetchCalled = false;
+  const upload = makeUpload(async () => { fetchCalled = true; }, () => { throw new Error("encoding failed"); });
+  const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  await assert.rejects(upload(file), /图片编码失败/);
+  assert.equal(fetchCalled, false);
+});

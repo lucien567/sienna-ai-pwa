@@ -1,11 +1,16 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import asyncio
+import base64
+import binascii
 import os
 import gzip
 import hmac
 import json
+import io
 import re
+import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlsplit
@@ -25,6 +30,7 @@ from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
     _codex_events,
+    _generate_context_capsule,
     build_policy_command,
     codex_route,
     list_codex_model_capabilities,
@@ -33,9 +39,10 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import estimate_text_tokens, project_context
+from server.context_projection import estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
 from server.model_input import (
     ModelInput,
@@ -48,6 +55,7 @@ from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
+from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
 from server.xinchao_bridge import parse_bridge_envelope
 
@@ -101,7 +109,7 @@ async def voice_error(request: Request, error: TTSError):
 _UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
-    int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 10 * 1024 * 1024),
+    int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 50 * 1024 * 1024),
 )
 avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
@@ -177,13 +185,33 @@ class ChatRequest(BaseModel):
     space_context: str = Field(default="", max_length=200_000)
 
 
+class SummaryContentEdit(BaseModel):
+    updated_at: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=40_000)
+
+
+class SummaryExtraRulesUpdate(BaseModel):
+    additional_prompt: str = Field(default="", max_length=4_000)
+
+
+class SummarySettingsUpdate(BaseModel):
+    enabled: bool = True
+    trigger_tokens: int = Field(default=40_000, ge=10_000, le=200_000)
+    recent_tokens: int = Field(default=12_000, ge=1_000, le=100_000)
+    target_tokens: int = Field(default=2_000, ge=500, le=8_000)
+    base_rules: str = Field(min_length=1, max_length=8_000)
+    model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] = "follow"
+    model: str = Field(default="", max_length=200)
+    profile_id: str = Field(default="", max_length=200)
+
+
 class ReplySend(BaseModel):
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
     sender_id: str = Field(default="sienna", min_length=1, max_length=100)
     agent_id: str = Field(default="codex", min_length=1, max_length=50)
     provider_id: str = Field(default="", max_length=50)
     text: str = Field(default="", max_length=100_000)
-    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=4)
+    attachments: list[dict[str, object]] = Field(default_factory=list, max_length=16)
 
 
 class ReplyRetry(BaseModel):
@@ -284,6 +312,47 @@ def _reading_projection_messages(
     return projected
 
 
+async def _generate_summary_for_conversation(
+    prompt: str, conversation_id: str, options: dict[str, object],
+) -> str:
+    """Use a configured model without supplying Lucien's persona or memory tools."""
+    provider = str(options["model_provider"])
+    model = str(options["model"])
+    profile_id = str(options["profile_id"])
+    if provider == "follow":
+        conversation = storage.get_conversation(conversation_id) or {}
+        provider = str(conversation.get("provider_id") or "codex")
+        model, profile_id = "", ""
+    if provider == "codex":
+        selected = model or str(
+            local_executor.chat_settings(codex_route()["model"])["resolved_model"]
+        )
+        return await _generate_context_capsule(prompt, model=selected)
+    if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+        raise ProviderError("unsupported summary provider")
+    answer = await local_executor.execute({
+        "_summary_only": True,
+        "provider_id": provider,
+        "profile_id": profile_id,
+        "model": model,
+        "text": prompt,
+        "history": [],
+        "attachments": [],
+    })
+    return str(answer.get("text") or "")
+
+
+async def _summarize_for_conversation(
+    request, conversation_id: str, options: dict[str, object],
+) -> str:
+    conversation = storage.get_conversation(conversation_id) or {}
+    extra = str(conversation.get("summary_additional_prompt") or "")
+    return await summarize_context(
+        request, settings=options, additional_prompt=extra,
+        generate=lambda prompt: _generate_summary_for_conversation(prompt, conversation_id, options),
+    )
+
+
 async def prepare_chat_prompt(
     body: ChatRequest,
     diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
@@ -303,7 +372,12 @@ async def prepare_chat_prompt(
     messages = _reading_projection_messages(
         body.conversation_id, body.current_message_id, messages,
     )
-    projection = await project_context(messages, context_state, summarize_context)
+    summary_options = storage.get_summary_settings()
+    projection = await project_context(
+        messages, context_state,
+        lambda request: _summarize_for_conversation(request, body.conversation_id, summary_options),
+        settings=summary_options,
+    )
     if persist_state and projection.state_to_persist is not None:
         storage.save_context_state(body.conversation_id, projection.state_to_persist)
     model_input = build_model_input(
@@ -341,11 +415,6 @@ async def collect_codex_reply(
     reply = ""
     succeeded = False
     usage: dict[str, object] = {}
-    image_paths = [
-        str(item["path"])
-        for item in attachments
-        if item.get("kind") == "image" and item.get("path")
-    ]
     context_observer = external.get("_context_prepared_observer")
     if callable(context_observer):
         context_observer(context_items)
@@ -359,30 +428,39 @@ async def collect_codex_reply(
         selected_model, chat_settings.get("reasoning_efforts"), capabilities,
     )
     personalization = str(external.get("personalization") or "")
-    events = (
-        stream_chat_events(
-            prompt, image_paths, selected_model, selected_effort,
-            personalization=personalization,
+    with tempfile.TemporaryDirectory(prefix="sienna-model-images-") as directory:
+        image_paths = []
+        for item in attachments:
+            if item.get("kind") != "image" or not item.get("path"):
+                continue
+            data, mime = prepare_image(str(item["path"]), str(item.get("mime") or ""))
+            path = Path(directory) / f"{len(image_paths)}{'.gif' if mime == 'image/gif' else '.jpg'}"
+            path.write_bytes(data)
+            image_paths.append(str(path))
+        events = (
+            stream_chat_events(
+                prompt, image_paths, selected_model, selected_effort,
+                personalization=personalization,
+            )
+            if personalization else stream_chat_events(
+                prompt, image_paths, selected_model, selected_effort,
+            )
         )
-        if personalization else stream_chat_events(
-            prompt, image_paths, selected_model, selected_effort,
-        )
-    )
-    async for event in events:
-        if event.get("type") == "chunk" and isinstance(event.get("content"), str):
-            delta = str(event["content"])
-            reply += delta
-            observer = external.get("_reply_delta_observer")
-            if callable(observer):
-                observer(delta)
-        elif event.get("type") == "provider_diagnostic":
-            observer = external.get("_provider_diagnostic_observer")
-            if callable(observer):
-                observer(str(event.get("phase") or ""))
-        elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
-            usage = dict(event["usage"])
-        elif event.get("type") == "done":
-            succeeded = event.get("ok") is True
+        async for event in events:
+            if event.get("type") == "chunk" and isinstance(event.get("content"), str):
+                delta = str(event["content"])
+                reply += delta
+                observer = external.get("_reply_delta_observer")
+                if callable(observer):
+                    observer(delta)
+            elif event.get("type") == "provider_diagnostic":
+                observer = external.get("_provider_diagnostic_observer")
+                if callable(observer):
+                    observer(str(event.get("phase") or ""))
+            elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
+                usage = dict(event["usage"])
+            elif event.get("type") == "done":
+                succeeded = event.get("ok") is True
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
     return {"text": reply, "route": codex_route(selected_model), "usage": {
@@ -631,6 +709,155 @@ async def delete_reply_conversation(conversation_id: str):
     return {"ok": True}
 
 
+def _reading_book_for_summary(conversation_id: str) -> bool:
+    if not conversation_id.startswith("reading-"):
+        return False
+    try:
+        reading_library.get(conversation_id.removeprefix("reading-"), include_content=False)
+        return True
+    except (LookupError, ReadingError):
+        return False
+
+
+def _conversation_summary_details(conversation_id: str) -> tuple[dict[str, object] | None, str, list[dict[str, object]]]:
+    conversation = storage.get_conversation(conversation_id)
+    if conversation is None:
+        if _reading_book_for_summary(conversation_id):
+            return None, "", []
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        return None, str(conversation.get("context_state") or ""), []
+    messages, raw_state = storage.load_projection_inputs(conversation_id, latest_id)
+    state = validated_summary_state(messages, raw_state)
+    return state, str(conversation.get("context_state") or ""), messages
+
+
+def _summary_public(conversation_id: str) -> dict[str, object]:
+    state, _, messages = _conversation_summary_details(conversation_id)
+    capsule = state["capsule"] if state else None
+    conversation = storage.get_conversation(conversation_id) or {}
+    return {
+        "conversation_id": conversation_id,
+        "scope": "reading" if conversation_id.startswith("reading-") else "chat",
+        "text": capsule_as_text(capsule),
+        "updated_at": state["updated_at"] if state else "",
+        "covered_through_message_id": state["covered_through_message_id"] if state else None,
+        "source_start_message_id": int(messages[0]["id"]) if state and messages else None,
+        "estimated_raw_tokens": sum(
+            estimate_text_tokens(str(row.get("text") or "")) + 8
+            for row in messages
+        ),
+        "estimated_summary_tokens": estimate_text_tokens(capsule_as_text(capsule)),
+        "manually_edited": bool(state.get("manually_edited")) if state else False,
+        "additional_prompt": str(conversation.get("summary_additional_prompt") or ""),
+    }
+
+
+@app.get("/relay/app/settings/summary")
+async def get_summary_settings():
+    return {"summary": storage.get_summary_settings(), "default_rules": DEFAULT_SUMMARY_RULES}
+
+
+@app.put("/relay/app/settings/summary")
+async def update_summary_settings(body: SummarySettingsUpdate):
+    if body.trigger_tokens <= body.recent_tokens + body.target_tokens:
+        raise HTTPException(status_code=422, detail="触发阈值需要大于最近原文与摘要目标之和")
+    if not body.base_rules.strip():
+        raise HTTPException(status_code=422, detail="基础规则不能为空")
+    if body.model_provider not in {"follow", "codex"}:
+        if body.model_provider == "claude_code_cli":
+            pass
+        else:
+            try:
+                local_executor.resolve_route(
+                    body.model_provider, body.profile_id, body.model,
+                )
+            except ProviderError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+    return {"summary": storage.set_summary_settings(body.model_dump())}
+
+
+@app.get("/relay/app/conversations/{conversation_id}/summary")
+async def get_conversation_summary(conversation_id: str):
+    return _summary_public(conversation_id)
+
+
+@app.put("/relay/app/conversations/{conversation_id}/summary/preferences")
+async def update_conversation_summary_preferences(
+    conversation_id: str, body: SummaryExtraRulesUpdate,
+):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话正在回复，请稍后再修改")
+    if storage.get_conversation(conversation_id) is None and _reading_book_for_summary(conversation_id):
+        # Allow a book's extra instructions to be saved before the first discussion.
+        storage.bind_conversation(conversation_id, "codex", "codex")
+    try:
+        additional = storage.set_summary_additional_prompt(
+            conversation_id, body.additional_prompt.strip(),
+        )
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="会话不存在") from error
+    return {"additional_prompt": additional}
+
+
+@app.post("/relay/app/conversations/{conversation_id}/summary/compress")
+async def compress_conversation_summary(conversation_id: str):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
+    if storage.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    if latest_id is None:
+        raise HTTPException(status_code=409, detail="这段会话还没有可整理的聊天")
+    messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
+    original = storage.get_conversation(conversation_id)
+    expected_raw = str(original.get("context_state") or "") if original else ""
+    options = storage.get_summary_settings()
+    projected = await project_context(
+        messages, prior,
+        lambda request: _summarize_for_conversation(request, conversation_id, options),
+        force=True, settings=options,
+    )
+    if projected.state_to_persist is None:
+        return {"changed": False, **_summary_public(conversation_id)}
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话状态已变化，请重试")
+    if not storage.save_context_state_if_unchanged(
+        conversation_id, expected_raw, projected.state_to_persist,
+    ):
+        raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
+    return {"changed": True, **_summary_public(conversation_id)}
+
+
+@app.put("/relay/app/conversations/{conversation_id}/summary")
+async def edit_conversation_summary(conversation_id: str, body: SummaryContentEdit):
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再修改摘要")
+    state, expected_raw, messages = _conversation_summary_details(conversation_id)
+    if state is None or state["updated_at"] != body.updated_at:
+        raise HTTPException(status_code=409, detail="摘要已更新，请重新打开后修改")
+    capsule = {"text": body.text.strip()}
+    indexed = {int(item["id"]): item for item in messages}
+    if _valid_capsule(
+        capsule, indexed, conversation_id,
+        int(state["covered_through_message_id"]),
+        target_tokens=int(storage.get_summary_settings()["target_tokens"]),
+    ) is None:
+        raise HTTPException(status_code=422, detail="摘要内容过长或内容无效")
+    new_state = {
+        **state,
+        "version": 2,
+        "capsule": capsule,
+        "manually_edited": True,
+        "manual_revision": capsule,
+        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+    }
+    if not storage.save_context_state_if_unchanged(conversation_id, expected_raw, new_state):
+        raise HTTPException(status_code=409, detail="摘要刚刚更新，请刷新后重试")
+    return _summary_public(conversation_id)
+
+
 @app.get("/relay/app/conversations")
 async def list_conversations() -> dict[str, object]:
     return {"conversations": [
@@ -717,15 +944,78 @@ async def get_memory_write(record_id: str) -> dict[str, object]:
 @app.post("/relay/app/upload", status_code=201)
 async def upload_attachment(request: Request, name: str = Query(min_length=1)) -> dict[str, object]:
     content = bytearray()
+    encoded = request.headers.get("content-type", "").split(";", 1)[0].lower() == "application/json"
+    limit = ((attachment_store.max_bytes + 2) // 3 * 4 + 1024) if encoded else attachment_store.max_bytes
     async for chunk in request.stream():
-        if len(content) + len(chunk) > attachment_store.max_bytes:
+        if len(content) + len(chunk) > limit:
             raise HTTPException(status_code=413, detail="body too large")
         content.extend(chunk)
+    content_type = request.headers.get("content-type", "application/octet-stream")
+    if encoded:
+        try:
+            payload = json.loads(content)
+            content_type = payload["type"]
+            if content_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+                raise ValueError("unsupported image type")
+            content = base64.b64decode(payload["data"], validate=True)
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            raise HTTPException(status_code=400, detail="invalid image data")
     return attachment_store.upload(
         name,
-        request.headers.get("content-type", "application/octet-stream"),
+        content_type,
         bytes(content),
     )
+
+
+@app.post("/relay/app/upload/image-chunk")
+async def upload_image_chunk(request: Request) -> dict[str, object]:
+    content = bytearray()
+    async for chunk in request.stream():
+        if len(content) + len(chunk) > 180_000:
+            raise HTTPException(status_code=413, detail="body too large")
+        content.extend(chunk)
+    try:
+        payload = json.loads(content)
+        data = base64.b64decode(payload["data"], validate=True)
+        result = attachment_store.upload_image_chunk(
+            payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
+        )
+        if "received" in result:
+            asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
+        return result
+    except (ValueError, TypeError, KeyError, binascii.Error):
+        raise HTTPException(status_code=400, detail="invalid image chunk")
+
+
+@app.delete("/relay/app/upload/image-chunk/{upload_id}", status_code=204)
+async def cancel_image_chunk_upload(upload_id: str) -> Response:
+    if not re.fullmatch(r"[0-9a-f]{32}", upload_id):
+        raise HTTPException(status_code=400, detail="invalid upload")
+    attachment_store.pending_images.pop(upload_id, None)
+    return Response(status_code=204)
+
+
+@app.get("/relay/uploads/{stored_name}/thumbnail")
+def thumbnail_attachment(stored_name: str) -> Response:
+    """Small preview only; the original remains unchanged for model vision and full view."""
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    path, mime = attachment_store.read(stored_name)
+    if not mime.startswith("image/"):
+        raise HTTPException(status_code=404, detail="not an image")
+    try:
+        with Image.open(path) as source:
+            # GIF thumbnails use the first frame; the original is still available.
+            preview = ImageOps.exif_transpose(source)
+            preview.thumbnail((480, 480))
+            if preview.mode not in ("RGB", "L"):
+                preview = preview.convert("RGB")
+            output = io.BytesIO()
+            preview.save(output, format="JPEG", quality=76, optimize=True)
+    except (OSError, ValueError, UnidentifiedImageError):
+        raise HTTPException(status_code=404, detail="thumbnail unavailable")
+    return Response(content=output.getvalue(), media_type="image/jpeg",
+                    headers={"Cache-Control": "private, max-age=86400"})
 
 
 @app.get("/relay/uploads/{stored_name}")
@@ -826,6 +1116,7 @@ async def get_settings():
             "codex_models": list_codex_models(),
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
+            "summary_settings": storage.get_summary_settings(),
         }
     except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)
