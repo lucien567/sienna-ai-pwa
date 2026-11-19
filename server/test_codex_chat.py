@@ -305,6 +305,8 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("look at this", prompt)
         self.assertIn("[attachment sent: scan.png]", prompt)
         self.assertIn("free-text summary", prompt)
+        self.assertIn("Lucien's first-person perspective", prompt)
+        self.assertIn("never invent Lucien's", prompt)
         self.assertIn("approximately 2000", prompt)
         self.assertIn("Shared house rules", prompt)
         self.assertNotIn("12 items", prompt)

@@ -39,7 +39,7 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
+from server.context_projection import SummaryRequest, estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.image_input import prepare_image
@@ -828,6 +828,61 @@ async def compress_conversation_summary(conversation_id: str):
     ):
         raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
     return {"changed": True, **_summary_public(conversation_id)}
+
+
+@app.post("/relay/app/conversations/{conversation_id}/summary/regenerate-preview")
+async def regenerate_conversation_summary_preview(conversation_id: str):
+    """Rebuild only the already-covered portion from original chat, without saving."""
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="正在回复，请稍后再重新生成摘要")
+    state, expected_raw, all_messages = _conversation_summary_details(conversation_id)
+    if state is None:
+        raise HTTPException(status_code=409, detail="本会话还没有可重新生成的摘要，请先压缩较早消息")
+    covered_id = int(state["covered_through_message_id"])
+    evidence = [row for row in _reading_projection_messages(
+        conversation_id, int(all_messages[-1]["id"]), all_messages,
+    ) if int(row["id"]) <= covered_id]
+    if not evidence:
+        raise HTTPException(status_code=409, detail="没有可用于重新生成的原始聊天")
+    options = storage.get_summary_settings()
+    # Regeneration intentionally starts from original evidence, not the old
+    # summary or its manual revisions. The caller must explicitly accept it.
+    request = SummaryRequest(
+        previous_capsule=None, messages=evidence,
+        proposed_covered_through_message_id=covered_id,
+        rebuild=True, manual_revision=None,
+        target_tokens=int(options["target_tokens"]),
+    )
+    try:
+        async with asyncio.timeout(180):
+            raw = await _summarize_for_conversation(request, conversation_id, options)
+        if not isinstance(raw, str) or not raw.strip():
+            raise ValueError("empty summary")
+        candidate = json.loads(raw) if raw.lstrip().startswith("{") else {"text": raw.strip()}
+        checked = _valid_capsule(
+            candidate, {int(row["id"]): row for row in all_messages},
+            conversation_id, covered_id,
+            target_tokens=int(options["target_tokens"]),
+        )
+        if checked is None:
+            raise ValueError("invalid summary")
+        text = capsule_as_text(checked)
+        if len(text) > 40_000:
+            raise ValueError("summary too long for editor")
+    except (ValueError, TypeError, asyncio.TimeoutError) as error:
+        raise HTTPException(status_code=422, detail="重新生成失败，请调整摘要规则或模型后重试") from error
+    if reply_coordinator.is_busy(conversation_id):
+        raise HTTPException(status_code=409, detail="会话状态发生变化，请重试")
+    current = storage.get_conversation(conversation_id)
+    if current is None or str(current.get("context_state") or "") != expected_raw:
+        raise HTTPException(status_code=409, detail="原摘要已变化，请重新打开后生成")
+    return {
+        "conversation_id": conversation_id,
+        "text": text,
+        "updated_at": state["updated_at"],
+        "covered_through_message_id": covered_id,
+        "estimated_summary_tokens": estimate_text_tokens(text),
+    }
 
 
 @app.put("/relay/app/conversations/{conversation_id}/summary")

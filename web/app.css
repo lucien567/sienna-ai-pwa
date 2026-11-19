@@ -2416,6 +2416,26 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .summary-form > .dialog-footer button { flex: 1; }
 #summaryStatus { margin: 0; line-height: 1.55; font-size: .84rem; }
 
+/* Summary manager follows the existing Home dialog and conversation-row patterns. */
+.summary-dialog-head { display:grid; grid-template-columns:44px minmax(0,1fr) 58px; align-items:center; gap:8px; }
+.summary-dialog-head strong { text-align:center; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.summary-dialog-head #summaryBack { font-size:1.45rem; padding:4px; }
+.summary-list-view { padding:10px 16px 18px; }
+.summary-list-view > .summary-hint { margin:4px 0 12px; }
+.summary-list-view > #summaryListStatus:empty { display:none; }
+.summary-list-group { margin:12px 0; }
+.summary-list-group h3, .summary-preview h3 { margin:0 0 8px; font-size:.9rem; font-weight:600; color:#526e85; }
+.summary-list-group .conversation-list { padding:0; }
+.summary-list-item { position:relative; width:100%; padding:12px 34px 12px 14px; margin:0 0 6px; border:1px solid rgba(145,185,211,.32); border-radius:14px; background:rgba(246,250,253,.7); cursor:pointer; }
+.summary-list-item:focus-visible { outline:2px solid #80aaca; outline-offset:2px; }
+.summary-list-item .summary-list-chevron { position:absolute; right:13px; top:50%; transform:translateY(-50%); color:#7c9ab0; font-size:1.3rem; }
+.summary-list-view .summary-global-settings { margin:18px 0 0; }
+.summary-detail-view { padding:10px 4px 16px; }
+.summary-detail-view > .summary-hint { margin:4px 16px 0; }
+.summary-detail-view .summary-form { max-height:none; overflow:visible; }
+.summary-preview { padding:14px; border:1px solid rgba(145,185,211,.38); border-radius:14px; background:rgba(245,250,253,.75); }
+.summary-preview textarea { min-height:210px; }
+.summary-preview .dialog-footer { padding:12px 0 0; }
 
 /* Compact image messages: keep the existing text bubbles untouched. */
 .message.image-message { padding: 0; background: transparent; box-shadow: none; border: 0; max-width: 100%; }

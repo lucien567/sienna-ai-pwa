@@ -172,7 +172,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="modelSavedProfiles"', html)
         self.assertIn('id="modelCurrentSummary"', html)
         self.assertIn('id="openConversationSummary"', html)
-        self.assertIn('id="summaryConversationSelect"', html)
+        self.assertIn('id="summaryChatList"', html)
+        self.assertIn('id="summaryReadingList"', html)
+        self.assertIn('id="summaryPreviewPanel"', html)
+        self.assertIn('id="summaryRegenerate"', html)
         self.assertIn('id="summaryTargetTokens"', html)
         self.assertIn('id="summaryBaseRules"', html)
         self.assertIn('id="summaryModelSelect"', html)
@@ -1159,6 +1162,63 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 await compress_conversation_summary("main")
         self.assertEqual(error.exception.status_code, 409)
         self.assertEqual(json.loads(self.storage.get_conversation("main")["context_state"]), {"edited": "newer"})
+
+    async def test_regeneration_previews_original_messages_without_overwriting_until_confirmed(self):
+        from server.main import (
+            SummaryContentEdit, compress_conversation_summary,
+            edit_conversation_summary, regenerate_conversation_summary_preview,
+        )
+
+        messages = self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="第三人称旧摘要")):
+            existing = await compress_conversation_summary("main")
+        original_state = self.storage.get_conversation("main")["context_state"]
+        covered_id = existing["covered_through_message_id"]
+        observed = []
+
+        async def fake_regeneration(request, conversation_id, options):
+            observed.append(request)
+            self.assertEqual(conversation_id, "main")
+            self.assertTrue(request.rebuild)
+            self.assertIsNone(request.previous_capsule)
+            self.assertIsNone(request.manual_revision)
+            self.assertEqual(request.proposed_covered_through_message_id, covered_id)
+            self.assertTrue(request.messages)
+            self.assertEqual(request.messages[0]["id"], messages[0]["id"])
+            self.assertTrue(all(row["id"] <= covered_id for row in request.messages))
+            return "我和 Sienna 讨论后确认了新的摘要规则。"
+
+        with patch("server.main._summarize_for_conversation", new=fake_regeneration):
+            preview = await regenerate_conversation_summary_preview("main")
+        self.assertEqual(len(observed), 1)
+        self.assertEqual(preview["updated_at"], existing["updated_at"])
+        self.assertIn("我和 Sienna", preview["text"])
+        self.assertEqual(self.storage.get_conversation("main")["context_state"], original_state)
+        self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+
+        updated = await edit_conversation_summary(
+            "main", SummaryContentEdit(updated_at=preview["updated_at"], text=preview["text"]),
+        )
+        self.assertEqual(updated["text"], preview["text"])
+        self.assertTrue(updated["manually_edited"])
+        with self.assertRaises(HTTPException) as outdated:
+            await edit_conversation_summary(
+                "main", SummaryContentEdit(updated_at=preview["updated_at"], text="旧预览"),
+            )
+        self.assertEqual(outdated.exception.status_code, 409)
+
+    async def test_regeneration_rejects_invalid_generated_evidence_and_preserves_summary(self):
+        from server.main import compress_conversation_summary, regenerate_conversation_summary_preview
+
+        self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="原摘要")):
+            await compress_conversation_summary("main")
+        original = self.storage.get_conversation("main")["context_state"]
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="凭空引用【消息#999999】")):
+            with self.assertRaises(HTTPException) as invalid:
+                await regenerate_conversation_summary_preview("main")
+        self.assertEqual(invalid.exception.status_code, 422)
+        self.assertEqual(self.storage.get_conversation("main")["context_state"], original)
 
     async def test_long_reading_history_keeps_raw_sqlite_but_projects_one_current_excerpt(self):
         conversation_id = "reading-long-book"
