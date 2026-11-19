@@ -11,7 +11,7 @@ const selectionCode = [
 ].join("\n");
 
 function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
 }
 
 function makeSelector(context) {
@@ -85,6 +85,28 @@ test("sends large images in order without changing their bytes", async () => {
   await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
   assert.equal(chunks.length, 3);
   assert.deepEqual(Buffer.concat(chunks), Buffer.from(bytes));
+});
+
+test("reuses a completed image when a later image is retried", async () => {
+  const attempts = [];
+  let failSecond = true;
+  const upload = makeUpload(async (_url, options) => {
+    if (options.method === "DELETE") return { ok: true };
+    const { name } = JSON.parse(options.body);
+    attempts.push(name);
+    if (name === "second.jpg" && failSecond) {
+      failSecond = false;
+      throw new Error("offline");
+    }
+    return { ok: true, json: async () => ({ name, url: "/relay/uploads/test.jpg" }) };
+  });
+  const first = { name: "first.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  const second = { name: "second.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
+  await upload(first);
+  await assert.rejects(upload(second), /网络发送中断/);
+  await upload(first);
+  await upload(second);
+  assert.deepEqual(attempts, ["first.jpg", "second.jpg", "second.jpg"]);
 });
 
 test("distinguishes an unreadable file from a network failure", async () => {
