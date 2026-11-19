@@ -3877,7 +3877,13 @@ function showUploadFeedback(text, filesToSend) {
   spinner.setAttribute("aria-hidden", "true");
   state.append(spinner);
   state.setAttribute("aria-label", "正在上传图片");
-  content.append(state);
+  const imageBubble = bubbles.find(bubble => bubble.classList.contains("image-message"));
+  if (imageBubble) {
+    state.classList.add("image-upload-state");
+    imageBubble.append(state);
+  } else {
+    content.append(state);
+  }
   group.append(messageAvatar("sienna"), content);
   messages.append(group);
   schedulePinToLatest();
@@ -4091,7 +4097,11 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
-    if (filesToSend.length) uploadFeedback = showUploadFeedback(text, filesToSend);
+    if (filesToSend.length) {
+      uploadFeedback = showUploadFeedback(text, filesToSend);
+      // Already shown in the chat: avoid a duplicate preview in the composer.
+      pendingFiles.classList.add("hidden");
+    }
     status.textContent = filesToSend.length ? "正在上传…" : "正在发送…";
     const attachments = [];
     for (const file of filesToSend) attachments.push(await upload(file));
@@ -4148,17 +4158,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       input.value = draft;
       resizeComposer();
       hideTypingIndicator();
-      if (phase === "upload") {
-        uploadFeedback?.fail(error.message);
-        if (!uploadFeedback) showMemoryToast(error.message, true, 4000);
-        status.textContent = error.message;
-      } else {
-        uploadFeedback?.remove();
-        uploadFeedback = null;
-        status.textContent = error.message === "provider_id is not configured"
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      // Restore unchanged candidates on failure so retry needs no reselection.
+      if (filesToSend.length) pendingFiles.classList.remove("hidden");
+      showMemoryToast(error.message, true, 4000);
+      status.textContent = phase === "upload" ? error.message
+        : error.message === "provider_id is not configured"
           ? "这条线路尚未配置"
           : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
-      }
     }
   } finally {
     send.disabled = false;
