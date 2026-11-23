@@ -1035,8 +1035,7 @@ async def upload_image_chunk(request: Request) -> dict[str, object]:
         result = attachment_store.upload_image_chunk(
             payload["id"], payload["offset"], payload["total"], payload["name"], payload["type"], data,
         )
-        if "received" in result:
-            asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
+        asyncio.get_running_loop().call_later(600, attachment_store.expire_image_chunk, payload["id"])
         return result
     except (ValueError, TypeError, KeyError, binascii.Error):
         raise HTTPException(status_code=400, detail="invalid image chunk")

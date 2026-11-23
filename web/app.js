@@ -3904,15 +3904,22 @@ async function upload(file) {
         throw new Error(`图片编码失败 · ${size} · 请重试`);
       }
       let response;
-      try {
-        response = await fetch(`${API}/app/upload/image-chunk`, {
-          method: "POST", headers: { ...auth(), "Content-Type": "application/json" }, body,
-        });
-      } catch {
-        fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
-        throw new Error(`文件已读取 · ${size} · 网络发送中断，请重试`);
+      let result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          response = await fetch(`${API}/app/upload/image-chunk`, {
+            method: "POST", headers: { ...auth(), "Content-Type": "application/json" }, body,
+          });
+          result = response.ok ? await response.json() : await response.json().catch(() => null);
+          break;
+        } catch {
+          if (attempt === 2) {
+            fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
+            throw new Error(`文件已读取 · ${size} · 网络发送中断，请重试`);
+          }
+          await new Promise(resolve => setTimeout(resolve, 750 * (attempt + 1)));
+        }
       }
-      const result = await response.json().catch(() => null);
       if (!response.ok) {
         fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
         throw new Error(`上传被拒绝 · HTTP ${response.status} · ${result?.error || result?.detail || "服务器未提供错误说明"}`);

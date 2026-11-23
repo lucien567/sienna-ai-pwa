@@ -1,6 +1,7 @@
 """Local attachment ownership for the FastAPI backend."""
 
 from pathlib import Path
+import hashlib
 import re
 import time
 from uuid import uuid4
@@ -28,6 +29,7 @@ class AttachmentStore:
         self.root = Path(root)
         self.max_bytes = max_bytes
         self.pending_images = {}
+        self.completed_image_chunks = {}
 
     def upload_image_chunk(self, upload_id: str, offset: int, total: int, name: str, mime: str, data: bytes):
         now = time.monotonic()
@@ -38,19 +40,34 @@ class AttachmentStore:
             raise HTTPException(status_code=400, detail="invalid image chunk")
         if mime not in {"image/jpeg", "image/png", "image/webp", "image/gif"} or not isinstance(name, str) or not 0 < len(name) <= 120:
             raise HTTPException(status_code=400, detail="invalid image metadata")
+        self.completed_image_chunks = {key: value for key, value in self.completed_image_chunks.items() if now - value["updated"] < 600}
+        completed = self.completed_image_chunks.get(upload_id)
+        if completed is not None:
+            if (completed["name"], completed["mime"], completed["total"], completed["offset"], completed["digest"]) != (name, mime, total, offset, hashlib.sha256(data).digest()):
+                raise HTTPException(status_code=409, detail="unexpected image chunk")
+            return completed["result"]
         pending = self.pending_images.get(upload_id)
         if pending is None:
             if offset != 0 or len(self.pending_images) >= 4:
                 raise HTTPException(status_code=409, detail="upload unavailable")
             pending = {"name": name, "mime": mime, "total": total, "data": bytearray(), "updated": now}
             self.pending_images[upload_id] = pending
-        if (pending["name"], pending["mime"], pending["total"], len(pending["data"])) != (name, mime, total, offset):
+        if (pending["name"], pending["mime"], pending["total"]) != (name, mime, total):
+            raise HTTPException(status_code=409, detail="unexpected image chunk")
+        if offset < len(pending["data"]) and offset + len(data) == len(pending["data"]) and pending["data"][offset:] == data:
+            pending["updated"] = now
+            return {"received": len(pending["data"])}
+        if len(pending["data"]) != offset:
             raise HTTPException(status_code=409, detail="unexpected image chunk")
         pending["data"].extend(data)
         pending["updated"] = now
         if len(pending["data"]) == total:
             result = self.upload(name, mime, bytes(pending["data"]))
             del self.pending_images[upload_id]
+            if len(self.completed_image_chunks) >= 256:
+                oldest = min(self.completed_image_chunks, key=lambda key: self.completed_image_chunks[key]["updated"])
+                del self.completed_image_chunks[oldest]
+            self.completed_image_chunks[upload_id] = {"name": name, "mime": mime, "total": total, "offset": offset, "digest": hashlib.sha256(data).digest(), "result": result, "updated": now}
             return result
         return {"received": len(pending["data"])}
 
@@ -58,6 +75,9 @@ class AttachmentStore:
         pending = self.pending_images.get(upload_id)
         if pending is not None and time.monotonic() - pending["updated"] >= 600:
             del self.pending_images[upload_id]
+        completed = self.completed_image_chunks.get(upload_id)
+        if completed is not None and time.monotonic() - completed["updated"] >= 600:
+            del self.completed_image_chunks[upload_id]
 
     def upload(self, original_name: str, content_type: str, data: bytes) -> dict[str, object]:
         name = Path(original_name).name[:120]
