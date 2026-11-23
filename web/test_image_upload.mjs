@@ -4,14 +4,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
-const uploadCode = source.slice(source.indexOf("async function upload(file)"), source.indexOf("function urlBase64ToUint8Array"));
+const uploadCode = source.slice(source.indexOf("async function preparePhoto(file)"), source.indexOf("function urlBase64ToUint8Array"));
 const selectionCode = [
   source.slice(source.indexOf("function imageType(file)"), source.indexOf("function showSelectedFiles")),
   source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
 ].join("\n");
 
-function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, setTimeout: callback => callback(), completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
+function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64"), extra = {}) {
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, setTimeout: callback => callback(), completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" }, ...extra });
 }
 
 function makeSelector(context) {
@@ -70,6 +70,58 @@ test("uploads a stable copy of the selected image bytes", async () => {
     return { ok: true, json: async () => ({ name: file.name, url: "/relay/uploads/test.jpg" }) };
   });
   assert.equal((await upload(file)).name, "photo.jpg");
+});
+
+test("compresses a large JPEG before uploading it", async () => {
+  let closed = false;
+  const compressed = new Uint8Array([4, 5, 6]).buffer;
+  const canvas = {
+    getContext: () => ({ drawImage: () => {} }),
+    toBlob: (callback, type, quality) => {
+      assert.equal(type, "image/jpeg");
+      assert.equal(quality, 0.65);
+      assert.equal(canvas.width, 1280);
+      assert.equal(canvas.height, 960);
+      callback({ type, size: 3, arrayBuffer: async () => compressed });
+    },
+  };
+  const upload = makeUpload(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.total, 3);
+    assert.equal(body.data, "BAUG");
+    assert.equal(body.type, "image/jpeg");
+    return { ok: true, json: async () => ({ url: "/relay/uploads/test.jpg" }) };
+  }, undefined, {
+    createImageBitmap: async () => ({ width: 4000, height: 3000, close: () => { closed = true; } }),
+    document: { createElement: () => canvas },
+  });
+  await upload({ name: "photo.jpg", type: "image/jpeg", size: 4000000, arrayBuffer: async () => assert.fail("original should not be uploaded") });
+  assert.equal(closed, true);
+});
+
+test("uploads original JPEG if compression fails", async () => {
+  const bytes = new Uint8Array(300000);
+  let received = 0;
+  const upload = makeUpload(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    received += Buffer.from(body.data, "base64").length;
+    return { ok: true, json: async () => received === bytes.length ? { url: "/relay/uploads/test.jpg" } : { received } };
+  }, undefined, { createImageBitmap: async () => { throw new Error("unsupported"); } });
+  await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(received, bytes.length);
+});
+
+test("preserves PNG bytes instead of flattening transparency", async () => {
+  const bytes = new Uint8Array(300000);
+  let received = 0;
+  const upload = makeUpload(async (_url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.type, "image/png");
+    received += Buffer.from(body.data, "base64").length;
+    return { ok: true, json: async () => received === bytes.length ? { url: "/relay/uploads/test.png" } : { received } };
+  }, undefined, { createImageBitmap: async () => assert.fail("PNG should not be compressed") });
+  await upload({ name: "image.png", type: "image/png", size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(received, bytes.length);
 });
 
 test("sends large images in order without changing their bytes", async () => {

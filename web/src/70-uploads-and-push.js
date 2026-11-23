@@ -265,13 +265,34 @@ function showUploadFeedback(text, filesToSend) {
 
 const completedImageUploads = new WeakMap();
 
+async function preparePhoto(file) {
+  if (imageType(file) !== "image/jpeg" || file.size <= 256 * 1024 || typeof createImageBitmap !== "function") return file;
+  let image;
+  try {
+    image = await createImageBitmap(file);
+    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(image.width * scale));
+    canvas.height = Math.max(1, Math.round(image.height * scale));
+    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.65));
+    if (blob && blob.type === "image/jpeg" && blob.size < file.size) return blob;
+  } catch {
+    // Keep the original if the browser cannot compress this photo.
+  } finally {
+    image?.close();
+  }
+  return file;
+}
+
 async function upload(file) {
   const cached = completedImageUploads.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
   try {
-    data = await file.arrayBuffer();
+    const prepared = await preparePhoto(file);
+    data = await prepared.arrayBuffer();
   } catch {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
