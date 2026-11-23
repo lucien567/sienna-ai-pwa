@@ -74,6 +74,29 @@ class AttachmentStoreTest(unittest.TestCase):
         self.assertEqual(self.store.pending_images, {})
         self.assertEqual(list(self.root.iterdir()), [])
 
+    def test_repeating_acknowledged_chunks_does_not_duplicate_or_corrupt_image(self):
+        upload_id = "c" * 32
+        first = self.store.upload_image_chunk(upload_id, 0, 4, "x.jpg", "image/jpeg", b"12")
+        self.assertEqual(self.store.upload_image_chunk(upload_id, 0, 4, "x.jpg", "image/jpeg", b"12"), first)
+        with self.assertRaises(HTTPException):
+            self.store.upload_image_chunk(upload_id, 0, 4, "x.jpg", "image/jpeg", b"XX")
+        final = self.store.upload_image_chunk(upload_id, 2, 4, "x.jpg", "image/jpeg", b"34")
+        self.assertEqual(self.store.upload_image_chunk(upload_id, 2, 4, "x.jpg", "image/jpeg", b"34"), final)
+        with self.assertRaises(HTTPException):
+            self.store.upload_image_chunk(upload_id, 2, 4, "x.jpg", "image/jpeg", b"XX")
+        self.assertEqual(len(list(self.root.iterdir())), 1)
+        path, _ = self.store.read(final["url"].removeprefix("/relay/uploads/"))
+        self.assertEqual(path.read_bytes(), b"1234")
+
+    def test_completed_chunk_receipt_expires_without_deleting_image(self):
+        with patch("server.attachments.time.monotonic", return_value=1):
+            result = self.store.upload_image_chunk("d" * 32, 0, 2, "x.jpg", "image/jpeg", b"12")
+        with patch("server.attachments.time.monotonic", return_value=602):
+            self.store.expire_image_chunk("d" * 32)
+        self.assertEqual(self.store.completed_image_chunks, {})
+        path, _ = self.store.read(result["url"].removeprefix("/relay/uploads/"))
+        self.assertEqual(path.read_bytes(), b"12")
+
     def test_multiple_images_are_not_silently_truncated(self):
         uploaded = [self.store.upload(f"{index}.png", "image/png", b"1234") for index in range(5)]
         self.assertEqual(len(self.store.resolve(uploaded)), 5)

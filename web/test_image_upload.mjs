@@ -11,7 +11,7 @@ const selectionCode = [
 ].join("\n");
 
 function makeUpload(fetch, btoa = value => Buffer.from(value, "binary").toString("base64")) {
-  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
+  return runInNewContext(`${uploadCode}\nupload`, { API: "/relay", auth: () => ({}), fetch, encodeURIComponent, imageType: file => file.type || "", Uint8Array, btoa, setTimeout: callback => callback(), completedImageUploads: new WeakMap(), crypto: { randomUUID: () => "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" } });
 }
 
 function makeSelector(context) {
@@ -89,13 +89,13 @@ test("sends large images in order without changing their bytes", async () => {
 
 test("reuses a completed image when a later image is retried", async () => {
   const attempts = [];
-  let failSecond = true;
+  let failuresLeft = 3;
   const upload = makeUpload(async (_url, options) => {
     if (options.method === "DELETE") return { ok: true };
     const { name } = JSON.parse(options.body);
     attempts.push(name);
-    if (name === "second.jpg" && failSecond) {
-      failSecond = false;
+    if (name === "second.jpg" && failuresLeft > 0) {
+      failuresLeft--;
       throw new Error("offline");
     }
     return { ok: true, json: async () => ({ name, url: "/relay/uploads/test.jpg" }) };
@@ -106,7 +106,7 @@ test("reuses a completed image when a later image is retried", async () => {
   await assert.rejects(upload(second), /网络发送中断/);
   await upload(first);
   await upload(second);
-  assert.deepEqual(attempts, ["first.jpg", "second.jpg", "second.jpg"]);
+  assert.deepEqual(attempts, ["first.jpg", "second.jpg", "second.jpg", "second.jpg", "second.jpg"]);
 });
 
 test("distinguishes an unreadable file from a network failure", async () => {
@@ -126,4 +126,38 @@ test("reports an encoding failure before attempting the network request", async 
   const file = { name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) };
   await assert.rejects(upload(file), /图片编码失败/);
   assert.equal(fetchCalled, false);
+});
+
+test("retries the same chunk after a transient network failure", async () => {
+  const bodies = [];
+  const upload = makeUpload(async (_url, options) => {
+    if (options.method === "DELETE") throw new Error("must not cancel");
+    bodies.push(options.body);
+    if (bodies.length === 1) throw new Error("temporary connection loss");
+    return { ok: true, json: async () => ({ name: "photo.jpg", url: "/relay/uploads/test.jpg" }) };
+  });
+  const result = await upload({ name: "photo.jpg", type: "image/jpeg", size: 3, arrayBuffer: async () => new ArrayBuffer(3) });
+  assert.equal(result.name, "photo.jpg");
+  assert.equal(bodies.length, 2);
+  assert.equal(bodies[0], bodies[1]);
+});
+
+test("retries after the server accepted a chunk but its response was lost", async () => {
+  const accepted = new Map();
+  const attempts = [];
+  const upload = makeUpload(async (_url, options) => {
+    const chunk = JSON.parse(options.body);
+    attempts.push(chunk.offset);
+    if (!accepted.has(chunk.offset)) {
+      accepted.set(chunk.offset, options.body);
+      throw new Error("response lost");
+    }
+    assert.equal(options.body, accepted.get(chunk.offset));
+    const received = chunk.offset + Buffer.from(chunk.data, "base64").length;
+    return { ok: true, json: async () => received === chunk.total ? { name: chunk.name, url: "/relay/uploads/test.jpg" } : { received } };
+  });
+  const bytes = new Uint8Array(150000);
+  const result = await upload({ name: "photo.jpg", type: "image/jpeg", size: bytes.length, arrayBuffer: async () => bytes.buffer });
+  assert.equal(result.name, "photo.jpg");
+  assert.deepEqual(attempts, [0, 0, 131072, 131072]);
 });
