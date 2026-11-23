@@ -265,18 +265,51 @@ function showUploadFeedback(text, filesToSend) {
 
 const completedImageUploads = new WeakMap();
 
+function isAnimatedImage(data, type) {
+  const bytes = new Uint8Array(data);
+  const view = new DataView(data);
+  const word = offset => String.fromCharCode(...bytes.subarray(offset, offset + 4));
+  if (type === "image/png") {
+    if (bytes.length < 8 || word(0) !== "\x89PNG" || word(4) !== "\r\n\x1a\n") return true;
+    for (let offset = 8; offset + 12 <= bytes.length;) {
+      const size = view.getUint32(offset);
+      if (size > bytes.length - offset - 12) return true;
+      const chunk = word(offset + 4);
+      if (chunk === "acTL") return true;
+      if (chunk === "IDAT") return false;
+      offset += size + 12;
+    }
+    return true;
+  }
+  if (type === "image/webp") {
+    if (bytes.length < 12 || word(0) !== "RIFF" || word(8) !== "WEBP" || view.getUint32(4, true) + 8 !== bytes.length) return true;
+    for (let offset = 12; offset + 8 <= bytes.length;) {
+      const size = view.getUint32(offset + 4, true);
+      if (size > bytes.length - offset - 8) return true;
+      const chunk = word(offset);
+      if (chunk === "ANIM" || (chunk === "VP8X" && size >= 1 && (bytes[offset + 8] & 2))) return true;
+      offset += 8 + size + (size % 2);
+    }
+    return false;
+  }
+  return false;
+}
+
 async function preparePhoto(file) {
-  if (imageType(file) !== "image/jpeg" || file.size <= 256 * 1024 || typeof createImageBitmap !== "function") return file;
+  const type = imageType(file);
+  if (!["image/jpeg", "image/png", "image/webp"].includes(type) || typeof createImageBitmap !== "function") return file;
   let image;
   try {
+    if (type !== "image/jpeg" && isAnimatedImage(await file.arrayBuffer(), type)) return file;
     image = await createImageBitmap(file);
     const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
     const canvas = document.createElement("canvas");
     canvas.width = Math.max(1, Math.round(image.width * scale));
     canvas.height = Math.max(1, Math.round(image.height * scale));
     canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, "image/jpeg", 0.65));
-    if (blob && blob.type === "image/jpeg" && blob.size < file.size) return blob;
+    const outputType = type === "image/png" ? "image/webp" : type;
+    const blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.65));
+    if (blob && blob.type === outputType && blob.size < file.size) return blob;
   } catch {
     // Keep the original if the browser cannot compress this photo.
   } finally {
@@ -290,13 +323,16 @@ async function upload(file) {
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
+  let prepared;
   try {
-    const prepared = await preparePhoto(file);
+    prepared = await preparePhoto(file);
     data = await prepared.arrayBuffer();
   } catch {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
-  const type = imageType(file);
+  const type = prepared === file ? imageType(file) : prepared.type;
+  const name = prepared !== file && type === "image/webp" && imageType(file) === "image/png"
+    ? file.name.replace(/\.[^.]+$/, "") + ".webp" : file.name;
   if (type) {
     const bytes = new Uint8Array(data);
     const id = crypto.randomUUID().replaceAll("-", "");
@@ -308,7 +344,7 @@ async function upload(file) {
         for (let index = 0; index < chunk.length; index += 8192) {
           binary += String.fromCharCode(...chunk.subarray(index, index + 8192));
         }
-        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(file.name).slice(0, 120).join(""), type, data: btoa(binary) });
+        body = JSON.stringify({ id, offset, total: bytes.length, name: Array.from(name).slice(0, 120).join(""), type, data: btoa(binary) });
       } catch {
         if (offset) fetch(`${API}/app/upload/image-chunk/${id}`, { method: "DELETE", headers: auth() }).catch(() => {});
         throw new Error(`图片编码失败 · ${size} · 请重试`);
