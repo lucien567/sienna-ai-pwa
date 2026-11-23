@@ -58,6 +58,7 @@ from server.voice import VoiceService, voice_router
 from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
 from server.xinchao_bridge import parse_bridge_envelope
+from server.xinchao_bridge_runner import run_native_bridge
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -158,6 +159,24 @@ memory_observability = MemoryObservability(storage)
 async def require_relay_secret() -> None:
     if not relay_auth.configured:
         raise RuntimeError("RELAY_SECRET is required")
+
+
+@app.on_event("startup")
+async def start_native_xinchao_bridge() -> None:
+    # Heart/OB retain all timing, filtering and action decisions. Home only
+    # runs the upstream transport when existing Bridge credentials are present.
+    app.state.native_bridge_task = asyncio.create_task(run_native_bridge(_ROOT))
+
+
+@app.on_event("shutdown")
+async def stop_native_xinchao_bridge() -> None:
+    task = getattr(app.state, "native_bridge_task", None)
+    if task is not None:
+        task.cancel()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
 
 
 @app.get("/relay/healthz")
