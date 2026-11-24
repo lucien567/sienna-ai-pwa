@@ -6,6 +6,7 @@ import vm from "node:vm";
 const source = readFileSync(new URL("./src/40-conversations.js", import.meta.url), "utf8");
 
 function node(tag = "div") {
+  const classes = new Set();
   return {
     tag,
     children: [],
@@ -14,7 +15,15 @@ function node(tag = "div") {
     className: "",
     textContent: "",
     append(...children) { this.children.push(...children); },
-    addEventListener() {},
+    disabled: false,
+    classList: {
+      contains(name) { return classes.has(name); },
+      toggle(name, force) {
+        if (force === undefined ? !classes.has(name) : force) classes.add(name);
+        else classes.delete(name);
+      },
+    },
+    addEventListener(name, handler) { this[`on${name}`] = handler; },
     setAttribute(name, value) { this.attributes[name] = value; },
   };
 }
@@ -39,9 +48,12 @@ function fixture(responses) {
     ROUTES: [["codex", "Codex"]],
     auth: () => ({}),
     conversationId: "one",
+    conversationBound: true,
+    cabinTargetButton: node("button"),
     conversationList: list,
     conversationDialog: {}, settingsDrawer: {}, conversationsButton: {}, chatSettingsButton: {},
     setRoute() {},
+    showMemoryToast() {},
     document: { createElement: node, querySelector: () => node() },
     fetch: async () => {
       const response = await responses.shift();
@@ -91,4 +103,22 @@ test("an older refresh cannot replace a newer conversation list", async () => {
   await olderRefresh;
 
   assert.equal(ui.list.children[0].children[0].children[0].textContent, "Newer");
+});
+
+test("cabin target button changes state only after the server confirms", async () => {
+  const ui = fixture([]);
+  let finish;
+  ui.context.fetch = async (_url, options) => {
+    assert.equal(options.method, "PUT");
+    assert.equal(JSON.parse(options.body).conversation_id, "one");
+    return await new Promise(resolve => { finish = resolve; });
+  };
+
+  const switching = ui.context.selectCurrentConversationForCabin();
+  assert.equal(ui.context.cabinTargetButton.attributes["aria-pressed"], undefined);
+  finish({ ok: true, json: async () => ({ conversation_id: "one" }) });
+  await switching;
+
+  assert.equal(ui.context.cabinTargetButton.attributes["aria-pressed"], "true");
+  assert.equal(ui.context.cabinTargetButton.disabled, false);
 });

@@ -53,6 +53,7 @@ let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
+const cabinTargetButton = document.querySelector("#cabinTargetButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const settingsDrawer = document.querySelector("#settingsDrawer");
@@ -2663,6 +2664,37 @@ let drawerSettleTimer;
 let conversationListSignature = null;
 let conversationRefreshId = 0;
 
+function updateCabinTargetButton(isTarget, available = conversationBound) {
+  cabinTargetButton.dataset.active = String(Boolean(isTarget));
+  cabinTargetButton.setAttribute("aria-pressed", String(Boolean(isTarget)));
+  cabinTargetButton.setAttribute("aria-label", isTarget
+    ? "当前是小屋收件窗口"
+    : "将当前对话设为小屋收件窗口");
+  cabinTargetButton.title = isTarget ? "当前是小屋收件窗口" : "设为小屋收件窗口";
+  cabinTargetButton.disabled = !available;
+}
+
+async function selectCurrentConversationForCabin() {
+  if (!conversationBound || cabinTargetButton.dataset.active === "true") return;
+  cabinTargetButton.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/xinchao/cabin-target`, {
+      method: "PUT",
+      headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify({ conversation_id: conversationId }),
+    });
+    const result = await response.json().catch(() => null);
+    if (!response.ok) throw new Error(result?.error || "小屋收件窗口切换失败");
+    updateCabinTargetButton(true, true);
+    showMemoryToast("以后的小屋来信会送到这里", false, 2600);
+  } catch (error) {
+    cabinTargetButton.disabled = false;
+    showMemoryToast(error.message, true, 2600);
+  }
+}
+
+cabinTargetButton.addEventListener("click", selectCurrentConversationForCabin);
+
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
 }
@@ -2796,7 +2828,7 @@ async function openConversations() {
         const action = document.createElement("button");
         action.type = "button";
         action.textContent = label;
-        action.disabled = method === "DELETE" && item.id === "main";
+        action.disabled = method === "DELETE" && (item.id === "main" || item.xinchao_cabin_target);
         action.addEventListener("click", () => manageConversation(item, method));
         menu.append(action);
       }
@@ -2824,7 +2856,12 @@ async function manageConversation(item, method) {
     });
     if (!response.ok) {
       const result = await response.json();
-      throw new Error((result.error || result.detail) === "conversation is busy" ? "正在回复，请等回复结束后再删除。" : "操作失败，请检查名称或刷新后重试。");
+      const reason = result.error || result.detail;
+      throw new Error(reason === "conversation is busy"
+        ? "正在回复，请等回复结束后再删除。"
+        : reason === "xinchao cabin target cannot be deleted"
+          ? "请先把小屋收件窗口切换到其他对话。"
+          : "操作失败，请检查名称或刷新后重试。");
     }
     if (method === "DELETE" && conversationId === item.id) await leaveDeletedConversation();
     await openConversations();
@@ -3587,10 +3624,14 @@ async function loadConversation() {
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
   status.textContent = "连接中";
+  updateCabinTargetButton(false, false);
   try {
     const conversation = await history(true, true);
     if (requestedId !== conversationId) return;
-    if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
+    if (conversation) {
+      setRoute(conversation.agent_id, conversation.provider_id, true);
+      updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
+    }
     connectStream();
   } finally {
     if (requestedId === conversationId) {
@@ -4177,6 +4218,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
+    updateCabinTargetButton(false, true);
     status.textContent = "等待模型响应";
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
@@ -4191,6 +4233,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       files.value = "";
       showSelectedFiles();
       conversationBound = true;
+      updateCabinTargetButton(false, true);
       showTypingIndicator();
       status.textContent = "等待模型响应";
     } else {

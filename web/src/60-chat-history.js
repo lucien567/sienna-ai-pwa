@@ -192,10 +192,14 @@ async function loadConversation() {
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
   status.textContent = "连接中";
+  updateCabinTargetButton(false, false);
   try {
     const conversation = await history(true, true);
     if (requestedId !== conversationId) return;
-    if (conversation) setRoute(conversation.agent_id, conversation.provider_id, true);
+    if (conversation) {
+      setRoute(conversation.agent_id, conversation.provider_id, true);
+      updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
+    }
     connectStream();
   } finally {
     if (requestedId === conversationId) {
