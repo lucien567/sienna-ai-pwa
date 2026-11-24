@@ -48,6 +48,7 @@ class FakeMemory:
         self.interactions = []
         self.held = []
         self.grown = []
+        self.cabin_notes = []
     async def read_now(self):
         return "NOW"
 
@@ -96,6 +97,10 @@ class FakeMemory:
     async def remember_exchange(self, **kwargs):
         self.grown.append(kwargs)
         return "1条|新1合0 batch:g_test123\n📝 private title"
+
+    async def write_cabin_note(self, *, content, event_id):
+        self.cabin_notes.append({"content": content, "event_id": event_id})
+        return "小屋便签已写入"
 
 
 class FakeExecutor:
@@ -836,6 +841,59 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "bridge-note", int(rows[0]["id"]),
         )
         self.assertEqual(projected[0]["bridge_reason"], "user_note")
+        self.assertEqual(self.memory.cabin_notes, [{
+            "content": "CODEX:ok",
+            "event_id": f"home-cabin-reply-{rows[0]['id']}",
+        }])
+
+        await self.coordinator.submit_bridge(
+            "bridge-interaction",
+            "delivery-interaction123456",
+            "user_interaction",
+            "她给了一个拥抱。",
+            "xinchao-bridge-cabin",
+        )
+        await self.coordinator.wait_idle("bridge-interaction")
+        self.assertEqual(len(self.memory.cabin_notes), 1)
+
+    async def test_bridge_user_note_writeback_failure_keeps_home_reply(self):
+        async def fail_writeback(**_kwargs):
+            raise RuntimeError("cabin offline")
+
+        self.memory.write_cabin_note = fail_writeback
+        await self.coordinator.submit_bridge(
+            "bridge-note-failure",
+            "delivery-note-failure123456",
+            "user_note",
+            "这封信仍应在 Home 得到回复。",
+            "xinchao-bridge-cabin",
+        )
+        with self.assertLogs("server.replies", level="WARNING"):
+            await self.coordinator.wait_idle("bridge-note-failure")
+
+        rows = self.storage.history("bridge-note-failure", 0, 10)
+        self.assertEqual([row["role"] for row in rows], ["user", "assistant"])
+        self.assertEqual(rows[-1]["reply_status"], "succeeded")
+
+    async def test_bridge_user_note_retry_reuses_cabin_event_id(self):
+        await self.coordinator.submit_bridge(
+            "bridge-note-retry",
+            "delivery-note-retry123456",
+            "user_note",
+            "请回这封信。",
+            "xinchao-bridge-cabin",
+        )
+        await self.coordinator.wait_idle("bridge-note-retry")
+        rows = self.storage.history("bridge-note-retry", 0, 10)
+
+        await self.coordinator.retry(int(rows[-1]["id"]), "regenerate")
+        await self.coordinator.wait_idle("bridge-note-retry")
+
+        self.assertEqual(len(self.memory.cabin_notes), 2)
+        self.assertEqual(
+            {note["event_id"] for note in self.memory.cabin_notes},
+            {f"home-cabin-reply-{rows[0]['id']}"},
+        )
 
     async def test_provider_failure_returns_a_safe_actionable_error(self):
         async def fail(_job):

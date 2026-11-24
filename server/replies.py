@@ -693,6 +693,13 @@ class ReplyCoordinator:
             conversation = self.storage.get_conversation(conversation_id) or {}
             source_message = self.storage.message_by_id(message_id) or {}
             source_sender_id = str(source_message.get("sender_id") or "")
+            source_presentation = (
+                public_message(source_message).get("meta", {}).get("presentation", {})
+            )
+            bridge_reason = str(
+                source_presentation.get("bridge_reason")
+                if isinstance(source_presentation, dict) else ""
+            )
             reading_event_text = _reading_event_text(
                 str(source_message.get("turn_context") or turn_context)
             )
@@ -836,6 +843,11 @@ class ReplyCoordinator:
                     application_context,
                     action_instruction,
                     voice_instruction,
+                    (
+                        "Home will mirror your final reply into the Xinchao cabin for this letter. "
+                        "Do not call xinchao_cabin_note in this turn."
+                        if bridge_reason == "user_note" else ""
+                    ),
                 )
                 if part
             )
@@ -1021,6 +1033,14 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            if bridge_reason == "user_note":
+                try:
+                    await self.memory.write_cabin_note(
+                        content=reply_text,
+                        event_id=f"home-cabin-reply-{message_id}",
+                    )
+                except Exception:
+                    _LOG.warning("Xinchao cabin reply writeback failed", exc_info=True)
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s "
                 "queue_ms=%s prefetch_ms=%s context_ms=%s provider_total_ms=%s total_ms=%s "

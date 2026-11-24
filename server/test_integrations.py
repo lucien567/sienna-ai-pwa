@@ -451,6 +451,28 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             "reflection",
         )
 
+    async def test_cabin_note_uses_native_mcp_with_stable_event_id(self):
+        calls = []
+
+        async def request(path, method="GET", body=None, headers=None, timeout=8):
+            calls.append((path, method, body))
+            return {"result": {"content": [{"type": "text", "text": "小屋便签已写入"}]}}
+
+        service = MemoryService("http://test", "secret", [], request=request)
+        result = await service.write_cabin_note(
+            content="Lucien 的实际回复",
+            event_id="home-cabin-reply-42",
+        )
+
+        self.assertEqual(result, "小屋便签已写入")
+        self.assertEqual(calls[0][2]["params"], {
+            "name": "xinchao_cabin_note",
+            "arguments": {
+                "content": "Lucien 的实际回复",
+                "event_id": "home-cabin-reply-42",
+            },
+        })
+
     async def test_local_executor_runs_api_and_cli_providers(self):
         calls = []
 
