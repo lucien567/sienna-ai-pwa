@@ -24,6 +24,7 @@ const ROUTES = [
   ["openai_compatible", "OpenAI Compatible", "claude"],
 ];
 const login = document.querySelector("#login");
+const startup = document.querySelector("#startup");
 const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
 const empty = document.querySelector("#empty");

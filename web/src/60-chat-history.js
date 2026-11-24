@@ -162,6 +162,7 @@ function connectStream() {
 
 async function enter(forceHome = false) {
   await loadConversation();
+  startup.classList.add("hidden");
   login.classList.add("hidden");
   app.classList.remove("hidden");
   loadAvatars().catch(() => {});
