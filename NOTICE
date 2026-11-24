@@ -9,3 +9,7 @@ https://github.com/death34018-hue/AionsHome
 
 AionsHome is licensed under the MIT License.
 Copyright (c) 2026 death34018-hue
+
+This project also uses Caramel Pudding v1.0.0 by wave2234:
+https://github.com/wave2234/caramel-pudding
+The unmodified library and MIT license are in web/vendor/caramel-pudding/.

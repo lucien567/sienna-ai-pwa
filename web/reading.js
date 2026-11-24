@@ -479,8 +479,14 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function hideSelection() {
-    selectionTools.classList.add("hidden");
     selectedRange = null;
+    if (selectionTools.classList.contains("hidden") || selectionTools.classList.contains("cp-out")) return;
+    if (!window.CaramelPudding) { selectionTools.classList.add("hidden"); return; }
+    window.CaramelPudding.out(selectionTools).then(() => {
+      if (selectedRange) return;
+      selectionTools.classList.add("hidden");
+      selectionTools.classList.remove("cp-out", "cp-menu");
+    });
   }
 
   function getSelectionOffsets() {
@@ -504,8 +510,10 @@ export function createReadingRoom({ api, getRoute }) {
   function showSelectionTools() {
     const selected = getSelectionOffsets();
     if (!selected) { hideSelection(); return; }
+    const opening = selectionTools.classList.contains("hidden") || selectionTools.classList.contains("cp-out");
     selectedRange = selected;
-    selectionTools.classList.remove("hidden");
+    selectionTools.classList.remove("hidden", "cp-out");
+    if (opening) window.CaramelPudding?.menu(selectionTools);
   }
 
   function readingDate(value, full = false) {
@@ -677,6 +685,7 @@ export function createReadingRoom({ api, getRoute }) {
       const button = document.createElement("button");
       button.type = "button";
       button.className = "reading-chapter";
+      button.dataset.cp = "tiny";
       button.textContent = entry.title;
       button.dataset.position = entry.position;
       button.addEventListener("click", () => {
@@ -1110,6 +1119,7 @@ export function createReadingRoom({ api, getRoute }) {
       const card = document.createElement("button");
       card.type = "button";
       card.className = "reading-book-card";
+      card.dataset.cp = "pudding";
       card.setAttribute("aria-label", "阅读《" + item.title + "》");
       card.append(makeCover(item));
       const name = document.createElement("strong");
@@ -1875,6 +1885,10 @@ export function createReadingRoom({ api, getRoute }) {
 
   function closeReadingDialog(dialog) {
     if (!dialog?.open || dialog.classList.contains("reading-dialog-closing")) return;
+    if (dialog.classList.contains("cp-pop") && window.homeCaramelCloseDialog) {
+      window.homeCaramelCloseDialog(dialog);
+      return;
+    }
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) { dialog.close(); return; }
     dialog.classList.add("reading-dialog-closing");
     setTimeout(() => { dialog.classList.remove("reading-dialog-closing"); dialog.close(); }, 220);
@@ -2054,7 +2068,7 @@ export function createReadingRoom({ api, getRoute }) {
     el("readingDetailAllNotes").addEventListener("click", () => showNotes(detailAnnotations));
     el("readingDetailEdit").addEventListener("click", openBookEditor);
     el("readingEditBook").addEventListener("click", openBookEditor);
-    el("readingEditCancel").addEventListener("click", () => editDialog.close());
+    el("readingEditCancel").addEventListener("click", () => closeReadingDialog(editDialog));
     editForm.addEventListener("submit", saveDetails);
     deleteButton.addEventListener("click", removeBook);
     toggle.addEventListener("click", toggleReading);

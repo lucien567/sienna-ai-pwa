@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=108">
+  <link rel="stylesheet" href="app.css?v=109">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -42,16 +42,16 @@
       <div class="home-desktop">
         <p class="desktop-caption">OUR LITTLE WORLD</p>
         <div class="home-icons">
-          <button id="enterChat" class="desktop-app" type="button" aria-label="进入聊天">
+          <button id="enterChat" data-cp="none" class="desktop-app" type="button" aria-label="进入聊天">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11.5h9M8 14.5h6"/></svg></span><span>聊天</span>
           </button>
-          <button id="homeMemory" class="desktop-app" type="button" aria-label="进入记忆中心">
+          <button id="homeMemory" data-cp="none" class="desktop-app" type="button" aria-label="进入记忆中心">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.3-8.8-8A5 5 0 0 1 12 6a5 5 0 0 1 8.8 6C19 15.7 12 20 12 20Z"/></svg></span><span>记忆</span>
           </button>
-          <button id="homeReading" class="desktop-app" type="button" aria-label="进入共读室">
+          <button id="homeReading" data-cp="none" class="desktop-app" type="button" aria-label="进入共读室">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/><path d="M12 6v14"/></svg></span><span>共读</span>
           </button>
-          <button id="homeSettings" class="desktop-app" type="button" aria-label="进入设置">
+          <button id="homeSettings" data-cp="none" class="desktop-app" type="button" aria-label="进入设置">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
           </button>
         </div>
@@ -82,18 +82,18 @@
         <p id="empty" class="empty">文字通道已准备好。<br>发给 Lucien 的第一句话吧。</p>
       </section>
       <form id="composer" class="composer">
-        <button id="scrollToLatest" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
+        <button id="scrollToLatest" data-cp="tiny" class="scroll-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
         <div id="editNotice" class="edit-notice hidden"><span>正在编辑历史消息</span><button id="cancelEdit" type="button">取消</button></div>
         <div id="pending" class="pending hidden"><div id="pendingList" class="pending-list"></div><button id="clearFiles" type="button" aria-label="清除所有附件">清除</button></div>
         <div class="composer-row">
           <textarea id="input" rows="1" enterkeyhint="send" aria-label="消息"></textarea>
           <div class="composer-toolbar">
-            <button type="button" id="pickAttachment" class="attach-button" aria-label="添加图片或文件">＋</button>
+            <button type="button" id="pickAttachment" data-cp="tiny" class="attach-button" aria-label="添加图片或文件">＋</button>
             <input id="files" type="file" multiple hidden>
             <input id="imageFiles" type="file" accept="image/*" multiple hidden>
             <input id="cameraFile" type="file" accept="image/*" capture="environment" hidden>
-            <button id="modelPill" class="model-pill" type="button" aria-haspopup="dialog" aria-controls="modelSheet"><span id="modelPillLabel">模型默认</span><span aria-hidden="true">⌄</span></button>
-            <button id="send" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
+            <button id="modelPill" data-cp="tiny" class="model-pill" type="button" aria-haspopup="dialog" aria-controls="modelSheet"><span id="modelPillLabel">模型默认</span><span aria-hidden="true">⌄</span></button>
+            <button id="send" data-cp="tiny" type="submit" aria-label="发送消息"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 18V6m0 0L7.5 10.5M12 6l4.5 4.5"/></svg></button>
           </div>
         </div>
       </form>
@@ -106,18 +106,18 @@
         <span aria-hidden="true"></span>
       </div>
       <div class="settings-content">
-        <nav id="settingsCategories" class="settings-categories" aria-label="设置分类">
-          <button type="button" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆与摘要</strong><small>记忆中心与会话摘要管理</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
+        <nav id="settingsCategories" data-cp-group="off" class="settings-categories" aria-label="设置分类">
+          <button type="button" data-cp="tiny" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆与摘要</strong><small>记忆中心与会话摘要管理</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
         </nav>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
-            <button type="button" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
-            <button type="button" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
@@ -330,7 +330,7 @@
         <span aria-hidden="true"></span>
       </div>
       <div class="memory-content">
-        <div class="memory-tabs" role="tablist" aria-label="记忆记录类型">
+        <div class="memory-tabs" data-cp-group role="tablist" aria-label="记忆记录类型">
           <button id="memoryAllTab" type="button" role="tab" aria-selected="true">全部记录</button>
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
           <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="false">检索与注入</button>
@@ -369,7 +369,7 @@
           <button id="readingImportButton" class="secondary-button" type="button">＋ 添加书籍</button>
         </div>
         <input id="readingImport" type="file" accept=".epub,.txt,.md,text/plain,text/markdown,application/epub+zip" hidden>
-        <section id="readingContinue" class="reading-continue hidden" aria-label="继续阅读"></section>
+        <section id="readingContinue" data-cp="pudding" class="reading-continue hidden" aria-label="继续阅读"></section>
         <div class="reading-shelf-section"><strong>我们的书</strong><span id="readingShelfCount"></span></div>
         <div id="readingShelfGrid" class="reading-shelf-grid" aria-label="私人书架"></div>
         <div class="reading-soft-edge reading-soft-edge-top" aria-hidden="true"></div>
@@ -400,12 +400,12 @@
             </div>
             <div id="readingViewport" class="reading-viewport" data-reading-mode="paged" tabindex="0">
               <div id="readingPage" class="reading-page"></div>
-              <button id="readingPreviousEdge" class="reading-page-edge reading-page-edge-previous" type="button" aria-label="上一页"></button>
-              <button id="readingNextEdge" class="reading-page-edge reading-page-edge-next" type="button" aria-label="下一页"></button>
+              <button id="readingPreviousEdge" data-cp="none" class="reading-page-edge reading-page-edge-previous" type="button" aria-label="上一页"></button>
+              <button id="readingNextEdge" data-cp="none" class="reading-page-edge reading-page-edge-next" type="button" aria-label="下一页"></button>
             </div>
             <div class="reading-reader-soft-edge reading-reader-soft-edge-top" aria-hidden="true"></div>
             <div class="reading-reader-soft-edge reading-reader-soft-edge-bottom" aria-hidden="true"></div>
-            <div id="readingSelectionTools" class="reading-selection-tools hidden" role="toolbar" aria-label="选中文字操作">
+            <div id="readingSelectionTools" data-cp-group="off" class="reading-selection-tools hidden" role="toolbar" aria-label="选中文字操作">
               <button id="readingHighlight" type="button">划线</button>
               <button id="readingAnnotate" type="button">批注</button>
               <button id="readingQuoteChat" type="button">和 Lucien 聊</button>
@@ -419,7 +419,7 @@
             <div id="readingThread" class="reading-thread" aria-live="polite">
               <p class="reading-thread-empty">从这一页开始，我们慢慢聊。</p>
             </div>
-            <button id="readingToLatest" class="reading-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
+            <button id="readingToLatest" data-cp="tiny" class="reading-to-latest hidden" type="button" aria-label="回到最新消息" title="回到最新消息">↓</button>
             <form id="readingForm" class="reading-form hidden">
               <textarea id="readingMessage" rows="2" maxlength="3000" aria-label="和 Lucien 讨论"></textarea>
               <button id="readingSend" type="submit">发送</button>
@@ -427,28 +427,28 @@
           </aside>
         </div>
         <div id="readingBackdrop" class="reading-chat-backdrop hidden"></div>
-        <div id="readingFloatZone" class="reading-float-zone">
+        <div id="readingFloatZone" data-cp="none" class="reading-float-zone">
           <button id="readingBubble" class="reading-bubble hidden" type="button" aria-label="查看 Lucien 新消息"></button>
           <button id="readingFab" class="reading-fab" type="button" aria-label="打开共读对话" aria-expanded="false">L<span id="readingUnread" class="reading-unread hidden"></span></button>
         </div>
       </div>
       <div id="readingNotice" class="reading-notice" role="status"></div>
-      <dialog id="readingAppearanceDialog" class="reading-appearance-dialog" aria-labelledby="readingAppearanceTitle">
+      <dialog id="readingAppearanceDialog" class="reading-appearance-dialog cp-pop" aria-labelledby="readingAppearanceTitle">
         <div class="reading-dialog-head"><strong id="readingAppearanceTitle">阅读设置</strong><button id="readingAppearanceClose" type="button" aria-label="关闭阅读设置">关闭</button></div>
         <p class="reading-appearance-description">选择喜欢的纸张颜色，调到舒服的字号。</p>
-        <div class="reading-palette-options" role="group" aria-label="纸张配色">
-          <button type="button" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>原版冰蓝</span></button>
-          <button type="button" class="reading-palette-choice reading-palette-day" data-reading-theme="day" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>日间暖白</span></button>
-          <button type="button" class="reading-palette-choice reading-palette-warm" data-reading-theme="warm" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>夜间暖纸</span></button>
+        <div class="reading-palette-options" data-cp-group="off" role="group" aria-label="纸张配色">
+          <button type="button" data-cp="press" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>原版冰蓝</span></button>
+          <button type="button" data-cp="press" class="reading-palette-choice reading-palette-day" data-reading-theme="day" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>日间暖白</span></button>
+          <button type="button" data-cp="press" class="reading-palette-choice reading-palette-warm" data-reading-theme="warm" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>夜间暖纸</span></button>
         </div>
         <div class="reading-font-controls"><span>正文大小</span><div class="reading-font-buttons"><button id="readingFontDecrease" type="button" aria-label="缩小字号">−</button><output id="readingFontValue" aria-live="polite">17px</output><button id="readingFontIncrease" type="button" aria-label="放大字号">＋</button></div></div>
-        <div class="reading-mode-controls"><span>阅读方式</span><div role="group" aria-label="阅读方式"><button type="button" data-reading-mode="paged" aria-pressed="true">左右翻页</button><button type="button" data-reading-mode="scroll" aria-pressed="false">上下滚动</button></div></div>
+        <div class="reading-mode-controls"><span>阅读方式</span><div role="group" data-cp-group aria-label="阅读方式"><button type="button" data-reading-mode="paged" aria-pressed="true">左右翻页</button><button type="button" data-reading-mode="scroll" aria-pressed="false">上下滚动</button></div></div>
         <p class="reading-appearance-description">仅调整书页；共读对话与小家的外观保持不变。选择会自动保存。</p>
       </dialog>
       <dialog id="readingTocDialog" class="reading-side-dialog reading-toc-drawer"><div class="reading-dialog-head"><strong>本书目录</strong><button id="readingTocClose" type="button">关闭</button></div><div id="readingTocList" class="reading-dialog-body"></div><form id="readingTocForm" class="reading-add-chapter"><input id="readingTocTitle" maxlength="100" placeholder="手动添加当前章节标题" aria-label="章节标题"><button type="submit">添加</button></form></dialog>
       <dialog id="readingNotesDialog" class="reading-side-dialog reading-notes-drawer" data-drawer-side="left"><div class="reading-dialog-head"><strong>双方批注</strong><button id="readingNotesClose" type="button">关闭</button></div><div id="readingNotesList" class="reading-dialog-body"></div></dialog>
-      <dialog id="readingNoteDialog" class="reading-note-dialog"><div class="reading-note-sheet"><div class="reading-dialog-head"><strong id="readingNoteTitle">写批注</strong><button id="readingNoteCancel" type="button">关闭</button></div><div id="readingNoteContent" class="reading-note-content"><div id="readingNoteAuthor" class="reading-note-author"></div><blockquote id="readingNoteQuote"></blockquote><div id="readingNoteColors" class="reading-note-colors" role="group" aria-label="高亮颜色"><button type="button" data-note-color="blue" aria-label="冰蓝"></button><button type="button" data-note-color="yellow" aria-label="柔黄"></button><button type="button" data-note-color="pink" aria-label="浅粉"></button><button type="button" data-note-color="green" aria-label="青绿"></button></div><form id="readingNoteForm" method="dialog"><textarea id="readingNoteText" rows="4" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteDelete" type="button" class="secondary-button">删除</button><button id="readingNoteSave" type="submit">保存</button></div></form><div id="readingNoteReplies" class="reading-note-replies"></div><form id="readingReplyForm" class="reading-reply-form"><textarea id="readingReplyText" rows="2" maxlength="2000" placeholder="继续回复这条批注……"></textarea><button type="submit">回复</button></form><button id="readingDiscussNote" class="reading-discuss-note" type="button">转入共读聊天</button></div></div></dialog>
-      <dialog id="readingEditDialog" class="reading-edit-dialog">
+      <dialog id="readingNoteDialog" class="reading-note-dialog cp-pop"><div class="reading-note-sheet"><div class="reading-dialog-head"><strong id="readingNoteTitle">写批注</strong><button id="readingNoteCancel" type="button">关闭</button></div><div id="readingNoteContent" class="reading-note-content"><div id="readingNoteAuthor" class="reading-note-author"></div><blockquote id="readingNoteQuote"></blockquote><div id="readingNoteColors" data-cp-group="off" class="reading-note-colors" role="group" aria-label="高亮颜色"><button type="button" data-cp="tiny" data-note-color="blue" aria-label="冰蓝"></button><button type="button" data-cp="tiny" data-note-color="yellow" aria-label="柔黄"></button><button type="button" data-cp="tiny" data-note-color="pink" aria-label="浅粉"></button><button type="button" data-cp="tiny" data-note-color="green" aria-label="青绿"></button></div><form id="readingNoteForm" method="dialog"><textarea id="readingNoteText" rows="4" maxlength="3000" placeholder="记录你的想法……"></textarea><div class="reading-edit-actions"><button id="readingNoteDelete" type="button" class="secondary-button">删除</button><button id="readingNoteSave" type="submit">保存</button></div></form><div id="readingNoteReplies" class="reading-note-replies"></div><form id="readingReplyForm" class="reading-reply-form"><textarea id="readingReplyText" rows="2" maxlength="2000" placeholder="继续回复这条批注……"></textarea><button type="submit">回复</button></form><button id="readingDiscussNote" class="reading-discuss-note" type="button">转入共读聊天</button></div></div></dialog>
+      <dialog id="readingEditDialog" class="reading-edit-dialog cp-pop">
         <form id="readingEditForm" method="dialog" class="reading-edit-form">
           <h2>编辑书籍</h2>
           <label>书名<input id="readingEditTitle" maxlength="100" required></label>
@@ -466,7 +466,7 @@
 
   </main>
 
-  <dialog id="imageCropDialog" class="image-crop-dialog" aria-labelledby="imageCropTitle">
+  <dialog id="imageCropDialog" class="image-crop-dialog cp-pop" aria-labelledby="imageCropTitle">
     <div class="dialog-head"><strong id="imageCropTitle">裁剪图片</strong><button id="imageCropCancel" type="button">取消</button></div>
     <p class="image-crop-hint">在图片上拖出想保留的范围；不裁剪则保留原图。</p>
     <p id="imageCropStatus" role="status"></p>
@@ -496,25 +496,25 @@
       <strong id="settingsDrawerTitle">设置</strong>
       <button id="closeSettingsDrawer" class="drawer-trigger" type="button" aria-label="关闭设置分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     </div>
-    <nav id="settingsDrawerCategories" class="settings-categories drawer-settings-categories" aria-label="设置分类"></nav>
+    <nav id="settingsDrawerCategories" data-cp-group="off" class="settings-categories drawer-settings-categories" aria-label="设置分类"></nav>
   </dialog>
 
   <dialog id="modelSheet" class="model-sheet" aria-labelledby="modelSheetTitle">
-    <div id="modelSheetHandle" class="sheet-handle-zone"><span class="sheet-handle" aria-hidden="true"></span></div>
+    <div id="modelSheetHandle" data-cp="none" class="sheet-handle-zone"><span class="sheet-handle" aria-hidden="true"></span></div>
     <div class="model-sheet-head"><h2 id="modelSheetTitle">选择聊天模型</h2><button type="button" data-close="modelSheet" aria-label="关闭">×</button></div>
     <div class="model-sheet-scroll">
       <label id="modelSearchWrap" class="model-search hidden"><span class="visually-hidden">搜索模型</span><input id="modelSearch" type="search" placeholder="搜索模型或 Provider" autocomplete="off"></label>
-      <div id="modelChoiceList" class="model-choice-list" role="listbox" aria-label="聊天模型"></div>
+      <div id="modelChoiceList" data-cp-group="off" class="model-choice-list" role="listbox" aria-label="聊天模型"></div>
       <section class="reasoning-section" aria-labelledby="reasoningTitle">
         <h3 id="reasoningTitle">思考强度</h3>
         <p id="reasoningHint" class="muted"></p>
-        <div id="reasoningChoices" class="reasoning-choices"></div>
+        <div id="reasoningChoices" data-cp-group="off" class="reasoning-choices"></div>
       </section>
     </div>
     <button id="manageModels" class="manage-models" type="button">管理模型与连接 <span aria-hidden="true">›</span></button>
   </dialog>
 
-  <dialog id="avatarEditor" class="avatar-editor" aria-labelledby="avatarEditorTitle">
+  <dialog id="avatarEditor" class="avatar-editor cp-pop" aria-labelledby="avatarEditorTitle">
     <div class="dialog-head"><strong id="avatarEditorTitle">调整头像</strong><button id="avatarEditorClose" type="button">取消</button></div>
     <div class="avatar-editor-body">
       <canvas id="avatarCropCanvas" width="512" height="512" aria-label="头像裁剪预览"></canvas>
@@ -524,12 +524,12 @@
     <div class="dialog-footer"><button id="avatarEditorCancel" class="secondary-button" type="button">取消</button><button id="avatarEditorSave" type="button">保存并使用</button></div>
   </dialog>
 
-  <dialog id="memoryDetailDialog" class="memory-detail-dialog" aria-labelledby="memoryDetailTitle">
+  <dialog id="memoryDetailDialog" class="memory-detail-dialog cp-pop" aria-labelledby="memoryDetailTitle">
     <div class="dialog-head"><strong id="memoryDetailTitle">记忆详情</strong><button type="button" data-close="memoryDetailDialog">关闭</button></div>
     <div id="memoryDetailBody" class="memory-detail-body" tabindex="0" aria-label="记忆详情正文"></div>
   </dialog>
 
-  <dialog id="summaryDialog" class="summary-dialog" aria-labelledby="summaryTitle">
+  <dialog id="summaryDialog" class="summary-dialog cp-pop" aria-labelledby="summaryTitle">
     <div class="dialog-head summary-dialog-head">
       <button id="summaryBack" class="plain-button hidden" type="button" aria-label="返回摘要列表">‹</button>
       <strong id="summaryTitle">会话摘要</strong>
@@ -598,6 +598,8 @@
     </section>
   </dialog>
 
-  <script type="module" src="app.js?v=123"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
+  <script src="caramel-home.js?v=1" defer></script>
+  <script type="module" src="app.js?v=124"></script>
 </body>
 </html>

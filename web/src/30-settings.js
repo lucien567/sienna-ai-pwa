@@ -241,6 +241,7 @@ function renderModelSheet(filter = "") {
     const selected = isActiveChatModel(item, active);
     button.type = "button";
     button.className = "model-choice";
+    button.dataset.cp = "tiny";
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", String(selected));
     button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
@@ -270,6 +271,9 @@ function renderModelSheet(filter = "") {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `reasoning-choice${effort === active.reasoning_effort ? " selected" : ""}`;
+    button.dataset.cp = "tiny";
+    button.dataset.reasoningEffort = effort;
+    button.setAttribute("aria-pressed", String(effort === active.reasoning_effort));
     button.textContent = REASONING_LABELS[effort] || effort;
     button.addEventListener("click", () => saveReasoningEffort(effort, button));
     return button;
@@ -317,6 +321,7 @@ async function selectChatModel(item, button) {
 }
 
 async function saveReasoningEffort(effort, button) {
+  const previous = chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
     const response = await fetch(`${API}/app/settings/chat-model`, {
@@ -329,6 +334,11 @@ async function saveReasoningEffort(effort, button) {
     chatModelSettings = result.chat_model;
     updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
+    // Selection only changes after the server confirms it; the library watcher has a short window.
+    const choices = [...document.querySelectorAll("#reasoningChoices [data-reasoning-effort]")];
+    const oldChoice = choices.find(choice => choice.dataset.reasoningEffort === previous);
+    const newChoice = choices.find(choice => choice.getAttribute("aria-pressed") === "true");
+    window.CaramelPudding?.flow(oldChoice, newChoice);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
     button.disabled = false;
@@ -432,6 +442,7 @@ function renderModelConnectionOverview() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-profile-card" + (selected ? " selected" : "");
+    button.dataset.cp = "pudding";
     button.setAttribute("aria-pressed", String(selected));
     const type = document.createElement("span");
     type.className = "model-profile-type";

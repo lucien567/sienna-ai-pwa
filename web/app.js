@@ -1,7 +1,7 @@
-import { createSummaryUi } from "./summary-ui.js?v=4";
+import { createSummaryUi } from "./summary-ui.js?v=5";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=70";
+import { createReadingRoom } from "./reading.js?v=71";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=10";
 
@@ -134,8 +134,15 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
   memoryToast.textContent = message;
   memoryToast.classList.toggle("memory-toast-failed", failed);
+  memoryToast.classList.remove("cp-out");
   memoryToast.classList.add("memory-toast-visible");
-  memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
+  window.CaramelPudding?.pop(memoryToast);
+  memoryToastTimer = setTimeout(async () => {
+    const timer = memoryToastTimer;
+    await window.CaramelPudding?.out(memoryToast);
+    if (timer !== memoryToastTimer) return;
+    memoryToast.classList.remove("memory-toast-visible", "cp-pop", "cp-out");
+  }, duration);
 }
 
 const SURFACE_CLOSE_MS = 180;
@@ -164,6 +171,10 @@ function showSurfaceDialog(dialog, source = null) {
 
 function closeSurfaceDialog(dialog) {
   if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (dialog.classList.contains("cp-pop") && window.homeCaramelCloseDialog) {
+    window.homeCaramelCloseDialog(dialog);
+    return;
+  }
   if (reducedMotion()) {
     dialog.close();
     return;
@@ -1396,6 +1407,7 @@ function renderModelSheet(filter = "") {
     const selected = isActiveChatModel(item, active);
     button.type = "button";
     button.className = "model-choice";
+    button.dataset.cp = "tiny";
     button.setAttribute("role", "option");
     button.setAttribute("aria-selected", String(selected));
     button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
@@ -1425,6 +1437,9 @@ function renderModelSheet(filter = "") {
     const button = document.createElement("button");
     button.type = "button";
     button.className = `reasoning-choice${effort === active.reasoning_effort ? " selected" : ""}`;
+    button.dataset.cp = "tiny";
+    button.dataset.reasoningEffort = effort;
+    button.setAttribute("aria-pressed", String(effort === active.reasoning_effort));
     button.textContent = REASONING_LABELS[effort] || effort;
     button.addEventListener("click", () => saveReasoningEffort(effort, button));
     return button;
@@ -1472,6 +1487,7 @@ async function selectChatModel(item, button) {
 }
 
 async function saveReasoningEffort(effort, button) {
+  const previous = chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
     const response = await fetch(`${API}/app/settings/chat-model`, {
@@ -1484,6 +1500,11 @@ async function saveReasoningEffort(effort, button) {
     chatModelSettings = result.chat_model;
     updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
+    // Selection only changes after the server confirms it; the library watcher has a short window.
+    const choices = [...document.querySelectorAll("#reasoningChoices [data-reasoning-effort]")];
+    const oldChoice = choices.find(choice => choice.dataset.reasoningEffort === previous);
+    const newChoice = choices.find(choice => choice.getAttribute("aria-pressed") === "true");
+    window.CaramelPudding?.flow(oldChoice, newChoice);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
     button.disabled = false;
@@ -1587,6 +1608,7 @@ function renderModelConnectionOverview() {
     const button = document.createElement("button");
     button.type = "button";
     button.className = "model-profile-card" + (selected ? " selected" : "");
+    button.dataset.cp = "pudding";
     button.setAttribute("aria-pressed", String(selected));
     const type = document.createElement("span");
     type.className = "model-profile-type";
@@ -2773,6 +2795,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.cp = "tiny";
       button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";
@@ -2945,6 +2968,7 @@ function appendAttachment(bubble, attachment, url) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "chat-image";
+  button.dataset.cp = "none";
   button.setAttribute("aria-label", "放大查看图片");
   button.append(image);
   button.addEventListener("click", () => openImageViewer(url, attachment.name));
@@ -3014,6 +3038,7 @@ function messageTool(label, icon, action) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "message-tool";
+  button.dataset.cp = "tiny";
   button.setAttribute("aria-label", label);
   button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
   button.addEventListener("click", () => action(button));
@@ -3214,6 +3239,7 @@ function presentationCard(action) {
   if (action.type === "source_quote") {
     const card = document.createElement("details");
     card.className = "cross-space-card source-quote-card";
+    card.dataset.cp = "none";
     const summary = document.createElement("summary");
     summary.textContent = action.space === "reading"
       ? `来自《${action.book_title || "共读"}》的真实记录`
@@ -3763,7 +3789,7 @@ imageCropDialog.addEventListener("close", () => {
   cropFile = null;
   cropDrag = null;
 });
-document.querySelector("#imageCropCancel").addEventListener("click", () => imageCropDialog.close());
+document.querySelector("#imageCropCancel").addEventListener("click", () => window.homeCaramelCloseDialog ? window.homeCaramelCloseDialog(imageCropDialog) : imageCropDialog.close());
 document.querySelector("#imageCropReset").addEventListener("click", resetImageCrop);
 document.querySelector("#imageCropRotate").addEventListener("click", () => {
   if (!cropImage) return;

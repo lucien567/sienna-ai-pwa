@@ -113,6 +113,7 @@ async function openConversations() {
       const meta = document.createElement("span");
       button.type = "button";
       button.className = "conversation-item";
+      button.dataset.cp = "tiny";
       button.dataset.conversationId = item.id;
       button.setAttribute("aria-current", String(item.id === conversationId));
       title.className = "conversation-title";

@@ -2,8 +2,15 @@ function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
   memoryToast.textContent = message;
   memoryToast.classList.toggle("memory-toast-failed", failed);
+  memoryToast.classList.remove("cp-out");
   memoryToast.classList.add("memory-toast-visible");
-  memoryToastTimer = setTimeout(() => memoryToast.classList.remove("memory-toast-visible"), duration);
+  window.CaramelPudding?.pop(memoryToast);
+  memoryToastTimer = setTimeout(async () => {
+    const timer = memoryToastTimer;
+    await window.CaramelPudding?.out(memoryToast);
+    if (timer !== memoryToastTimer) return;
+    memoryToast.classList.remove("memory-toast-visible", "cp-pop", "cp-out");
+  }, duration);
 }
 
 const SURFACE_CLOSE_MS = 180;
@@ -32,6 +39,10 @@ function showSurfaceDialog(dialog, source = null) {
 
 function closeSurfaceDialog(dialog) {
   if (!dialog.open || dialog.classList.contains("dialog-closing")) return;
+  if (dialog.classList.contains("cp-pop") && window.homeCaramelCloseDialog) {
+    window.homeCaramelCloseDialog(dialog);
+    return;
+  }
   if (reducedMotion()) {
     dialog.close();
     return;

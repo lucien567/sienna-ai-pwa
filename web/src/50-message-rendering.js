@@ -94,6 +94,7 @@ function appendAttachment(bubble, attachment, url) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "chat-image";
+  button.dataset.cp = "none";
   button.setAttribute("aria-label", "放大查看图片");
   button.append(image);
   button.addEventListener("click", () => openImageViewer(url, attachment.name));
@@ -163,6 +164,7 @@ function messageTool(label, icon, action) {
   const button = document.createElement("button");
   button.type = "button";
   button.className = "message-tool";
+  button.dataset.cp = "tiny";
   button.setAttribute("aria-label", label);
   button.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true">${icon}</svg>`;
   button.addEventListener("click", () => action(button));
@@ -363,6 +365,7 @@ function presentationCard(action) {
   if (action.type === "source_quote") {
     const card = document.createElement("details");
     card.className = "cross-space-card source-quote-card";
+    card.dataset.cp = "none";
     const summary = document.createElement("summary");
     summary.textContent = action.space === "reading"
       ? `来自《${action.book_title || "共读"}》的真实记录`

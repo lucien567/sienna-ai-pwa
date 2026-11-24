@@ -143,6 +143,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       const row = document.createElement("button");
       row.type = "button";
       row.className = "conversation-item summary-list-item";
+      row.dataset.cp = "tiny";
       if (item.id === preferred) row.setAttribute("aria-current", "true");
       const name = document.createElement("span");
       name.className = "conversation-title";
@@ -186,7 +187,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     openFromMemory().catch(error => { listStatus.textContent = "打开摘要失败：" + error.message; });
   });
   back.addEventListener("click", () => { if (!pending) showList(); });
-  el("summaryClose").addEventListener("click", () => dialog.close());
+  el("summaryClose").addEventListener("click", () => window.homeCaramelCloseDialog ? window.homeCaramelCloseDialog(dialog) : dialog.close());
   dialog.addEventListener("close", () => {
     activeId = "";
     clearPreview();
