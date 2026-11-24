@@ -409,10 +409,14 @@ if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
 const oldSecret = localStorage.getItem(SECRET_KEY);
 localStorage.removeItem(SECRET_KEY);
 localStorage.removeItem("sienna_speak_replies");
+function showLogin() {
+  startup.classList.add("hidden");
+  login.classList.remove("hidden");
+}
 if (oldSecret) {
   fetch(`${API}/app/session`, { method: "POST", headers: { Authorization: `Bearer ${oldSecret}` } })
-    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); }).catch(() => {});
-} else enter().catch(() => {});
+    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); }).catch(showLogin);
+} else enter().catch(showLogin);
 
 updateHomeTime();
 setInterval(updateHomeTime, 60_000);
