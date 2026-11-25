@@ -438,6 +438,16 @@ class MemoryService:
         )
         return result if isinstance(result, dict) else {}
 
+    async def write_cabin_note(self, *, content: str, event_id: str) -> str:
+        result = str(await self._tool(
+            "xinchao_cabin_note",
+            {"content": content, "event_id": event_id},
+            timeout=60,
+        ))
+        if not result.strip():
+            raise RuntimeError("Xinchao cabin note returned no confirmation")
+        return result
+
     async def _tool(
         self,
         name: str,

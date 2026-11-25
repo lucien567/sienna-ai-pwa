@@ -86,6 +86,22 @@ class ChatStorageTest(unittest.TestCase):
         self.assertEqual(messages[0]["attachments"], original_attachments)
         self.assertEqual(len(self.storage.history("main", 0, 20)), 4)
 
+    def test_xinchao_bridge_conversation_preference_requires_an_existing_conversation(self):
+        self.assertEqual(self.storage.get_xinchao_bridge_conversation_id("main"), "main")
+        with self.assertRaisesRegex(LookupError, "conversation not found"):
+            self.storage.set_xinchao_bridge_conversation_id("missing")
+
+        self.storage.bind_conversation("letters", "codex", "codex")
+
+        self.assertEqual(
+            self.storage.set_xinchao_bridge_conversation_id("letters"),
+            "letters",
+        )
+        self.assertEqual(
+            self.storage.get_xinchao_bridge_conversation_id("main"),
+            "letters",
+        )
+
     def test_projection_load_rejects_wrong_current_message_and_ignores_bad_state(self):
         self.storage.bind_conversation("main", "codex", "codex")
         user = self.storage.save_message("main", "sienna", "codex", "user", "你好", [])
