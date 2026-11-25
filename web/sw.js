@@ -1,5 +1,5 @@
-const CACHE = "sienna-ai-v131";
-const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=1.0.0", "/caramel-home.js?v=1", "/app.css?v=111", "/app.js?v=126", "/voice-player.js?v=6", "/voice-settings.js?v=10", "/voice-tags.js?v=2", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=71", "/summary-ui.js?v=5", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=65", "/icon-192.png", "/icon-512.png"];
+const CACHE = "sienna-ai-v132";
+const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=1.0.0", "/caramel-home.js?v=1", "/app.css?v=112", "/app.js?v=126", "/voice-player.js?v=6", "/voice-settings.js?v=10", "/voice-tags.js?v=2", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=71", "/summary-ui.js?v=5", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=65", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
