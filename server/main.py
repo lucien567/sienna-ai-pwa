@@ -122,6 +122,12 @@ _XINCHAO_BRIDGE_WEBHOOK_TOKEN = os.environ.get("XINCHAO_BRIDGE_WEBHOOK_TOKEN", "
 _XINCHAO_BRIDGE_CONVERSATION_ID = (
     os.environ.get("XINCHAO_BRIDGE_CONVERSATION_ID", "main").strip() or "main"
 )[:100]
+
+
+def _xinchao_bridge_conversation_id() -> str:
+    return storage.get_xinchao_bridge_conversation_id(_XINCHAO_BRIDGE_CONVERSATION_ID)
+
+
 local_executor = LocalExecutor(
     storage,
     _ROOT / "backend" / "provider-settings.json",
@@ -227,6 +233,10 @@ class HistoryResend(BaseModel):
 class ConversationMutation(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     provider_id: str | None = Field(default=None, min_length=1, max_length=50)
+
+
+class XinchaoCabinTargetUpdate(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=100)
 
 
 class ProviderSettingsUpdate(BaseModel):
@@ -620,7 +630,7 @@ async def xinchao_bridge_wake(request: Request):
 
     try:
         _message, _duplicate = await reply_coordinator.submit_bridge(
-            _XINCHAO_BRIDGE_CONVERSATION_ID,
+            _xinchao_bridge_conversation_id(),
             envelope.delivery_id,
             envelope.reason,
             envelope.model_text,
@@ -702,6 +712,10 @@ async def mutate_reply_conversation(
 
 @app.delete("/relay/app/conversations/{conversation_id}")
 async def delete_reply_conversation(conversation_id: str):
+    if conversation_id == _xinchao_bridge_conversation_id():
+        return JSONResponse(
+            {"error": "xinchao cabin target cannot be deleted"}, status_code=409,
+        )
     try:
         await reply_coordinator.delete_conversation(conversation_id)
     except ReplyError as error:
@@ -915,10 +929,21 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
 
 @app.get("/relay/app/conversations")
 async def list_conversations() -> dict[str, object]:
+    target = _xinchao_bridge_conversation_id()
     return {"conversations": [
-        item for item in storage.list_conversations()
+        {**item, "xinchao_cabin_target": item["id"] == target}
+        for item in storage.list_conversations()
         if not str(item["id"]).startswith("reading-")
     ]}
+
+
+@app.put("/relay/app/xinchao/cabin-target")
+async def update_xinchao_cabin_target(body: XinchaoCabinTargetUpdate):
+    try:
+        conversation_id = storage.set_xinchao_bridge_conversation_id(body.conversation_id)
+    except LookupError:
+        return JSONResponse({"error": "conversation not found"}, status_code=404)
+    return {"conversation_id": conversation_id}
 
 
 @app.get("/relay/app/history")
@@ -931,6 +956,7 @@ async def list_messages(
     if since and before is not None:
         raise HTTPException(status_code=422, detail="since and before cannot be combined")
     conversation = storage.get_conversation(conversation_id)
+    target = _xinchao_bridge_conversation_id()
     if since:
         rows = storage.history(conversation_id, since, limit)
         has_more = False
@@ -945,6 +971,7 @@ async def list_messages(
                 "id": conversation_id,
                 "agent_id": conversation["agent_id"],
                 "provider_id": conversation["provider_id"],
+                "xinchao_cabin_target": conversation_id == target,
             }
             if conversation else None
         ),

@@ -60,7 +60,7 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
         submit = AsyncMock(return_value=({"id": 1}, False))
         with (
             patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
-            patch("server.main._XINCHAO_BRIDGE_CONVERSATION_ID", "main"),
+            patch("server.main._xinchao_bridge_conversation_id", return_value="letters"),
             patch("server.main.reply_coordinator.submit_bridge", submit),
         ):
             unauthorized = await asgi_request(app, "POST", "/xinchao/wake", body=body)
@@ -80,7 +80,7 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
             {"accepted": True, "deliveryId": envelope["deliveryId"]},
         )
         submit.assert_awaited_once_with(
-            "main",
+            "letters",
             envelope["deliveryId"],
             "self_signal",
             "有件事浮上来了。",
@@ -104,6 +104,7 @@ class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
         submit = AsyncMock(return_value=({"id": 2}, False))
         with (
             patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
+            patch("server.main._xinchao_bridge_conversation_id", return_value="main"),
             patch("server.main.reply_coordinator.submit_bridge", submit),
         ):
             response = await asgi_request(
@@ -163,6 +164,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
+            r"/app/xinchao/cabin-target",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
             r"messageVoicePlayer", r"clearVoicePlayers", r"body,",
             r"/models", r"获取模型",
@@ -197,6 +199,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="newChat"', html)
         self.assertNotIn('id="agentButton"', html)
         self.assertIn('id="backHome"', html)
+        self.assertIn('id="cabinTargetButton"', html)
         self.assertIn('id="chatSettingsButton"', html)
         self.assertIn('id="settingsDrawer"', html)
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
@@ -621,6 +624,41 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         deleted = await self.request("DELETE", "/relay/app/conversations/chat-one", headers=headers)
         self.assertEqual(deleted.status_code, 200)
         self.assertIsNone(self.storage.get_conversation("chat-one"))
+
+    async def test_xinchao_cabin_target_switches_live_and_cannot_be_deleted(self):
+        headers = await self.login_headers()
+        for conversation_id in ("main", "letters"):
+            self.storage.bind_conversation(conversation_id, "codex", "codex")
+            self.storage.save_message(
+                conversation_id, "sienna", "codex", "user", conversation_id, [],
+            )
+
+        missing = await self.request(
+            "PUT", "/relay/app/xinchao/cabin-target",
+            {"conversation_id": "missing"}, headers,
+        )
+        switched = await self.request(
+            "PUT", "/relay/app/xinchao/cabin-target",
+            {"conversation_id": "letters"}, headers,
+        )
+        history = await self.request(
+            "GET", "/relay/app/history?conversation_id=letters", headers=headers,
+        )
+        conversations = await self.request(
+            "GET", "/relay/app/conversations", headers=headers,
+        )
+        blocked = await self.request(
+            "DELETE", "/relay/app/conversations/letters", headers=headers,
+        )
+
+        self.assertEqual(missing.status_code, 404)
+        self.assertEqual(switched.json(), {"conversation_id": "letters"})
+        self.assertTrue(history.json()["conversation"]["xinchao_cabin_target"])
+        listed = {item["id"]: item for item in conversations.json()["conversations"]}
+        self.assertTrue(listed["letters"]["xinchao_cabin_target"])
+        self.assertFalse(listed["main"]["xinchao_cabin_target"])
+        self.assertEqual(blocked.status_code, 409)
+        self.assertEqual(blocked.json(), {"error": "xinchao cabin target cannot be deleted"})
 
     async def test_history_returns_latest_200_and_pages_older_across_refresh_and_switch(self):
         headers = await self.login_headers()

@@ -1372,6 +1372,8 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 @keyframes status-soft-pulse { 50% { opacity:.55; transform:scale(.84); } }
 .chat-header-actions { justify-self:end; display:flex; gap:6px; }
 .chat-header .icon-button svg { width:23px; height:23px; fill:rgba(132,163,188,.12); stroke:currentColor; stroke-width:1.9; stroke-linecap:round; stroke-linejoin:round; }
+.cabin-target-button[aria-pressed="true"] { border-color:rgba(103,148,181,.58); background:linear-gradient(145deg,rgba(222,239,249,.82),rgba(181,211,231,.58)); color:#3f7194; box-shadow:0 5px 18px rgba(62,112,148,.17),inset 0 1px 0 rgba(255,255,255,.92); }
+.cabin-target-button[aria-pressed="true"] svg { fill:rgba(92,143,178,.28); }
 
 .side-drawer {
   position:fixed;

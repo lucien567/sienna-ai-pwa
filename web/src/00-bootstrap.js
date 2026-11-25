@@ -53,6 +53,7 @@ let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
+const cabinTargetButton = document.querySelector("#cabinTargetButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const settingsDrawer = document.querySelector("#settingsDrawer");

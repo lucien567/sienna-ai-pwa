@@ -913,6 +913,33 @@ class ChatStorage:
             )
         return text
 
+    def get_xinchao_bridge_conversation_id(self, default: str) -> str:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute(
+                "SELECT value FROM app_preferences WHERE key = 'xinchao_bridge_conversation_id'"
+            ).fetchone()
+            if row and db.execute(
+                "SELECT 1 FROM conversations WHERE id = ?", (row["value"],)
+            ).fetchone():
+                return str(row["value"])
+        return default
+
+    def set_xinchao_bridge_conversation_id(self, conversation_id: str) -> str:
+        self.initialize()
+        with self._database() as db:
+            if db.execute(
+                "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
+            ).fetchone() is None:
+                raise LookupError("conversation not found")
+            db.execute(
+                "INSERT INTO app_preferences (key, value) "
+                "VALUES ('xinchao_bridge_conversation_id', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (conversation_id,),
+            )
+        return conversation_id
+
     def get_reply_detail_logging(self) -> bool:
         self.initialize()
         with self._database() as db:
