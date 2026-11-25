@@ -2478,3 +2478,13 @@ body { background:linear-gradient(145deg,#edf3f7,#dfe9f0); color:var(--home-ink)
 .upload-spinner { display: block; width: 34px; height: 34px; border: 3px solid #ffffffa0; border-top-color: #6f99b8bb; border-radius: 50%; animation: image-upload-spin .9s linear infinite; }
 @keyframes image-upload-spin { to { transform: rotate(360deg); } }
 .pending-upload .upload-state.upload-failed { position: relative; width: auto; height: auto; margin: 6px 0; pointer-events: auto; }
+
+/* Caramel Pudding: replace (rather than stack with) existing non-drag popup motion. */
+dialog.cp-pop[open]:not(.cp-out) { animation:cp-pop calc(580ms / var(--cp-speed,1)) backwards; }
+dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cubic-bezier(.4,0,1,1) forwards; pointer-events:none; }
+.reading-selection-tools.cp-menu { --cp-radius:18px; }
+.memory-toast.cp-pop { transition:none; }
+@media (prefers-reduced-motion:reduce) {
+  dialog.cp-pop[open]:not(.cp-out) { animation:none; }
+  dialog.cp-pop[open].cp-out { animation-duration:1ms; }
+}

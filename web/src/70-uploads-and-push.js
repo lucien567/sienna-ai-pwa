@@ -150,7 +150,7 @@ imageCropDialog.addEventListener("close", () => {
   cropFile = null;
   cropDrag = null;
 });
-document.querySelector("#imageCropCancel").addEventListener("click", () => imageCropDialog.close());
+document.querySelector("#imageCropCancel").addEventListener("click", () => window.homeCaramelCloseDialog ? window.homeCaramelCloseDialog(imageCropDialog) : imageCropDialog.close());
 document.querySelector("#imageCropReset").addEventListener("click", resetImageCrop);
 document.querySelector("#imageCropRotate").addEventListener("click", () => {
   if (!cropImage) return;
