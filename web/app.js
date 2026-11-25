@@ -480,6 +480,8 @@ async function loadMemoryList(reset = false) {
   if (reset) {
     memoryLoadToken += 1;
     memoryFeed = emptyMemoryFeed();
+    // Keep the scroll extent stable while the new filter is loading.
+    memoryList.style.minHeight = `${memoryList.offsetHeight}px`;
     memoryList.replaceChildren();
   } else if (memoryLoading) {
     return;
@@ -523,6 +525,7 @@ async function loadMemoryList(reset = false) {
   } finally {
     if (token === memoryLoadToken) {
       memoryLoading = false;
+      memoryList.style.minHeight = "";
       memoryLoadMore.disabled = false;
     }
   }
