@@ -311,8 +311,7 @@ document.querySelector("#memoryAllTab").addEventListener("click", () => setMemor
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
 memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
-{
-  const handle = document.querySelector("#modelSheetHandle");
+function bindSheetDrag(dialog, handle) {
   let dragStart = 0;
   let dragging = false;
   handle.addEventListener("pointerdown", event => {
@@ -322,18 +321,20 @@ memoryLoadMore.addEventListener("click", () => loadMemoryList(false));
   });
   handle.addEventListener("pointermove", event => {
     if (!dragging) return;
-    modelSheet.style.setProperty("--sheet-drag", `${Math.max(0, event.clientY - dragStart)}px`);
+    dialog.style.setProperty("--sheet-drag", `${Math.max(0, event.clientY - dragStart)}px`);
   });
   const finishDrag = event => {
     if (!dragging) return;
     dragging = false;
     const distance = Math.max(0, event.clientY - dragStart);
-    if (distance > 90) closeSurfaceDialog(modelSheet);
-    else modelSheet.style.removeProperty("--sheet-drag");
+    if (distance > 90) closeSurfaceDialog(dialog);
+    else dialog.style.removeProperty("--sheet-drag");
   };
   handle.addEventListener("pointerup", finishDrag);
   handle.addEventListener("pointercancel", finishDrag);
 }
+bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
+installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
 window.addEventListener("hashchange", showView);
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;

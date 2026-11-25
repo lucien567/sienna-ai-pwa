@@ -3,7 +3,8 @@ import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPi
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
 import { createReadingRoom } from "./reading.js?v=71";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
-import { createVoiceSettings } from "./voice-settings.js?v=10";
+import { createVoiceSettings } from "./voice-settings.js?v=11";
+import { installSelectSheet } from "./select-sheet.js?v=1";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 

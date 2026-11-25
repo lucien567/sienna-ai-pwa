@@ -2489,3 +2489,21 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
   dialog.cp-pop[open]:not(.cp-out) { animation:none; }
   dialog.cp-pop[open].cp-out { animation-duration:1ms; }
 }
+
+/* Shared selection fields: the native value stays in the form; choices open in the existing sheet style. */
+.home-select-control { position:relative; display:block; min-width:0; max-width:100%; width:100%; }
+.home-select-control[hidden], .home-select-control:has(> select.hidden), .home-select-control:has(> select[hidden]) { display:none !important; }
+#app .home-select-control > select { display:block; appearance:none; -webkit-appearance:none; box-sizing:border-box; width:100%; min-width:0; max-width:100%; min-height:44px; padding:10px 34px 10px 12px; border:1px solid rgba(168,193,212,.55); border-radius:14px; background:rgba(249,252,253,.78); color:#334B61; font:inherit; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; pointer-events:none; }
+.home-select-surface { position:absolute; inset:0; border-radius:14px; cursor:pointer; -webkit-tap-highlight-color:transparent; }
+.home-select-surface::after { content:""; position:absolute; right:15px; top:50%; width:8px; height:8px; border-top:2px solid #7898B0; border-right:2px solid #7898B0; transform:translateY(-50%) rotate(45deg); }
+.home-select-control:has(> select:disabled) { opacity:.62; }
+.home-select-control:has(> select:disabled) .home-select-surface { cursor:default; }
+.voice-tag-import .home-select-control { width:min(100%,180px); }
+.stats-filters { grid-template-columns:minmax(0,1fr) minmax(0,1.5fr); }
+.stats-filters label { min-width:0; }
+@media (max-width:520px) { .stats-filters { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.home-select-sheet { height:auto; max-height:min(75dvh,680px); }
+.home-select-sheet .model-sheet-scroll { flex:0 1 auto; padding-bottom:calc(14px + env(safe-area-inset-bottom)); }
+.home-select-sheet .model-choice strong { white-space:normal; overflow-wrap:anywhere; }
+.home-select-sheet .model-choice:disabled { opacity:.5; cursor:default; }
+.home-select-sheet .model-choice-list > .muted { padding:8px 13px; }
