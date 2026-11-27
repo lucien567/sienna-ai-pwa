@@ -8,7 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=65">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=113">
+  <link rel="stylesheet" href="app.css?v=115">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -534,21 +534,28 @@
     <div class="dialog-head summary-dialog-head">
       <button id="summaryBack" class="plain-button hidden" type="button" aria-label="返回摘要列表">‹</button>
       <strong id="summaryTitle">会话摘要</strong>
-      <button id="summaryClose" type="button">关闭</button>
+      <div class="summary-head-actions">
+        <button id="summarySettingsToggle" class="summary-icon-button" type="button" aria-label="全家摘要设置" aria-controls="summaryGlobalSettings" aria-expanded="false" title="全家摘要设置"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 17h16"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg></button>
+        <button id="summaryClose" type="button">关闭</button>
+      </div>
     </div>
     <section id="summaryListView" class="summary-list-view" aria-label="摘要列表">
-      <p class="muted summary-hint">每个聊天窗口、每本共读书籍的摘要独立保存。选择一项查看详情。</p>
-      <p id="summaryListStatus" class="muted" role="status"></p>
-      <div class="summary-list-group">
-        <h3>普通聊天</h3>
-        <div id="summaryChatList" class="conversation-list" aria-label="普通聊天摘要"></div>
+      <div id="summaryLibrary">
+        <p class="muted summary-hint">每个聊天窗口、每本共读书籍的摘要独立保存。</p>
+        <div class="memory-tabs summary-tabs" role="tablist" data-cp-group aria-label="摘要类型">
+          <button id="summaryChatTab" type="button" role="tab" aria-selected="true" aria-controls="summaryChatPanel">普通聊天</button>
+          <button id="summaryReadingTab" type="button" role="tab" aria-selected="false" aria-controls="summaryReadingPanel" tabindex="-1">共读书籍</button>
+        </div>
+        <p id="summaryListStatus" class="muted summary-hint" role="status"></p>
+        <div id="summaryChatPanel" class="summary-list-group" role="tabpanel" aria-labelledby="summaryChatTab">
+          <div id="summaryChatList" class="conversation-list" aria-label="普通聊天摘要"></div>
+        </div>
+        <div id="summaryReadingPanel" class="summary-list-group hidden" role="tabpanel" aria-labelledby="summaryReadingTab">
+          <div id="summaryReadingList" class="conversation-list" aria-label="共读摘要"></div>
+        </div>
       </div>
-      <div class="summary-list-group">
-        <h3>共读</h3>
-        <div id="summaryReadingList" class="conversation-list" aria-label="共读摘要"></div>
-      </div>
-      <details id="summaryGlobalSettings" class="summary-global-settings">
-        <summary>全家摘要规则与 Token 设置</summary>
+      <section id="summaryGlobalSettings" class="summary-global-settings hidden" aria-label="全家摘要设置">
+        <h3>全家摘要规则与 Token 设置</h3>
         <form id="summaryGlobalForm" class="summary-form">
           <label class="privacy-confirm"><input id="summaryEnabled" type="checkbox"><span>自动滚动摘要</span></label>
           <div class="summary-control-grid">
@@ -564,26 +571,49 @@
             <button id="summaryGlobalSave" type="submit" class="primary-button">保存全家设置</button>
           </div>
         </form>
-      </details>
+      </section>
     </section>
     <section id="summaryDetailView" class="summary-detail-view hidden" aria-label="摘要详情">
       <p id="summaryDetailScope" class="muted summary-hint"></p>
       <form id="summaryEditForm" class="summary-form">
-        <label class="summary-item">本会话额外摘要要求（可留空）
-          <textarea id="summaryAdditionalPrompt" rows="3" maxlength="4000" placeholder="例如：保留双方讨论人物时的不同看法"></textarea>
-        </label>
-        <button id="summaryAdditionalSave" type="button" class="secondary-button">保存本会话要求</button>
-        <p id="summaryStatus" class="muted" role="status"></p>
-        <label class="summary-item">历史会话摘要
-          <textarea id="summaryText" rows="9" maxlength="40000" placeholder="还没有生成摘要" disabled></textarea>
-        </label>
-        <p id="summarySource" class="muted summary-hint"></p>
-        <p class="muted summary-hint">原始聊天仍保留。修改摘要后点击保存；重新生成会先显示预览，不会自动覆盖原摘要。</p>
-        <div class="dialog-footer">
+        <div id="summaryMeta" class="summary-meta hidden">
+          <div class="summary-meta-caption">当前摘要</div>
+          <div class="summary-meta-grid">
+            <div><small>摘要长度（估算）</small><strong id="summaryTokenCount"></strong></div>
+            <div><small>最后更新</small><strong id="summaryUpdatedAt"></strong></div>
+          </div>
+          <p id="summarySource" class="muted summary-hint"></p>
+          <p id="summaryEditedNote" class="muted summary-hint hidden">已参考人工修订</p>
+        </div>
+        <p id="summaryStatus" class="muted summary-hint" role="status"></p>
+        <section class="summary-paper" aria-label="历史会话摘要">
+          <div class="summary-paper-head">
+            <h3>历史会话摘要</h3>
+            <button id="summaryEditToggle" class="secondary-button summary-edit-toggle" type="button" aria-controls="summaryEditor" aria-expanded="false" disabled>编辑</button>
+          </div>
+          <div id="summaryReadText" class="summary-read-text" tabindex="0"></div>
+          <div id="summaryEditor" class="hidden">
+            <label class="summary-item"><span class="visually-hidden">编辑历史会话摘要</span>
+              <textarea id="summaryText" rows="9" maxlength="40000" placeholder="还没有生成摘要" disabled></textarea>
+            </label>
+            <div class="dialog-footer">
+              <button id="summaryEditCancel" class="secondary-button" type="button">取消编辑</button>
+              <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
+            </div>
+          </div>
+        </section>
+        <details id="summaryExtraRules" class="summary-extra-rules">
+          <summary>本会话额外摘要要求</summary>
+          <label class="summary-item"><span class="visually-hidden">本会话额外摘要要求（可留空）</span>
+            <textarea id="summaryAdditionalPrompt" rows="3" maxlength="4000" placeholder="例如：保留双方讨论人物时的不同看法"></textarea>
+          </label>
+          <button id="summaryAdditionalSave" type="button" class="secondary-button">保存本会话要求</button>
+        </details>
+        <div class="dialog-footer summary-action-row">
           <button id="summaryCompress" class="secondary-button" type="button">压缩新增旧消息</button>
           <button id="summaryRegenerate" class="secondary-button" type="button" disabled>从原文重新生成</button>
-          <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
         </div>
+        <p class="muted summary-hint">原始聊天仍保留。重新生成会先显示预览，不会自动覆盖原摘要。</p>
         <section id="summaryPreviewPanel" class="summary-preview hidden" aria-label="新摘要预览">
           <h3>重新生成预览</h3>
           <p class="muted summary-hint">旧摘要尚未修改。核对或编辑下方新摘要，确认后才会替换。</p>
@@ -601,6 +631,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=127"></script>
+  <script type="module" src="app.js?v=129"></script>
 </body>
 </html>
