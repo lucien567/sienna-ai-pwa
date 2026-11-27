@@ -1,5 +1,5 @@
 import { previewVoice, invalidateVoicePlayers } from "./voice-player.js?v=6";
-import { createTagLibrary } from "./voice-tags.js?v=2";
+import { createTagLibrary } from "./voice-tags.js?v=3";
 
 export function createVoiceSettings(root) {
   const form = root.querySelector("#voiceProfileForm");

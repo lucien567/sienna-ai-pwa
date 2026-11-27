@@ -54,6 +54,10 @@ export function createTagLibrary(root, onChange) {
     }));
   }
   async function load() { const response = await fetch("/relay/app/voice/tags"); const value = await response.json(); if (!response.ok) throw new Error(value.error || "标签读取失败"); tags = value.tags; render(); onChange(tags); }
+  provider.setAttribute("aria-label", "服务商筛选");
+  category.setAttribute("aria-label", "分类筛选");
+  enabled.setAttribute("aria-label", "状态筛选");
+  mode.setAttribute("aria-label", "导入方式");
   const filters = el("div", null, "voice-tag-filters"); filters.append(search, provider, category, enabled); for (const node of [search, provider, category, enabled]) node.addEventListener("input", render);
   enabled.value = "favorite";
   const tools = el("div", null, "voice-settings-actions");

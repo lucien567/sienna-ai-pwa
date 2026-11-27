@@ -18,6 +18,8 @@ function fixture(data, { waitForInjections } = {}) {
   const elements = [];
   const list = {
     children: [],
+    style: { minHeight: "" },
+    get offsetHeight() { return Math.max(this.children.length * 100, parseInt(this.style.minHeight, 10) || 0); },
     append(...nodes) { this.children.push(...nodes); },
     replaceChildren(...nodes) { this.children = [...nodes]; },
   };
@@ -152,6 +154,27 @@ test("switching filters ignores results from an obsolete request", async () => {
   release();
   await oldLoad;
   assert.deepEqual(ui.list.children.map(row => row.kind), ["writes", "writes"]);
+});
+
+test("filter reload reserves list height until the current request finishes", async () => {
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  const ui = fixture({
+    writes: records("writes", [20, 19, 18]),
+    injections: records("injections", [8]),
+  }, { waitForInjections: () => gate });
+  ui.context.setMemoryTab("writes", false);
+  await ui.context.loadMemoryList(true);
+  const height = ui.list.offsetHeight;
+  ui.context.setMemoryTab("injections", false);
+  const pending = ui.context.loadMemoryList(true);
+  assert.equal(ui.list.children.length, 0);
+  assert.equal(ui.list.style.minHeight, `${height}px`);
+  assert.equal(ui.list.offsetHeight, height);
+  release();
+  await pending;
+  assert.equal(ui.list.style.minHeight, "");
+  assert.deepEqual(ui.list.children.map(row => row.kind), ["injections"]);
 });
 
 test("detail dialog resets content scroll when opening a new record", () => {
