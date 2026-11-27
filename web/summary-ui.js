@@ -1,4 +1,5 @@
-// Summary management uses the same dialog, buttons and list rows as Home settings.
+// Summary presentation only; the existing summary APIs and persistence remain unchanged.
+import { renderMarkdown } from "./markdown.js?v=5";
 export function createSummaryUi({ api, entryButton, dialog, getConversationId, getReadingConversationId }) {
   const el = id => dialog.querySelector("#" + id);
   const listView = el("summaryListView");
@@ -25,6 +26,57 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   let defaultRules = "";
   let pending = false;
   let preview = null;
+  const editToggle = el("summaryEditToggle");
+  const editor = el("summaryEditor");
+  const readText = el("summaryReadText");
+  const settingsToggle = el("summarySettingsToggle");
+  const extraRules = el("summaryExtraRules");
+  const chatTab = el("summaryChatTab");
+  const readingTab = el("summaryReadingTab");
+  let listScroll = 0;
+
+  function setTab(scope) {
+    const reading = scope === "reading";
+    chatTab.setAttribute("aria-selected", String(!reading));
+    readingTab.setAttribute("aria-selected", String(reading));
+    chatTab.tabIndex = reading ? -1 : 0;
+    readingTab.tabIndex = reading ? 0 : -1;
+    el("summaryChatPanel").classList.toggle("hidden", reading);
+    el("summaryReadingPanel").classList.toggle("hidden", !reading);
+  }
+  function showGlobal(open) {
+    el("summaryLibrary").classList.toggle("hidden", open);
+    el("summaryGlobalSettings").classList.toggle("hidden", !open);
+    settingsToggle.setAttribute("aria-expanded", String(open));
+    dialog.scrollTop = 0;
+  }
+  function setEditing(editing) {
+    editor.classList.toggle("hidden", !editing);
+    readText.classList.toggle("hidden", editing);
+    editToggle.classList.toggle("hidden", editing);
+    editToggle.setAttribute("aria-expanded", String(editing));
+  }
+  function renderRead(value, fallback) {
+    if (value) renderMarkdown(readText, value);
+    else readText.textContent = fallback;
+    readText.classList.toggle("summary-empty", !value);
+  }
+  function resetDetail() {
+    setEditing(false);
+    text.value = "";
+    text.disabled = true;
+    save.disabled = true;
+    editToggle.disabled = true;
+    regenerate.disabled = true;
+    compress.disabled = true;
+    extra.value = "";
+    extra.disabled = true;
+    extraSave.disabled = true;
+    source.textContent = "";
+    el("summaryMeta").classList.add("hidden");
+    extraRules.open = false;
+    renderRead("", "正在读取摘要…");
+  }
 
   async function request(path, options = {}) {
     const response = await fetch(api + path, options);
@@ -61,6 +113,8 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     extraSave.disabled = busy || !activeId;
     acceptPreview.disabled = busy;
     back.disabled = busy;
+    editToggle.disabled = busy || !current?.updated_at || !current?.text;
+    el("summaryEditCancel").disabled = busy;
   }
   function clearPreview() {
     preview = null;
@@ -75,24 +129,29 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     back.classList.add("hidden");
     listView.classList.remove("hidden");
     detailView.classList.add("hidden");
-    dialog.scrollTop = 0;
+    settingsToggle.classList.remove("hidden");
+    showGlobal(false);
+    dialog.scrollTop = listScroll;
   }
   function display(data) {
     current = data;
     const hasSummary = Boolean(data.updated_at && data.text);
     text.value = data.text || "";
+    setEditing(false);
+    renderRead(data.text || "", "还没有生成摘要。最近聊天原文会照常保留。");
+    editToggle.disabled = !hasSummary;
+    el("summaryMeta").classList.toggle("hidden", !hasSummary);
+    el("summaryTokenCount").textContent = Number.isFinite(data.estimated_summary_tokens) ? "约 " + data.estimated_summary_tokens.toLocaleString("zh-CN") + " Token" : "未提供";
+    el("summaryUpdatedAt").textContent = hasSummary ? new Date(data.updated_at).toLocaleString("zh-CN") : "";
+    el("summaryEditedNote").classList.toggle("hidden", !data.manually_edited);
+    compress.disabled = false;
     text.disabled = !hasSummary;
     save.disabled = !hasSummary;
     regenerate.disabled = !hasSummary;
     extra.value = data.additional_prompt || "";
     extra.disabled = false;
     extraSave.disabled = false;
-    const label = data.scope === "reading" ? "本书共读" : "普通聊天";
-    const updated = hasSummary ? new Date(data.updated_at).toLocaleString("zh-CN") : "";
-    status.textContent = hasSummary
-      ? label + " · 约 " + data.estimated_summary_tokens + " Token · " + updated
-      : label + "还没有生成摘要。最近聊天原文会照常保留。";
-    if (data.manually_edited) status.textContent += " · 已参考人工修订";
+    status.textContent = "";
     source.textContent = data.covered_through_message_id
       ? "已整理至原始消息 #" + data.covered_through_message_id
         + "（原始聊天仍保留，可以回去查看）"
@@ -115,13 +174,19 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       extra.disabled = true;
       extraSave.disabled = true;
       source.textContent = "";
+      editToggle.disabled = true;
+      compress.disabled = false;
+      renderRead("", "暂时无法读取摘要。");
       status.textContent = "读取失败：" + error.message;
     }
   }
   function showDetail(item) {
     if (pending) return;
+    listScroll = dialog.scrollTop;
     activeId = item.id;
     current = null;
+    resetDetail();
+    settingsToggle.classList.add("hidden");
     title.textContent = item.title;
     el("summaryDetailScope").textContent = item.scope === "reading" ? "共读摘要" : "普通聊天摘要";
     back.classList.remove("hidden");
@@ -155,14 +220,25 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       arrow.className = "summary-list-chevron";
       arrow.setAttribute("aria-hidden", "true");
       arrow.textContent = "›";
-      row.append(name, meta, arrow);
+      const icon = document.createElement("span");
+      icon.className = "summary-list-icon";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML = item.scope === "reading"
+        ? '<svg viewBox="0 0 24 24"><path d="M12 6c-3-2-6-2-9-1v14c3-1 6-1 9 1 3-2 6-2 9-1V5c-3-1-6-1-9 1v14"/></svg>'
+        : '<svg viewBox="0 0 24 24"><path d="M20 11a7 7 0 0 1-7 7H6l-4 3 1.5-5A7 7 0 0 1 10 4h3a7 7 0 0 1 7 7Z"/></svg>';
+      const info = document.createElement("span");
+      info.className = "summary-list-info";
+      info.append(name, meta);
+      row.append(icon, info, arrow);
       row.addEventListener("click", () => showDetail(item));
       container.append(row);
     }
   }
   async function openFromMemory() {
     if (!dialog.open) dialog.showModal();
+    listScroll = 0;
     showList();
+    setTab("chat");
     listStatus.textContent = "正在读取会话列表…";
     const [settingResult, chatResult, bookResult] = await Promise.allSettled([
       loadGlobal(), request("/app/conversations"), request("/app/reading/books"),
@@ -187,6 +263,27 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     openFromMemory().catch(error => { listStatus.textContent = "打开摘要失败：" + error.message; });
   });
   back.addEventListener("click", () => { if (!pending) showList(); });
+  chatTab.addEventListener("click", () => setTab("chat"));
+  readingTab.addEventListener("click", () => setTab("reading"));
+  for (const tab of [chatTab, readingTab]) tab.addEventListener("keydown", event => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const next = event.key === "Home" ? chatTab : event.key === "End" ? readingTab : tab === chatTab ? readingTab : chatTab;
+    setTab(next === readingTab ? "reading" : "chat");
+    next.focus();
+  });
+  settingsToggle.addEventListener("click", () => showGlobal(settingsToggle.getAttribute("aria-expanded") !== "true"));
+  editToggle.addEventListener("click", () => {
+    if (!current?.updated_at || !current?.text || pending) return;
+    setEditing(true);
+    text.focus({ preventScroll: true });
+  });
+  el("summaryEditCancel").addEventListener("click", () => {
+    if (pending) return;
+    text.value = current?.text || "";
+    setEditing(false);
+    editToggle.focus({ preventScroll: true });
+  });
   el("summaryClose").addEventListener("click", () => window.homeCaramelCloseDialog ? window.homeCaramelCloseDialog(dialog) : dialog.close());
   dialog.addEventListener("close", () => {
     activeId = "";
@@ -295,7 +392,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       if (id === activeId) {
         clearPreview();
         display(updated);
-        status.textContent += " · 已确认替换";
+        status.textContent = "已确认替换";
       }
     } catch (error) {
       if (id === activeId) status.textContent = "替换失败，旧摘要未改动：" + error.message;
@@ -314,7 +411,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       if (id === activeId) {
         clearPreview();
         display(updated);
-        status.textContent += " · 修订已保存";
+        status.textContent = "修订已保存";
       }
     } catch (error) {
       if (id === activeId) status.textContent = "保存失败：" + error.message;
