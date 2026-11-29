@@ -168,3 +168,16 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(file_tool(project, {"operation": "write", "path": "linked/outside.txt", "text": "fixture"})[0])
             self.assertTrue(file_tool(project, {"operation": "write", "path": "fixture.txt", "text": "fixture"})[0])
             self.assertEqual(file_tool(project, {"operation": "read", "path": "fixture.txt"}), (True, "fixture"))
+
+
+class PiStreamCompatibilityTest(unittest.TestCase):
+    def test_splits_independent_packets_but_preserves_multiline_json(self):
+        from server.workroom_pi_transport import _normalize_event
+
+        adjacent_packets = [b'data: {"choices":[]}\r\n', b'data: {"choices":[{}]}\r\n', b'\r\n']
+        multiline_json = [b'data: {\n', b'data: "choices":[]\n', b'data: }\n', b'\n']
+        self.assertEqual(
+            _normalize_event(adjacent_packets),
+            b'data: {"choices":[]}\n\ndata: {"choices":[{}]}\n\n',
+        )
+        self.assertEqual(_normalize_event(multiline_json), b"".join(multiline_json))

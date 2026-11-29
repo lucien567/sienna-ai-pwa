@@ -11,7 +11,7 @@ import shutil
 import tempfile
 from uuid import UUID
 from urllib.parse import urlsplit
-from contextlib import asynccontextmanager, suppress
+from contextlib import asynccontextmanager, nullcontext, suppress
 from pathlib import Path
 
 from server.codex_chat import (
@@ -20,6 +20,7 @@ from server.codex_chat import (
     codex_route,
     list_codex_models,
 )
+from server.workroom_pi_transport import pi_openai_transport
 from server.workroom_tools import TOOLS, command_tool, file_tool
 
 _PI_GUARD = Path(__file__).with_name("workroom_pi_guard.mjs")
@@ -132,16 +133,27 @@ def _text_parts(message):
 async def _pi(session, project, prompt, tools, config, emit, stop, directory, approve):
     pi = os.environ.get("PI_BIN") or "pi"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-    # Pi resolves the shared provider key from a private, per-run registry.
-    # Its shell tools inherit neither Home's environment nor the API key.
+    base_url = _pi_base(config)
     credential = config["api_key"]
+    transport = (
+        pi_openai_transport(base_url, credential) if config["provider"] == "openai_compatible"
+        else nullcontext((base_url, credential))
+    )
+    async with transport as (base_url, credential):
+        await _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
+                          pi, base_url, credential)
+
+
+async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
+                      pi, base_url, credential):
+    # The private per-run registry keeps credentials out of argv and tool environments.
     if credential.startswith(("$", "!")):
         credential = "$" + credential
     with tempfile.TemporaryDirectory(prefix=".pi-config-", dir=directory) as temporary:
         profiles = Path(temporary)
         registry = profiles / "models.json"
         _write_private(registry, {"providers": {"sienna-workroom": {
-            "baseUrl": _pi_base(config),
+            "baseUrl": base_url,
             "api": "anthropic-messages" if config["provider"] == "anthropic_compatible" else "openai-completions",
             "apiKey": credential,
             "models": [{"id": config["model"], "reasoning": session.get("reasoning", "off") != "off",
