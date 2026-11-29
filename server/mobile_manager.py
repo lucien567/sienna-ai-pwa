@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from http.cookiejar import CookieJar
 from contextlib import suppress
 from datetime import datetime, timezone
 import hashlib
@@ -197,6 +198,22 @@ def build_preview_environment(source, preview_root, data_root, port, relay_secre
     }
 
 
+def _health_probe(url):
+    cookies = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))
+    headers = {"Origin": url, "Sec-Fetch-Site": "same-origin"}
+    try:
+        create = urllib.request.Request(url + "/relay/app/session", data=b"", method="POST", headers=headers)
+        with opener.open(create, timeout=3) as response:
+            if response.status != 200:
+                return False
+        health = urllib.request.Request(url + "/relay/healthz", headers=headers)
+        with opener.open(health, timeout=3) as response:
+            return response.status == 200
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+
+
 class ManagerConfig(BaseModel):
     kind: str = Field(min_length=1, max_length=20)
     name: str | None = Field(default=None, max_length=255)
@@ -328,12 +345,9 @@ class MobileManager:
     def _wait_preview_health(url, timeout):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(url + "/relay/healthz", timeout=2) as response:
-                    if response.status == 200:
-                        return True
-            except (OSError, urllib.error.URLError):
-                time.sleep(0.5)
+            if _health_probe(url):
+                return True
+            time.sleep(0.5)
         return False
 
     def stop_preview(self, preview_id=None, automatic=False):
@@ -589,15 +603,11 @@ class MobileManager:
                              stdout=output, stderr=output, start_new_session=True, close_fds=True)
 
     def _wait_health(self):
-        url = f"http://127.0.0.1:{self.port}/relay/healthz"
+        url = f"http://127.0.0.1:{self.port}"
         deadline = time.monotonic() + self.service_timeout
         while time.monotonic() < deadline:
-            try:
-                with urllib.request.urlopen(url, timeout=2) as response:
-                    if response.status == 200:
-                        return True
-            except (OSError, urllib.error.URLError):
-                pass
+            if _health_probe(url):
+                return True
             time.sleep(0.5)
         return False
 
