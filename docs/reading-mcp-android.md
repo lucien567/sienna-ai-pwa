@@ -31,6 +31,7 @@ python3 -m venv .venv-reading
 退出到 Termux，运行：
 
 ```sh
+proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-mobile-manager.sh
 proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh
 ```
 
@@ -106,6 +107,6 @@ Shell 仍须逐条批准，网络/GitHub 写入也只在批准的命令或确认
 如 FastAPI 停止，可从 Termux 用独立启动命令重新启动：
 `proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh`。
 
-版本管理由独立的 Debian 管理进程运行，仅监听 `127.0.0.1:18789`，FastAPI 重启不会中断部署任务。小家启动时会按需启动它；停止/重启网页服务不会停止管理进程。管理状态、任务记录和令牌在 `run/`，令牌权限为 0600。设置页可检查分支/PR、查看版本和部署记录；部署或回退前会要求确认。每次切换代码前会在 `data/deploy-backups/` 创建独立 SQLite 备份（最多保留 10 份），不会把正式数据目录放入代码工作树。
+版本管理由独立的 Debian 管理进程运行，仅监听 `127.0.0.1:18789`，FastAPI 重启不会中断部署任务。按上面的命令单独启动管理进程；停止/重启网页服务不会停止它。若只需应急启动网页，可单独运行第二条命令，无需管理进程。管理状态、任务记录和令牌在 `run/`，令牌权限为 0600。设置页可检查分支/PR、查看版本和部署记录；部署或回退前会要求确认。每次切换代码前会在 `data/deploy-backups/` 创建独立 SQLite 备份（最多保留 10 份），不会把正式数据目录放入代码工作树。
 
 开发工作间可预览本地项目；设置页可预览选定分支或 PR。预览按需分配独立 loopback 端口，使用单独代码工作树、空数据库及隔离的模型配置/上传目录，不读取正式服务密钥。预览工具栏可返回开发会话、继续修改、刷新、确认部署或关闭预览；闲置约 30 分钟会自动停止。原有静态 HTML 预览仍可使用。部署/回退失败时管理进程尝试恢复此前代码与对应数据库备份；若自动恢复无法确认，会显示应急恢复提示，不会把任务标记为成功。
