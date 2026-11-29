@@ -30,6 +30,21 @@ if [ -z "${CODEX_HOME:-}" ]; then
             ;;
     esac
 fi
+termux_info=$(command -v termux-info || true)
+case "$termux_info" in
+    */files/usr/bin/termux-info)
+        termux_home="${termux_info%/usr/bin/termux-info}/home"
+        bundled_pi="$termux_home/.local/share/sienna-pi/node_modules/.bin/pi"
+        if [ -z "${PI_BIN:-}" ] && [ -x "$bundled_pi" ]; then
+            PI_BIN="$bundled_pi"
+            export PI_BIN
+        fi
+        ;;
+esac
+WORKROOM_PROJECTS_ROOT=${WORKROOM_PROJECTS_ROOT:-"$HOME_DIR/projects"}
+mkdir -p "$WORKROOM_PROJECTS_ROOT"
+export WORKROOM_PROJECTS_ROOT
+
 SIENNA_DATA_DIR=${SIENNA_DATA_DIR:-"$HOME_DIR/data"}
 SIENNA_DB_PATH=${SIENNA_DB_PATH:-"$SIENNA_DATA_DIR/relay.db"}
 SIENNA_MOBILE_LOCAL_PORT=${SIENNA_MOBILE_LOCAL_PORT:-18788}

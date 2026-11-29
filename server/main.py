@@ -72,7 +72,7 @@ class PwaStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = (
                 "no-cache"
-                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest"}
+                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest", "workroom"} or path.startswith("workroom/")
                 else "public, max-age=86400"
             )
         return response
@@ -160,6 +160,24 @@ local_executor = LocalExecutor(
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
     memory_service=memory_service,
 )
+
+_WORKROOM_PROJECTS_ROOT = os.environ.get("WORKROOM_PROJECTS_ROOT", "").strip()
+_WORKROOM_PROJECT_ROOT = os.environ.get("WORKROOM_PROJECT_ROOT", "").strip()
+workroom = None
+if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
+    from server.workroom import Workroom, workroom_router
+    from server.workroom_git import workroom_git_router
+
+    workroom = Workroom(
+        _DATA_ROOT / "workroom",
+        Path(_WORKROOM_PROJECTS_ROOT) if _WORKROOM_PROJECTS_ROOT else None,
+        local_executor,
+        single_project=Path(_WORKROOM_PROJECT_ROOT) if _WORKROOM_PROJECT_ROOT else None,
+        private_paths=(_DATA_ROOT, storage.path, _UPLOAD_ROOT),
+    )
+    app.include_router(workroom_router(workroom))
+    app.include_router(workroom_git_router(workroom))
+    app.router.add_event_handler("shutdown", workroom.shutdown)
 
 
 memory_observability = MemoryObservability(storage)

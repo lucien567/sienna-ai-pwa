@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#eaf1f9">
+  <title>开发工作间 · Sienna × Lucien Home</title>
+  <link rel="icon" href="/icon-192.png">
+  <link rel="stylesheet" href="/workroom/workroom.css?v=1">
+  <script defer src="/workroom/workroom.js?v=1"></script>
+</head>
+<body>
+  <main class="workroom">
+    <header class="page-header">
+      <a class="back" href="/#/home">‹ 小家</a>
+      <h1>开发工作间</h1>
+      <span id="status" class="status" role="status">连接中</span>
+    </header>
+    <p id="notice" class="notice" role="status" hidden></p>
+    <div id="workspace" class="workspace" hidden>
+      <aside class="tools">
+        <details class="panel" id="history">
+          <summary>会话</summary>
+          <div class="panel-body">
+            <button id="new-session" type="button">＋ 新会话</button>
+            <ul id="sessions" class="item-list" aria-label="会话历史"></ul>
+          </div>
+        </details>
+        <details class="panel" id="settings">
+          <summary>项目与模型</summary>
+          <form class="panel-body fields" id="setup">
+            <label>项目 <select id="project" required></select></label>
+            <label>代理 <select id="agent" required>
+              <option value="codex">Codex</option>
+              <option value="pi">Pi</option>
+            </select></label>
+            <label>模型 <select id="model" required></select></label>
+            <label>思考强度 <select id="reasoning">
+              <option value="">默认</option>
+              <option value="off" data-agent="pi">关闭</option>
+              <option value="minimal">最少</option>
+              <option value="low">低</option>
+              <option value="medium">中</option>
+              <option value="high">高</option>
+              <option value="xhigh">极高</option>
+            </select></label>
+            <label id="title-field" hidden>会话名称 <input id="title" maxlength="120"></label>
+            <button type="submit" id="save-session">创建会话</button>
+          </form>
+        </details>
+        <details class="panel" id="activity" hidden>
+          <summary>工具与日志</summary>
+          <div class="panel-body">
+            <p id="empty-log" class="muted">暂无记录</p>
+            <ol id="logs" class="logs"></ol>
+          </div>
+        </details>
+        <details class="panel" id="files" hidden>
+          <summary>项目文件</summary>
+          <div class="panel-body">
+            <div class="file-heading">
+              <span id="directory">项目根目录</span>
+              <button id="up" type="button" hidden>上一级</button>
+              <button id="refresh-files" type="button">刷新</button>
+            </div>
+            <p id="file-status" class="muted" role="status"></p>
+            <ul id="file-list" class="item-list" aria-label="目录内容"></ul>
+          </div>
+        </details>
+        <details class="panel" id="git" hidden>
+          <summary>Git 与 Pull Requests</summary>
+          <div class="panel-body fields">
+            <p id="git-branch" class="muted"></p>
+            <button id="refresh-git" type="button">刷新状态</button>
+            <form id="commit-form" class="fields">
+              <fieldset>
+                <legend>选择提交文件</legend>
+                <div id="changes" class="changes"></div>
+              </fieldset>
+              <label>提交说明 <input id="commit-message" required maxlength="200"></label>
+              <button id="commit" type="submit">提交所选文件</button>
+            </form>
+            <button id="push" type="button">推送当前分支</button>
+            <div id="github-tools" class="fields" hidden>
+              <button id="load-pulls" type="button">查看 Pull Requests</button>
+              <ul id="pulls" class="item-list"></ul>
+              <form id="pull-form" class="fields">
+                <label>PR 标题 <input id="pull-title" required maxlength="200"></label>
+                <label>PR 说明 <textarea id="pull-body" rows="3"></textarea></label>
+                <label>目标分支 <input id="pull-base" required value="main"></label>
+                <button id="create-pull" type="submit">创建草稿 PR</button>
+              </form>
+            </div>
+            <p id="git-status" class="muted" role="status"></p>
+          </div>
+        </details>
+      </aside>
+      <section class="conversation panel" aria-labelledby="heading">
+        <div class="conversation-header">
+          <h2 id="heading">新会话</h2>
+          <p id="session-meta" class="muted"></p>
+        </div>
+        <div id="transcript" class="transcript" role="region" aria-label="对话记录" tabindex="0">
+          <p id="empty" class="empty">选择项目和代理，开始协作。</p>
+        </div>
+        <section class="approval" id="approval" aria-labelledby="approval-heading" hidden>
+          <h2 id="approval-heading">允许执行此命令？</h2>
+          <pre id="approval-command"></pre>
+          <button id="deny" type="button">拒绝</button>
+          <button id="approve" type="button" class="primary">允许一次</button>
+        </section>
+        <form id="composer" class="composer" hidden>
+          <textarea id="prompt" rows="2" maxlength="16000" aria-label="给代理的消息" placeholder="给代理留言…" required></textarea>
+          <div class="composer-actions">
+            <label class="tool-permission"><input id="allow-tools" type="checkbox">本轮允许使用工具</label>
+            <button id="stop" type="button" hidden>停止</button>
+            <button id="send" type="submit" class="primary">发送</button>
+          </div>
+        </form>
+      </section>
+    </div>
+  </main>
+  <dialog id="viewer" class="viewer" aria-labelledby="file-name">
+    <div class="viewer-header">
+      <h2 id="file-name"></h2>
+      <button id="preview" type="button" hidden>HTML 预览</button>
+      <form method="dialog"><button type="submit">关闭</button></form>
+    </div>
+    <pre id="file-text" tabindex="0"></pre>
+    <iframe id="file-preview" title="HTML 预览" sandbox referrerpolicy="no-referrer" hidden></iframe>
+  </dialog>
+</body>
+</html>

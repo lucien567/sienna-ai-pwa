@@ -1,0 +1,170 @@
+import asyncio
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.parse import urlencode
+from unittest.mock import AsyncMock, patch
+
+from fastapi import FastAPI
+
+from server.test_auth import asgi_request
+from server.workroom import Workroom, workroom_router
+
+
+class WorkroomTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.project = self.root / "projects" / "example"
+        self.project.mkdir(parents=True)
+        self.state = self.root / "state"
+        self.options = patch("server.workroom.agent_options", new_callable=AsyncMock, return_value=(
+            {"codex": True, "pi": False},
+            [{"id": "test", "label": "Test model", "agent": "codex", "api_key": "private-test-value"}],
+        ))
+        self.options.start()
+        self.addCleanup(self.options.stop)
+
+    def client(self):
+        app = FastAPI()
+        app.include_router(workroom_router(Workroom(self.state, self.project.parent, None)))
+
+        async def request(method, path, payload=None):
+            async def asgi(scope, receive, send):
+                scope["asgi"]["spec_version"] = "2.4"
+                await app(scope, receive, send)
+
+            return await asgi_request(
+                asgi, method, path, {"content-type": "application/json"},
+                json.dumps(payload).encode() if payload is not None else b"",
+            )
+
+        return request
+
+    async def create(self, client):
+        response = await client("POST", "/relay/workroom/sessions", {
+            "project": "example", "agent": "codex", "model": "test", "reasoning": "low",
+        })
+        self.assertEqual(response.status_code, 200, response.text)
+        return f"/relay/workroom/sessions/{response.json()['id']}"
+
+    async def test_prompt_history_is_durable_and_stop_finishes_stream(self):
+        started = asyncio.Event()
+
+        async def runner(session, project, prompt, allow_tools, models, emit, stop, state_dir, approve):
+            await emit("assistant", "first private-test-value")
+            started.set()
+            await stop.wait()
+
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            bootstrap = await client("GET", "/relay/workroom/bootstrap")
+            self.assertNotIn("private-test-value", bootstrap.text)
+            session = await self.create(client)
+            accepted = await client("POST", session + "/prompt", {"text": "hello"})
+            self.assertEqual(accepted.status_code, 200)
+            await asyncio.wait_for(started.wait(), 1)
+            duplicate = await client("POST", session + "/prompt", {"text": "second"})
+            self.assertEqual(duplicate.status_code, 409)
+            await client("POST", session + "/stop")
+            stream = await client("GET", session + "/events?after=1")
+            self.assertIn("id: 2", stream.text)
+            self.assertNotIn("hello", stream.text)
+            self.assertNotIn("private-test-value", stream.text)
+
+        reopened = self.client()
+        detail = (await reopened("GET", session)).json()
+        self.assertEqual(detail["status"], "stopped")
+        self.assertEqual([event["text"] for event in detail["events"]], [
+            "hello", "first [redacted]", "stopped",
+        ])
+        self.assertEqual(detail["cursor"], 3)
+
+    async def test_approval_can_only_grant_the_current_command(self):
+        waiting = asyncio.Event()
+
+        async def runner(session, project, prompt, allow_tools, models, emit, stop, state_dir, approve):
+            waiting.set()
+            permitted = await approve("git status --short")
+            await emit("assistant", "approved" if permitted else "denied")
+
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            await client("POST", session + "/prompt", {"text": "status", "allow_tools": True})
+            await asyncio.wait_for(waiting.wait(), 1)
+            detail = (await client("GET", session)).json()
+            self.assertEqual(detail["pending_approval"]["command"], "git status --short")
+            wrong = await client("POST", session + "/approval", {"id": "stale-id", "allow": True})
+            self.assertEqual(wrong.status_code, 409)
+            approved = await client("POST", session + "/approval", {
+                "id": detail["pending_approval"]["id"], "allow": True,
+            })
+            self.assertEqual(approved.status_code, 200)
+            stream = await client("GET", session + "/events")
+            self.assertIn('"text": "approved"', stream.text)
+            finished = (await client("GET", session)).json()
+            self.assertIsNone(finished["pending_approval"])
+
+    async def test_file_preview_blocks_private_and_escaping_paths(self):
+        (self.project / "README.md").write_text("hello")
+        (self.project / ".env").write_text("secret")
+        (self.project / "relay.db").write_text("private")
+        outside = self.root / "outside.txt"
+        outside.write_text("outside")
+        (self.project / "linked.txt").symlink_to(outside)
+        client = self.client()
+        session = await self.create(client)
+        listed = (await client("GET", session + "/files")).json()["entries"]
+        self.assertEqual([entry["path"] for entry in listed], ["README.md"])
+        preview = await client("GET", session + "/file?path=README.md")
+        self.assertEqual(preview.json(), {"path": "README.md", "text": "hello", "preview": True})
+        for path in ("../outside.txt", "linked.txt", ".env", "relay.db", str(outside)):
+            response = await client("GET", session + "/file?" + urlencode({"path": path}))
+            self.assertEqual(response.status_code, 404, path)
+
+    async def test_only_configured_project_children_can_start_sessions(self):
+        (self.project.parent / "link").symlink_to(self.root, target_is_directory=True)
+        (self.project.parent / ".hidden").mkdir()
+        client = self.client()
+        response = await client("GET", "/relay/workroom/bootstrap")
+        self.assertEqual(response.json()["projects"], [{"id": "example", "name": "example"}])
+        escaped = await client("POST", "/relay/workroom/sessions", {
+            "project": "link", "agent": "codex", "model": "test",
+        })
+        self.assertEqual(escaped.status_code, 404)
+
+
+class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
+    async def test_commands_require_explicit_approval(self):
+        import asyncio
+        from server.workroom_tools import command_tool
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            stop = asyncio.Event()
+            seen = []
+
+            async def deny(command):
+                seen.append(command)
+                return False
+
+            ok, _ = await command_tool(project, {"command": "touch denied"}, deny, stop)
+            self.assertFalse(ok)
+            self.assertEqual(seen, ["touch denied"])
+            self.assertFalse((project / "denied").exists())
+
+    def test_file_tools_reject_escaping_and_private_targets(self):
+        from server.workroom_tools import file_tool
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            for path in ("../outside.txt", "/tmp/outside.txt", ".env", "backend/settings.json"):
+                with self.subTest(path=path):
+                    self.assertFalse(file_tool(project, {"operation": "write", "path": path, "text": "fixture"})[0])
+            (project / "linked").symlink_to("/tmp")
+            self.assertFalse(file_tool(project, {"operation": "write", "path": "linked/outside.txt", "text": "fixture"})[0])
+            self.assertTrue(file_tool(project, {"operation": "write", "path": "fixture.txt", "text": "fixture"})[0])
+            self.assertEqual(file_tool(project, {"operation": "read", "path": "fixture.txt"}), (True, "fixture"))

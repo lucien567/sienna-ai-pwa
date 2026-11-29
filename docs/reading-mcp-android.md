@@ -68,3 +68,30 @@ proot-distro login debian -- sh /root/sienna-ai-pwa/scripts/stop-reading-mobile.
 再执行启动命令即可重启。停止和更新均保留数据。Android 可能停止后台应用，手机重启后可以再次运行启动命令。启动异常可检查 `run/supervisor.log`、`run/web.log` 和 `run/mcp.log`。
 
 正式变更进入 `main` 后，先停服务，从 Debian 仓库目录执行 `git switch main`，再运行 `sh scripts/update-reading-mobile.sh`。更新沿用禁止覆盖忽略文件的快进方式，安装依赖后由使用者重新启动服务。数据库和配置位于检出目录之外。
+
+
+## 开发工作间
+
+手机首页的「开发工作间」使用每个项目自己的开发会话。默认项目目录是 Debian 的
+`~/.local/share/sienna-home/projects/`，其直接子目录会显示在项目选择器中。
+把需要编辑的仓库检出到其中一个子目录。可以用私有的 `config` 文件设置
+`WORKROOM_PROJECTS_ROOT` 来更换这个目录。正式运行的代码、模型配置和数据
+应保持在项目目录之外。
+
+在 Termux 安装官方 Pi Coding Agent。需要 Node.js 22.19 或更高版本：
+
+```sh
+npm install --prefix "$HOME/.local/share/sienna-pi" @earendil-works/pi-coding-agent@1.7.0
+```
+
+重新启动小家，Pi 会读取小家已保存的兼容 API 模型配置。若安装在别处，
+可在小家的私有配置文件里设置 `PI_BIN`。Codex 可使用之前登录的 Termux
+配置。工作间的任务、会话和工具日志单独保存。
+
+开发工具需在每轮任务中主动启用。Pi 的文件工具限定于当前项目，命令会显示
+原文并要求逐条确认。批准的命令以手机上 Termux 的普通权限执行，只批准你
+理解和信任的命令。Codex 保留只读原生沙箱，通过 App Server 访问工作间提供的项目文件工具；Shell 同样逐条审批。
+内置网页预览用于静态 HTML，隔离脚本和外部网络。
+
+Git 面板的提交、推送和新建草稿 PR 要分别操作。推送与 PR 需要开发进程具有
+对应 GitHub 仓库的授权。小家会保留已有 Git 配置，不要求把凭据填入网页。
