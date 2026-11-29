@@ -240,6 +240,7 @@ class XinchaoCabinTargetUpdate(BaseModel):
 
 
 class ProviderSettingsUpdate(BaseModel):
+    source_profile_id: str = Field(default="", max_length=64)
     profile_id: str = Field(default="", max_length=64)
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(max_length=8_192)

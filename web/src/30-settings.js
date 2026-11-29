@@ -417,14 +417,15 @@ function renderModelConnectionOverview() {
   const selectedProvider = settingsProvider.value;
   const selectedProfile = document.querySelector("#settingsProfile").value;
   const profiles = [];
+  const connections = new Map();
   for (const [id, label] of ROUTES) {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        let host = profile.base_url || "";
-        try { host = new URL(profile.base_url).host; } catch {}
-        profiles.push({ provider: id, type: label, id: profile.id,
-          name: profile.model || "未命名模型", sub: host,
+        const connectionId = profile.connection_id || profile.id;
+        connections.set(connectionId, profile.base_url);
+        profiles.push({ provider: id, type: label, id: profile.id, connectionId,
+          name: profile.model || "未命名模型",
           current: providerId === id && saved.active_profile_id === profile.id });
       }
     } else {
@@ -434,8 +435,9 @@ function renderModelConnectionOverview() {
         current: providerId === id });
     }
   }
-  document.querySelector("#modelProfileCount").textContent = profiles.length + " 个连接";
-  cards.replaceChildren(...profiles.map(profile => {
+  document.querySelector("#modelProfileCount").textContent = `${connections.size} 个 API 连接 · ${profiles.length} 个选项`;
+  const groups = new Map();
+  for (const profile of profiles) {
     const selected = selectedProvider === profile.provider
       && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
         || selectedProfile === profile.id);
@@ -450,8 +452,9 @@ function renderModelConnectionOverview() {
     const name = document.createElement("strong");
     name.textContent = profile.name;
     const sub = document.createElement("small");
-    sub.textContent = profile.sub;
-    button.append(type, name, sub);
+    sub.textContent = profile.sub || "";
+    button.append(type, name);
+    if (profile.sub) button.append(sub);
     if (profile.current) {
       const status = document.createElement("span");
       status.className = "model-profile-current";
@@ -469,8 +472,20 @@ function renderModelConnectionOverview() {
       document.querySelector("#modelProfilesDrawer").open = false;
       document.querySelector("#modelEditDrawer").open = true;
     });
-    return button;
-  }));
+    const groupId = profile.connectionId || "";
+    if (!groups.has(groupId)) {
+      const group = document.createElement("section");
+      const heading = document.createElement("p");
+      heading.className = "muted";
+      heading.textContent = connections.get(groupId) || "本机模型";
+      const grid = document.createElement("div");
+      grid.className = "model-saved-profiles";
+      group.append(heading, grid);
+      groups.set(groupId, { group, grid });
+    }
+    groups.get(groupId).grid.append(button);
+  }
+  cards.replaceChildren(...Array.from(groups.values(), item => item.group));
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
@@ -562,15 +577,25 @@ function showProviderFields() {
   renderModelConnectionOverview();
 }
 
+let sourceModelProfileId = "";
+const apiModelId = document.querySelector("#apiModelId");
+const addConnectionModel = document.querySelector("#addConnectionModel");
+
 function showProfileFields() {
+  sourceModelProfileId = "";
   apiKey.value = "";
   const config = settingsData.find(item => item.provider_id === settingsProvider.value);
   const profile = config?.profiles?.find(item => item.id === document.querySelector("#settingsProfile").value);
-  document.querySelector("#baseUrl").value = profile?.base_url || "";
+  const baseUrl = document.querySelector("#baseUrl");
+  baseUrl.value = profile?.base_url || "";
+  baseUrl.readOnly = false;
+  apiKey.disabled = false;
+  apiModelId.value = profile?.model || "";
+  addConnectionModel.classList.toggle("hidden", !profile);
   const model = document.querySelector("#apiModel");
   const modelOption = document.createElement("option");
   modelOption.value = profile?.model || "";
-  modelOption.textContent = profile?.model || "请先获取模型";
+  modelOption.textContent = profile?.model || "获取后选择模型";
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
@@ -937,17 +962,43 @@ document.querySelector("#toggleChatModelInput").addEventListener("click", () => 
   const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
   showChatModelInput(manual, currentChatModel());
 });
+addConnectionModel.addEventListener("click", () => {
+  sourceModelProfileId = document.querySelector("#settingsProfile").value;
+  document.querySelector("#settingsProfile").value = "";
+  document.querySelector("#baseUrl").readOnly = true;
+  apiKey.disabled = true;
+  apiKey.placeholder = "沿用此连接的 Key";
+  apiModelId.value = "";
+  document.querySelector("#apiModel").selectedIndex = -1;
+  addConnectionModel.classList.add("hidden");
+  settingsMessage.textContent = "选择或输入要添加的模型 ID，保存后可在聊天中切换。";
+  renderModelConnectionOverview();
+  apiModelId.focus();
+});
+document.querySelector("#apiModel").addEventListener("change", event => {
+  apiModelId.value = event.target.value;
+});
+apiModelId.addEventListener("input", () => {
+  document.querySelector("#apiModel").value = apiModelId.value;
+});
 document.querySelector("#loadModels").addEventListener("click", async () => {
   const button = document.querySelector("#loadModels");
   button.disabled = true;
+  const provider = settingsProvider.value;
+  const profileId = sourceModelProfileId || document.querySelector("#settingsProfile").value;
+  const baseUrl = document.querySelector("#baseUrl").value;
+  const stillEditing = () => provider === settingsProvider.value
+    && profileId === (sourceModelProfileId || document.querySelector("#settingsProfile").value)
+    && baseUrl === document.querySelector("#baseUrl").value;
   settingsMessage.textContent = "正在获取模型…";
   try {
-    const response = await fetch(`${API}/app/settings/claude/${settingsProvider.value}/models`, {
+    const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value }),
+      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: apiKey.value }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "获取模型失败");
+    if (!stillEditing()) return;
     const options = result.models.map(model => {
       const option = document.createElement("option");
       option.value = model;
@@ -955,12 +1006,13 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
       return option;
     });
     const model = document.querySelector("#apiModel");
-    const previous = model.value;
     model.replaceChildren(...options);
-    model.value = result.models.includes(previous) ? previous : result.models[0];
-    settingsMessage.textContent = `已获取 ${result.models.length} 个模型，请选择后保存。`;
+    model.value = apiModelId.value || result.models[0];
+    if (!apiModelId.value) apiModelId.value = model.value;
+    settingsMessage.textContent = `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。`;
   } catch (error) {
-    settingsMessage.textContent = `获取失败：${error.message}`;
+    if (!stillEditing()) return;
+    settingsMessage.textContent = `获取模型失败：${error.message}。可以手动填写模型 ID 后保存。`;
   } finally {
     button.disabled = false;
   }
@@ -1181,7 +1233,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, source_profile_id: sourceModelProfileId, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: apiModelId.value.trim(), vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;

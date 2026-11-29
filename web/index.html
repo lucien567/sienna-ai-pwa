@@ -181,7 +181,7 @@
             <details id="modelProfilesDrawer" class="model-config-drawer">
               <summary><strong>可用连接</strong><small id="modelProfileCount"></small></summary>
               <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新配置</button></div>
-              <div id="modelSavedProfiles" class="model-saved-profiles"></div>
+              <div id="modelSavedProfiles"></div>
             </details>
           </div>
           <div class="model-manager-panel">
@@ -205,12 +205,14 @@
               <fieldset id="apiFields" class="hidden">
                 <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
                 <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
-                <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
+                <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
+                <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
                 <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>支持图片输入</span></label>
                 <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
                   <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
+                  <button id="addConnectionModel" class="secondary-button hidden" type="button">为此连接添加模型</button>
                 </div>
               </fieldset>
               <p id="settingsMessage" class="muted" role="status"></p>
@@ -631,6 +633,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=129"></script>
+  <script type="module" src="app.js?v=130"></script>
 </body>
 </html>
