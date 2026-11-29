@@ -1,10 +1,10 @@
-# 共读 MCP：Android 手机本地部署
+# Android 手机本地共读与 MCP
 
-这个服务直接使用 `server/reading.py` 和共读 SQLite 表，不需要 Windows 电脑持续运行。它只提供 MCP 接口；现有共读网页和主服务没有改动，MCP 本身不提供网页或导入界面。手机上的数据库与电脑不会自动同步。
+手机在 Termux 内运行旧小家的原有网页和 FastAPI 服务，以及独立 MCP 服务；两者使用同一个本地 SQLite 数据库，不需要电脑持续开机。网页包括原有书架、导入、目录、阅读进度、批注与共读对话，不重新设计界面。
 
 ## 安装
 
-以下使用 Android ARM64 手机、Termux 和其中的 Debian PRoot，不需要 root。安装 Termux 后，在 Termux 执行：
+以下针对 ARM64 Android 手机，使用 [Termux PRoot-Distro](https://github.com/termux/proot-distro) 在手机内运行 Debian，不需要 root。在 Termux 执行：
 
 ```sh
 pkg update && pkg upgrade
@@ -13,60 +13,87 @@ proot-distro install debian
 proot-distro login debian
 ```
 
-在 Debian 中执行（仓库私有时需先配置自己的 Git 访问权限）：
+在 Debian 中执行（私有仓库需先配置 Git 访问权限）：
 
 ```sh
-apt update && apt install -y git python3 python3-venv
+apt update && apt install -y git nano python3 python3-venv
 cd ~
 git clone https://github.com/lucien567/sienna-ai-pwa.git
 cd sienna-ai-pwa
-# PR 合并前使用该分支；合并后可省略下一行
+# PR 合并前使用该分支；合并后从 main 安装时省略此行
 git switch codex/reading-mcp
 python3 -m venv .venv-reading
-. .venv-reading/bin/activate
-pip install --only-binary=:all: -r requirements-reading-mcp.txt
+.venv-reading/bin/python -m pip install --no-deps http-ece==1.2.1
+.venv-reading/bin/python -m pip install --only-binary=:all: -r requirements.txt -r requirements-reading-mcp.txt
 ```
 
-`--only-binary` 要求下载预编译包；若报没有匹配的 wheel，请记录手机架构、Debian 的 Python 版本和报错，不要假定原生 Termux 可直接安装。官方 MCP SDK 使用 Pydantic、cryptography、rpds-py 等原生依赖，原生 Termux 的 Android 环境未验证；PRoot 使用 Linux 用户空间，也仍需手机实测。可参考 [Termux PRoot-Distro](https://github.com/termux/proot-distro) 和 [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)。
+使用新版 Debian 和 Python；`http-ece` 是纯 Python 包，PyPI 仅提供源码包，先单独安装；其余依赖使用 `--only-binary` 要求预编译包，避免在手机上编译原生扩展。官方 MCP SDK 和原网页服务依赖 Pydantic、Pillow、cryptography、rpds-py 等原生扩展：Python 3.11 的 ARM64 wheel 检查未找到项目要求的 Pillow 13。原生 Termux 环境及 PRoot 的完整安装尚需手机实测。安装失败时保留错误信息及 `python3 --version`、`uname -m` 的输出。
+
+## 本地配置
+
+在 Debian 中创建私有配置目录：
+
+```sh
+mkdir -p ~/.config/sienna-reading ~/reading-data
+chmod 700 ~/.config/sienna-reading ~/reading-data
+umask 077
+nano ~/.config/sienna-reading/config
+```
+
+写入下面三行，将两个占位值分别替换成独立的随机密码，每个至少 32 个 ASCII 字符。可以运行 `python3 -c 'import secrets; print(secrets.token_urlsafe(32))'` 两次生成：
+
+```sh
+SIENNA_DB_PATH="$HOME/reading-data/reading.db"
+RELAY_SECRET='替换成网页家门密码'
+READING_MCP_TOKEN='替换成独立的 MCP token'
+```
+
+保存后执行 `chmod 600 ~/.config/sienna-reading/config`。这是供 shell 读取的文件，密码只使用生成的 ASCII 字符，不要提交或分享。配置、数据库与代码目录分开；服务通过同一个 `SIENNA_DB_PATH` 读取和写入。
 
 ## 准备书库
 
-推荐把旧数据库的一份一致性备份安全地转到手机，再放在 Debian 私有目录，例如 `/root/reading-data/reading.db`。备份必须包含私人书籍和批注，勿上传公开网盘或提交 Git。不要在数据库运行时只复制 `.db` 文件而遗漏 WAL：可在原机器用 Python 的 SQLite backup API 生成一致快照，再通过可信方式传输。备份包含整个数据库，不仅仅是共读表；导入前先确认愿意把其中的私人数据放在手机。迁移不会自动同步，切换设备使用前请重新备份；切勿让两个设备通过共享文件系统同时写同一数据库。
-
-例如，在原数据库所在电脑运行下面的命令，将两个路径替换为实际的数据库和新备份路径（备份路径必须是新文件，不要覆盖原库）：
+可直接在网页中导入 TXT、Markdown 或 EPUB，从空库开始。要迁移旧书架和批注，请在原机器使用 SQLite backup API 制作一致性快照，再通过可信方式传到手机的 `~/reading-data/reading.db`。运行中的数据库不要仅复制 `.db` 而遗漏 WAL。备份包含整个小家数据库，也可能包含私人聊天，请妥善保管：
 
 ```sh
-python -c 'import sqlite3; src=sqlite3.connect("/path/to/relay.db"); dst=sqlite3.connect("/path/to/reading-backup.db"); src.backup(dst); dst.close(); src.close()'
+python -c 'import sqlite3; src=sqlite3.connect("/path/to/relay.db"); dst=sqlite3.connect("/path/to/new-backup.db"); src.backup(dst); dst.close(); src.close()'
 ```
 
-将生成的备份传到手机后，在 Debian 中放到 `~/reading-data/reading.db`。在 Windows PowerShell 中也可使用 SQLite 的备份工具或相同的 Python backup API；注意按 PowerShell 的引号规则填写路径。
+替换为实际路径，备份目标使用新文件，不覆盖原库。手机与电脑的数据库不会自动同步；切换设备前请再次备份，不要让两个设备通过共享文件系统同时写同一个库。卸载 Termux 或删除 PRoot 也会删除其中的数据，请定期备份。
 
-也可以从空库开始，在 Debian 仓库目录中导入本地书籍（先把 TXT、MD 或 EPUB 书文件放入 Debian 可读取的位置）：
+## 启动、使用和停止
 
-```sh
-mkdir -p ~/reading-data
-python -c 'from server.reading import ReadingLibrary; from pathlib import Path; p=Path("/root/book.txt"); print(ReadingLibrary("/root/reading-data/reading.db").add(p.name, p.read_bytes()))'
-```
-
-把 `/root/book.txt` 替换成实际文件路径。空库导入的阅读进度初始为零；搜索沿用现有逻辑，只检索已读内容。迁移现有数据库可保留进度与批注。建议定期用 SQLite backup API 备份手机数据库；卸载 Termux 或删除 PRoot 可能同时删除其中的数据。
-
-## 启动与连接
-
-每次在 Termux 中进入 `proot-distro login debian`，然后执行：
+进入 Termux 后运行 `proot-distro login debian`，在 Debian 中执行：
 
 ```sh
 cd ~/sienna-ai-pwa
-. .venv-reading/bin/activate
-export SIENNA_DB_PATH="$HOME/reading-data/reading.db"
-export READING_MCP_TOKEN="$(python -c 'import secrets; print(secrets.token_urlsafe(32))')"
-printf '%s\n' "$READING_MCP_TOKEN"
-python -m server.reading_mcp
+sh scripts/start-reading-mobile.sh
 ```
 
-记下本次生成的 token，勿分享或写入仓库；每次重新执行生成命令会改变 token，需要同步更新客户端。进程须保持运行，按 Ctrl+C 停止。Android 可能回收后台进程，连接失败时返回 Termux 检查服务；可根据设备设置关闭 Termux 的电池优化。
+在**同一台手机**的浏览器打开 **http://127.0.0.1:8787/#/reading**，输入配置中的 `RELAY_SECRET` 登录。若首次登录后回到小家首页，点击「共读」即可进入书架；这里可以导入书籍、阅读和管理批注。共读对话需要在「设置 → 连接与服务 → 对话模型」中配置可从手机访问的 OpenAI Compatible 或 Anthropic Compatible 服务，并选择该模型；API 服务可能需要联网及对应密钥。电脑上的 Codex/Claude CLI 或心潮念不会自动迁移到手机。网页不依赖 Jude，后续可另行验证 Jude WebView。
 
-在同一台手机的 RikkaHub Jude 中添加 MCP 服务器，选择 **Streamable HTTP**，URL 填 `http://127.0.0.1:18111/mcp`，请求头添加 `Authorization`，值填 `Bearer <刚才显示的 token>`（Bearer 与 token 之间有空格）。保存并启用工具。不同版本界面名称可能不同；若客户端不能添加请求头，不能绕过鉴权使用本服务。
+在同一台手机的 RikkaHub Jude 中添加 MCP 服务器：选择 **Streamable HTTP**，URL 为 `http://127.0.0.1:18111/mcp`，添加请求头 `Authorization`，值为 `Bearer <配置中的 READING_MCP_TOKEN>`。不同版本界面名称可能不同。MCP 可读取书架、进度、目录、原文、跨书检索和批注，也可作为 Lucien 写入批注；写入时原文与字符偏移必须一致，沿用旧共读模块的校验。原文读取每次最多 4000 字符；跨书检索只搜索已读内容。
 
-服务固定监听本机回环地址，所有请求都需要 token，缺少或错误时返回 401。不要将其转发到公网或局域网；本机其他应用若获得 token 也可读取私人数据。工具返回的原文和批注可能被客户端发送给其配置的模型服务，请按自己的隐私需求选择模型。
+服务只监听本机，网页和 MCP 分别使用家门密码与 token。不要将端口转发到公网或局域网；本机其他应用若取得 token 也能访问私人数据。客户端向模型发送的原文、批注和对话可能离开手机，请按隐私需要选择模型服务。
 
-书架、进度、目录、分段原文、跨书检索和批注读取均通过原有共读模块实现。原文读取的偏移是 Unicode 字符位置，每次最多 4000 字符；跨书搜索受现有已读进度限制。当前 MCP 不提供写工具；未来批注写入可调用现有 `ReadingLibrary.save_annotation`，并沿用其原文位置校验。
+停止两个服务：
+
+```sh
+cd ~/sienna-ai-pwa
+sh scripts/stop-reading-mobile.sh
+```
+
+日志位于 `~/.local/state/sienna-reading/`。启动失败时请查看 `web.log` 和 `mcp.log`；Android 可能回收后台进程，必要时在系统设置中关闭 Termux 的电池优化。停止脚本只结束它记录且命令行仍匹配的服务进程。模型连接等小家配置保存在仓库 `backend/` 下的本地忽略文件中，请一并安全备份；更新遇到可能覆盖忽略文件的情况会停止。
+
+## 更新已合并的代码
+
+更新不会删除数据库、书籍、批注或上述配置，也不会自动重启服务。先确保不在使用共读，然后在 Debian 中执行：
+
+```sh
+cd ~/sienna-ai-pwa
+sh scripts/stop-reading-mobile.sh
+git switch main  # 仅从 PR 测试分支切回时需要；确认 PR 已合并
+sh scripts/update-reading-mobile.sh
+sh scripts/start-reading-mobile.sh
+```
+
+更新脚本仅在 `main` 且没有未提交的已跟踪代码修改时获取 `origin/main`，执行禁止覆盖忽略文件的快进合并，再安装两份依赖；分支分叉、文件冲突或安装失败时停止并显示错误。请不要将用户数据放进受 Git 跟踪的代码文件。若依赖安装失败，代码可能已经更新，请解决安装问题后重新运行更新脚本，再启动。

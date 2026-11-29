@@ -2,6 +2,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from starlette.testclient import TestClient
 
@@ -35,7 +36,7 @@ class ReadingMcpTest(unittest.TestCase):
                                                   "clientInfo": {"name": "test", "version": "1"}})
                 self.assertEqual(initialized["serverInfo"]["name"], "共读")
                 names = {tool["name"] for tool in rpc("tools/list")["tools"]}
-                self.assertEqual(names, {"bookshelf", "reading_progress", "table_of_contents", "read_text", "search_books", "read_annotations"})
+                self.assertEqual(names, {"bookshelf", "reading_progress", "table_of_contents", "read_text", "search_books", "read_annotations", "write_annotation"})
 
                 def call(name, arguments):
                     result = rpc("tools/call", {"name": name, "arguments": arguments})
@@ -51,8 +52,59 @@ class ReadingMcpTest(unittest.TestCase):
                 self.assertEqual(call("read_text", {"book_id": book["id"], "start": 0, "length": 5})["text"], text[:5])
                 self.assertTrue(call("search_books", {"query": "珍惜自由"}))
                 self.assertEqual(call("read_annotations", {"book_id": book["id"]})[0]["note"], "珍惜自由")
+                annotation = call("write_annotation", {"book_id": book["id"], "start": 5, "end": 9,
+                                                       "quote": text[5:9], "note": "一起读", "color": "green"})
+                self.assertEqual(annotation["author"], "lucien")
+                self.assertTrue(any(item["id"] == annotation["id"] and item["note"] == "一起读"
+                                    for item in library.annotations(book["id"])))
+                invalid = rpc("tools/call", {"name": "write_annotation", "arguments": {
+                    "book_id": book["id"], "start": 5, "end": 9, "quote": "错误", "note": "x"}})
+                self.assertTrue(invalid["isError"])
+                self.assertEqual(len(library.annotations(book["id"])), 2)
                 error = rpc("tools/call", {"name": "read_text", "arguments": {"book_id": book["id"], "start": -1}})
                 self.assertTrue(error["isError"])
+
+    def test_web_and_mcp_share_books_progress_and_annotations(self):
+        from server import main
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "shared.db"
+            library = ReadingLibrary(path)
+            secret = "web-secret"
+            token = "b" * 40
+            with patch.object(main, "reading_library", library), patch.object(main.relay_auth, "_secret", secret), \
+                    patch.object(main.reply_coordinator, "submit", new_callable=AsyncMock) as submit:
+                submit.return_value = {"id": 1}
+                with TestClient(main.app, base_url="http://127.0.0.1:8787") as web, \
+                        TestClient(create_app(path, token), base_url="http://127.0.0.1:18111") as mcp:
+                    self.assertIn('id="readingView"', web.get("/").text)
+                    self.assertEqual(web.get("/relay/app/reading/books").status_code, 401)
+                    login = web.post("/relay/app/session", headers={"Authorization": "Bearer " + secret})
+                    self.assertEqual(login.status_code, 200)
+                    self.assertIn("sienna_session", web.cookies)
+                    text = "# 开篇\n共同阅读，珍惜自由。"
+                    response = web.post("/relay/app/reading/books?name=book.md", content=text.encode())
+                    self.assertEqual(response.status_code, 201, response.text)
+                    book = response.json()["book"]
+                    book_path = "/relay/app/reading/books/" + book["id"]
+                    self.assertEqual(web.get(book_path).json()["book"]["content"], text)
+                    self.assertEqual(web.put(book_path + "/progress", json={"position": len(text)}).status_code, 200)
+                    self.assertEqual(web.put(book_path + "/mode", json={"active": True}).status_code, 200)
+                    self.assertEqual(web.post(book_path + "/talk", json={"position": len(text), "text": "聊聊"}).status_code, 202)
+                    submit.assert_awaited_once()
+                    headers = {"Authorization": "Bearer " + token, "Accept": "application/json, text/event-stream"}
+                    def call(name, arguments):
+                        response = mcp.post("/mcp", headers=headers, json={"jsonrpc": "2.0", "id": 1,
+                            "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+                        self.assertEqual(response.status_code, 200, response.text)
+                        result = response.json()["result"]
+                        self.assertFalse(result.get("isError"), result)
+                        return result.get("structuredContent") or json.loads(result["content"][0]["text"])
+                    self.assertEqual(call("bookshelf", {})["result"][0]["position"], len(text))
+                    call("write_annotation", {"book_id": book["id"], "start": 5, "end": 9,
+                                              "quote": text[5:9], "note": "一起读"})
+                    annotations = web.get(book_path + "/annotations").json()["annotations"]
+                    self.assertEqual((annotations[0]["note"], annotations[0]["author"]), ("一起读", "lucien"))
 
     def test_token_is_required(self):
         for token in ("", "short", "字" * 40):
