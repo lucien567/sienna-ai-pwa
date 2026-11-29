@@ -346,7 +346,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
             with self.subTest(asset=asset):
                 self.assertIsNotNone(match)
                 self.assertIn(f'"/{asset}?v={match.group(1)}"', worker)
-        self.assertRegex(worker, r'const CACHE = "sienna-ai-v\d+"')
+        self.assertRegex(worker, r'const CACHE = "sienna-lucien-home-shell-v\d+"')
         self.assertIn('"/reading-note-babys-breath.png"', worker)
         self.assertIn('"/reading-note-lily-of-the-valley.png"', worker)
         self.assertIn('"/reading-note-forget-me-not.png"', worker)
@@ -358,7 +358,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         manifest = json.loads((WEB_ROOT / "manifest.webmanifest").read_text(encoding="utf-8"))
 
         self.assertEqual(manifest["display"], "fullscreen")
-        self.assertIn('rel="manifest" href="manifest.webmanifest?v=65"', html)
+        self.assertEqual(manifest["id"], "./sienna-lucien-home")
+        self.assertEqual(manifest["start_url"], "./#/home")
+        self.assertIn('rel="manifest" href="manifest.webmanifest?v=66"', html)
         self.assertIn(".chat-header::after { display:none; }", styles)
         self.assertRegex(styles, re.compile(r"\.chat-header \{.*?background:transparent;", re.DOTALL))
         self.assertRegex(styles, re.compile(r"\.composer \{.*?background:transparent;", re.DOTALL))
@@ -404,7 +406,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("white-space: pre-wrap", styles)
         # The service-worker cache version changes with frontend releases.
         # Check its presence without pinning an obsolete build number.
-        self.assertRegex(worker, r'const CACHE = "sienna-ai-v\d+";')
+        self.assertRegex(worker, r'const CACHE = "sienna-lucien-home-shell-v\d+";')
         self.assertRegex(worker, r'"/reading\.js\?v=\d+"')
 
 

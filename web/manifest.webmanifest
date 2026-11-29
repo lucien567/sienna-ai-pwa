@@ -1,8 +1,9 @@
 {
   "name": "Sienna × Lucien Home",
-  "short_name": "我们的家",
+  "short_name": "Sienna 小家",
+  "id": "./sienna-lucien-home",
   "start_url": "./#/home",
-  "scope": ".",
+  "scope": "./",
   "display": "fullscreen",
   "background_color": "#e7eff5",
   "theme_color": "#e7eff5",

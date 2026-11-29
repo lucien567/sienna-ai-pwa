@@ -352,6 +352,8 @@ input[type="checkbox"] { accent-color: var(--ice-accent); }
               radial-gradient(circle at 85% 75%, #b4d4ffb8 0, transparent 47%),
               linear-gradient(155deg,#f7fcff,#dcefff 70%,#c6e6e8);
 }
+.startup-brand { text-align: center; }
+.startup-brand img { border-radius: 16px; }
 .login .card {
   border: 1px solid rgba(255,255,255,.90);
   color: var(--ice-ink);
