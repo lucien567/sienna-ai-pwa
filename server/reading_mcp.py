@@ -54,6 +54,11 @@ def create_app(db_path: str | Path, token: str):
         """读取一本书的批注及回复。"""
         return library.annotations(book_id)
 
+    @mcp.tool()
+    def write_annotation(book_id: str, start: int, end: int, quote: str, note: str, color: str = "blue") -> dict:
+        """以 Lucien 身份为指定原文写批注；偏移按 Unicode 字符计算，quote 必须与原文完全一致。"""
+        return library.save_annotation(book_id, start, end, quote, note, author="lucien", color=color)
+
     app = mcp.streamable_http_app()
 
     async def authenticate(request, call_next):
