@@ -17,7 +17,7 @@ from fastapi import APIRouter, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
-from server.workroom_agents import agent_options, run_agent
+from server.workroom_agents import PiRunError, agent_options, run_agent
 
 
 PREVIEW_BYTES = 128 * 1024
@@ -329,6 +329,8 @@ class Workroom:
         except asyncio.CancelledError:
             status = "stopped"
             raise
+        except PiRunError as exc:
+            await emit("error", str(exc))
         except Exception:
             await emit("error", "The workroom agent could not complete this turn.")
         finally:

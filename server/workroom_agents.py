@@ -6,6 +6,7 @@ import asyncio
 import hashlib
 import json
 import os
+import re
 import signal
 import shutil
 import tempfile
@@ -31,6 +32,49 @@ _APPROVAL_METHODS = {
     "item/fileChange/requestApproval",
     "item/permissions/requestApproval",
 }
+
+
+class PiRunError(RuntimeError):
+    """A safe, user-facing Pi failure without provider response contents."""
+
+
+def _pi_error(reason, stage="模型请求"):
+    """Map SDK/provider failures to actionable text without echoing raw payloads."""
+    text = str(reason or "").lower()
+    status = re.search(r"\b([45]\d\d)\b", text)
+    if "malformed server-sent event json" in text or "invalid json" in text and "event" in text:
+        return PiRunError("Pi 收到的 SSE 流格式异常；请检查服务商的流式接口兼容性")
+    if "could not connect to the provider" in text or "connecterror" in text or "connection refused" in text:
+        return PiRunError("Pi 无法连接模型服务；请检查 Base URL、网络和 TLS 证书")
+    if "did not return an sse stream" in text:
+        return PiRunError("模型服务未返回流式响应；请检查服务商的 OpenAI Compatible 接口")
+    if status:
+        code = int(status.group(1))
+        hints = {
+            400: "请求参数或模型 ID 不受服务商支持",
+            401: "API Key 无效或未获授权",
+            403: "服务商拒绝访问，请检查账号权限、来源限制或套餐状态",
+            404: "接口路径或模型 ID 不存在",
+            408: "服务商处理请求超时",
+            413: "请求内容超出服务商限制",
+            422: "请求参数或模型 ID 不受服务商支持",
+            429: "请求过于频繁或额度不足",
+            502: "服务商网关连接失败或流式响应异常",
+            503: "模型服务暂不可用",
+            504: "模型服务响应超时",
+        }
+        return PiRunError(f"模型服务返回 HTTP {code}：{hints.get(code, '请检查服务商状态和模型配置')}")
+    if any(term in text for term in ("model not found", "unknown model", "unsupported model")):
+        return PiRunError("模型请求失败：服务商未提供此模型 ID")
+    if "api key" in text or "unauthorized" in text or "authentication" in text:
+        return PiRunError("模型请求未通过身份验证，请检查 API Key")
+    if "permission" in text or "forbidden" in text:
+        return PiRunError("模型服务拒绝访问，请检查账号权限或套餐状态")
+    if "timeout" in text or "timed out" in text:
+        return PiRunError(f"Pi 在{stage}阶段等待超时，请检查网络和模型服务状态")
+    if "invalid params" in text or "invalid parameter" in text or "unsupported" in text:
+        return PiRunError("Pi 请求参数不受服务商支持，请检查模型 ID 和推理设置")
+    return PiRunError(f"Pi 在{stage}阶段失败；请检查模型配置、服务商接口及连接状态")
 
 
 async def agent_options(executor):
@@ -182,7 +226,7 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
                     return
                 kind = record.get("type")
                 if kind == "response" and record.get("id") == "workspace-prompt" and not record.get("success"):
-                    raise RuntimeError("Pi 拒绝了任务，请检查模型配置")
+                    raise _pi_error(record.get("error") or record.get("message"), "任务启动")
                 if kind == "message_update":
                     delta = record.get("assistantMessageEvent") or {}
                     if delta.get("type") == "text_delta":
@@ -198,7 +242,7 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
                 elif kind == "message_end":
                     message = record.get("message") or {}
                     if message.get("role") == "assistant" and message.get("stopReason") == "error":
-                        raise RuntimeError("Pi 模型请求失败，请检查 API 权限和模型 ID")
+                        raise _pi_error(message.get("errorMessage"))
                 elif kind == "agent_settled":
                     return
 

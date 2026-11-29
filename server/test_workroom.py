@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from server.test_auth import asgi_request
 from server.workroom import Workroom, workroom_router
+from server.workroom_agents import _pi_error
 
 
 class WorkroomTest(unittest.IsolatedAsyncioTestCase):
@@ -81,6 +82,15 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             "hello", "first [redacted]", "stopped",
         ])
         self.assertEqual(detail["cursor"], 3)
+
+    async def test_pi_failure_is_actionable_and_does_not_echo_provider_details(self):
+        self.assertEqual(str(_pi_error("HTTP 403 Provider rejected the request")),
+                         "模型服务返回 HTTP 403：服务商拒绝访问，请检查账号权限、来源限制或套餐状态")
+        self.assertEqual(str(_pi_error("Error reading response: malformed server-sent event JSON.")),
+                         "Pi 收到的 SSE 流格式异常；请检查服务商的流式接口兼容性")
+        failure = _pi_error("HTTP 401 https://private.example/v1?token=must-not-leak")
+        self.assertNotIn("private.example", str(failure))
+        self.assertNotIn("must-not-leak", str(failure))
 
     async def test_approval_can_only_grant_the_current_command(self):
         waiting = asyncio.Event()
