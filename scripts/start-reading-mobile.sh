@@ -16,6 +16,20 @@ if [ -f "$HOME_DIR/config" ]; then
     . "$HOME_DIR/config"
     set +a
 fi
+# Debian can invoke the Termux executable while keeping its own service HOME.
+# Reuse the Termux CLI profile in place when an override was not supplied.
+if [ -z "${CODEX_HOME:-}" ]; then
+    codex_bin=$(command -v "${CODEX_BIN:-codex}" || true)
+    case "$codex_bin" in
+        */files/usr/bin/codex)
+            termux_codex_home="${codex_bin%/usr/bin/codex}/home/.codex"
+            if [ -d "$termux_codex_home" ]; then
+                CODEX_HOME="$termux_codex_home"
+                export CODEX_HOME
+            fi
+            ;;
+    esac
+fi
 SIENNA_DATA_DIR=${SIENNA_DATA_DIR:-"$HOME_DIR/data"}
 SIENNA_DB_PATH=${SIENNA_DB_PATH:-"$SIENNA_DATA_DIR/relay.db"}
 SIENNA_MOBILE_LOCAL_PORT=${SIENNA_MOBILE_LOCAL_PORT:-18788}

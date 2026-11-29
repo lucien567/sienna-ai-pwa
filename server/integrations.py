@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from server.processes import probe_local_cli
 from server.image_input import prepare_image
 
 from server.model_input import (
@@ -916,6 +917,19 @@ class LocalExecutor:
                 raise ProviderError(f"{provider} is missing required config: {', '.join(missing)}")
             return None
         return config
+
+    async def claude_cli_status(self) -> str:
+        def logged_out(output: bytes) -> bool:
+            try:
+                status = json.loads(output)
+            except (ValueError, UnicodeError):
+                return False
+            return isinstance(status, dict) and (
+                status.get("loggedIn") is False or status.get("authMethod") == "none"
+            )
+
+        config = self.configs.get("claude_code_cli", {})
+        return await probe_local_cli(config.get("bin") or "claude", ["auth", "status"], logged_out=logged_out)
 
     async def available_providers(self) -> set[str]:
         return {provider for provider in _PROVIDERS if self._config(provider) is not None}

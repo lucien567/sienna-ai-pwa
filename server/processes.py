@@ -2,6 +2,9 @@
 
 import asyncio
 import os
+import shutil
+import subprocess
+from collections.abc import Callable
 
 
 async def terminate_process_tree(process) -> None:
@@ -25,3 +28,26 @@ async def terminate_process_tree(process) -> None:
         except ProcessLookupError:
             pass
     await process.wait()
+
+
+async def probe_local_cli(
+    executable: str,
+    args: list[str],
+    *,
+    logged_out: Callable[[bytes], bool],
+    env: dict[str, str] | None = None,
+) -> str:
+    """Check the CLI without starting a chat or returning account details."""
+    resolved = shutil.which(executable, path=env.get("PATH") if env is not None else None)
+    if not resolved:
+        return "missing"
+    try:
+        result = await asyncio.to_thread(
+            subprocess.run, [resolved, *args], env=env, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=5,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return "unavailable"
+    if result.returncode == 0:
+        return "ready"
+    return "not_logged_in" if result.returncode == 1 and logged_out(result.stdout) else "unavailable"

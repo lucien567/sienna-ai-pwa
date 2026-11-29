@@ -53,9 +53,20 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   else messages.scrollTop = scrollTop;
 });
 let modelSheetSignature = null;
+let localCliStatus = null;
+
+function localCliHint(provider) {
+  const status = localCliStatus?.[provider];
+  return {
+    missing: "未安装或找不到 CLI",
+    not_logged_in: "尚未登录",
+    unavailable: "CLI 无法启动或检查超时",
+  }[status] || "";
+}
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
+  localCliStatus = result.local_cli ?? null;
   chatModelSettings = result.chat_model || chatModelSettings;
   summarySettingsData = result.summary_settings || summarySettingsData;
   codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
@@ -112,12 +123,13 @@ function updateModelPill() {
   if (!modelPillLabel) return;
   const selected = activeChatModel();
   const effort = selected.reasoning_effort ? REASONING_LABELS[selected.reasoning_effort] || selected.reasoning_effort : "默认";
-  modelPillLabel.textContent = `${selected.display_name} · ${effort}`;
-  document.querySelector("#modelPill").title = `${selected.display_name} · ${effort}`;
+  const label = `${selected.display_name} · ${localCliHint(selected.provider_id) || effort}`;
+  modelPillLabel.textContent = label;
+  document.querySelector("#modelPill").title = label;
 }
 
 function availableChatModels() {
-  const items = codexModels.map(model => {
+  const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
     return {
       provider_id: "codex",
@@ -126,7 +138,7 @@ function availableChatModels() {
       provider_label: "Codex",
     };
   });
-  for (const config of settingsData.filter(item => item.ready)) {
+  for (const config of settingsData.filter(item => item.ready && !localCliHint(item.provider_id))) {
     if (config.provider_id === "claude_code_cli") {
       items.push({
         provider_id: config.provider_id,
@@ -403,7 +415,7 @@ function renderModelConnectionOverview() {
   for (const [label, value] of [
     ["接入类型", activeRoute?.[1] || providerId],
     ["当前配置", activeName],
-    ["当前模型", active.model || "默认模型"],
+    ["当前模型", localCliHint(providerId) || active.model || "默认模型"],
   ]) {
     const field = document.createElement("div");
     field.className = "model-current-field";
@@ -429,10 +441,11 @@ function renderModelConnectionOverview() {
           current: providerId === id && saved.active_profile_id === profile.id });
       }
     } else {
+      const hint = localCliHint(id);
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
-        sub: id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接",
-        current: providerId === id });
+        sub: hint || (id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接"),
+        current: providerId === id && !hint });
     }
   }
   document.querySelector("#modelProfileCount").textContent = `${connections.size} 个 API 连接 · ${profiles.length} 个选项`;
@@ -489,7 +502,7 @@ function renderModelConnectionOverview() {
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
-  document.querySelector("#useProvider").disabled = isNew;
+  document.querySelector("#useProvider").disabled = isNew || Boolean(localCliHint(selectedProvider));
 }
 
 function showSettingsProviders() {
@@ -636,6 +649,7 @@ async function loadSettings() {
     if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
     const result = await response.json();
     settingsData = result.claude;
+    localCliStatus = result.local_cli ?? null;
     chatModelSettings = result.chat_model || {};
     summarySettingsData = result.summary_settings || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
@@ -1262,6 +1276,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   const nextProvider = settingsProvider.value;
   const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
   try {
+    const unavailable = localCliHint(nextProvider);
+    if (unavailable) throw new Error(unavailable);
     const profileId = document.querySelector("#settingsProfile").value;
     if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
       throw new Error("请先保存新配置。");

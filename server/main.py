@@ -32,6 +32,7 @@ from server.codex_chat import (
     _codex_events,
     _generate_context_capsule,
     build_policy_command,
+    codex_cli_status,
     codex_route,
     list_codex_model_capabilities,
     list_codex_models,
@@ -62,6 +63,7 @@ from server.xinchao_bridge import parse_bridge_envelope
 
 _ROOT = Path(__file__).resolve().parents[1]
 _DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
+_MOBILE_PORT = os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "")
 
 
 class PwaStaticFiles(StaticFiles):
@@ -79,7 +81,7 @@ class PwaStaticFiles(StaticFiles):
 app = FastAPI(title="Sienna × Lucien Home")
 relay_auth = RelayAuth(os.environ.get("RELAY_SECRET", ""))
 app.add_middleware(
-    RelayAuthMiddleware, auth=relay_auth, mobile_port=os.environ.get("SIENNA_MOBILE_LOCAL_PORT", ""),
+    RelayAuthMiddleware, auth=relay_auth, mobile_port=_MOBILE_PORT,
 )
 
 
@@ -1195,10 +1197,21 @@ async def get_settings():
             chat_model.get("reasoning_efforts"),
             capabilities,
         )
+        connections = await local_executor.settings()
+        models = list_codex_models()
+        local_cli = None
+        if _MOBILE_PORT:
+            codex, claude = await asyncio.gather(codex_cli_status(), local_executor.claude_cli_status())
+            local_cli = {"codex": codex, "claude_code_cli": claude}
+            for connection in connections:
+                if connection["provider_id"] == "claude_code_cli":
+                    connection["ready"] = claude == "ready"
+            models = (models or [str(chat_model["resolved_model"])]) if codex == "ready" else []
         return {
-            "claude": await local_executor.settings(),
+            "claude": connections,
+            "local_cli": local_cli,
             "chat_model": chat_model,
-            "codex_models": list_codex_models(),
+            "codex_models": models,
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
             "summary_settings": storage.get_summary_settings(),
