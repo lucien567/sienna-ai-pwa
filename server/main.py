@@ -79,6 +79,18 @@ class PwaStaticFiles(StaticFiles):
 
 
 app = FastAPI(title="Sienna × Lucien Home")
+
+
+@app.middleware("http")
+async def record_preview_activity(request: Request, call_next):
+    activity_path = os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE", "").strip()
+    response = await call_next(request)
+    if activity_path:
+        try:
+            Path(activity_path).touch(exist_ok=True)
+        except OSError:
+            pass
+    return response
 relay_auth = RelayAuth(os.environ.get("RELAY_SECRET", ""))
 app.add_middleware(
     RelayAuthMiddleware, auth=relay_auth, mobile_port=_MOBILE_PORT,
@@ -177,6 +189,8 @@ if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
     )
     app.include_router(workroom_router(workroom))
     app.include_router(workroom_git_router(workroom))
+    from server.mobile_manager import mobile_manager_router
+    app.include_router(mobile_manager_router(home_dir=os.environ.get("SIENNA_MOBILE_HOME"), workroom=workroom))
     app.router.add_event_handler("shutdown", workroom.shutdown)
 
 

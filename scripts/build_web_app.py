@@ -35,7 +35,7 @@ def main() -> int:
     generated = build_text()
     if len(sys.argv) == 2:
         existing = OUTPUT.read_text(encoding="utf-8") if OUTPUT.exists() else None
-        if existing != generated:
+        if existing is None or existing.replace("\r\n", "\n") != generated.replace("\r\n", "\n"):
             print("web/app.js is out of date. Run: python scripts/build_web_app.py")
             return 1
         print("web/app.js matches all source parts")

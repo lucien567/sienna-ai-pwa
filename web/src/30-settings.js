@@ -30,6 +30,7 @@ const SETTINGS_TITLES = {
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
+  updates: "版本与更新",
 };
 const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
 chatBubbleStyleSelect.value = chatBubbleStyle;
@@ -383,6 +384,7 @@ function showSettingsCategory(category = "") {
     loadUsageSettings();
     refreshReplyDiagnostics();
   }
+  if (category === "updates") loadMobileUpdates();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
   const update = () => {
@@ -931,6 +933,106 @@ document.querySelector("#avatarEditorSave").addEventListener("click", async even
     button.textContent = "保存并使用";
   }
 });
+async function mobileManagerRequest(path, method = "GET", body) {
+  const response = await fetch(`/relay/mobile-manager${path}`, {
+    method, cache: "no-store",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.detail || `版本管理请求失败（${response.status}）`);
+  return result;
+}
+
+async function loadMobileUpdates() {
+  const status = document.querySelector("#updateStatus");
+  const select = document.querySelector("#updateTarget");
+  if (!status || !select) return;
+  status.textContent = "正在读取版本与部署状态…";
+  try {
+    const [version, targets] = await Promise.all([
+      mobileManagerRequest("/status"), mobileManagerRequest("/targets"),
+    ]);
+    status.textContent = `运行版本 ${version.version.slice(0, 12)} · ${version.branch}`
+      + (version.job?.status === "running" ? ` · ${version.job.message}` : "");
+    const choices = [new Option("选择分支或 PR", "")];
+    for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
+    for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));
+    select.replaceChildren(...choices);
+    const history = document.querySelector("#deploymentHistory");
+    history.replaceChildren();
+    for (const item of (version.history || []).slice().reverse()) {
+      const row = document.createElement("div");
+      row.className = "settings-row";
+      const label = document.createElement("span");
+      label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
+      row.append(label);
+      const rollbackCommit = item.status === "completed" ? item.deployed_commit : item.previous_commit;
+      if (rollbackCommit) {
+        const rollback = document.createElement("button");
+        rollback.type = "button";
+        rollback.textContent = "回退到此版本";
+        rollback.addEventListener("click", async () => {
+          if (!window.confirm(`确认回退到 ${rollbackCommit.slice(0, 12)}？小家会短暂重启，聊天、模型配置和附件数据会保留。`)) return;
+          try {
+            const job = await mobileManagerRequest("/rollback", "POST", { commit: rollbackCommit });
+            status.textContent = `回退任务已创建：${job.message}`;
+            pollMobileDeployment(job.id);
+          } catch (error) { status.textContent = error.message; }
+        });
+        row.append(rollback);
+      }
+      history.append(row);
+    }
+    if (version.job?.status === "running") pollMobileDeployment(version.job.id);
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+async function pollMobileDeployment(id) {
+  const status = document.querySelector("#updateStatus");
+  for (let attempt = 0; attempt < 180; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    try {
+      const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
+      status.textContent = job.message || job.phase || job.status;
+      if (job.status !== "running") { await loadMobileUpdates(); return; }
+    } catch (error) { status.textContent = error.message; return; }
+  }
+  status.textContent = "任务仍在后台运行，可稍后重新打开此页面查看。";
+}
+
+document.querySelector("#checkUpdates")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  try { const targets = await mobileManagerRequest("/targets"); status.textContent = `已检查 GitHub：${targets.branches.length} 个分支，${targets.pull_requests.length} 个 PR。`; }
+  catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  const raw = document.querySelector("#updateTarget").value;
+  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
+  const target = JSON.parse(raw);
+  const label = target.kind === "pr" ? `PR #${target.number}` : `分支 ${target.name}`;
+  if (!window.confirm(`确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`)) return;
+  try {
+    const job = await mobileManagerRequest("/deploy", "POST", target);
+    status.textContent = job.message;
+    pollMobileDeployment(job.id);
+  } catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  const raw = document.querySelector("#updateTarget").value;
+  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
+  const target = JSON.parse(raw);
+  status.textContent = "正在启动隔离预览…";
+  try {
+    const preview = await mobileManagerRequest("/preview/start", "POST", target);
+    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings`;
+  } catch (error) { status.textContent = error.message; }
+});
+
 document.querySelectorAll("[data-settings-target]").forEach(button => {
   button.addEventListener("click", () => showSettingsCategory(button.dataset.settingsTarget));
 });

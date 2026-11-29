@@ -78,6 +78,9 @@ READING_MCP_TOKEN=${READING_MCP_TOKEN:-$(local_secret "$HOME_DIR/reading-mcp-tok
 export RELAY_SECRET READING_MCP_TOKEN SIENNA_DATA_DIR SIENNA_DB_PATH SIENNA_MOBILE_LOCAL_PORT
 
 cd "$ROOT"
+# The update/recovery manager is independent from this supervisor. It survives
+# ordinary PWA restarts and is deliberately optional for emergency startup.
+sh "$ROOT/scripts/start-mobile-manager.sh" || echo "Mobile version manager did not start; app startup will continue"
 web_pid=
 mcp_pid=
 cleanup() {

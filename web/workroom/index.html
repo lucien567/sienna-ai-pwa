@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#eaf1f9">
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/workroom/workroom.css?v=1">
-  <script defer src="/workroom/workroom.js?v=1"></script>
+  <link rel="stylesheet" href="/workroom/workroom.css?v=2">
+  <script defer src="/workroom/workroom.js?v=2"></script>
 </head>
 <body>
   <main class="workroom">
@@ -70,6 +70,11 @@
         <details class="panel" id="git" hidden>
           <summary>Git 与 Pull Requests</summary>
           <div class="panel-body fields">
+            <div class="workroom-release-actions">
+              <button id="preview-app" type="button">预览开发版本</button>
+              <button id="deploy-local" type="button">直接部署此项目</button>
+            </div>
+            <p id="release-status" class="muted" role="status"></p>
             <p id="git-branch" class="muted"></p>
             <button id="refresh-git" type="button">刷新状态</button>
             <form id="commit-form" class="fields">

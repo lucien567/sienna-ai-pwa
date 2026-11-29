@@ -664,6 +664,40 @@ byId("git").addEventListener("toggle", () => {
   if (byId("git").open && current) loadGit();
 });
 byId("refresh-git").addEventListener("click", loadGit);
+async function mobileManager(path, method = "GET", payload) {
+  const response = await fetch(`/relay/mobile-manager${path}`, {
+    method, cache: "no-store",
+    headers: payload === undefined ? {} : { "Content-Type": "application/json" },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.detail || `版本管理失败（${response.status}）`);
+  return result;
+}
+
+byId("preview-app").addEventListener("click", async () => {
+  if (!current) { byId("release-status").textContent = "请先选择或创建一个开发会话。"; return; }
+  const button = byId("preview-app");
+  button.disabled = true;
+  byId("release-status").textContent = "正在启动隔离预览…";
+  try {
+    const preview = await mobileManager("/preview/start", "POST", { kind: "local", session_id: current.id });
+    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}`;
+  } catch (error) {
+    byId("release-status").textContent = error.message;
+    button.disabled = false;
+  }
+});
+
+byId("deploy-local").addEventListener("click", async () => {
+  if (!current) { byId("release-status").textContent = "请先选择或创建一个开发会话。"; return; }
+  if (!window.confirm("确认直接部署当前项目修改？小家会短暂重启，正式聊天记录、记忆、模型配置、图片及附件将保留。")) return;
+  byId("release-status").textContent = "正在提交部署任务…";
+  try {
+    const job = await mobileManager("/deploy/local", "POST", { session_id: current.id });
+    byId("release-status").textContent = job.message;
+  } catch (error) { byId("release-status").textContent = error.message; }
+});
 byId("changes").addEventListener("change", updateControls);
 byId("load-pulls").addEventListener("click", loadPulls);
 byId("commit-form").addEventListener("submit", event => {
