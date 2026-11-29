@@ -416,10 +416,20 @@ function showLogin() {
   startup.classList.add("hidden");
   login.classList.remove("hidden");
 }
+async function enterWithLocalSession() {
+  const response = await fetch(`${API}/app/session`, { method: "POST" });
+  if (!response.ok) throw new Error("local session unavailable");
+  await enter();
+}
 if (oldSecret) {
   fetch(`${API}/app/session`, { method: "POST", headers: { Authorization: `Bearer ${oldSecret}` } })
-    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); }).catch(showLogin);
-} else enter().catch(showLogin);
+    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); })
+    .catch(enterWithLocalSession).catch(showLogin);
+} else enter().catch(error => {
+  if (error.message !== "401") throw error;
+  return enterWithLocalSession();
+}).catch(showLogin);
+
 
 updateHomeTime();
 setInterval(updateHomeTime, 60_000);

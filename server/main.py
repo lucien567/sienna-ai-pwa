@@ -61,6 +61,7 @@ from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
+_DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
 
 
 class PwaStaticFiles(StaticFiles):
@@ -77,7 +78,9 @@ class PwaStaticFiles(StaticFiles):
 
 app = FastAPI(title="Sienna × Lucien Home")
 relay_auth = RelayAuth(os.environ.get("RELAY_SECRET", ""))
-app.add_middleware(RelayAuthMiddleware, auth=relay_auth)
+app.add_middleware(
+    RelayAuthMiddleware, auth=relay_auth, mobile_port=os.environ.get("SIENNA_MOBILE_LOCAL_PORT", ""),
+)
 
 
 @app.exception_handler(HTTPException)
@@ -95,18 +98,18 @@ async def public_validation_error(request: Request, error: RequestValidationErro
 
 
 storage = ChatStorage(
-    Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
+    Path(os.environ.get("SIENNA_DB_PATH") or _DATA_ROOT / "relay.db")
 )
 reading_library = ReadingLibrary(storage.path)
 space_continuity = SpaceContinuity(storage, reading_library)
-voice_service = VoiceService(storage, _ROOT / "backend" / "tts-settings.json")
+voice_service = VoiceService(storage, _DATA_ROOT / "tts-settings.json")
 app.router.routes.extend(voice_router(voice_service).routes)
 
 
 @app.exception_handler(TTSError)
 async def voice_error(request: Request, error: TTSError):
     return JSONResponse({"error": str(error)}, status_code=error.status)
-_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
+_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _DATA_ROOT / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 50 * 1024 * 1024),
@@ -130,7 +133,7 @@ def _xinchao_bridge_conversation_id() -> str:
 
 local_executor = LocalExecutor(
     storage,
-    _ROOT / "backend" / "provider-settings.json",
+    _DATA_ROOT / "provider-settings.json",
     {
         "claude_code_cli": {
             "bin": os.environ.get("CLAUDE_BIN", ""),

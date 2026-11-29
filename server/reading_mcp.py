@@ -77,7 +77,7 @@ def main():
     db_path = os.environ.get("SIENNA_DB_PATH", "")
     if not db_path:
         raise SystemExit("Set SIENNA_DB_PATH to the local SQLite database path")
-    uvicorn.run(create_app(db_path, token), host="127.0.0.1", port=18111)
+    uvicorn.run(create_app(db_path, token), host="127.0.0.1", port=18111, proxy_headers=False)
 
 
 if __name__ == "__main__":

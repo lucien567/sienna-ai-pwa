@@ -91,9 +91,11 @@ class RelayAuth:
 
 
 class RelayAuthMiddleware:
-    def __init__(self, app: Callable[..., Awaitable[None]], auth: RelayAuth):
+    def __init__(self, app: Callable[..., Awaitable[None]], auth: RelayAuth, mobile_port: str = ""):
         self.app = app
         self.auth = auth
+        self.mobile_host = f"127.0.0.1:{mobile_port}" if mobile_port else ""
+        self.mobile_origin = f"http://{self.mobile_host}"
 
     async def __call__(
         self,
@@ -101,11 +103,28 @@ class RelayAuthMiddleware:
         receive: Callable[..., Awaitable[dict[str, Any]]],
         send: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> None:
-        if scope["type"] != "http" or not _is_relay_path(scope.get("path", "")):
+        if scope["type"] != "http":
             await self.app(scope, receive, send)
             return
 
         request = Request(scope)
+        path = scope.get("path", "")
+        relay_path = _is_relay_path(path)
+        origin = request.headers.get("origin", "")
+        fetch_site = request.headers.get("sec-fetch-site", "").casefold()
+        if self.mobile_host and (
+            not request.client or request.client.host != "127.0.0.1"
+            or request.headers.getlist("host") != [self.mobile_host]
+            or (relay_path and (
+                (origin and origin != self.mobile_origin)
+                or fetch_site in {"cross-site", "same-site"}
+            ))
+        ):
+            await JSONResponse({"error": "local access only"}, status_code=403)(scope, receive, send)
+            return
+        if not relay_path:
+            await self.app(scope, receive, send)
+            return
 
         async def send_with_headers(message: dict[str, Any]) -> None:
             if message["type"] == "http.response.start":
@@ -114,14 +133,19 @@ class RelayAuthMiddleware:
 
         if (
             request.method not in {"GET", "HEAD"}
-            and request.headers.get("sec-fetch-site", "").casefold() == "cross-site"
+            and fetch_site == "cross-site"
         ):
             await JSONResponse(
                 {"error": "cross-site request denied"},
                 status_code=403,
             )(scope, receive, send_with_headers)
             return
-        if not self.auth.authorized(request):
+        local_session = (
+            self.mobile_host and self.auth.configured
+            and path == "/relay/app/session" and request.method == "POST"
+            and fetch_site == "same-origin" and origin == self.mobile_origin
+        )
+        if not local_session and not self.auth.authorized(request):
             await JSONResponse(
                 {"error": "unauthorized"},
                 status_code=401,
