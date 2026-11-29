@@ -46,6 +46,10 @@ def _pi_error(reason, stage="模型请求"):
         return PiRunError("Pi 收到的 SSE 流格式异常；请检查服务商的流式接口兼容性")
     if "could not connect to the provider" in text or "connecterror" in text or "connection refused" in text:
         return PiRunError("Pi 无法连接模型服务；请检查 Base URL、网络和 TLS 证书")
+    if "no such file" in text or "executable file not found" in text:
+        return PiRunError("找不到 Pi CLI；请检查 Termux 中的 Pi 安装和 PI_BIN 配置")
+    if "permission denied" in text:
+        return PiRunError("Pi CLI 无执行权限，请检查 Termux 文件权限")
     if "did not return an sse stream" in text:
         return PiRunError("模型服务未返回流式响应；请检查服务商的 OpenAI Compatible 接口")
     if status:
@@ -72,6 +76,10 @@ def _pi_error(reason, stage="模型请求"):
         return PiRunError("模型服务拒绝访问，请检查账号权限或套餐状态")
     if "timeout" in text or "timed out" in text:
         return PiRunError(f"Pi 在{stage}阶段等待超时，请检查网络和模型服务状态")
+    if "长时间无响应" in text:
+        return PiRunError(f"Pi 在{stage}阶段长时间无响应，请检查网络和模型服务状态")
+    if "进程意外退出" in text:
+        return PiRunError("Pi RPC 进程意外退出，请检查 Pi 安装和本地运行环境")
     if "invalid params" in text or "invalid parameter" in text or "unsupported" in text:
         return PiRunError("Pi 请求参数不受服务商支持，请检查模型 ID 和推理设置")
     return PiRunError(f"Pi 在{stage}阶段失败；请检查模型配置、服务商接口及连接状态")
@@ -183,9 +191,18 @@ async def _pi(session, project, prompt, tools, config, emit, stop, directory, ap
         pi_openai_transport(base_url, credential) if config["provider"] == "openai_compatible"
         else nullcontext((base_url, credential))
     )
-    async with transport as (base_url, credential):
-        await _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
-                          pi, base_url, credential)
+    try:
+        async with transport as (base_url, credential):
+            await _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
+                              pi, base_url, credential)
+    except PiRunError:
+        raise
+    except TimeoutError as exc:
+        raise _pi_error("request timed out", "Pi RPC") from exc
+    except OSError as exc:
+        raise _pi_error(str(exc), "Pi 启动") from exc
+    except RuntimeError as exc:
+        raise _pi_error(str(exc), "Pi RPC") from exc
 
 
 async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
