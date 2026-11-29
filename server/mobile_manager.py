@@ -539,7 +539,7 @@ class MobileManager:
 
         current_remote = self._github_repo()
         source_remote = _github_origin(source)
-        if not source_remote or ("github.com/" + source_remote) != current_remote:
+        if not source_remote or source_remote != current_remote:
             raise RuntimeError("本地项目必须来自同一个 GitHub 仓库")
         head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source, stdout=subprocess.PIPE,
                               stderr=subprocess.DEVNULL, check=False).stdout.decode("ascii").strip()
