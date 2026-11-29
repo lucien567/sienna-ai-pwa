@@ -16,13 +16,6 @@ _GITHUB_ORIGIN = re.compile(
     r"([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)"
 )
 _PROTECTED_BRANCHES = {"main", "master"}
-_GIT_ENV_OVERRIDES = {
-    "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
-    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-    "GIT_CONFIG", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS",
-    "GIT_NAMESPACE", "GIT_PREFIX", "GIT_LITERAL_PATHSPECS", "GIT_GLOB_PATHSPECS",
-    "GIT_NOGLOB_PATHSPECS", "GIT_ICASE_PATHSPECS",
-}
 
 
 class CommitRequest(BaseModel):
@@ -37,7 +30,11 @@ class PullRequest(BaseModel):
 
 
 def _run(project, args, *, allow_failure=False, timeout=15):
-    env = {key: value for key, value in os.environ.items() if key not in _GIT_ENV_OVERRIDES}
+    env = {key: value for key, value in os.environ.items()
+           if key in {"PATH", "LANG", "TZ", "HOME", "USERPROFILE", "SystemRoot", "PATHEXT"}}
+    gh_config = os.environ.get("GH_CONFIG_DIR", "").strip()
+    if gh_config:
+        env["GH_CONFIG_DIR"] = gh_config
     env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
     try:
         result = subprocess.run(
@@ -62,6 +59,33 @@ def _git(project, *args, literal=True, **options):
         "-c", "core.hooksPath=" + os.devnull,
         "-c", "core.fsmonitor=false", *args,
     ], **options)
+
+
+def _github_auth_error():
+    return HTTPException(
+        503,
+        "Termux GitHub 尚未授权。请在 Termux 执行 gh auth login --hostname github.com --web，完成浏览器授权后重启小家。",
+    )
+
+
+def _require_github_auth(project):
+    try:
+        result = _run(project, ["gh", "auth", "status", "--hostname", "github.com"], allow_failure=True)
+    except HTTPException as error:
+        if error.status_code == 503:
+            raise HTTPException(503, "找不到 GitHub CLI。请在 Termux 安装 gh 并重启小家。") from None
+        raise
+    if result.returncode:
+        raise _github_auth_error()
+
+
+def _push_args(remote, refspec):
+    return [
+        "-c", "credential.helper=", "-c", "credential.helper=!gh auth git-credential",
+        "-c", "remote.origin.mirror=false", "-c", "protocol.allow=never",
+        "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
+        "push", "--no-verify", "--no-follow-tags", "--recurse-submodules=no", remote, refspec,
+    ]
 
 
 def _private_path(path):
@@ -199,17 +223,15 @@ def workroom_git_router(workroom):
                 path = os.fsdecode(entry)
                 if _private_path(path) or workroom.is_private(project / path):
                     raise HTTPException(409, "Outgoing commits include a private file")
-            _git(project, "-c", "remote.origin.mirror=false", "-c", "protocol.allow=never",
-                 "-c", "protocol.https.allow=always", "-c", "protocol.ssh.allow=always",
-                 "push", "--no-verify",
-                 "--no-follow-tags", "--recurse-submodules=no", "origin",
-                 f"{revision}:refs/heads/{branch}", timeout=60)
+            _require_github_auth(project)
+            _git(project, *_push_args("origin", f"{revision}:refs/heads/{branch}"), timeout=60)
             return {"ok": True, "branch": branch}
 
     @router.get("/sessions/{session_id}/git/pulls")
     def pulls(session_id: str):
         project = repository(session_id)
         repo = github_repository(project)
+        _require_github_auth(project)
         result = _run(project, [
             "gh", "pr", "list", "--repo", repo, "--state", "all",
             "--json", "number,title,state,url",
@@ -225,6 +247,7 @@ def workroom_git_router(workroom):
             project = repository(session_id)
             branch = _branch(project, writable=True)
             repo = github_repository(project)
+            _require_github_auth(project)
             base = request.base
             valid_base = _git(project, "check-ref-format", f"refs/heads/{base}", allow_failure=True)
             if base == branch or base.startswith("-") or valid_base.returncode or not request.title.strip():

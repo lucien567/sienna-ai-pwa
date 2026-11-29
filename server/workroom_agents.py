@@ -128,6 +128,15 @@ def _write_private(path, data):
     os.replace(temporary, path)
 
 
+def _codex_thread_params(project, tools):
+    root = str(Path(project).resolve())
+    return {
+        "cwd": root,
+        "sandbox": "workspace-write" if tools else "read-only",
+        "runtimeWorkspaceRoots": [root],
+    }
+
+
 @asynccontextmanager
 async def _agent_process(command, directory, environment):
     process = await asyncio.create_subprocess_exec(
@@ -223,6 +232,16 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
         env = {name: value for name, value in os.environ.items()
                if name in {"PATH", "LANG", "TZ", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR"}}
         env.update(HOME=str(profiles))
+        gh_config = os.environ.get("GH_CONFIG_DIR", "").strip()
+        if gh_config:
+            env.update(
+                GH_CONFIG_DIR=gh_config,
+                GIT_CONFIG_COUNT="2",
+                GIT_CONFIG_KEY_0="credential.helper",
+                GIT_CONFIG_VALUE_0="",
+                GIT_CONFIG_KEY_1="credential.helper",
+                GIT_CONFIG_VALUE_1="!gh auth git-credential",
+            )
         reasoning = session.get("reasoning", "off")
         command = [
             pi, "--mode", "rpc", "--offline", "--no-approve", "--no-context-files", "--no-mcp",
@@ -273,7 +292,7 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
         executable, "-c", "features.plugins=false", "-c", "features.apps=false",
         "-c", "features.hooks=false", "-c", "features.multi_agent=false",
         "-c", 'web_search="disabled"', "-c", "mcp_servers={}",
-        "-c", "sandbox_workspace_write.writable_roots=[]",
+        "-c", f"sandbox_workspace_write.writable_roots={json.dumps([str(Path(project).resolve())])}",
         "-c", "sandbox_workspace_write.network_access=false",
         "-c", "features.shell_tool=false", "app-server", "--stdio",
     ]
@@ -298,7 +317,7 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
             return
         await _send(process, {"method": "initialized", "params": {}})
         params = {
-            "cwd": str(project), "model": model, "approvalPolicy": "never", "sandbox": "read-only",
+            **_codex_thread_params(project, tools), "model": model, "approvalPolicy": "never",
         }
         if saved:
             params.update(threadId=saved, excludeTurns=True)

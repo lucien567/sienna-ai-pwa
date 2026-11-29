@@ -89,9 +89,19 @@ npm install --prefix "$HOME/.local/share/sienna-pi" @earendil-works/pi-coding-ag
 配置。工作间的任务、会话和工具日志单独保存。
 
 开发工具需在每轮任务中主动启用。Pi 的文件工具限定于当前项目，命令会显示
-原文并要求逐条确认。批准的命令以手机上 Termux 的普通权限执行，只批准你
-理解和信任的命令。Codex 保留只读原生沙箱，通过 App Server 访问工作间提供的项目文件工具；Shell 同样逐条审批。
-内置网页预览用于静态 HTML，隔离脚本和外部网络。
+原文并要求逐条确认。Codex 的可写沙箱根为当前项目，原生 Shell 保持关闭；
+命令仍通过工作间逐条审批。批准的命令以手机上 Termux 的普通权限执行，只批准你
+理解和信任的命令。内置网页预览用于静态 HTML，隔离脚本和外部网络。
 
 Git 面板的提交、推送和新建草稿 PR 要分别操作。推送与 PR 需要开发进程具有
 对应 GitHub 仓库的授权。小家会保留已有 Git 配置，不要求把凭据填入网页。
+
+手机启动脚本会在 Termux 的 `~/.config/gh` 存在时将它作为 `GH_CONFIG_DIR` 传给
+Debian 中受控的 `gh`/Git 子进程，不会复制令牌，也不会开放整个 Termux HOME。
+Codex CLI 和 Pi 可在本轮勾选工具后写入当前项目；Codex 写沙箱的可写根仅为当前项目。
+Shell 仍须逐条批准，网络/GitHub 写入也只在批准的命令或确认的 Git 面板操作中进行。
+若授权检查失败，请回到 Termux 执行
+`gh auth login --hostname github.com --web`，按提示完成授权并重启小家；不要在网页粘贴令牌。
+
+如 FastAPI 停止，可从 Termux 用独立启动命令重新启动：
+`proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh`。

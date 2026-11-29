@@ -34,6 +34,10 @@ termux_info=$(command -v termux-info || true)
 case "$termux_info" in
     */files/usr/bin/termux-info)
         termux_home="${termux_info%/usr/bin/termux-info}/home"
+        if [ -z "${GH_CONFIG_DIR:-}" ] && [ -d "$termux_home/.config/gh" ]; then
+            GH_CONFIG_DIR="$termux_home/.config/gh"
+            export GH_CONFIG_DIR
+        fi
         bundled_pi="$termux_home/.local/share/sienna-pi/node_modules/.bin/pi"
         if [ -z "${PI_BIN:-}" ] && [ -x "$bundled_pi" ]; then
             PI_BIN="$bundled_pi"

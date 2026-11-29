@@ -10,7 +10,7 @@ from fastapi import FastAPI
 
 from server.test_auth import asgi_request
 from server.workroom import Workroom, workroom_router
-from server.workroom_agents import _pi_error
+from server.workroom_agents import _codex, _codex_thread_params, _pi_error
 
 
 class WorkroomTest(unittest.IsolatedAsyncioTestCase):
@@ -148,6 +148,73 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
 
 
 class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
+    async def test_codex_start_and_resume_use_supported_scoped_sandbox_protocol(self):
+        from contextlib import asynccontextmanager
+
+        for saved in (False, True):
+            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                project = root / "project"
+                project.mkdir()
+                state = root / "state"
+                state.mkdir()
+                if saved:
+                    (state / "codex-thread.json").write_text(json.dumps("stored-thread"))
+                sent = []
+                incoming = asyncio.Queue()
+
+                @asynccontextmanager
+                async def process(*args, **kwargs):
+                    yield object()
+
+                async def send(_process, value):
+                    sent.append(value)
+                    if value.get("id") in {1, 2}:
+                        result = {"thread": {"id": "stored-thread"}} if value["id"] == 2 else {}
+                        await incoming.put({"id": value["id"], "result": result})
+                    elif value.get("id") == 3:
+                        await incoming.put({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
+
+                async def receive(_process, _stop):
+                    return await incoming.get()
+
+                async def emit(*args):
+                    return None
+
+                with patch("server.workroom_agents._agent_process", process), \
+                     patch("server.workroom_agents._send", send), \
+                     patch("server.workroom_agents._next", receive):
+                    await _codex({"id": "f" * 32, "reasoning": "low"}, project, "task", True,
+                                 "gpt-test", emit, asyncio.Event(), state, None)
+
+                method = "thread/resume" if saved else "thread/start"
+                request = next(item for item in sent if item.get("method") == method)
+                self.assertEqual(request["params"]["sandbox"], "workspace-write")
+                self.assertEqual(request["params"]["runtimeWorkspaceRoots"], [str(project.resolve())])
+                self.assertEqual("dynamicTools" in request["params"], not saved)
+
+    def test_shell_environment_exposes_only_narrow_github_config(self):
+        import os
+        from server.workroom_tools import _command_environment
+
+        with patch.dict(os.environ, {"GH_CONFIG_DIR": "/termux/.config/gh", "PRIVATE_TEST_SECRET": "hidden"}):
+            environment = _command_environment("/tmp/isolated-home")
+        self.assertEqual(environment["GH_CONFIG_DIR"], "/termux/.config/gh")
+        self.assertEqual(environment["HOME"], "/tmp/isolated-home")
+        self.assertNotIn("PRIVATE_TEST_SECRET", environment)
+        self.assertEqual(environment["GIT_CONFIG_VALUE_0"], "")
+        self.assertEqual(environment["GIT_CONFIG_VALUE_1"], "!gh auth git-credential")
+
+    def test_codex_sandbox_is_writable_only_for_selected_project(self):
+        self.assertEqual(_codex_thread_params("/tmp/project", True), {
+            "cwd": "/tmp/project", "sandbox": "workspace-write",
+            "runtimeWorkspaceRoots": ["/tmp/project"],
+        })
+        self.assertEqual(_codex_thread_params("/tmp/project", False), {
+            "cwd": "/tmp/project", "sandbox": "read-only",
+            "runtimeWorkspaceRoots": ["/tmp/project"],
+        })
+
     async def test_commands_require_explicit_approval(self):
         import asyncio
         from server.workroom_tools import command_tool

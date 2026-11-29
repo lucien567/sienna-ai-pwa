@@ -10,6 +10,22 @@ import tempfile
 
 _LIMIT = 128 * 1024
 
+
+def _command_environment(home):
+    env = {name: value for name, value in os.environ.items() if name in {"PATH", "LANG", "TZ"}}
+    env["HOME"] = str(home)
+    gh_config = os.environ.get("GH_CONFIG_DIR", "").strip()
+    if gh_config:
+        env["GH_CONFIG_DIR"] = gh_config
+        env.update(
+            GIT_CONFIG_COUNT="2",
+            GIT_CONFIG_KEY_0="credential.helper",
+            GIT_CONFIG_VALUE_0="",
+            GIT_CONFIG_KEY_1="credential.helper",
+            GIT_CONFIG_VALUE_1="!gh auth git-credential",
+        )
+    return env
+
 TOOLS = [
     {
         "name": "workroom_file",
@@ -104,8 +120,7 @@ async def command_tool(project: Path, args: dict, approve, stop) -> tuple[bool, 
     if not await approve(command) or stop.is_set():
         return False, "The user did not approve this command."
     with tempfile.TemporaryDirectory(prefix="sienna-command-") as home:
-        env = {name: value for name, value in os.environ.items() if name in {"PATH", "LANG", "TZ"}}
-        env["HOME"] = home
+        env = _command_environment(home)
         process = await asyncio.create_subprocess_exec(
             "/bin/sh", "-c", command, cwd=project, env=env, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
