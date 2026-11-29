@@ -277,11 +277,7 @@ class MobileManager:
 
     def preview_status(self):
         if self.preview.get("status") == "running":
-            try:
-                with urllib.request.urlopen(self.preview["url"] + "/relay/healthz", timeout=2) as response:
-                    if response.status != 200:
-                        raise OSError()
-            except (OSError, urllib.error.URLError):
+            if not _health_probe(self.preview["url"]):
                 return self.stop_preview(self.preview.get("id"), automatic=True)
         return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
 
