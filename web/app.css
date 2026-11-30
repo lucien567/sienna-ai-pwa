@@ -2715,3 +2715,16 @@ body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectShee
 body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice small,
 body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .muted { color: #756657; }
 body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice[aria-selected="true"] { background: #e4d3bd; border-color: #a58a6e; box-shadow: none; }
+
+/* Compact version overview and its opt-in picker. */
+#mobileUpdates .version-overview { gap: 7px; padding: 14px; }
+#mobileUpdates .version-overview :is(h2,p) { margin: 0; }
+#mobileUpdates .version-overview .version-id { margin: 3px 0; }
+#mobileUpdates .version-sync { gap: 7px; }
+#mobileUpdates #checkUpdates { min-height: 40px; }
+#mobileUpdates .version-category > summary { min-height: 44px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice { min-height: 44px; padding: 8px 10px; border-radius: 11px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice strong { font-size: .86rem; font-weight: 550; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice-list { gap: 5px; }
+#homeSelectSheet .picker-more { width: 100%; margin-top: 8px; min-height: 44px; border-radius: 10px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .picker-more { background: #e4d3bd; color: #594b3d; }

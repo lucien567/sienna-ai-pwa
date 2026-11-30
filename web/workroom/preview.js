@@ -36,11 +36,13 @@ async function manager(path, method = "GET", body) {
 const refresh = document.querySelector("#refresh-preview");
 let refreshing = false;
 const close = document.querySelector("#close-preview");
+const actions = document.querySelector("#preview-actions");
 
 function showPreview(lease, forceReload = false) {
   const url = new URL("/", lease.url).href;
   if (forceReload || frame.src !== url) frame.src = url;
-  status.textContent = `隔离预览 · ${lease.url}`;
+  status.textContent = "隔离预览";
+  status.title = `隔离预览 · ${lease.url}`;
 }
 
 async function loadPreview() {
@@ -60,7 +62,7 @@ async function loadPreview() {
 }
 
 document.querySelector("#return-workroom").href = workroomUrl;
-document.querySelector("#continue-editing").addEventListener("click", () => { location.href = workroomUrl; });
+document.querySelector("#continue-editing").addEventListener("click", () => { actions.open = false; location.href = workroomUrl; });
 refresh.addEventListener("click", async () => {
   if (!target) return loadPreview();
   refreshing = true;
@@ -82,6 +84,7 @@ refresh.addEventListener("click", async () => {
   }
 });
 close.addEventListener("click", async () => {
+  actions.open = false;
   close.disabled = refresh.disabled = true;
   status.textContent = "正在关闭预览…";
   try {
@@ -94,6 +97,7 @@ close.addEventListener("click", async () => {
   }
 });
 document.querySelector("#deploy-preview").addEventListener("click", async () => {
+  actions.open = false;
   if (!window.confirm("确认部署此开发版本？小家会短暂重启，正式聊天记录、记忆、模型配置、图片和附件将保留。")) return;
   try {
     const result = target && target.kind !== "local"

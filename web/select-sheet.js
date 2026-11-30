@@ -11,6 +11,24 @@ export function chooseSelectOption(select, option) {
   return true;
 }
 
+// Limit only opt-in version selectors, retaining native values and history.
+export function pickerOptions(select, query = "", expanded = false) {
+  const options = Array.from(select.options).filter(option => !option.hidden && !option.parentElement?.hidden);
+  const limit = Number(select.dataset?.pickerLimit) || 0;
+  const matches = options.filter(option => !query || (option.label + " " + option.value).toLowerCase().includes(query));
+  if (!limit || expanded || query) return { matches, remaining: 0 };
+  const recent = options.filter(option => option.value && option.parentElement?.tagName !== "OPTGROUP");
+  if (select.id === "updatePull") {
+    const number = option => { try { return Number(JSON.parse(option.value).number) || 0; } catch { return 0; } };
+    recent.sort((a, b) => number(b) - number(a));
+  }
+  const displayed = [...options.filter(option => !option.value), ...recent.slice(0, limit)];
+  for (const option of options) {
+    if (option.selected && !displayed.includes(option)) displayed.push(option);
+  }
+  return { matches: displayed, remaining: options.length - displayed.length };
+}
+
 function selectTitle(select) {
   const explicit = select.getAttribute("aria-label");
   const label = select.labels?.[0];
@@ -30,6 +48,7 @@ export function installSelectSheet({ show, close, reset, bindDrag }) {
     <div class="model-sheet-scroll">
       <label class="model-search hidden"><span class="visually-hidden">搜索选项</span><input type="search" placeholder="搜索选项" autocomplete="off"></label>
       <div class="model-choice-list" data-cp-group="off" role="listbox" aria-labelledby="homeSelectSheetTitle"></div>
+      <button class="picker-more hidden" type="button">查看更多</button>
     </div>`;
   document.body.append(dialog);
   const title = dialog.querySelector("h2");
@@ -37,6 +56,8 @@ export function installSelectSheet({ show, close, reset, bindDrag }) {
   const searchWrap = dialog.querySelector(".model-search");
   const search = searchWrap.querySelector("input");
   const list = dialog.querySelector(".model-choice-list");
+  const more = dialog.querySelector(".picker-more");
+  let expanded = false;
   let active = null;
   let optionObserver = null;
   const installed = new WeakSet();
@@ -46,7 +67,9 @@ export function installSelectSheet({ show, close, reset, bindDrag }) {
     const query = search.value.trim().toLowerCase();
     const options = Array.from(active.options).filter(option => !option.hidden && !option.parentElement?.hidden);
     searchWrap.classList.toggle("hidden", options.length < 9 && !query);
-    const matches = options.filter(option => !query || (option.label + " " + option.value).toLowerCase().includes(query));
+    const { matches, remaining } = pickerOptions(active, query, expanded);
+    more.classList.toggle("hidden", !remaining);
+    more.textContent = remaining ? `查看更多（${remaining} 项）` : "查看更多";
     list.replaceChildren(...matches.map(option => {
       const button = document.createElement("button");
       button.type = "button";
@@ -91,6 +114,7 @@ export function installSelectSheet({ show, close, reset, bindDrag }) {
     select.setAttribute("aria-expanded", "true");
     title.textContent = selectTitle(select);
     search.value = "";
+    expanded = false;
     render();
     show(dialog, select);
     dialog.querySelector(".model-sheet-scroll").scrollTop = 0;
@@ -117,6 +141,7 @@ export function installSelectSheet({ show, close, reset, bindDrag }) {
       previous.focus({ preventScroll: true });
     }
   });
+  more.addEventListener("click", () => { expanded = true; render(); });
   search.addEventListener("input", render);
   list.addEventListener("keydown", event => {
     if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
