@@ -2728,3 +2728,8 @@ body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectShee
 body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice-list { gap: 5px; }
 #homeSelectSheet .picker-more { width: 100%; margin-top: 8px; min-height: 44px; border-radius: 10px; }
 body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .picker-more { background: #e4d3bd; color: #594b3d; }
+
+#mobileUpdates .version-pr-actions { margin-top: 8px; padding: 0; }
+#mobileUpdates .version-main-actions { padding-top: 0; }
+#mobileUpdates #mergeUpdate, #mobileUpdates #deployMain { background: #e4d3bd; }
+#mobileUpdates .version-actions button:disabled { opacity: .48; cursor: default; }

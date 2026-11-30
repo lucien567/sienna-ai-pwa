@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=66">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=122">
+  <link rel="stylesheet" href="app.css?v=123">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -147,10 +147,18 @@
               <summary><span>待验收 PR</span><span id="versionPullCount" class="version-note"></span></summary>
               <label for="updatePull" class="visually-hidden">选择 PR</label>
               <select id="updatePull" data-picker-limit="5"></select>
+              <div class="version-actions version-pr-actions">
+                <button id="mergeUpdate" type="button" disabled>合并 PR</button>
+                <button id="cleanupUpdate" type="button" disabled>清理已合并分支</button>
+              </div>
             </details>
             <div class="version-actions">
               <button id="previewUpdate" type="button" class="secondary-button" disabled>预览所选版本</button>
               <button id="deployUpdate" type="button" class="secondary-button" disabled>部署所选版本</button>
+            </div>
+            <div class="version-actions version-main-actions">
+              <button id="deployMain" type="button" disabled>部署最新 main</button>
+              <button id="syncWorkspace" type="button" disabled>同步开发工作区</button>
             </div>
             <details class="version-category">
               <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
@@ -681,6 +689,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=138"></script>
+  <script type="module" src="app.js?v=139"></script>
 </body>
 </html>

@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from threading import Lock
 import uuid
 from typing import Literal
 
@@ -89,6 +90,7 @@ class Workroom:
         self.executor = executor
         self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
         self.active = {}
+        self.mutation_lock = Lock()
         self._initialized = False
 
     @contextmanager
@@ -250,20 +252,25 @@ class Workroom:
         agents, models = await agent_options(self.executor)
         session = self.session(session_id)
         self._select_model(session["agent"], session["model"], agents, models)
-        with self.db() as db:
-            updated = db.execute("""
-                UPDATE workroom_session SET status = 'running'
-                WHERE id = ? AND NOT EXISTS (
-                    SELECT 1 FROM workroom_session WHERE project = ? AND status = 'running'
-                )
-            """, (session_id, session["project"]))
-            if not updated.rowcount:
-                raise HTTPException(409, "Workroom project is running")
-            redact, _ = self._redactor(models)
-            self._append(db, session_id, "user", redact(prompt))
-        run = self.active[session_id] = ActiveRun(stop=asyncio.Event())
-        run.task = asyncio.create_task(self._run(run, session, project, prompt, request.allow_tools, models))
-        return {"status": "running"}
+        if not self.mutation_lock.acquire(blocking=False):
+            raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
+        try:
+            with self.db() as db:
+                updated = db.execute("""
+                    UPDATE workroom_session SET status = 'running'
+                    WHERE id = ? AND NOT EXISTS (
+                        SELECT 1 FROM workroom_session WHERE project = ? AND status = 'running'
+                    )
+                """, (session_id, session["project"]))
+                if not updated.rowcount:
+                    raise HTTPException(409, "Workroom project is running")
+                redact, _ = self._redactor(models)
+                self._append(db, session_id, "user", redact(prompt))
+            run = self.active[session_id] = ActiveRun(stop=asyncio.Event())
+            run.task = asyncio.create_task(self._run(run, session, project, prompt, request.allow_tools, models))
+            return {"status": "running"}
+        finally:
+            self.mutation_lock.release()
 
     @staticmethod
     def _redactor(models):
