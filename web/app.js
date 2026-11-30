@@ -2111,7 +2111,7 @@ async function mobileManagerRequest(path, method = "GET", body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.detail || `版本管理请求失败（${response.status}）`);
+  if (!response.ok) throw new Error(result.error || result.detail || `版本管理请求失败（${response.status}）`);
   return result;
 }
 
@@ -2121,11 +2121,15 @@ async function loadMobileUpdates() {
   if (!status || !select) return;
   status.textContent = "正在读取版本与部署状态…";
   try {
-    const [version, targets] = await Promise.all([
+    const [versionResult, targetsResult] = await Promise.allSettled([
       mobileManagerRequest("/status"), mobileManagerRequest("/targets"),
     ]);
+    if (versionResult.status === "rejected") throw versionResult.reason;
+    const version = versionResult.value;
+    const targets = targetsResult.value || {};
     status.textContent = `运行版本 ${version.version.slice(0, 12)} · ${version.branch}`
       + (version.job?.status === "running" ? ` · ${version.job.message}` : "");
+    if (targetsResult.status === "rejected") status.textContent += ` · ${targetsResult.reason.message}`;
     const choices = [new Option("选择分支或 PR", "")];
     for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
     for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));

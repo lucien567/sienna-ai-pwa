@@ -509,11 +509,32 @@ class MobileManager:
             task.add_done_callback(self.tasks.discard)
             return job
 
+    def local_source(self, source_path):
+        candidate = Path(source_path)
+        source = candidate.resolve()
+        if candidate.is_symlink() or source.parent != self.projects_root or not source.is_dir():
+            raise ValueError("本地项目必须是配置的工作间项目目录")
+        protected = (self.root, self.data_dir, (self.home / "previews").resolve())
+        if any(_inside(source, path) or _inside(path, source) for path in protected):
+            raise ValueError("工作间项目与正式运行目录、数据目录或预览目录重叠")
+        return source
+
+    def _local_deploy_base(self, previous, source):
+        last_deployment = next(
+            (item for item in reversed(self.history) if item.get("deployed_commit") == previous), {}
+        )
+        baseline = last_deployment.get("local_base_commit") or previous
+        source_head = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
+        if not _HASH.fullmatch(source_head):
+            raise RuntimeError("无法读取本地项目版本")
+        result = self._git("merge-base", "--is-ancestor", baseline, source_head, allow_failure=True)
+        if result.returncode:
+            raise RuntimeError("本地项目未包含正式运行版本，请先保留未提交改动并更新项目基线，再部署")
+        return source_head
+
     def enqueue_local(self, session_id: str, source_path: str):
         normalized = validate_target({"kind": "local", "session_id": session_id})
-        source = Path(source_path).resolve()
-        if source.parent != self.projects_root or source.is_symlink() or not source.is_dir():
-            raise ValueError("本地项目必须是配置的工作间项目目录")
+        source = self.local_source(source_path)
         with self.job_lock:
             current = self.state.get("job") or {}
             if current.get("status") == "running":
@@ -635,7 +656,7 @@ class MobileManager:
 
     def _record_history(self, job):
         entry = {key: job.get(key) for key in (
-            "id", "status", "target", "previous_commit", "deployed_commit", "database_backup",
+            "id", "status", "target", "previous_commit", "deployed_commit", "database_backup", "local_base_commit",
             "started_at", "updated_at", "message",
         ) if job.get(key) is not None}
         self.history.append(entry)
@@ -666,6 +687,11 @@ class MobileManager:
             self._update_job(job_id, previous_commit=previous)
             target_commit = self._resolve_target(target, source)
             self._update_job(job_id, target_commit=target_commit)
+            if target["kind"] == "local":
+                base = self._local_deploy_base(previous, source)
+                if self._git("merge-base", "--is-ancestor", base, target_commit, allow_failure=True).returncode:
+                    raise RuntimeError("本地项目版本在生成快照期间发生变化，请重试")
+                self._update_job(job_id, local_base_commit=base)
             if self.db_path.is_file():
                 stage = "database_backup"
                 self._set_phase(job_id, stage, "正在创建数据库安全备份。")
@@ -802,7 +828,7 @@ async def health():
 @app.get("/status")
 async def status():
     try:
-        return manager.status()
+        return await asyncio.to_thread(manager.status)
     except (OSError, RuntimeError):
         raise HTTPException(503, "无法读取当前应用版本") from None
 
@@ -810,7 +836,7 @@ async def status():
 @app.get("/targets")
 async def targets():
     try:
-        return manager.targets()
+        return await asyncio.to_thread(manager.targets)
     except RuntimeError as error:
         raise HTTPException(503, str(error)) from None
 
@@ -826,9 +852,7 @@ async def preview_start(request: ManagerConfig):
     try:
         target = validate_target(request.model_dump(exclude_none=True))
         if target["kind"] == "local":
-            source = Path(request.source_path or "").resolve()
-            if not source.is_dir() or source.parent != manager.projects_root or source.is_symlink():
-                raise ValueError("本地项目必须是有效的工作间会话目录")
+            source = manager.local_source(request.source_path or "")
         return await asyncio.to_thread(manager.start_preview, target, source)
     except (ValueError, RuntimeError) as error:
         raise HTTPException(409, str(error)) from None
@@ -895,7 +919,8 @@ def mobile_manager_router(home_dir=None, workroom=None):
         )
         try:
             def send():
-                with urllib.request.urlopen(request, timeout=200 if path == "/preview/start" else 10) as response:
+                timeout = {"/targets": 65, "/preview/start": 200}.get(path, 10)
+                with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
             return await asyncio.to_thread(send)
         except urllib.error.HTTPError as error:

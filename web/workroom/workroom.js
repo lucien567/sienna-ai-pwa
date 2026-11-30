@@ -185,7 +185,7 @@ function appendMessage(role, text, delta) {
   lastMessage = { role, body, delta };
 }
 
-function appendEvent(event) {
+function appendEvent(event, historical = false) {
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
   const message = String(event.text ?? "");
   switch (event.type) {
@@ -217,7 +217,7 @@ function appendEvent(event) {
       line.textContent = `${labels[event.type] || event.type} · ${message}`;
       byId("logs").append(line);
       byId("empty-log").hidden = true;
-      if (event.type === "error") displayError(new Error(message));
+      if (event.type === "error" && !historical) displayError(new Error(message));
     }
   }
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
@@ -229,7 +229,7 @@ function applyDetail(detail, fresh) {
   const events = detail.events || [];
   for (const event of events) {
     if (event.id <= cursor) continue;
-    appendEvent(event);
+    appendEvent(event, fresh);
     cursor = event.id ?? cursor + 1;
   }
   Object.assign(current, detail, { status: serverStatus });
@@ -588,6 +588,7 @@ function resetGit(hidden) {
   byId("github-tools").hidden = true;
   byId("git-branch").textContent = "";
   byId("git-status").textContent = "";
+  byId("release-status").textContent = "";
   byId("changes").replaceChildren();
   byId("pulls").replaceChildren();
   byId("commit-form").reset();

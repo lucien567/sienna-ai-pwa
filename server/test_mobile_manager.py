@@ -188,3 +188,34 @@ class PreviewRefreshTest(unittest.TestCase):
         formal.cookies = preview.cookies
         self.assertEqual(formal.cookies["sienna_session"], original)
         self.assertTrue(formal.get("/relay/health").json())
+
+
+class LocalDeploymentBaseTest(unittest.TestCase):
+    def test_local_source_must_include_the_running_base(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        base, deployed, candidate = "a" * 40, "b" * 40, "c" * 40
+        manager.history = [{"deployed_commit": deployed, "local_base_commit": base}]
+        project = Path("/projects/example")
+        manager._git = Mock(side_effect=[Mock(stdout=candidate.encode()), Mock(returncode=1)])
+        with self.assertRaisesRegex(RuntimeError, "未包含正式运行版本"):
+            manager._local_deploy_base(deployed, project)
+        manager._git.assert_called_with("merge-base", "--is-ancestor", base, candidate, allow_failure=True)
+
+        manager._git.side_effect = [Mock(stdout=candidate.encode()), Mock(returncode=0)]
+        self.assertEqual(manager._local_deploy_base(deployed, project), candidate)
+
+    def test_local_source_cannot_overlap_a_protected_directory(self):
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            manager = MobileManager.__new__(MobileManager)
+            manager.home = manager.projects_root = Path(directory)
+            manager.root = manager.home / "formal"
+            manager.data_dir = manager.home / "data"
+            for path in (manager.root, manager.data_dir, manager.home / "previews"):
+                path.mkdir()
+                with self.assertRaisesRegex(ValueError, "重叠"):
+                    manager.local_source(path)
