@@ -34,6 +34,25 @@ _SEARCH_STOP = {
 }
 
 
+_READING_PROGRESS_METADATA = re.compile(r"^已读进度：([0-9]{1,10})/([0-9]{1,10})[ \t]*(?=\r?$)", re.MULTILINE)
+
+
+def reading_model_context(text: str) -> str:
+    """Project internal progress metadata into a reader-facing approximation."""
+    header, marker, excerpt = text.partition("【已读原文开始】")
+
+    def progress(match):
+        position, length = map(int, match.groups())
+        if not length:
+            return "阅读进度：未知"
+        percent = min(100, position * 100 // length)
+        if 0 < position < length and percent == 0:
+            return "阅读进度：刚开始（不足 1%）"
+        return f"阅读进度：约 {percent}%"
+
+    return _READING_PROGRESS_METADATA.sub(progress, header) + marker + excerpt
+
+
 class ReadingError(ValueError):
     pass
 

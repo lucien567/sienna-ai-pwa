@@ -16,6 +16,7 @@ from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
 from server.space_context import ActionStreamFilter
+from server.reading import reading_model_context
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -115,7 +116,7 @@ def _split_turn_context(turn_context: str) -> tuple[str, str]:
         return "", value
     if value.startswith("【共读室应用上下文】") and "\n书名：" in value:
         application, quoted = value.split("\n书名：", 1)
-        return application.strip(), ("书名：" + quoted).strip()
+        return application.strip(), reading_model_context("书名：" + quoted).strip()
     return value, ""
 
 

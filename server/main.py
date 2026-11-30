@@ -53,7 +53,7 @@ from server.model_input import (
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
-from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
+from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, reading_model_context
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
@@ -333,6 +333,9 @@ def _reading_projection_messages(
     projected = []
     for item in messages:
         if int(item["id"]) == current_message_id:
+            text = str(item.get("text") or "")
+            if text.startswith("书名：") and "【已读原文开始】" in text:
+                item = {**item, "text": reading_model_context(text)}
             projected.append(item)
             continue
         text = str(item.get("text") or "")
@@ -354,7 +357,7 @@ def _reading_projection_messages(
             progress = _READING_PROGRESS.search(str(item.get("turn_context") or text))
             text = "【共读室先前自动评论触发，不是 Sienna 发言】"
             if progress:
-                text += "\n" + progress.group(0)
+                text += "\n" + reading_model_context(progress.group(0))
         else:
             text = _READING_EXCERPT.sub("", text).strip()
         projected.append({**item, "text": text})
@@ -1723,6 +1726,8 @@ def _reading_context(
         "也不需要为了留下批注刻意寻找观点。"
         "共读只以当前已读内容和真实可用上下文为基础。"
         "可以自然猜测后续，但不要把推测或未读剧情说成已知事实。"
+        "阅读进度仅用于理解当前已读范围，默认不在自然对话中报数。"
+        "如果 Sienna 主动询问进度，可以说大致百分比，但不要复述内部字符偏移量。"
         "回答自然长短均可；只有确实适合连续分条时，可以使用单独一行【分条】"
         "分隔最多三条短消息；不要为了分条硬拆句子。"
     )

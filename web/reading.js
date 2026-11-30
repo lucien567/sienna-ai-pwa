@@ -219,6 +219,7 @@ export function createReadingRoom({ api, getRoute }) {
   const notesDialog = el("readingNotesDialog");
   const noteDialog = el("readingNoteDialog");
   const appearanceDialog = el("readingAppearanceDialog");
+  const privacyDialog = el("readingPrivacyDialog");
   const fontValue = el("readingFontValue");
   const fontDecrease = el("readingFontDecrease");
   const fontIncrease = el("readingFontIncrease");
@@ -507,8 +508,7 @@ export function createReadingRoom({ api, getRoute }) {
     return { start_offset: start, end_offset: end, quote };
   }
 
-  function showSelectionTools() {
-    const selected = getSelectionOffsets();
+  function showSelectionTools(selected = getSelectionOffsets()) {
     if (!selected) { hideSelection(); return; }
     const opening = selectionTools.classList.contains("hidden") || selectionTools.classList.contains("cp-out");
     selectedRange = selected;
@@ -821,7 +821,7 @@ export function createReadingRoom({ api, getRoute }) {
   function startReaderSwipe(event) {
     const control = event.target.closest("button,a,input,textarea,mark,[contenteditable='true']");
     if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0) ||
-        panelOpen || [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog].some(dialog => dialog.open) ||
+        panelOpen || [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog, privacyDialog].some(dialog => dialog.open) ||
         (control && !control.classList.contains("reading-page-edge")) || window.getSelection()?.toString()) return;
     const bounds = viewport.getBoundingClientRect();
     readerSwipe = {
@@ -1326,6 +1326,7 @@ export function createReadingRoom({ api, getRoute }) {
   }
 
   function showShelf() {
+    if (privacyDialog.open) privacyDialog.close();
     clearConnection();
     clearTimeout(annotationDrainTimer);
     pendingAnnotationEvents.clear();
@@ -1770,10 +1771,20 @@ export function createReadingRoom({ api, getRoute }) {
     }
   }
 
+  function confirmReadingPrivacy() {
+    privacyDialog.returnValue = "";
+    return new Promise(resolve => {
+      privacyDialog.addEventListener("close", () => resolve(privacyDialog.returnValue === "confirm"), { once: true });
+      privacyDialog.showModal();
+    });
+  }
+
   async function toggleReading() {
-    if (!book || busy) return;
+    if (!book || busy || privacyDialog.open) return;
+    const activeBook = book;
+    const requestGeneration = generation;
     if (!book.active && !localStorage.getItem("reading_privacy_confirmed")) {
-      if (!window.confirm("开启共读后，当前已读片段会发送到你所选的模型通道用于讨论。是否开启？")) return;
+      if (!(await confirmReadingPrivacy()) || book !== activeBook || generation !== requestGeneration) return;
       localStorage.setItem("reading_privacy_confirmed", "yes");
     }
     busy = true;
@@ -1965,6 +1976,19 @@ export function createReadingRoom({ api, getRoute }) {
       } catch (e) { say(e.message, 6000); }
     });
     selectionTools.addEventListener("pointerdown", event => event.preventDefault());
+    selectionTools.addEventListener("contextmenu", event => event.preventDefault());
+    el("readingCopySelection").addEventListener("click", async () => {
+      const quote = selectedRange?.quote;
+      if (!quote) return;
+      let copied = false;
+      if (window.getSelection()?.toString() === quote) {
+        try { copied = document.execCommand("copy"); } catch { /* Use Clipboard API below. */ }
+      }
+      if (!copied && navigator.clipboard?.writeText) {
+        try { await navigator.clipboard.writeText(quote); copied = true; } catch { /* Keep native copy available. */ }
+      }
+      say(copied ? "已复制选中的原文" : "请使用系统选区菜单复制");
+    });
     el("readingHighlight").addEventListener("click", () => {
       createAnnotation().catch(error => say(error.message, 6500));
     });
@@ -2040,14 +2064,20 @@ export function createReadingRoom({ api, getRoute }) {
       if (item) discussAnnotation(item);
     });
     page.addEventListener("contextmenu", event => {
-      if (getSelectionOffsets()) { event.preventDefault(); showSelectionTools(); }
-    });
+      const selected = getSelectionOffsets();
+      if (!selected) return;
+      event.preventDefault();
+      showSelectionTools(selected);
+    }, { capture: true });
     page.addEventListener("pointerup", () => setTimeout(showSelectionTools, 0));
     page.addEventListener("touchend", () => setTimeout(showSelectionTools, 110), {passive:true});
+    let selectionFrame = 0;
     document.addEventListener("selectionchange", () => {
-      if (!entered || !book || reader.classList.contains("hidden")) return;
-      if (window.getSelection()?.isCollapsed) return;
-      setTimeout(showSelectionTools, 0);
+      if (!entered || !book || reader.classList.contains("hidden") || selectionFrame) return;
+      selectionFrame = requestAnimationFrame(() => {
+        selectionFrame = 0;
+        if (entered && book && !reader.classList.contains("hidden")) showSelectionTools();
+      });
     });
     page.addEventListener("click", event => {
       if (event.target.closest("mark")) return;
@@ -2143,7 +2173,7 @@ export function createReadingRoom({ api, getRoute }) {
     window.addEventListener("keydown", event => {
       if (readingAppearance.mode === "scroll" || reader.classList.contains("hidden") ||
           event.target.closest?.("input,textarea,[contenteditable=true]") ||
-          [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog].some(dialog => dialog.open)) return;
+          [appearanceDialog, tocDialog, notesDialog, noteDialog, editDialog, privacyDialog].some(dialog => dialog.open)) return;
       if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
         event.preventDefault();
         movePage(event.key === "ArrowRight" ? 1 : -1);
@@ -2200,6 +2230,7 @@ export function createReadingRoom({ api, getRoute }) {
       if (!entered) return;
       entered = false;
       ++generation;
+      if (privacyDialog.open) privacyDialog.close();
       setPanel(false);
       clearConnection();
       readerResizeObserver?.disconnect();

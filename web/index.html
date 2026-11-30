@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=126">
+  <link rel="stylesheet" href="app.css?v=127">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -449,6 +449,7 @@
             <div class="reading-reader-soft-edge reading-reader-soft-edge-top" aria-hidden="true"></div>
             <div class="reading-reader-soft-edge reading-reader-soft-edge-bottom" aria-hidden="true"></div>
             <div id="readingSelectionTools" data-cp-group="off" class="reading-selection-tools hidden" role="toolbar" aria-label="选中文字操作">
+              <button id="readingCopySelection" type="button">复制</button>
               <button id="readingHighlight" type="button">划线</button>
               <button id="readingAnnotate" type="button">批注</button>
               <button id="readingQuoteChat" type="button">和 Lucien 聊</button>
@@ -476,6 +477,14 @@
         </div>
       </div>
       <div id="readingNotice" class="reading-notice" role="status"></div>
+      <dialog id="readingPrivacyDialog" class="reading-privacy-dialog cp-pop" aria-labelledby="readingPrivacyTitle" aria-describedby="readingPrivacyDescription">
+        <div class="reading-dialog-head"><strong id="readingPrivacyTitle">开启共读</strong></div>
+        <p id="readingPrivacyDescription">开启共读后，当前已读片段会发送到你所选的模型通道用于讨论。是否开启？</p>
+        <form method="dialog" class="reading-edit-actions">
+          <button type="submit" value="cancel" class="secondary-button" autofocus>取消</button>
+          <button type="submit" value="confirm" class="primary-button">开启共读</button>
+        </form>
+      </dialog>
       <dialog id="readingAppearanceDialog" class="reading-appearance-dialog cp-pop" aria-labelledby="readingAppearanceTitle">
         <div class="reading-dialog-head"><strong id="readingAppearanceTitle">阅读设置</strong><button id="readingAppearanceClose" type="button" aria-label="关闭阅读设置">关闭</button></div>
         <p class="reading-appearance-description">选择喜欢的纸张颜色，调到舒服的字号。</p>
@@ -680,6 +689,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=141"></script>
+  <script type="module" src="app.js?v=142"></script>
 </body>
 </html>
