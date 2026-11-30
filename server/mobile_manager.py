@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from http.cookiejar import CookieJar
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -30,7 +30,8 @@ from pydantic import BaseModel, Field
 
 MANAGER_PORT = 18789
 HISTORY_LIMIT = 100
-BACKUP_LIMIT = 10
+BACKUP_LIMIT = 5
+_BACKUP_NAME = re.compile(r"relay-[0-9A-Za-z_-]{1,64}\.sqlite3")
 _LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{40,64}$")
 
@@ -99,6 +100,34 @@ def _validate_data_paths(app_root, data_dir, db_path):
     return root, data, database
 
 
+def _managed_backup(path: Path) -> bool:
+    return bool(_BACKUP_NAME.fullmatch(path.name)) and not path.is_symlink() and path.is_file()
+
+
+def valid_database_backup(path: Path) -> bool:
+    if not _managed_backup(path):
+        return False
+    try:
+        if path.stat().st_size < 512:
+            return False
+        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro&immutable=1", uri=True)) as database:
+            return database.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+
+
+def prune_database_backups(folder: Path, *, retain=BACKUP_LIMIT):
+    backups = sorted(
+        (path for path in folder.glob("relay-*.sqlite3") if _managed_backup(path)),
+        key=lambda path: path.name, reverse=True,
+    )
+    limit = max(1, int(retain))
+    if len(backups) > limit:
+        backups.sort(key=valid_database_backup, reverse=True)
+        for old in backups[limit:]:
+            old.unlink()
+
+
 def backup_database(database, backup_dir, *, timestamp=None, retain=BACKUP_LIMIT):
     source = Path(database)
     folder = Path(backup_dir)
@@ -118,9 +147,7 @@ def backup_database(database, backup_dir, *, timestamp=None, retain=BACKUP_LIMIT
         with suppress(OSError):
             target.unlink()
         raise
-    backups = sorted(folder.glob("relay-*.sqlite3"), key=lambda item: item.name)
-    for old in backups[:-max(1, int(retain))]:
-        old.unlink()
+    prune_database_backups(folder, retain=retain)
     return target
 
 
@@ -461,12 +488,26 @@ class MobileManager:
                 names.append(ref.removeprefix("refs/heads/"))
         return sorted(set(names), key=str.casefold)
 
+    def _rollback_commit(self, entry):
+        commit = entry.get("previous_commit")
+        name = entry.get("database_backup")
+        if not isinstance(commit, str) or not _HASH.fullmatch(commit):
+            return None
+        if not isinstance(name, str) or not _BACKUP_NAME.fullmatch(name):
+            return None
+        if not valid_database_backup(self.data_dir / "deploy-backups" / name):
+            return None
+        if self._git("cat-file", "-e", f"{commit}^{{commit}}", allow_failure=True).returncode:
+            return None
+        return commit
+
     def status(self):
         job = self.state.get("job")
+        history = [dict(item, rollback_commit=self._rollback_commit(item)) for item in self.history[-20:]]
         return {
             "version": self._head(), "branch": self._branch(),
             "recent_commits": self._git("log", "-8", "--format=%H%x09%s").stdout.decode("utf-8", errors="replace").splitlines(),
-            "job": job, "history": self.history[-20:], "manager": "ready",
+            "job": job, "history": history, "manager": "ready",
         }
 
     def targets(self):
@@ -744,9 +785,9 @@ class MobileManager:
     def enqueue_rollback(self, commit):
         if not _HASH.fullmatch(commit):
             raise ValueError("无效的回退提交")
-        result = self._git("cat-file", "-e", f"{commit}^{{commit}}", allow_failure=True)
-        if result.returncode:
-            raise ValueError("目标版本不在本地版本历史中")
+        if not any(item.get("previous_commit") == commit and self._rollback_commit(item)
+                   for item in self.history[-20:]):
+            raise ValueError("目标版本没有可用的回退备份")
         return self._enqueue_commit(commit)
 
     def _enqueue_commit(self, commit):
