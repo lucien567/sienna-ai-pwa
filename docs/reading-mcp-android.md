@@ -79,6 +79,15 @@ proot-distro login debian -- sh /root/sienna-ai-pwa/scripts/stop-reading-mobile.
 sh scripts/start-termux-pi.sh
 ```
 
+如果小家检出在 `~/sienna-ai-pwa`，可在 Termux 的 `~/.bashrc` 中加入下面一行。
+Bash 会用小家的独立入口处理 `pi`。如已有旧的 `pi()` 定义，替换那段定义即可。
+
+```sh
+[ ! -r "$HOME/sienna-ai-pwa/scripts/termux-pi-shortcut.sh" ] || . "$HOME/sienna-ai-pwa/scripts/termux-pi-shortcut.sh"
+```
+
+重新打开 Bash 后，在任意目录输入 `pi`，也可以使用 `pi --resume` 等原生参数。
+
 也可以从任意目录通过脚本的绝对路径启动，例如
 `sh "$HOME/sienna-ai-pwa/scripts/start-termux-pi.sh"`。Pi 默认进入脚本所在的小家开发检出目录。
 
