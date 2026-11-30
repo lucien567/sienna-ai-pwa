@@ -92,11 +92,20 @@ async def agent_options(executor):
         {"id": model, "label": model, "agent": "codex"}
         for model in dict.fromkeys([codex_route()["model"], *list_codex_models()])
     ] if codex_ready else []
-    for provider in await executor.settings() if pi_ready else []:
+    if pi_ready:
+        models.extend(await pi_model_options(executor))
+    return {"codex": codex_ready, "pi": pi_ready}, models
+
+
+async def pi_model_options(executor, *, prefer_active=False):
+    models = []
+    for provider in await executor.settings():
         kind = provider["provider_id"]
         if kind not in {"openai_compatible", "anthropic_compatible"}:
             continue
         candidates = provider["profiles"] or ([provider] if provider["ready"] else [])
+        if prefer_active:
+            candidates = sorted(candidates, key=lambda profile: profile.get("id") != provider["active_profile_id"])
         for profile in candidates:
             config = executor._config(kind, profile.get("id", "")) or {}
             if not (config.get("api_key") and config.get("model")):
@@ -110,7 +119,7 @@ async def agent_options(executor):
                 "base_url": config["base_url"], "api_key": config["api_key"],
                 "vision_enabled": config.get("vision_enabled") is True,
             })
-    return {"codex": codex_ready, "pi": pi_ready}, models
+    return models
 
 
 def _pi_base(config):
