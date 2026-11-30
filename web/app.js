@@ -2115,6 +2115,15 @@ async function mobileManagerRequest(path, method = "GET", body) {
   return result;
 }
 
+function renderMobileTargets(select, targets) {
+  const selected = select.value;
+  const choices = [new Option("选择分支或 PR", "")];
+  for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
+  for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));
+  select.replaceChildren(...choices);
+  if (choices.some(option => option.value === selected)) select.value = selected;
+}
+
 async function loadMobileUpdates() {
   const status = document.querySelector("#updateStatus");
   const select = document.querySelector("#updateTarget");
@@ -2130,10 +2139,8 @@ async function loadMobileUpdates() {
     status.textContent = `运行版本 ${version.version.slice(0, 12)} · ${version.branch}`
       + (version.job?.status === "running" ? ` · ${version.job.message}` : "");
     if (targetsResult.status === "rejected") status.textContent += ` · ${targetsResult.reason.message}`;
-    const choices = [new Option("选择分支或 PR", "")];
-    for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
-    for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));
-    select.replaceChildren(...choices);
+    else if (targets.target_errors?.length) status.textContent += ` · ${targets.target_errors.join(" ")}`;
+    if (targetsResult.status === "fulfilled") renderMobileTargets(select, targets);
     const history = document.querySelector("#deploymentHistory");
     history.replaceChildren();
     for (const item of (version.history || []).slice().reverse()) {
@@ -2180,8 +2187,11 @@ async function pollMobileDeployment(id) {
 
 document.querySelector("#checkUpdates")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");
-  try { const targets = await mobileManagerRequest("/targets"); status.textContent = `已检查 GitHub：${targets.branches.length} 个分支，${targets.pull_requests.length} 个 PR。`; }
-  catch (error) { status.textContent = error.message; }
+  try {
+    const targets = await mobileManagerRequest("/targets");
+    renderMobileTargets(document.querySelector("#updateTarget"), targets);
+    status.textContent = targets.target_errors?.join(" ") || `已检查 GitHub：${targets.branches.length} 个分支，${targets.pull_requests.length} 个 PR。`;
+  } catch (error) { status.textContent = error.message; }
 });
 document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");

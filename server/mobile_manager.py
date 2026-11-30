@@ -416,6 +416,7 @@ class MobileManager:
     def _env(self):
         env = {key: value for key, value in os.environ.items()
                if key in {"PATH", "LANG", "TZ", "HOME", "USERPROFILE", "SystemRoot", "PATHEXT"}}
+        env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
         env.update(
             SIENNA_MOBILE_HOME=str(self.home),
             SIENNA_MOBILE_LOCAL_PORT=str(self.port),
@@ -452,7 +453,7 @@ class MobileManager:
         return result.stdout.decode("utf-8", errors="replace").strip() if result.returncode == 0 else "(detached)"
 
     def _remote_branches(self):
-        result = self._git("ls-remote", "--heads", "origin", timeout=30, allow_failure=True)
+        result = self._git("ls-remote", "--heads", "origin", timeout=30)
         names = []
         for line in result.stdout.decode("utf-8", errors="replace").splitlines():
             _, _, ref = line.partition("\t")
@@ -469,19 +470,23 @@ class MobileManager:
         }
 
     def targets(self):
-        branches = self._remote_branches()
-        prs = []
-        if os.environ.get("GH_CONFIG_DIR"):
+        targets = {"branches": [], "pull_requests": [], "target_errors": []}
+        try:
+            targets["branches"] = self._remote_branches()
+        except RuntimeError:
+            targets["target_errors"].append("GitHub 分支读取失败。")
+        try:
             result = self._run([
                 "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
                 "--json", "number,title,state,headRefName,url", "--limit", "50",
-            ], timeout=30, allow_failure=True)
-            if result.returncode == 0:
-                try:
-                    prs = json.loads(result.stdout)
-                except (ValueError, TypeError):
-                    prs = []
-        return {"branches": branches, "pull_requests": prs}
+            ], timeout=30)
+            prs = json.loads(result.stdout)
+            if not isinstance(prs, list):
+                raise ValueError("Invalid GitHub PR response")
+            targets["pull_requests"] = prs
+        except (RuntimeError, ValueError):
+            targets["target_errors"].append("GitHub PR 读取失败，请检查网络和 Termux 的 GitHub CLI 登录。")
+        return targets
 
     def _github_repo(self):
         result = self._git("remote", "get-url", "origin", allow_failure=True)

@@ -118,6 +118,23 @@ class MobileManagerSafetyTest(unittest.TestCase):
                 restore_database_backup(database, root / "outside.sqlite3", backup_dir)
 
 
+class MobileTargetsTest(unittest.TestCase):
+    def test_branch_timeout_does_not_hide_pull_requests(self):
+        from subprocess import CompletedProcess
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._remote_branches = Mock(side_effect=RuntimeError("timeout"))
+        manager._github_repo = Mock(return_value="owner/repo")
+        manager._run = Mock(return_value=CompletedProcess([], 0, stdout=b'[{"number": 90}]'))
+
+        targets = manager.targets()
+
+        self.assertEqual(targets["pull_requests"], [{"number": 90}])
+        self.assertTrue(targets["target_errors"])
+
+
 class MobileCheckoutTest(unittest.TestCase):
     def test_dirty_checkout_is_rejected_without_modifying_files(self):
         from server.mobile_manager import checkout_is_clean

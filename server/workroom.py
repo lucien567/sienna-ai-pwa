@@ -150,8 +150,11 @@ class Workroom:
             sessions = [dict(row) for row in db.execute(
                 "SELECT * FROM workroom_session ORDER BY rowid DESC LIMIT 200"
             )]
+        projects = self.projects()
+        default_project = next((name for name, path in projects.items() if path == self.single_project), None)
         return {
-            "projects": [{"id": item, "name": item} for item in sorted(self.projects(), key=str.casefold)],
+            "projects": [{"id": item, "name": item} for item in sorted(projects, key=str.casefold)],
+            "default_project": default_project,
             "agents": agents,
             "models": [{key: model[key] for key in ("id", "label", "agent", "reasoning") if key in model}
                        for model in models],

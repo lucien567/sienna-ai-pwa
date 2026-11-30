@@ -377,6 +377,7 @@ function newSession() {
   clearError();
   prompt.value = "";
   project.disabled = false;
+  if (config.default_project) project.value = config.default_project;
   agent.disabled = false;
   if (agent.selectedOptions[0]?.disabled) agent.value = "";
   updateModels(model.value);

@@ -28,6 +28,16 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         self.options.start()
         self.addCleanup(self.options.stop)
 
+    async def test_configured_baseline_is_default_and_old_projects_stay_accessible(self):
+        baseline = self.project.parent / "new-baseline"
+        baseline.mkdir()
+        workroom = Workroom(self.state, self.project.parent, None, single_project=baseline)
+
+        config = await workroom.bootstrap()
+
+        self.assertEqual(config["default_project"], baseline.name)
+        self.assertEqual(workroom.projects()[self.project.name], self.project)
+
     def client(self):
         app = FastAPI()
         app.include_router(workroom_router(Workroom(self.state, self.project.parent, None)))
