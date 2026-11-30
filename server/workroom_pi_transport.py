@@ -55,27 +55,38 @@ class _TurnRelay(uvicorn.Server):
         return nullcontext()
 
 
+def pi_openai_transport(base_url, api_key):
+    return pi_api_transport(base_url, api_key)
+
+
 @asynccontextmanager
-async def pi_openai_transport(base_url, api_key):
+async def pi_api_transport(base_url, api_key, *, anthropic=False):
     import httpx
 
     token = secrets.token_urlsafe(32)
-    expected = ("Bearer " + token).encode("ascii")
+    route = "/v1/messages" if anthropic else "/v1/chat/completions"
+    endpoint = base_url + (route if anthropic else "/chat/completions")
+    authorization_header = "x-api-key" if anthropic else "authorization"
+    expected = (token if anthropic else "Bearer " + token).encode("ascii")
     async with httpx.AsyncClient(timeout=httpx.Timeout(120, connect=15)) as client:
         async def app(scope, receive, send):
             if scope["type"] != "http":
                 return
             request = Request(scope, receive)
-            supplied = request.headers.get("authorization", "").encode("latin-1")
-            if (request.method != "POST" or request.url.path != "/v1/chat/completions"
+            supplied = request.headers.get(authorization_header, "").encode("latin-1")
+            if (request.method != "POST" or request.url.path != route
                     or not hmac.compare_digest(supplied, expected)):
                 response = JSONResponse({"error": "Unavailable"}, status_code=404)
             else:
-                outgoing = client.build_request(
-                    "POST", base_url + "/chat/completions", content=await request.body(),
-                    headers={"Authorization": "Bearer " + api_key, "Content-Type": "application/json",
-                             "Accept": "text/event-stream", "User-Agent": _PROVIDER_USER_AGENT},
-                )
+                headers = {"Authorization": "Bearer " + api_key, "Content-Type": "application/json",
+                           "Accept": "text/event-stream", "User-Agent": _PROVIDER_USER_AGENT}
+                if anthropic:
+                    headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
+                    if beta := request.headers.get("anthropic-beta"):
+                        headers["anthropic-beta"] = beta
+                beta_query = {"beta": "true"} if anthropic and request.query_params.get("beta") == "true" else None
+                outgoing = client.build_request("POST", endpoint, content=await request.body(),
+                                                headers=headers, params=beta_query)
                 try:
                     upstream = await client.send(outgoing, stream=True)
                 except httpx.RequestError:
@@ -106,7 +117,7 @@ async def pi_openai_transport(base_url, api_key):
                         if task.done():
                             raise RuntimeError("Pi response relay could not start")
                         await asyncio.sleep(0.01)
-                yield f"http://127.0.0.1:{port}/v1", token
+                yield f"http://127.0.0.1:{port}" + ("" if anthropic else "/v1"), token
             finally:
                 server.should_exit = True
                 await asyncio.gather(task, return_exceptions=True)

@@ -71,6 +71,25 @@ proot-distro login debian -- sh /root/sienna-ai-pwa/scripts/stop-reading-mobile.
 正式变更进入 `main` 后，先停服务，从 Debian 仓库目录执行 `git switch main`，再运行 `sh scripts/update-reading-mobile.sh`。更新沿用禁止覆盖忽略文件的快进方式，安装依赖后由使用者重新启动服务。数据库和配置位于检出目录之外。
 
 
+## Termux 独立 Pi
+
+已安装 Pi 和小家的 Debian 环境后，从 Termux 的开发检出目录运行：
+
+```sh
+sh scripts/start-termux-pi.sh
+```
+
+启动器读取小家保存的兼容 API 连接与模型，通过仅绑定本机的临时转发传递请求。
+API Key 只在转发进程中使用。Pi 继续使用原生的 `/model`、`/thinking`、
+`/new`、`/resume` 和 `/compact`。服务商和模型支持的推理档位可能不同。
+同一 API 类型下，优先选择小家当前启用的配置。连接变更后重新启动 Pi 即可读取最新配置。
+也可以给脚本传入 Pi 参数，例如 `--continue`、`--resume` 或 `--list-models`。
+
+独立会话保存在 Termux 的 `~/.local/share/sienna-pi-terminal/sessions/`。
+小家网页工作间仍使用自己的会话与工具权限。Termux 入口使用 Pi 原生的本地开发工具，
+按当前 Termux 权限执行。首次开始开发前按仓库规则从最新 `origin/main` 建临时分支。
+该入口使用所选 API 服务商的账号和额度。
+
 ## 开发工作间
 
 手机首页的「开发工作间」使用每个项目自己的开发会话。默认项目目录是 Debian 的
