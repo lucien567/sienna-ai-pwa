@@ -123,3 +123,57 @@ class MobileCheckoutTest(unittest.TestCase):
             (root / "tracked.txt").write_text("working change")
             self.assertFalse(checkout_is_clean(root))
             self.assertEqual((root / "tracked.txt").read_text(), "working change")
+
+
+class PreviewRefreshTest(unittest.TestCase):
+    def test_running_preview_resolves_latest_source_before_reusing_lease(self):
+        from threading import RLock
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.lock = RLock()
+        manager.root = Path("/checkout")
+        target = {"kind": "local", "session_id": "a" * 32}
+        manager.preview = {"status": "running", "target": target, "commit": "old", "tree": "same-tree"}
+        manager._resolve_target = Mock(return_value="new")
+        manager._git = Mock(return_value=Mock(stdout=b"same-tree\n"))
+        manager.preview_status = Mock(return_value={"status": "running"})
+        with patch("server.mobile_manager.checkout_is_clean", return_value=True):
+            self.assertEqual(manager.start_preview(target, Path("/source")), {"status": "running"})
+        manager._resolve_target.assert_called_once_with(target, Path("/source"))
+
+    def test_preview_and_formal_sessions_coexist_on_the_same_host(self):
+        from fastapi import FastAPI, Request, Response
+        from fastapi.testclient import TestClient
+        from server.auth import RelayAuth
+        from server.mobile_preview import PreviewBrowserIsolation
+
+        def app_for(secret):
+            app = FastAPI()
+            auth = RelayAuth(secret)
+
+            @app.post("/relay/session")
+            def session(request: Request, response: Response):
+                auth.set_session_cookie(response, request)
+
+            @app.get("/relay/health")
+            def health(request: Request):
+                return auth.authorized(request)
+
+            return app
+
+        formal = TestClient(app_for("formal"), base_url="http://127.0.0.1:18788")
+        preview = TestClient(PreviewBrowserIsolation(app_for("preview")), base_url="http://127.0.0.1:18790")
+        self.assertEqual(formal.post("/relay/session").status_code, 200)
+        original = formal.cookies["sienna_session"]
+        preview.cookies = formal.cookies
+        self.assertFalse(preview.get("/relay/health").json())
+        response = preview.post("/relay/session")
+        self.assertTrue(response.headers["set-cookie"].startswith("sienna_preview_session="))
+        self.assertEqual(response.headers["cache-control"], "no-store")
+        self.assertEqual(response.headers["content-security-policy"], "worker-src 'none'")
+        self.assertTrue(preview.get("/relay/health").json())
+        formal.cookies = preview.cookies
+        self.assertEqual(formal.cookies["sienna_session"], original)
+        self.assertTrue(formal.get("/relay/health").json())

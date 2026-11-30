@@ -2,9 +2,10 @@
 
 const query = new URLSearchParams(location.search);
 const session = query.get("session") || "";
-const previewId = query.get("preview") || "";
+let previewId = query.get("preview") || "";
 let target;
 try { target = JSON.parse(query.get("target") || "null"); } catch { target = null; }
+if (session) target = { kind: "local", session_id: session };
 const status = document.querySelector("#preview-status");
 const frame = document.querySelector("#app-preview");
 const workroomUrl = session ? `/workroom/?session=${encodeURIComponent(session)}` : "/#/settings";
@@ -16,26 +17,55 @@ async function manager(path, method = "GET", body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.detail || `请求失败（${response.status}）`);
+  if (!response.ok) throw new Error(result.error || result.detail || `请求失败（${response.status}）`);
   return result;
 }
 
+const refresh = document.querySelector("#refresh-preview");
+let refreshing = false;
+
+function showPreview(lease, forceReload = false) {
+  const url = new URL("/", lease.url).href;
+  if (forceReload || frame.src !== url) frame.src = url;
+  status.textContent = `隔离预览 · ${lease.url}`;
+}
+
 async function loadPreview() {
+  if (refreshing) return;
+  const requestedId = previewId;
   try {
     const lease = await manager("/preview");
+    if (refreshing || previewId !== requestedId) return;
     if (lease.status !== "running" || lease.id !== previewId || !lease.url) {
       throw new Error(lease.message || "预览已停止，请返回开发会话重新启动。");
     }
-    if (frame.src !== lease.url + "/") frame.src = lease.url;
-    status.textContent = `隔离预览 · ${lease.url}`;
-  } catch (error) { status.textContent = error.message; }
+    showPreview(lease);
+  } catch (error) {
+    if (!refreshing && previewId === requestedId) status.textContent = error.message;
+  }
 }
 
 document.querySelector("#return-workroom").href = workroomUrl;
 document.querySelector("#continue-editing").addEventListener("click", () => { location.href = workroomUrl; });
-document.querySelector("#refresh-preview").addEventListener("click", () => {
-  if (frame.src) frame.contentWindow.location.reload();
-  else loadPreview();
+refresh.addEventListener("click", async () => {
+  if (!target) return loadPreview();
+  refreshing = true;
+  refresh.disabled = true;
+  status.textContent = "正在更新预览…";
+  try {
+    const lease = await manager("/preview/start", "POST", target);
+    if (lease.status !== "running" || !lease.url) throw new Error(lease.message || "预览启动失败。");
+    previewId = lease.id;
+    const url = new URL(location.href);
+    url.searchParams.set("preview", previewId);
+    history.replaceState(null, "", url);
+    showPreview(lease, true);
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    refresh.disabled = false;
+    refreshing = false;
+  }
 });
 document.querySelector("#close-preview").addEventListener("click", async () => {
   try { await manager("/preview/stop", "POST", { id: previewId }); }

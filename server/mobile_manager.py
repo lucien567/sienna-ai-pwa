@@ -240,7 +240,7 @@ class MobileManager:
         self.projects_root = Path(projects_root).resolve() if projects_root else (self.home / "projects").resolve()
         self.command_runner = command_runner
         self.service_timeout = service_timeout
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         self.job_lock = threading.Lock()
         self.tasks = set()
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -276,29 +276,40 @@ class MobileManager:
         threading.Thread(target=watch, name="sienna-preview-idle", daemon=True).start()
 
     def preview_status(self):
-        if self.preview.get("status") == "running":
-            if not _health_probe(self.preview["url"]):
-                return self.stop_preview(self.preview.get("id"), automatic=True)
-        return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
+        with self.lock:
+            if self.preview.get("status") == "running":
+                if not _health_probe(self.preview["url"]):
+                    return self.stop_preview(self.preview.get("id"), automatic=True)
+            return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
 
     def start_preview(self, target, source=None):
-        normalized = validate_target(target)
-        if self.preview.get("status") == "running":
-            return self.preview_status()
+        with self.lock:
+            return self._start_preview(validate_target(target), source)
+
+    def _start_preview(self, normalized, source):
         if not checkout_is_clean(self.root):
             raise RuntimeError("正式代码目录有未提交改动；为保护文件，无法准备预览")
         commit = self._resolve_target(normalized, source)
+        tree = self._git("rev-parse", f"{commit}^{{tree}}").stdout.decode("ascii").strip()
+        same_target = self.preview.get("target") == normalized
+        if same_target and self.preview.get("tree") == tree:
+            lease = self.preview_status()
+            if lease["status"] == "running":
+                return lease
         preview_id = uuid.uuid4().hex
-        preview_root = self.home / "previews" / preview_id
+        preview_root = (
+            Path(self.preview["data_root"]).parent
+            if same_target else self.home / "previews" / preview_id
+        )
         preview_parent = preview_root.parent
         code_root = preview_root / "code"
         data_root = preview_root / "data"
         if _inside(preview_root.resolve(), self.root) or _inside(preview_root.resolve(), self.data_dir):
             raise RuntimeError("预览目录与正式代码或数据路径冲突")
-        preview_root.mkdir(mode=0o700, parents=True)
+        preview_root.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(preview_parent, 0o700)
         os.chmod(preview_root, 0o700)
-        data_root.mkdir(mode=0o700)
+        data_root.mkdir(mode=0o700, exist_ok=True)
         os.chmod(data_root, 0o700)
         port_socket = socket.socket()
         try:
@@ -306,11 +317,13 @@ class MobileManager:
             preview_port = port_socket.getsockname()[1]
         finally:
             port_socket.close()
+        if self.preview.get("status") == "running":
+            self.stop_preview(self.preview["id"])
         self._git("worktree", "add", "--detach", str(code_root), commit, timeout=120)
         secret_file = data_root / "preview-secret"
         secret_file.write_text(secrets.token_urlsafe(32), encoding="ascii")
         os.chmod(secret_file, 0o600)
-        (preview_root / "projects").mkdir(mode=0o700)
+        (preview_root / "projects").mkdir(mode=0o700, exist_ok=True)
         env = build_preview_environment(
             os.environ, preview_root, data_root, preview_port,
             secret_file.read_text(encoding="ascii"), secrets.token_urlsafe(32),
@@ -320,12 +333,12 @@ class MobileManager:
         log_path = preview_root / "preview.log"
         with log_path.open("ab") as output:
             process = subprocess.Popen(
-                [python, "-m", "uvicorn", "server.main:app", "--host", "127.0.0.1",
-                 "--port", str(preview_port), "--no-proxy-headers"], cwd=code_root, env=env,
+                [python, "-c", "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__')",
+                 str(self.root / "server" / "mobile_preview.py"), str(preview_port)], cwd=code_root, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True, close_fds=True,
             )
         self.preview = {
-            "id": preview_id, "status": "running", "commit": commit,
+            "id": preview_id, "status": "running", "commit": commit, "tree": tree, "target": normalized,
             "url": f"http://127.0.0.1:{preview_port}", "port": preview_port,
             "pid": process.pid, "process_group": process.pid, "code_root": str(code_root),
             "data_root": str(data_root), "activity_file": str(activity),
@@ -347,10 +360,16 @@ class MobileManager:
         return False
 
     def stop_preview(self, preview_id=None, automatic=False):
+        with self.lock:
+            return self._stop_preview(preview_id, automatic)
+
+    def _stop_preview(self, preview_id, automatic):
         preview = self.preview
         if preview.get("status") != "running":
             return self.preview_status()
         if preview_id and preview.get("id") != preview_id:
+            if automatic:
+                return {"id": preview_id, "status": "stopped"}
             raise ValueError("预览会话已过期")
         try:
             pid = int(preview["pid"])
@@ -358,7 +377,8 @@ class MobileManager:
             cwd = Path(os.readlink(f"/proc/{pid}/cwd")).resolve()
             cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ")
             if os.getpgid(pid) == process_group and cwd == Path(preview["code_root"]).resolve() \
-                    and b"uvicorn server.main:app" in cmdline and str(preview["port"]).encode() in cmdline:
+                    and (b"uvicorn server.main:app" in cmdline or b"/server/mobile_preview.py " in cmdline) \
+                    and str(preview["port"]).encode() in cmdline:
                 os.killpg(process_group, 15)
                 deadline = time.monotonic() + 5
                 while time.monotonic() < deadline:
@@ -795,7 +815,7 @@ async def targets():
 
 @app.get("/preview")
 async def preview_status():
-    return manager.preview_status()
+    return await asyncio.to_thread(manager.preview_status)
 
 
 @app.post("/preview/start")
@@ -816,7 +836,7 @@ async def preview_start(request: ManagerConfig):
 async def preview_stop(body: dict):
     preview_id = body.get("id") if isinstance(body, dict) else None
     try:
-        return manager.stop_preview(preview_id)
+        return await asyncio.to_thread(manager.stop_preview, preview_id)
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
 
@@ -873,7 +893,7 @@ def mobile_manager_router(home_dir=None, workroom=None):
         )
         try:
             def send():
-                with urllib.request.urlopen(request, timeout=10) as response:
+                with urllib.request.urlopen(request, timeout=200 if path == "/preview/start" else 10) as response:
                     return json.load(response)
             return await asyncio.to_thread(send)
         except urllib.error.HTTPError as error:
