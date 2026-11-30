@@ -570,8 +570,208 @@ function respondToApproval(allow) {
 byId("approve").addEventListener("click", () => respondToApproval(true));
 byId("deny").addEventListener("click", () => respondToApproval(false));
 byId("new-session").addEventListener("click", newSession);
+// Adapt the existing chat drawer motion and gesture implementation from
+// src/40-conversations.js and src/80-events-and-startup.js. Keep the same
+// intent, trigger zones, velocity, drag progress and settle thresholds.
+const DRAWER_BACKDROP_OPACITY = .1;
+let drawerSettleTimer;
+const drawerSurface = byId("workspace");
+const workroomDrawers = [byId("history"), byId("tools-menu")];
+function drawerClosedX(dialog) {
+  return (dialog.dataset.drawerSide === "left" ? -1 : 1) * dialog.offsetWidth;
+}
+
+function resetDrawerPosition(dialog, preserveReady = false) {
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging", "drawer-settling");
+  if (!preserveReady) dialog.classList.remove("drawer-ready");
+  dialog.style.removeProperty("--drawer-x");
+  dialog.style.removeProperty("--drawer-backdrop");
+}
+
+function syncDrawerButton(dialog, open) {
+  const button = byId(dialog.dataset.drawerSide === "left" ? "open-history" : "open-tools");
+  button.setAttribute("aria-expanded", String(open));
+}
+
+function showDrawer(dialog) {
+  for (const other of workroomDrawers) {
+    if (other !== dialog && other.open) closeDrawer(other, false);
+  }
+  if (dialog.open) return;
+  resetDrawerPosition(dialog);
+  dialog.showModal();
+  syncDrawerButton(dialog, true);
+}
+
+function settleDrawer(dialog, keepOpen) {
+  if (!dialog.open) return;
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging");
+  dialog.classList.add("drawer-settling");
+  if (!dialog.style.getPropertyValue("--drawer-x")) {
+    dialog.style.setProperty("--drawer-x", "0px");
+    dialog.style.setProperty("--drawer-backdrop", String(DRAWER_BACKDROP_OPACITY));
+    void dialog.offsetWidth;
+  }
+  dialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", keepOpen ? String(DRAWER_BACKDROP_OPACITY) : "0");
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 210;
+  drawerSettleTimer = setTimeout(() => {
+    if (!keepOpen && dialog.open) dialog.close();
+    else {
+      dialog.classList.add("drawer-ready");
+      resetDrawerPosition(dialog, true);
+    }
+  }, duration);
+}
+
+function closeDrawer(dialog, animate = true) {
+  if (!dialog.open) return;
+  if (animate) settleDrawer(dialog, false);
+  else dialog.close();
+}
+
+let drawerGesture = null;
+let suppressDrawerClick = false;
+const DRAWER_TRIGGER_RATIO = .28;
+const DRAWER_INTENT_DISTANCE = 7;
+
+function startDrawerGesture(event, dialog, opening) {
+  if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+  if (event.target.closest("textarea,input,select,[contenteditable='true'],pre,.markdown-table-wrap") || window.getSelection()?.toString()) return;
+  if (opening && event.target.closest("button,a,label,summary")) return;
+  drawerGesture = {
+    dialog,
+    opening,
+    active: false,
+    captureTarget: event.currentTarget,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastTime: event.timeStamp,
+    velocity: 0,
+    progress: opening ? 0 : 1,
+  };
+}
+
+function moveDrawerGesture(event) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  const dialog = gesture.dialog;
+  const dx = event.clientX - gesture.startX;
+  const dy = event.clientY - gesture.startY;
+  const direction = dialog.dataset.drawerSide === "left" ? 1 : -1;
+  const travel = dx * direction;
+  if (!gesture.active) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAWER_INTENT_DISTANCE) return;
+    const wrongDirection = gesture.opening ? travel <= 0 : travel >= 0;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.15 || wrongDirection) {
+      finishDrawerGesture(event, true);
+      return;
+    }
+    gesture.active = true;
+    clearTimeout(drawerSettleTimer);
+    gesture.captureTarget.setPointerCapture(event.pointerId);
+    if (gesture.opening) {
+      showDrawer(dialog);
+    }
+    dialog.classList.remove("drawer-settling");
+    dialog.classList.add("drawer-dragging");
+    dialog.style.setProperty("--drawer-x", gesture.opening ? `${drawerClosedX(dialog)}px` : "0px");
+    dialog.style.setProperty("--drawer-backdrop", gesture.opening ? "0" : String(DRAWER_BACKDROP_OPACITY));
+  }
+  event.preventDefault();
+  const width = Math.max(1, dialog.offsetWidth);
+  gesture.progress = gesture.opening
+    ? Math.max(0, Math.min(1, travel / width))
+    : Math.max(0, Math.min(1, 1 + travel / width));
+  dialog.style.setProperty("--drawer-x", `${(1 - gesture.progress) * drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", String(gesture.progress * DRAWER_BACKDROP_OPACITY));
+  const elapsed = event.timeStamp - gesture.lastTime;
+  if (elapsed > 0) gesture.velocity = ((event.clientX - gesture.lastX) * direction) / elapsed;
+  gesture.lastX = event.clientX;
+  gesture.lastTime = event.timeStamp;
+}
+
+function finishDrawerGesture(event, cancelled = false) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  if (gesture.captureTarget.hasPointerCapture(event.pointerId)) gesture.captureTarget.releasePointerCapture(event.pointerId);
+  drawerGesture = null;
+  if (!gesture.active) return;
+  suppressDrawerClick = true;
+  const keepOpen = cancelled
+    ? !gesture.opening
+    : gesture.velocity > .45 || (gesture.velocity >= -.45 && gesture.progress >= (gesture.opening ? .35 : .65));
+  settleDrawer(gesture.dialog, keepOpen);
+  setTimeout(() => { suppressDrawerClick = false; }, 0);
+}
+
+// A broad inner trigger zone avoids Android's reserved edge; direction is
+// claimed only after the movement is clearly more horizontal than vertical.
+drawerSurface.addEventListener("pointerdown", event => {
+  if (drawerSurface.hidden || workroomDrawers.some(dialog => dialog.open) || fileViewer.open) return;
+  const bounds = drawerSurface.getBoundingClientRect();
+  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, workroomDrawers[0], true);
+  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, workroomDrawers[1], true);
+  }
+});
+drawerSurface.addEventListener("pointermove", moveDrawerGesture);
+drawerSurface.addEventListener("pointerup", event => finishDrawerGesture(event));
+drawerSurface.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+drawerSurface.addEventListener("click", event => {
+  if (!suppressDrawerClick) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  suppressDrawerClick = false;
+}, true);
+
+for (const dialog of workroomDrawers) {
+  dialog.addEventListener("pointerdown", event => {
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom) {
+      startDrawerGesture(event, dialog, false);
+    }
+  });
+  dialog.addEventListener("pointermove", moveDrawerGesture);
+  dialog.addEventListener("pointerup", event => finishDrawerGesture(event));
+  dialog.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+  dialog.addEventListener("click", event => {
+    const bounds = dialog.getBoundingClientRect();
+    const outside = event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom;
+    if (suppressDrawerClick) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      suppressDrawerClick = false;
+    } else if (event.target === dialog && outside) {
+      closeDrawer(dialog);
+    }
+  }, true);
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeDrawer(dialog);
+  });
+  dialog.addEventListener("close", () => {
+    syncDrawerButton(dialog, false);
+    resetDrawerPosition(dialog);
+  });
+}
+
 for (const [trigger, drawer] of [["open-history", "history"], ["open-tools", "tools-menu"]]) {
-  byId(trigger).addEventListener("click", () => byId(drawer).showModal());
+  byId(trigger).addEventListener("click", () => showDrawer(byId(drawer)));
+}
+for (const drawer of workroomDrawers) {
+  drawer.addEventListener("submit", event => {
+    if (event.target.getAttribute("method") !== "dialog") return;
+    event.preventDefault();
+    closeDrawer(drawer);
+  });
 }
 const toolPreference = "sienna.workroom.allow-tools";
 try { allowTools.checked = localStorage.getItem(toolPreference) !== "off"; } catch { /* Storage can be disabled. */ }

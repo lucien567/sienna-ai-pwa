@@ -14,7 +14,16 @@ function workroom(initialPreference) {
     append(...children) { this.children.push(...children); },
     insertBefore(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
-    scrollHeight: 0, scrollTop: 0, clientHeight: 0,
+    scrollHeight: 0, scrollTop: 0, clientHeight: 0, offsetWidth: 300,
+    style: { values: {}, setProperty(key, value) { this.values[key] = value; }, getPropertyValue(key) { return this.values[key] || ""; }, removeProperty(key) { delete this.values[key]; } },
+    classList: { add() {}, remove() {} },
+    setAttribute() {},
+    getBoundingClientRect: () => ({ left: 0, right: 400, top: 0, bottom: 800, width: 400 }),
+    setPointerCapture() { this.captured = true; },
+    hasPointerCapture() { return !!this.captured; },
+    releasePointerCapture() { this.captured = false; },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.listeners.close?.(); },
   });
   const realm = {
     document: {
@@ -29,12 +38,19 @@ function workroom(initialPreference) {
       getItem: () => preference,
       setItem: (_key, value) => { preference = value; },
     },
-    window: {},
+    window: { getSelection: () => "" },
+    clearTimeout() {},
+    setTimeout: callback => { callback(); return 1; },
+    matchMedia: () => ({ matches: true }),
     requestAnimationFrame() {},
   };
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
     "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };", realm);
-  return { realm, node: id => realm.document.getElementById(id), getPreference: () => preference };
+  const node = id => realm.document.getElementById(id);
+  node("history").dataset.drawerSide = "left";
+  node("tools-menu").dataset.drawerSide = "right";
+  node("workspace").hidden = false;
+  return { realm, node, getPreference: () => preference };
 }
 
 test("tool permission is on by default and stores a user's decision to turn it off", () => {
@@ -66,4 +82,37 @@ test("new approvals show the purpose and start with the exact command collapsed"
   assert.equal(node("approval-purpose").textContent, "查看 Git 状态");
   assert.equal(node("approval-command").textContent, "git status --short");
   assert.equal(node("approval-details").open, false);
+});
+
+test("workroom drawers reuse chat gesture thresholds, support both directions and keep scrolling and selection", () => {
+  const { node } = workroom();
+  const surface = node("workspace"), left = node("history"), right = node("tools-menu");
+  const event = (target, x, y, time, blocked = false) => ({
+    currentTarget: target, target: { closest: () => blocked },
+    isPrimary: true, pointerType: "touch", pointerId: 1,
+    clientX: x, clientY: y, timeStamp: time, preventDefault() {}, stopImmediatePropagation() {},
+  });
+  const swipe = (target, x, y, endX, endY, blocked = false) => {
+    target.listeners.pointerdown(event(target, x, y, 0, blocked));
+    target.listeners.pointermove(event(target, endX, endY, 500, blocked));
+    target.listeners.pointerup(event(target, endX, endY, 510, blocked));
+  };
+  swipe(surface, 45, 200, 48, 400);
+  assert.equal(left.open, false);
+  swipe(surface, 45, 200, 240, 205, true);
+  assert.equal(left.open, false);
+  swipe(surface, 45, 200, 240, 205);
+  assert.equal(left.open, true);
+  swipe(left, 250, 200, 50, 205);
+  assert.equal(left.open, false);
+  swipe(surface, 355, 200, 160, 205);
+  assert.equal(right.open, true);
+  swipe(right, 160, 200, 355, 205);
+  assert.equal(right.open, false);
+  swipe(surface, 45, 200, 70, 205);
+  assert.equal(left.open, false);
+  node("open-history").listeners.click();
+  assert.equal(left.open, true);
+  left.listeners.cancel({ preventDefault() {} });
+  assert.equal(left.open, false);
 });
