@@ -1301,9 +1301,15 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_validated_presentation_is_stored_without_exposing_action_markup(self):
         async def codex_reply(_conversation_id, _message_id, external, _attachments=()):
-            external["_reply_delta_observer"]("自然回复<home-act")
+            self.assertIn("Keep them out of your reply.", external["application_context"])
+            external["_reply_delta_observer"]("[message_")
+            external["_reply_delta_observer"]("id=18 sender_id=lucien]\n自然回复<home-act")
             external["_reply_delta_observer"]("ions>hidden</home-actions>")
-            return "自然回复<home-actions>hidden</home-actions>"
+            return "[message_id=18 sender_id=lucien]\n自然回复<home-actions>hidden</home-actions>"
+
+        def present_reply(text):
+            self.assertEqual(text, "自然回复<home-actions>hidden</home-actions>")
+            return "自然回复", {"version": 1, "actions": [{"type": "reading_invite", "book_id": "book-1"}]}
 
         coordinator = ReplyCoordinator(
             self.storage,
@@ -1313,10 +1319,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.executor,
             codex_reply,
             self.memory_observability,
-            present_reply=lambda _text: (
-                "自然回复",
-                {"version": 1, "actions": [{"type": "reading_invite", "book_id": "book-1"}]},
-            ),
+            present_reply=present_reply,
         )
         coordinator.executor.stream_enabled = True
         stream = self.events.stream("presentation")

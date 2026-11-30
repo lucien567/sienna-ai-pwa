@@ -1,4 +1,4 @@
-"use strict";
+import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
 const project = byId("project");
@@ -162,12 +162,27 @@ function resetTranscript() {
   cursor = 0;
 }
 
+function paintMessage(message) {
+  if (message.role !== "assistant") {
+    message.body.textContent = message.text;
+  } else if (!message.paintPending) {
+    message.paintPending = true;
+    requestAnimationFrame(() => {
+      message.paintPending = false;
+      const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+      renderMarkdown(message.body, message.text);
+      if (atBottom && message.body.isConnected) transcript.scrollTop = transcript.scrollHeight;
+    });
+  }
+}
+
 function appendMessage(role, text, delta) {
   if ((delta && lastMessage?.role === role) || (role === "assistant" && lastMessage?.delta && !delta)) {
-    if (delta) lastMessage.body.append(text);
-    else if (text.startsWith(lastMessage.body.textContent)) lastMessage.body.textContent = text;
-    else if (!lastMessage.body.textContent.endsWith(text)) lastMessage.body.append(text);
+    if (delta) lastMessage.text += text;
+    else if (text.startsWith(lastMessage.text)) lastMessage.text = text;
+    else if (!lastMessage.text.endsWith(text)) lastMessage.text += text;
     lastMessage.delta = delta;
+    paintMessage(lastMessage);
     return;
   }
   const element = document.createElement("article");
@@ -178,11 +193,11 @@ function appendMessage(role, text, delta) {
   label.className = "message-label";
   label.textContent = role === "user" ? "你" : agentLabels[current.agent];
   body.className = "message-text";
-  body.textContent = text;
   element.append(label, body);
   empty.hidden = true;
   transcript.append(element);
-  lastMessage = { role, body, delta };
+  lastMessage = { role, body, text, delta };
+  paintMessage(lastMessage);
 }
 
 function appendEvent(event, historical = false) {

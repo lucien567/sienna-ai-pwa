@@ -45,6 +45,7 @@ from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
+from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
     ModelInput,
     build_model_input,
@@ -420,6 +421,8 @@ async def prepare_chat_prompt(
     messages = _reading_projection_messages(
         body.conversation_id, body.current_message_id, messages,
     )
+    if daily_chat(body.conversation_id):
+        messages = [dict(item, text=dialogue_text(item)) for item in messages]
     summary_options = storage.get_summary_settings()
     projection = await project_context(
         messages, context_state,

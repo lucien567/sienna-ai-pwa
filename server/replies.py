@@ -16,6 +16,7 @@ from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
 from server.space_context import ActionStreamFilter
+from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.storage import ChatStorage
@@ -69,12 +70,17 @@ def public_message(row: dict[str, object]) -> dict[str, object]:
     role = str(row["role"])
     sender_id = str(row.get("sender_id") or "")
     bridge_turn = role == "user" and sender_id.startswith("xinchao-bridge-")
+    text = presentation.get("prose", row["text"])
+    if role == "assistant" and daily_chat(row.get("conversation_id")) and isinstance(text, str):
+        text = strip_reply_headers(text)
+        if "prose" in presentation:
+            presentation["prose"] = text
     return {
         "id": row["id"],
         "ts": row["created_at"],
         "from": "bridge" if bridge_turn else ("human" if role == "user" else "ai"),
         "kind": "bridge" if bridge_turn else ("user" if role == "user" else "reply"),
-        "text": presentation.get("prose", row["text"]),
+        "text": text,
         "meta": {
             "conversation_id": row["conversation_id"],
             "sender_id": row["sender_id"],
@@ -804,6 +810,7 @@ class ReplyCoordinator:
             )
             delta_sequence = 0
             action_filter = ActionStreamFilter()
+            header_filter = ReplyHeaderFilter() if daily_chat(conversation_id) else None
 
             def publish_visible_delta(delta: str) -> None:
                 nonlocal delta_sequence
@@ -817,10 +824,13 @@ class ReplyCoordinator:
                 )
                 phase_times.setdefault("first_published_delta", time.monotonic())
 
+            def visible_prose(delta: str) -> None:
+                publish_visible_delta(header_filter.feed(delta) if header_filter else delta)
+
             def reply_delta(delta: str) -> None:
                 if not stream_enabled or independent_auto or not delta:
                     return
-                publish_visible_delta(action_filter.feed(delta))
+                visible_prose(action_filter.feed(delta))
 
             try:
                 cross_space = (
@@ -841,6 +851,11 @@ class ReplyCoordinator:
             application_context = "\n\n".join(
                 part for part in (
                     application_context,
+                    (
+                        "Conversation headers beginning [message_id= are internal metadata. "
+                        "Use them to identify messages and speakers. Keep them out of your reply."
+                        if header_filter else ""
+                    ),
                     action_instruction,
                     voice_instruction,
                     (
@@ -953,7 +968,15 @@ class ReplyCoordinator:
             usage = result.get("usage") if isinstance(result, dict) else None
             usage = usage if isinstance(usage, dict) else {}
             if stream_enabled and not independent_auto:
-                publish_visible_delta(action_filter.finish())
+                visible_prose(action_filter.finish())
+                if header_filter:
+                    publish_visible_delta(header_filter.finish())
+            if header_filter:
+                clean_reply = strip_reply_headers(reply_text)
+                if clean_reply != reply_text:
+                    # A resumable provider may still hold the unsanitized reply.
+                    next_thread_id = ""
+                    reply_text = clean_reply
             if independent_auto:
                 # The draft was not streamed or published. Only publish after
                 # newer manual turns have finished and the draft was reconciled.
