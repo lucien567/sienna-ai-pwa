@@ -2,14 +2,14 @@
   color-scheme: light;
   font: 16px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
   color: #594b3d;
-  background: #fff7ec;
+  background: #F1EAE0;
   --ink: #594b3d;
   --accent: #a58a6e;
   --aux: #8f8171;
   --muted: #756657;
   --user-bubble: #e4d3bd;
-  --paper: #fffaf3;
-  --card: #fffdf8;
+  --paper: #FFFCF7;
+  --card: #FFFCF7;
   --border: #ddcbb6;
 }
 * { box-sizing: border-box; }

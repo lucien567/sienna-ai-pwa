@@ -2573,9 +2573,9 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
   --version-accent: #a58a6e;
   --version-aux: #8f8171;
   --version-border: #ddcbb6;
-  --version-paper: #fffaf3;
+  --version-paper: #FFFCF7;
   color: var(--version-ink);
-  background: #fff3e5;
+  background: #F1EAE0;
   border: 1px solid var(--version-border);
   border-radius: 18px;
   padding: clamp(10px, 3vw, 18px);
@@ -2594,12 +2594,12 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
 #mobileUpdates summary .version-note { font-weight: 400; margin-inline-start: 4px; }
 #mobileUpdates label { display: block; margin: 4px 0; font-size: .85rem; }
 #mobileUpdates select { width: 100%; min-width: 0; max-width: 100%; }
-#mobileUpdates select, #mobileUpdates button { min-height: 42px; border: 1px solid var(--version-accent); border-radius: 10px; color: var(--version-ink); background: #fffdf8; }
+#mobileUpdates select, #mobileUpdates button { min-height: 42px; border: 1px solid var(--version-accent); border-radius: 10px; color: var(--version-ink); background: #FFFCF7; }
 #mobileUpdates .version-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 #mobileUpdates .version-actions #deployUpdate { background: #e4d3bd; }
 #mobileUpdates .version-entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--version-border); font-size: .85rem; }
 #mobileUpdates .version-entry span { min-width: 0; overflow-wrap: anywhere; }
 #mobileUpdates .version-history { margin-top: 6px; border-top: 1px solid var(--version-border); }
 
-#settingsView:has(#mobileUpdates:not(.hidden)) { background: #fff7ec; color: #594b3d; }
-#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header { background: #fffaf3; border-color: #ddcbb6; }
+#settingsView:has(#mobileUpdates:not(.hidden)) { background: #F1EAE0; color: #594b3d; }
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header { background: #FFFCF7; border-color: #ddcbb6; }
