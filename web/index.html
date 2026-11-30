@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="theme-color" content="#eaf4ff">
+  <meta name="theme-color" content="#F1EAE0">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=66">
+  <link rel="manifest" href="manifest.webmanifest?v=67">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=124">
+  <link rel="stylesheet" href="app.css?v=125">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -111,11 +111,9 @@
       <div class="settings-content">
         <nav id="settingsCategories" data-cp-group="off" class="settings-categories" aria-label="设置分类">
           <button type="button" data-cp="tiny" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-cp="tiny" data-settings-target="memory"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆与摘要</strong><small>记忆中心与会话摘要管理</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
-          <button type="button" data-cp="tiny" data-settings-target="updates"><span class="settings-category-icon" aria-hidden="true">↻</span><span><strong>版本与更新</strong><small>查看版本、部署与回退</small></span><span aria-hidden="true">›</span></button>
         </nav>
         <section class="settings-section version-panel hidden" data-settings-category="updates" id="mobileUpdates">
           <div class="version-card version-overview">
@@ -360,14 +358,6 @@
             </article>
           </div>
         </section>
-        <section class="settings-section settings-row hidden" data-settings-category="memory">
-          <div><h2>记忆中心</h2><p class="muted">查看真正写入的记忆，以及每次回复实际携带的记忆。</p></div>
-          <button id="openMemoryCenter" class="secondary-button" type="button">查看</button>
-        </section>
-        <section class="settings-section settings-row hidden" data-settings-category="memory">
-          <div><h2>会话摘要</h2><p class="muted">查看和编辑普通聊天、共读的会话摘要。</p></div>
-          <button id="openConversationSummary" class="secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog">查看</button>
-        </section>
         <section class="settings-section settings-row hidden" data-settings-category="notifications">
           <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
           <button id="pushButton" class="secondary-button" type="button">通知</button>
@@ -377,11 +367,12 @@
 
     <section id="memoryView" class="view memory-view hidden" aria-labelledby="memoryTitle">
       <div class="page-header">
-        <button id="memoryBack" class="plain-button" type="button" aria-label="返回设置">‹</button>
+        <button id="memoryBack" class="plain-button" type="button" aria-label="返回上一级">‹</button>
         <h1 id="memoryTitle">记忆中心</h1>
         <span aria-hidden="true"></span>
       </div>
       <div class="memory-content">
+        <button id="openConversationSummary" class="memory-summary-entry secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog"><span><strong>会话摘要</strong><small>查看、编辑与全家摘要设置</small></span><span aria-hidden="true">›</span></button>
         <div class="memory-tabs" data-cp-group role="tablist" aria-label="记忆记录类型">
           <button id="memoryAllTab" type="button" role="tab" aria-selected="true">全部记录</button>
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
@@ -489,7 +480,7 @@
         <div class="reading-dialog-head"><strong id="readingAppearanceTitle">阅读设置</strong><button id="readingAppearanceClose" type="button" aria-label="关闭阅读设置">关闭</button></div>
         <p class="reading-appearance-description">选择喜欢的纸张颜色，调到舒服的字号。</p>
         <div class="reading-palette-options" data-cp-group="off" role="group" aria-label="纸张配色">
-          <button type="button" data-cp="press" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>原版冰蓝</span></button>
+          <button type="button" data-cp="press" class="reading-palette-choice reading-palette-blue" data-reading-theme="blue" aria-pressed="true"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>奶油杏色</span></button>
           <button type="button" data-cp="press" class="reading-palette-choice reading-palette-day" data-reading-theme="day" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>日间暖白</span></button>
           <button type="button" data-cp="press" class="reading-palette-choice reading-palette-warm" data-reading-theme="warm" aria-pressed="false"><span class="reading-palette-swatch"><i></i><i></i><i></i></span><span>夜间暖纸</span></button>
         </div>
@@ -550,10 +541,10 @@
       <button id="closeSettingsDrawer" class="drawer-trigger" type="button" aria-label="关闭设置分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     </div>
     <nav id="settingsDrawerCategories" data-cp-group="off" class="settings-categories drawer-settings-categories" aria-label="小家功能">
-      <button id="homeMemory" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆中心</strong><small>重要记忆与历史记录</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeMemory" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆中心</strong><small>记忆记录与会话摘要</small></span><span aria-hidden="true">›</span></button>
       <button id="homeReading" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/></svg></span><span><strong>共读书房</strong><small>一起读书</small></span><span aria-hidden="true">›</span></button>
-      <button id="homeWorkroom" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16v13H4ZM9 7V4h6v3M4 12h16"/></svg></span><span><strong>开发工作间</strong><small>Codex 与 Pi</small></span><span aria-hidden="true">›</span></button>
-      <button id="homeSettings" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5h4v4h-4ZM6 15h4v4H6Z"/></svg></span><span><strong>设置</strong><small>连接、个性化与版本更新</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeWorkroom" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16v13H4ZM9 7V4h6v3M4 12h16"/></svg></span><span><strong>开发工作间</strong><small>Codex、Pi 与版本更新</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeSettings" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5h4v4h-4ZM6 15h4v4H6Z"/></svg></span><span><strong>设置</strong><small>连接、个性化、通知与诊断</small></span><span aria-hidden="true">›</span></button>
       <p class="drawer-home-signature">S × L</p>
     </nav>
   </dialog>
@@ -689,6 +680,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=140"></script>
+  <script type="module" src="app.js?v=141"></script>
 </body>
 </html>

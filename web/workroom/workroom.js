@@ -2,7 +2,7 @@ import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
 const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
-byId("workroomReturn").href = "/#/" + returnView;
+byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
 const project = byId("project");
 const agent = byId("agent");
 const model = byId("model");
@@ -1029,7 +1029,7 @@ byId("preview-app").addEventListener("click", async () => {
   byId("release-status").textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManager("/preview/start", "POST", { kind: "local", session_id: current.id });
-    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}`;
+    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}&origin=${returnView}`;
   } catch (error) {
     byId("release-status").textContent = error.message;
     button.disabled = false;
@@ -1081,6 +1081,13 @@ byId("pull-form").addEventListener("submit", event => {
   });
 });
 
+byId("workroomVersions").addEventListener("click", event => {
+  event.preventDefault();
+  const query = new URLSearchParams({ from: "workroom", return: returnView });
+  if (current?.id) query.set("workroom_session", current.id);
+  location.href = "/?" + query + "#/settings";
+});
+
 async function boot() {
   try {
     try {
@@ -1104,6 +1111,7 @@ async function boot() {
     newSession();
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);
+    if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {
     status.textContent = "连接失败";
     displayError(error, error.status === 401);

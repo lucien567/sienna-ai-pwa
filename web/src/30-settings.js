@@ -1182,7 +1182,7 @@ document.querySelector("#previewUpdate")?.addEventListener("click", async () => 
   status.textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManagerRequest("/preview/start", "POST", target);
-    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings`;
+    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings&back=${encodeURIComponent(location.search)}`;
   } catch (error) { status.textContent = error.message; }
 });
 

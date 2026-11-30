@@ -8,7 +8,11 @@ try { target = JSON.parse(query.get("target") || "null"); } catch { target = nul
 if (session) target = { kind: "local", session_id: session };
 const status = document.querySelector("#preview-status");
 const frame = document.querySelector("#app-preview");
-const workroomUrl = session ? `/workroom/?session=${encodeURIComponent(session)}` : "/#/settings";
+const origin = query.get("origin") === "chat" ? "chat" : "home";
+const back = new URLSearchParams(query.get("back") || "");
+const versionBack = new URLSearchParams({ from: "workroom", return: back.get("return") === "chat" ? "chat" : "home" });
+if (back.get("workroom_session")) versionBack.set("workroom_session", back.get("workroom_session"));
+const workroomUrl = session ? `/workroom/?session=${encodeURIComponent(session)}&return=${origin}&tools=1` : "/?" + versionBack + "#/settings";
 
 let sessionRenewal;
 

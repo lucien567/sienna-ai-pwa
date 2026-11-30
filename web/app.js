@@ -287,13 +287,46 @@ function showView() {
     if (!messageNodes.size || followLatest) schedulePinToLatest();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
-  if (active === "settings") loadSettings();
+  if (active === "settings") {
+    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
+    loadSettings();
+  }
   if (active === "memory") loadMemoryList(true);
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
+  restoreFunctionDrawer();
 }
 
+const versionEntry = new URLSearchParams(location.search).get("from") === "workroom";
+let versionEntryOpened = false;
+const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
+const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+let drawerFunctionOrigin = "";
+function enterDrawerFunction() {
+  drawerFunctionOrigin = currentView();
+  window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
+  closeDrawer(settingsDrawer, false);
+}
+function restoreFunctionDrawer() {
+  const url = new URL(location.href);
+  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
+  const next = { ...window.history.state };
+  delete next.restoreFunctions;
+  url.searchParams.delete("drawer");
+  window.history.replaceState(next, "", url);
+  drawerFunctionOrigin = "";
+  showSettingsDrawer();
+}
+function returnFromDrawerFunction(target) {
+  if (drawerFunctionOrigin === target) {
+    window.history.back();
+  } else {
+    go(target);
+  }
+}
 function go(view) {
   location.hash = `#/${view}`;
 }
@@ -2355,7 +2388,7 @@ document.querySelector("#previewUpdate")?.addEventListener("click", async () => 
   status.textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManagerRequest("/preview/start", "POST", target);
-    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings`;
+    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings&back=${encodeURIComponent(location.search)}`;
   } catch (error) { status.textContent = error.message; }
 });
 
@@ -4764,17 +4797,25 @@ document.querySelector("#enterChat").addEventListener("click", () => { closeConv
 document.querySelector("#homeConversations").addEventListener("click", openConversations);
 document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#homeSettings").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openSettings(currentView()); });
-document.querySelector("#homeMemory").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openMemoryCenter(); });
-document.querySelector("#homeReading").addEventListener("click", () => { closeDrawer(settingsDrawer, false); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
-document.querySelector("#homeWorkroom").addEventListener("click", () => { closeDrawer(settingsDrawer, false); location.href = "/workroom/?return=" + (currentView() === "chat" ? "chat" : "home"); });
+document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
+document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
+document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  if (activeSettingsCategory === "updates") {
+    if (versionEntry) location.href = workroomBackUrl();
+    else { location.href = "/workroom/?tools=1&return=home"; }
+  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
-  else go(settingsReturnView);
+  else returnFromDrawerFunction(settingsReturnView);
 });
-document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#memoryBack").addEventListener("click", () => go(memoryReturnView));
+document.querySelector("#memoryBack").addEventListener("click", () => returnFromDrawerFunction(memoryReturnView));
+document.querySelector("#readingReturn").addEventListener("click", event => {
+  if (!drawerFunctionOrigin) return;
+  event.stopImmediatePropagation();
+  returnFromDrawerFunction(drawerFunctionOrigin);
+}, true);
+window.addEventListener("pageshow", restoreFunctionDrawer);
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));

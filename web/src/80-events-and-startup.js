@@ -298,17 +298,25 @@ document.querySelector("#enterChat").addEventListener("click", () => { closeConv
 document.querySelector("#homeConversations").addEventListener("click", openConversations);
 document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#homeSettings").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openSettings(currentView()); });
-document.querySelector("#homeMemory").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openMemoryCenter(); });
-document.querySelector("#homeReading").addEventListener("click", () => { closeDrawer(settingsDrawer, false); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
-document.querySelector("#homeWorkroom").addEventListener("click", () => { closeDrawer(settingsDrawer, false); location.href = "/workroom/?return=" + (currentView() === "chat" ? "chat" : "home"); });
+document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
+document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
+document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  if (activeSettingsCategory === "updates") {
+    if (versionEntry) location.href = workroomBackUrl();
+    else { location.href = "/workroom/?tools=1&return=home"; }
+  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
-  else go(settingsReturnView);
+  else returnFromDrawerFunction(settingsReturnView);
 });
-document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#memoryBack").addEventListener("click", () => go(memoryReturnView));
+document.querySelector("#memoryBack").addEventListener("click", () => returnFromDrawerFunction(memoryReturnView));
+document.querySelector("#readingReturn").addEventListener("click", event => {
+  if (!drawerFunctionOrigin) return;
+  event.stopImmediatePropagation();
+  returnFromDrawerFunction(drawerFunctionOrigin);
+}, true);
+window.addEventListener("pageshow", restoreFunctionDrawer);
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
