@@ -12,12 +12,12 @@ proot-distro install debian
 proot-distro login debian
 ```
 
-在 Debian 中用已有的 GitHub 授权检出小家（PR 验收期间检出部署分支）：
+在 Debian 中用已有的 GitHub 授权检出正式基线 `main`：
 
 ```sh
 apt update && apt install -y git python3 python3-venv util-linux
 cd ~
-git clone https://github.com/lucien567/sienna-ai-pwa.git
+git clone --branch main https://github.com/lucien567/sienna-ai-pwa.git
 cd sienna-ai-pwa
 python3 -m venv .venv-reading
 .venv-reading/bin/python -m pip install --no-deps http-ece==1.2.1
@@ -89,6 +89,11 @@ npm install --prefix "$HOME/.local/share/sienna-pi" @earendil-works/pi-coding-ag
 可在小家的私有配置文件里设置 `PI_BIN`。Codex 可使用之前登录的 Termux
 配置。工作间的任务、会话和工具日志单独保存。
 
+可在手机服务的本机 `config` 中设置 `WORKROOM_PROJECT_ROOT`，指定
+`WORKROOM_PROJECTS_ROOT` 下一个实际项目目录的绝对路径。重启网页服务后，
+Codex 和 Pi 新会话会默认选中该项目，已有会话沿用各自的项目。开始新任务前，
+获取最新的 `origin/main` 并检查项目分支和本地修改。
+
 开发工具需在每轮任务中主动启用。Pi 的文件工具限定于当前项目，命令会显示
 原文并要求逐条确认。Codex 的可写沙箱根为当前项目，原生 Shell 保持关闭；
 命令仍通过工作间逐条审批。批准的命令以手机上 Termux 的普通权限执行，只批准你
@@ -108,5 +113,9 @@ Shell 仍须逐条批准，网络/GitHub 写入也只在批准的命令或确认
 `proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh`。
 
 版本管理由独立的 Debian 管理进程运行，仅监听 `127.0.0.1:18789`，FastAPI 重启不会中断部署任务。按上面的命令单独启动管理进程；停止/重启网页服务不会停止它。若只需应急启动网页，可单独运行第二条命令，无需管理进程。管理状态、任务记录和令牌在 `run/`，令牌权限为 0600。设置页可检查分支/PR、查看版本和部署记录；部署或回退前会要求确认。每次切换代码前会在 `data/deploy-backups/` 创建独立 SQLite 备份（最多保留 10 份），不会把正式数据目录放入代码工作树。
+
+版本管理返回 503 时，先检查管理进程是否在线。正式部署后重启管理进程时，
+管理进程所在的 PRoot 会话可能同时带走它启动的网页服务。确认网页离线后，
+从 Termux 使用上面的独立网页启动命令恢复。
 
 开发工作间可预览本地项目；设置页可预览选定分支或 PR。预览按需分配独立 loopback 端口，使用单独代码工作树、空数据库及隔离的模型配置/上传目录，不读取正式服务密钥。预览工具栏可返回开发会话、继续修改、刷新、确认部署或关闭预览；闲置约 30 分钟会自动停止。原有静态 HTML 预览仍可使用。部署/回退失败时管理进程尝试恢复此前代码与对应数据库备份；若自动恢复无法确认，会显示应急恢复提示，不会把任务标记为成功。
