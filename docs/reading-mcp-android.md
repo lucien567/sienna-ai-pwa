@@ -73,22 +73,36 @@ proot-distro login debian -- sh /root/sienna-ai-pwa/scripts/stop-reading-mobile.
 
 ## Termux 独立 Pi
 
-已安装 Pi 和小家的 Debian 环境后，从 Termux 的开发检出目录运行：
+已安装 Pi 和小家的 Debian 环境，并且 Termux 有 `python3` 后，从小家的 Termux 开发检出目录运行：
 
 ```sh
 sh scripts/start-termux-pi.sh
 ```
 
-启动器读取小家保存的兼容 API 连接与模型，通过仅绑定本机的临时转发传递请求。
+也可以从任意目录通过脚本的绝对路径启动，例如
+`sh "$HOME/sienna-ai-pwa/scripts/start-termux-pi.sh"`。Pi 默认进入脚本所在的小家开发检出目录。
+
+启动器直接读取小家保存的兼容 API 连接与模型，通过仅绑定本机的临时转发传递请求。
+Pi 在 Termux 中运行，Debian 只运行转发进程。网页和版本管理服务停机时也可以启动 Pi。
 API Key 只在转发进程中使用。Pi 继续使用原生的 `/model`、`/thinking`、
 `/new`、`/resume` 和 `/compact`。服务商和模型支持的推理档位可能不同。
 同一 API 类型下，优先选择小家当前启用的配置。连接变更后重新启动 Pi 即可读取最新配置。
 也可以给脚本传入 Pi 参数，例如 `--continue`、`--resume` 或 `--list-models`。
 
 独立会话保存在 Termux 的 `~/.local/share/sienna-pi-terminal/sessions/`。
-小家网页工作间仍使用自己的会话与工具权限。Termux 入口使用 Pi 原生的本地开发工具，
-按当前 Termux 权限执行。首次开始开发前按仓库规则从最新 `origin/main` 建临时分支。
-该入口使用所选 API 服务商的账号和额度。
+小家网页工作间仍使用自己的会话与工具权限。Termux 入口可以读写项目文件、执行命令，
+并使用 Termux 已有的 Git、GitHub CLI 登录和 SSH 配置。新任务按仓库规则从最新
+`origin/main` 建临时分支，先提交 PR，再按授权部署。该入口使用所选 API 服务商的账号和额度。
+
+小家离线时，也可以在独立 Pi 中检查和修复开发检出目录。需要恢复正式服务时，
+在 Pi 的命令工具或 Termux 中运行已有的启动命令：
+
+```sh
+proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-mobile-manager.sh
+proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh
+```
+
+正式运行目录与开发检出目录分开，修复提交仍走现有的验收和部署流程。
 
 ## 开发工作间
 
