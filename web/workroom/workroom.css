@@ -176,3 +176,12 @@ input[type="checkbox"] { accent-color: #86694e; }
 .fields .path-choice { display: flex; align-items: start; gap: .3rem; overflow-wrap: anywhere; }
 #pulls a { color: var(--ink); overflow-wrap: anywhere; }
 .workroom-release-actions { display: flex; flex-wrap: wrap; gap: .35rem; }
+
+/* Theme browser feedback without disabling normal text selection/copying. */
+:root, * {
+  -webkit-tap-highlight-color: rgba(165, 138, 110, .24);
+  caret-color: var(--ink);
+}
+::selection { background: var(--user-bubble); color: var(--ink); }
+button:not(:disabled):active, summary:active, .back:active { background-color: #e4d3bd66; }
+input:focus, textarea:focus, select:focus { border-color: var(--accent); }
