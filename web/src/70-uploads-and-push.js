@@ -406,7 +406,75 @@ function urlBase64ToUint8Array(value) {
   return Uint8Array.from(data, char => char.charCodeAt(0));
 }
 
+const localNotificationTest = document.querySelector("#localNotificationTest");
+const localNotificationStatus = document.querySelector("#localNotificationStatus");
+let localNotificationSettings;
+let notificationPresenceClient;
+
+async function localNotificationRequest(path = "", method = "GET", data) {
+  const response = await fetch(`${API}/app/local-notifications${path}`, {
+    method,
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "无法连接通知服务");
+  return result;
+}
+
+function showLocalNotificationSettings(settings) {
+  localNotificationSettings = settings;
+  pushButton.textContent = settings.enabled ? "通知✓" : "通知";
+  pushButton.setAttribute("aria-pressed", String(settings.enabled));
+  pushButton.disabled = Boolean(settings.error && !settings.enabled);
+  localNotificationTest.hidden = false;
+  localNotificationTest.disabled = Boolean(settings.error);
+  localNotificationStatus.textContent = settings.error ||
+    "锁屏提醒需要允许 Termux:API 通知，并保持小家在 Termux 中运行。";
+}
+
+function reportNotificationPresence(leaving = false) {
+  if (!notificationPresenceClient) return;
+  const visible = !leaving && document.visibilityState === "visible" && currentView() === "chat";
+  fetch(`${API}/app/local-notifications/presence`, {
+    method: "POST",
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify({ client: notificationPresenceClient, conversation: visible ? conversationId : "" }),
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function startNotificationPresence() {
+  if (notificationPresenceClient) return;
+  notificationPresenceClient = crypto.randomUUID();
+  document.addEventListener("visibilitychange", () => reportNotificationPresence());
+  window.addEventListener("pagehide", () => reportNotificationPresence(true));
+  window.addEventListener("pageshow", () => reportNotificationPresence());
+  window.setInterval(() => {
+    if (document.visibilityState === "visible" && currentView() === "chat") reportNotificationPresence();
+  }, 5000);
+  reportNotificationPresence();
+}
+
+localNotificationTest.addEventListener("click", async () => {
+  localNotificationTest.disabled = true;
+  try {
+    await localNotificationRequest("/test", "POST");
+    localNotificationStatus.textContent = "已向安卓提交通知。若未收到，请检查 Termux:API 的通知及锁屏显示权限。";
+  } catch (error) {
+    localNotificationStatus.textContent = error.message;
+  } finally {
+    localNotificationTest.disabled = false;
+  }
+});
+
 async function refreshPushButton() {
+  const settings = await localNotificationRequest();
+  if (settings.mode === "android") {
+    showLocalNotificationSettings(settings);
+    if (!settings.error) startNotificationPresence();
+    return;
+  }
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     pushButton.disabled = true;
     pushButton.title = "这台设备不支持网页通知";
@@ -419,6 +487,16 @@ async function refreshPushButton() {
 
 async function togglePush() {
   pushButton.disabled = true;
+  if (localNotificationSettings) {
+    try {
+      const settings = await localNotificationRequest("", "PUT", { enabled: !localNotificationSettings.enabled });
+      showLocalNotificationSettings(settings);
+    } catch (error) {
+      localNotificationStatus.textContent = error.message;
+      pushButton.disabled = false;
+    }
+    return;
+  }
   try {
     const registration = await navigator.serviceWorker.ready;
     const existing = await registration.pushManager.getSubscription();

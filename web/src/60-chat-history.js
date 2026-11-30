@@ -161,7 +161,29 @@ function connectStream() {
 }
 
 async function enter(forceHome = false) {
-  await loadConversation();
+  const link = new URL(location.href);
+  const target = link.searchParams.get("notification_conversation");
+  if (target && target.length <= 100) {
+    const previous = conversationId;
+    conversationId = target;
+    try {
+      if (await loadConversation()) {
+        localStorage.setItem(CONVERSATION_KEY, target);
+      } else {
+        conversationId = previous;
+        await loadConversation();
+      }
+    } catch (error) {
+      conversationId = previous;
+      throw error;
+    }
+    forceHome = false;
+    link.searchParams.delete("notification_conversation");
+    link.hash = "#/chat";
+    window.history.replaceState(null, "", link);
+  } else {
+    await loadConversation();
+  }
   startup.classList.add("hidden");
   login.classList.add("hidden");
   app.classList.remove("hidden");
@@ -177,6 +199,7 @@ async function enter(forceHome = false) {
 
 async function loadConversation() {
   const requestedId = conversationId;
+  reportNotificationPresence();
   send.disabled = true;
   stream?.close();
   resetLiveReplyPaint();
@@ -201,6 +224,7 @@ async function loadConversation() {
       updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
     }
     connectStream();
+    return conversation;
   } finally {
     if (requestedId === conversationId) {
       send.disabled = false;

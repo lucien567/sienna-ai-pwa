@@ -57,6 +57,7 @@ from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, readi
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
+from server.mobile_notifications import MobileNotifications
 from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
 from server.xinchao_bridge import parse_bridge_envelope
@@ -65,6 +66,14 @@ from server.xinchao_bridge import parse_bridge_envelope
 _ROOT = Path(__file__).resolve().parents[1]
 _DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
 _MOBILE_PORT = os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "")
+mobile_notifications = (
+    MobileNotifications(
+        _DATA_ROOT / "mobile-notifications.enabled",
+        _MOBILE_PORT,
+        preview=bool(os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE")),
+    )
+    if _MOBILE_PORT else None
+)
 
 
 class PwaStaticFiles(StaticFiles):
@@ -630,6 +639,7 @@ reply_coordinator = ReplyCoordinator(
     present_reply=space_continuity.present_reply,
     settle_reading_action=lambda *args: settle_reading_action(*args),
     voice_service=voice_service,
+    mobile_notify_reply=mobile_notifications.notify_reply if mobile_notifications else None,
 )
 
 
@@ -1323,6 +1333,55 @@ async def use_provider_profile(provider: str, profile_id: str):
         return {"claude": await local_executor.use_profile(provider, profile_id)}
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
+
+
+class MobileNotificationSetting(BaseModel):
+    enabled: bool
+
+
+class MobileNotificationPresence(BaseModel):
+    client: str = Field(min_length=1, max_length=64)
+    conversation: str = Field(max_length=100)
+
+
+@app.get("/relay/app/local-notifications")
+async def local_notification_status():
+    if not mobile_notifications:
+        return {"mode": "web_push"}
+    return {
+        "mode": "android",
+        "enabled": mobile_notifications.enabled(),
+        "error": mobile_notifications.unavailable_reason(),
+    }
+
+
+@app.put("/relay/app/local-notifications")
+async def update_local_notifications(body: MobileNotificationSetting):
+    if not mobile_notifications:
+        raise HTTPException(404, "当前服务不支持安卓通知")
+    if body.enabled and (reason := mobile_notifications.unavailable_reason()):
+        raise HTTPException(503, reason)
+    try:
+        mobile_notifications.set_enabled(body.enabled)
+    except OSError:
+        raise HTTPException(503, "无法保存通知设置，请检查小家的本地数据目录")
+    return await local_notification_status()
+
+
+@app.post("/relay/app/local-notifications/test")
+async def test_local_notifications():
+    if not mobile_notifications:
+        raise HTTPException(404, "当前服务不支持安卓通知")
+    if reason := await mobile_notifications.send(test=True):
+        raise HTTPException(503, reason)
+    return {"ok": True}
+
+
+@app.post("/relay/app/local-notifications/presence", status_code=204)
+async def update_local_notification_presence(body: MobileNotificationPresence):
+    if mobile_notifications and not mobile_notifications.preview:
+        mobile_notifications.mark_presence(body.client, body.conversation)
+    return Response(status_code=204)
 
 
 @app.get("/relay/app/vapid_public")

@@ -173,12 +173,14 @@ class ReplyCoordinator:
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
+        mobile_notify_reply: Callable[[str], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
         self.memory = memory
         self.executor = executor
+        self.mobile_notify_reply = mobile_notify_reply
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
@@ -1080,11 +1082,14 @@ class ReplyCoordinator:
                 diagnostic["estimated_input_tokens"], diagnostic["input_tokens"],
                 diagnostic["cached_input_tokens"], diagnostic["cache_hit_percent"],
             )
-            if not publication["active_subscribers"] and not conversation_id.startswith("reading-"):
+            if not conversation_id.startswith("reading-"):
                 try:
-                    await self.executor.notify_reply(int(assistant["id"]))
+                    if self.mobile_notify_reply:
+                        await self.mobile_notify_reply(conversation_id)
+                    elif not publication["active_subscribers"]:
+                        await self.executor.notify_reply(int(assistant["id"]))
                 except Exception:
-                    _LOG.warning("Web Push notification failed", exc_info=True)
+                    _LOG.warning("Reply notification failed", exc_info=True)
             try:
                 xinchao_settlement: dict[str, object] | None = None
                 if source_sender_id == "co-reading" and effective_memory_eligible:

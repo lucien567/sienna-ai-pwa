@@ -359,8 +359,15 @@
           </div>
         </section>
         <section class="settings-section settings-row hidden" data-settings-category="notifications">
-          <div><h2>通知</h2><p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p></div>
-          <button id="pushButton" class="secondary-button" type="button">通知</button>
+          <div>
+            <h2>通知</h2>
+            <p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p>
+            <p id="localNotificationStatus" class="muted" role="status"></p>
+          </div>
+          <div>
+            <button id="pushButton" class="secondary-button" type="button">通知</button>
+            <button id="localNotificationTest" class="secondary-button" type="button" hidden>测试通知</button>
+          </div>
         </section>
       </div>
     </section>
@@ -689,6 +696,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=142"></script>
+  <script type="module" src="app.js?v=143"></script>
 </body>
 </html>

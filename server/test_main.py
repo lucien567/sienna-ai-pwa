@@ -898,6 +898,30 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.storage.history("sse-chat", 0, 10)), 2)
         await stream.aclose()
 
+    async def test_local_notification_switch_and_test_are_authenticated_and_independent(self):
+        from server.mobile_notifications import MobileNotifications
+
+        path = "/relay/app/local-notifications"
+        headers = await self.login_headers()
+        notifier = MobileNotifications(Path(self.temporary_directory.name) / "enabled", "18788")
+        with (
+            patch("server.main.mobile_notifications", notifier),
+            patch.object(notifier, "unavailable_reason", return_value=""),
+            patch.object(notifier, "send", return_value=""),
+        ):
+            denied = await self.request("PUT", path, {"enabled": True})
+            self.assertEqual(denied.status_code, 401)
+            self.assertFalse((await self.request("GET", path, headers=headers)).json()["enabled"])
+            self.assertTrue((await self.request("PUT", path, {"enabled": True}, headers)).json()["enabled"])
+            self.assertFalse((await self.request("PUT", path, {"enabled": False}, headers)).json()["enabled"])
+            self.assertEqual((await self.request("POST", path + "/test", {}, headers)).status_code, 200)
+            notifier.send.assert_awaited_once_with(test=True)
+            self.assertFalse(notifier.enabled())
+            notifier.send.return_value = "请检查系统通知权限"
+            problem = await self.request("POST", path + "/test", {}, headers)
+            self.assertEqual(problem.status_code, 503)
+            self.assertIn("权限", problem.json()["error"])
+
     async def test_settings_and_push_call_only_explicit_service_actions(self):
         headers = await self.login_headers()
         capabilities = [{
