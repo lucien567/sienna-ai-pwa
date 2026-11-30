@@ -1,4 +1,4 @@
-"use strict";
+import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
 const project = byId("project");
@@ -35,6 +35,7 @@ let fileRequest = 0;
 let previewContent;
 let gitRevision = 0;
 let gitState;
+let replyErrorVisible = false;
 const drafts = new Map();
 
 async function api(path, method = "GET", payload) {
@@ -57,7 +58,8 @@ function sessionPath(id = current.id) {
   return `/sessions/${encodeURIComponent(id)}`;
 }
 
-function displayError(error, allowHome = false) {
+function displayError(error, allowHome = false, recoverWithReply = false) {
+  replyErrorVisible = recoverWithReply;
   notice.replaceChildren(document.createTextNode(error.message));
   if (allowHome) {
     const home = document.createElement("a");
@@ -69,7 +71,13 @@ function displayError(error, allowHome = false) {
 }
 
 function clearError() {
+  replyErrorVisible = false;
   notice.hidden = true;
+  notice.replaceChildren();
+}
+
+function clearReplyError() {
+  if (replyErrorVisible) clearError();
 }
 
 function options(select, entries, value) {
@@ -162,12 +170,27 @@ function resetTranscript() {
   cursor = 0;
 }
 
+function paintMessage(message) {
+  if (message.role !== "assistant") {
+    message.body.textContent = message.text;
+  } else if (!message.paintPending) {
+    message.paintPending = true;
+    requestAnimationFrame(() => {
+      message.paintPending = false;
+      const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+      renderMarkdown(message.body, message.text);
+      if (atBottom && message.body.isConnected) transcript.scrollTop = transcript.scrollHeight;
+    });
+  }
+}
+
 function appendMessage(role, text, delta) {
   if ((delta && lastMessage?.role === role) || (role === "assistant" && lastMessage?.delta && !delta)) {
-    if (delta) lastMessage.body.append(text);
-    else if (text.startsWith(lastMessage.body.textContent)) lastMessage.body.textContent = text;
-    else if (!lastMessage.body.textContent.endsWith(text)) lastMessage.body.append(text);
+    if (delta) lastMessage.text += text;
+    else if (text.startsWith(lastMessage.text)) lastMessage.text = text;
+    else if (!lastMessage.text.endsWith(text)) lastMessage.text += text;
     lastMessage.delta = delta;
+    paintMessage(lastMessage);
     return;
   }
   const element = document.createElement("article");
@@ -178,11 +201,11 @@ function appendMessage(role, text, delta) {
   label.className = "message-label";
   label.textContent = role === "user" ? "你" : agentLabels[current.agent];
   body.className = "message-text";
-  body.textContent = text;
   element.append(label, body);
   empty.hidden = true;
   transcript.append(element);
-  lastMessage = { role, body, delta };
+  lastMessage = { role, body, text, delta };
+  paintMessage(lastMessage);
 }
 
 function appendEvent(event, historical = false) {
@@ -193,13 +216,16 @@ function appendEvent(event, historical = false) {
       appendMessage("user", message, false);
       break;
     case "assistant":
+      if (message.trim() && !historical) clearReplyError();
       appendMessage("assistant", message, false);
       break;
     case "delta":
+      if (message.trim() && !historical) clearReplyError();
       appendMessage("assistant", message, true);
       break;
     case "status":
       if (Object.hasOwn(statusLabels, message)) current.status = message;
+      if (message === "completed" && !historical) clearReplyError();
       if (terminalStates.has(message)) {
         pendingApproval = undefined;
         approvalEventId = undefined;
@@ -217,7 +243,7 @@ function appendEvent(event, historical = false) {
       line.textContent = `${labels[event.type] || event.type} · ${message}`;
       byId("logs").append(line);
       byId("empty-log").hidden = true;
-      if (event.type === "error" && !historical) displayError(new Error(message));
+      if (event.type === "error" && !historical) displayError(new Error(message), false, true);
     }
   }
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
@@ -252,7 +278,7 @@ async function resolveApproval(id, eventId, command) {
     updateControls();
   } catch (error) {
     if (current?.id === id && approvalEventId === eventId) {
-      displayError(error, error.status === 401);
+      displayError(error, error.status === 401, true);
       disconnectStream();
       retry = setTimeout(() => refreshAndConnect(id), 1500);
     }
@@ -288,7 +314,7 @@ function connectStream(id) {
         if (byId("git").open) loadGit();
       }
     } catch (error) {
-      displayError(error);
+      displayError(error, false, true);
     }
   };
   source.onerror = () => {
@@ -304,10 +330,11 @@ async function refreshAndConnect(id) {
     const detail = await api(sessionPath(id));
     if (selection !== revision || current?.id !== id) return;
     applyDetail(detail, false);
+    if (current.status === "completed") clearReplyError();
     if (!terminalStates.has(current.status)) connectStream(id);
   } catch (error) {
     if (selection !== revision || current?.id !== id) return;
-    displayError(error, error.status === 401);
+    displayError(error, error.status === 401, true);
     if (error.status !== 401 && error.status !== 404) retry = setTimeout(() => refreshAndConnect(id), 3500);
   }
 }

@@ -6,6 +6,7 @@ import json
 import re
 
 from server.reading import _search_terms, _term_score
+from server.reply_headers import dialogue_text
 from server.xinchao_bridge import is_user_originated_sender
 
 
@@ -63,7 +64,7 @@ class SpaceContinuity:
     def visible_text(self, row: dict[str, object]) -> str:
         if row.get("sender_id") == "co-reading":
             return ""
-        text = str(row.get("text") or "").strip()
+        text = dialogue_text(row).strip()
         if str(row.get("conversation_id") or "").startswith("reading-"):
             if row.get("role") == "user":
                 return text.split(_SIENNA_MARKER, 1)[-1].strip()
