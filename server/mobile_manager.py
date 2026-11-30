@@ -1,0 +1,1002 @@
+"""Independent loopback manager for mobile code deployments and service recovery."""
+
+from __future__ import annotations
+
+import asyncio
+from http.cookiejar import CookieJar
+from contextlib import suppress
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import socket
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.request
+import uuid
+
+from fastapi import APIRouter, FastAPI, Header, HTTPException
+from pydantic import BaseModel, Field
+
+
+MANAGER_PORT = 18789
+HISTORY_LIMIT = 100
+BACKUP_LIMIT = 10
+_LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
+_HASH = re.compile(r"^[0-9a-f]{40,64}$")
+
+
+def validate_target(value: dict) -> dict:
+    if not isinstance(value, dict):
+        raise ValueError("Invalid deployment target")
+    kind = value.get("kind")
+    if kind == "branch":
+        name = value.get("name")
+        if not isinstance(name, str) or not name or len(name) > 255:
+            raise ValueError("Invalid branch name")
+        checked = subprocess.run(
+            ["git", "check-ref-format", "--branch", name],
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+        )
+        if name.startswith("-") or checked.returncode:
+            raise ValueError("Invalid branch name")
+        return {"kind": "branch", "name": name}
+    if kind == "pr":
+        number = value.get("number")
+        if isinstance(number, bool) or not isinstance(number, int) or number <= 0 or number > 2**31 - 1:
+            raise ValueError("Invalid pull request number")
+        return {"kind": "pr", "number": number}
+    if kind == "local":
+        session_id = value.get("session_id")
+        if not isinstance(session_id, str) or not _LOCAL_SESSION_ID.fullmatch(session_id):
+            raise ValueError("Invalid local workroom session")
+        return {"kind": "local", "session_id": session_id}
+    raise ValueError("Choose a branch, pull request, or local workroom source")
+
+
+def manager_authorized(supplied: str, expected: str) -> bool:
+    return bool(supplied and expected and hmac.compare_digest(supplied, expected))
+
+
+def _reconcile_job(value: dict) -> dict:
+    result = dict(value)
+    if result.get("status") == "running":
+        result["status"] = "recovery_required"
+        result["message"] = "管理进程重启时部署未完成，需要恢复检查。"
+        result["updated_at"] = _now()
+    return result
+
+
+def _now() -> str:
+    return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _inside(path: Path, parent: Path) -> bool:
+    try:
+        path.relative_to(parent)
+        return True
+    except ValueError:
+        return False
+
+
+def _validate_data_paths(app_root, data_dir, db_path):
+    root = Path(app_root).resolve()
+    data = Path(data_dir).resolve()
+    database = Path(db_path).resolve()
+    if root == data or _inside(data, root) or _inside(root, data):
+        raise ValueError("Formal data directory must be separate from the application checkout")
+    if _inside(database, root) or not _inside(database, data):
+        raise ValueError("Formal database path must remain inside the separate data directory")
+    return root, data, database
+
+
+def backup_database(database, backup_dir, *, timestamp=None, retain=BACKUP_LIMIT):
+    source = Path(database)
+    folder = Path(backup_dir)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(folder, 0o700)
+    stamp = timestamp or datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%f")
+    if not re.fullmatch(r"[0-9A-Za-z_-]{1,64}", stamp):
+        raise ValueError("Invalid backup timestamp")
+    target = folder / f"relay-{stamp}.sqlite3"
+    descriptor = os.open(target, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    os.close(descriptor)
+    try:
+        with sqlite3.connect(f"file:{source}?mode=ro", uri=True) as source_db, sqlite3.connect(target) as target_db:
+            source_db.backup(target_db)
+        os.chmod(target, 0o600)
+    except Exception:
+        with suppress(OSError):
+            target.unlink()
+        raise
+    backups = sorted(folder.glob("relay-*.sqlite3"), key=lambda item: item.name)
+    for old in backups[:-max(1, int(retain))]:
+        old.unlink()
+    return target
+
+
+def restore_database_backup(database, backup, backup_dir):
+    target = Path(database)
+    source = Path(backup)
+    folder = Path(backup_dir).resolve()
+    if not source.is_absolute():
+        source = folder / source.name
+    if source.parent.resolve() != folder or not source.is_file():
+        raise RuntimeError("正式数据库安全备份不可用，已停止自动恢复以保护数据")
+    temporary = target.with_name(target.name + ".restore")
+    shutil.copyfile(source, temporary)
+    os.chmod(temporary, 0o600)
+    os.replace(temporary, target)
+
+
+def checkout_is_clean(root) -> bool:
+    result = subprocess.run(
+        ["git", "status", "--porcelain=v1", "--untracked-files=all"], cwd=root,
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False,
+    )
+    return result.returncode == 0 and not result.stdout
+
+
+def _atomic_write(path: Path, value: dict):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    temporary = path.with_name(path.name + ".tmp-" + secrets.token_hex(5))
+    descriptor = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as stream:
+            json.dump(value, stream, ensure_ascii=False)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        os.chmod(path, 0o600)
+    finally:
+        with suppress(OSError):
+            temporary.unlink()
+
+
+def ensure_manager_token(path: Path) -> str:
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    os.chmod(path.parent, 0o700)
+    try:
+        descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        token = path.read_text(encoding="ascii").strip()
+        if token:
+            os.chmod(path, 0o600)
+            return token
+        path.unlink()
+        return ensure_manager_token(path)
+    token = secrets.token_urlsafe(32)
+    with os.fdopen(descriptor, "w", encoding="ascii") as stream:
+        stream.write(token + "\n")
+    return token
+
+
+def build_preview_environment(source, preview_root, data_root, port, relay_secret, reading_token):
+    root = Path(preview_root)
+    isolated_home = root / "home"
+    isolated_home.mkdir(mode=0o700, parents=True, exist_ok=True)
+    activity = Path(data_root) / "preview-activity"
+    activity.touch(mode=0o600, exist_ok=True)
+    return {
+        **{key: value for key, value in source.items() if key in {"PATH", "LANG", "TZ"}},
+        "HOME": str(isolated_home), "SIENNA_MANAGER_APP_ROOT": str(root / "code"),
+        "SIENNA_MOBILE_HOME": str(root), "SIENNA_DATA_DIR": str(data_root),
+        "SIENNA_DB_PATH": str(Path(data_root) / "relay.db"),
+        "SIENNA_MOBILE_LOCAL_PORT": str(port), "WORKROOM_PROJECTS_ROOT": str(root / "projects"),
+        "RELAY_SECRET": relay_secret, "READING_MCP_TOKEN": reading_token,
+        "SIENNA_PREVIEW_ACTIVITY_FILE": str(activity),
+    }
+
+
+def _health_probe(url):
+    cookies = CookieJar()
+    opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))
+    headers = {"Origin": url, "Sec-Fetch-Site": "same-origin"}
+    try:
+        create = urllib.request.Request(url + "/relay/app/session", data=b"", method="POST", headers=headers)
+        with opener.open(create, timeout=3) as response:
+            if response.status != 200:
+                return False
+        health = urllib.request.Request(url + "/relay/healthz", headers=headers)
+        with opener.open(health, timeout=3) as response:
+            return response.status == 200
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+
+
+class ManagerConfig(BaseModel):
+    kind: str = Field(min_length=1, max_length=20)
+    name: str | None = Field(default=None, max_length=255)
+    number: int | None = None
+    session_id: str | None = Field(default=None, max_length=64)
+    source_path: str | None = Field(default=None, max_length=4096)
+
+
+class RollbackRequest(BaseModel):
+    commit: str = Field(min_length=40, max_length=64)
+
+
+class MobileManager:
+    def __init__(self, app_root, data_dir, db_path, home_dir, *, port=18788, python=None,
+                 projects_root=None, command_runner=subprocess.run, service_timeout=40):
+        self.root, self.data_dir, self.db_path = _validate_data_paths(app_root, data_dir, db_path)
+        self.home = Path(home_dir).resolve()
+        self.state_dir = self.home / "run"
+        self.token_path = self.state_dir / "manager-token"
+        self.history_path = self.state_dir / "deployment-history.json"
+        self.state_path = self.state_dir / "deployment-state.json"
+        self.port = int(port)
+        self.python = str(python or (self.root / ".venv-reading" / "bin" / "python"))
+        self.projects_root = Path(projects_root).resolve() if projects_root else (self.home / "projects").resolve()
+        self.command_runner = command_runner
+        self.service_timeout = service_timeout
+        self.lock = threading.RLock()
+        self.job_lock = threading.Lock()
+        self.tasks = set()
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(self.state_dir, 0o700)
+        self.token = ensure_manager_token(self.token_path)
+        self.state = self._read_json(self.state_path, {"job": None})
+        self.history = self._read_json(self.history_path, {"deployments": []}).get("deployments", [])
+        self.preview_path = self.state_dir / "preview.json"
+        self.preview = self._read_json(self.preview_path, {"id": None, "status": "stopped"})
+        old_job = self.state.get("job")
+        if old_job and old_job.get("status") == "running":
+            self.state["job"] = _reconcile_job(old_job)
+            self._save_state()
+        self._start_preview_watchdog()
+
+    def _save_preview(self):
+        _atomic_write(self.preview_path, self.preview)
+
+    def _start_preview_watchdog(self):
+        def watch():
+            while True:
+                time.sleep(60)
+                preview = self.preview
+                if preview.get("status") != "running":
+                    continue
+                activity = Path(preview.get("activity_file", ""))
+                try:
+                    last = activity.stat().st_mtime
+                except OSError:
+                    last = time.time()
+                if time.time() - last > 1800:
+                    self.stop_preview(preview.get("id"), automatic=True)
+        threading.Thread(target=watch, name="sienna-preview-idle", daemon=True).start()
+
+    def preview_status(self):
+        with self.lock:
+            if self.preview.get("status") == "running":
+                if not _health_probe(self.preview["url"]):
+                    return self.stop_preview(self.preview.get("id"), automatic=True)
+            return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
+
+    def start_preview(self, target, source=None):
+        with self.lock:
+            return self._start_preview(validate_target(target), source)
+
+    def _start_preview(self, normalized, source):
+        if not checkout_is_clean(self.root):
+            raise RuntimeError("正式代码目录有未提交改动；为保护文件，无法准备预览")
+        commit = self._resolve_target(normalized, source)
+        tree = self._git("rev-parse", f"{commit}^{{tree}}").stdout.decode("ascii").strip()
+        same_target = self.preview.get("target") == normalized
+        if same_target and self.preview.get("tree") == tree:
+            lease = self.preview_status()
+            if lease["status"] == "running":
+                return lease
+        preview_id = uuid.uuid4().hex
+        preview_root = (
+            Path(self.preview["data_root"]).parent
+            if same_target else self.home / "previews" / preview_id
+        )
+        preview_parent = preview_root.parent
+        code_root = preview_root / "code"
+        data_root = preview_root / "data"
+        if _inside(preview_root.resolve(), self.root) or _inside(preview_root.resolve(), self.data_dir):
+            raise RuntimeError("预览目录与正式代码或数据路径冲突")
+        preview_root.mkdir(mode=0o700, parents=True, exist_ok=True)
+        os.chmod(preview_parent, 0o700)
+        os.chmod(preview_root, 0o700)
+        data_root.mkdir(mode=0o700, exist_ok=True)
+        os.chmod(data_root, 0o700)
+        port_socket = socket.socket()
+        try:
+            port_socket.bind(("127.0.0.1", 0))
+            preview_port = port_socket.getsockname()[1]
+        finally:
+            port_socket.close()
+        if self.preview.get("status") == "running":
+            self.stop_preview(self.preview["id"])
+        self._git("worktree", "add", "--detach", str(code_root), commit, timeout=120)
+        secret_file = data_root / "preview-secret"
+        secret_file.write_text(secrets.token_urlsafe(32), encoding="ascii")
+        os.chmod(secret_file, 0o600)
+        (preview_root / "projects").mkdir(mode=0o700, exist_ok=True)
+        env = build_preview_environment(
+            os.environ, preview_root, data_root, preview_port,
+            secret_file.read_text(encoding="ascii"), secrets.token_urlsafe(32),
+        )
+        activity = Path(env["SIENNA_PREVIEW_ACTIVITY_FILE"])
+        python = self.python
+        log_path = preview_root / "preview.log"
+        with log_path.open("ab") as output:
+            process = subprocess.Popen(
+                [python, "-c", "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__')",
+                 str(self.root / "server" / "mobile_preview.py"), str(preview_port)], cwd=code_root, env=env,
+                stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True, close_fds=True,
+            )
+        self.preview = {
+            "id": preview_id, "status": "running", "commit": commit, "tree": tree, "target": normalized,
+            "url": f"http://127.0.0.1:{preview_port}", "port": preview_port,
+            "pid": process.pid, "process_group": process.pid, "code_root": str(code_root),
+            "data_root": str(data_root), "activity_file": str(activity),
+            "message": "开发版本预览已启动。测试数据与正式小家隔离。", "updated_at": _now(),
+        }
+        self._save_preview()
+        if not self._wait_preview_health(self.preview["url"], 60):
+            self.stop_preview(preview_id)
+            raise RuntimeError("预览版本启动失败，请检查隔离环境依赖")
+        return self.preview_status()
+
+    @staticmethod
+    def _wait_preview_health(url, timeout):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if _health_probe(url):
+                return True
+            time.sleep(0.5)
+        return False
+
+    def stop_preview(self, preview_id=None, automatic=False):
+        with self.lock:
+            return self._stop_preview(preview_id, automatic)
+
+    def _stop_preview(self, preview_id, automatic):
+        preview = self.preview
+        if preview.get("status") != "running":
+            return self.preview_status()
+        if preview_id and preview.get("id") != preview_id:
+            if automatic:
+                return {"id": preview_id, "status": "stopped"}
+            raise ValueError("预览会话已过期")
+        try:
+            pid = int(preview["pid"])
+            process_group = int(preview["process_group"])
+            cwd = Path(os.readlink(f"/proc/{pid}/cwd")).resolve()
+            cmdline = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ")
+            if os.getpgid(pid) == process_group and cwd == Path(preview["code_root"]).resolve() \
+                    and (b"uvicorn server.main:app" in cmdline or b"/server/mobile_preview.py " in cmdline) \
+                    and str(preview["port"]).encode() in cmdline:
+                os.killpg(process_group, 15)
+                deadline = time.monotonic() + 5
+                while time.monotonic() < deadline:
+                    try:
+                        os.killpg(process_group, 0)
+                    except ProcessLookupError:
+                        break
+                    time.sleep(0.1)
+                else:
+                    os.killpg(process_group, 9)
+        except (OSError, KeyError, ValueError, ProcessLookupError):
+            pass
+        code_root = Path(preview.get("code_root", ""))
+        if code_root and _inside(code_root.resolve(), self.home / "previews"):
+            self._git("worktree", "remove", "--force", str(code_root), allow_failure=True)
+        preview.update(status="stopped", message="预览已因闲置自动关闭。" if automatic else "预览已关闭。", updated_at=_now())
+        self._save_preview()
+        return self.preview_status()
+
+    @staticmethod
+    def _read_json(path, fallback):
+        try:
+            value = json.loads(path.read_text(encoding="utf-8"))
+            return value if isinstance(value, dict) else fallback
+        except (OSError, ValueError):
+            return fallback
+
+    def _save_state(self):
+        _atomic_write(self.state_path, self.state)
+
+    def _save_history(self):
+        self.history = self.history[-HISTORY_LIMIT:]
+        _atomic_write(self.history_path, {"deployments": self.history})
+
+    def _env(self):
+        env = {key: value for key, value in os.environ.items()
+               if key in {"PATH", "LANG", "TZ", "HOME", "USERPROFILE", "SystemRoot", "PATHEXT"}}
+        env.update(GIT_TERMINAL_PROMPT="0", GH_PROMPT_DISABLED="1")
+        env.update(
+            SIENNA_MOBILE_HOME=str(self.home),
+            SIENNA_MOBILE_LOCAL_PORT=str(self.port),
+            SIENNA_DATA_DIR=str(self.data_dir),
+            SIENNA_DB_PATH=str(self.db_path),
+        )
+        gh_config = os.environ.get("GH_CONFIG_DIR", "").strip()
+        if gh_config:
+            env["GH_CONFIG_DIR"] = gh_config
+        return env
+
+    def _run(self, args, *, timeout=30, cwd=None, allow_failure=False):
+        try:
+            result = self.command_runner(
+                args, cwd=cwd or self.root, env=self._env(), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False,
+            )
+        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
+            raise RuntimeError("运行环境不可用或操作超时") from error
+        if result.returncode and not allow_failure:
+            raise RuntimeError("Git 或部署命令失败")
+        return result
+
+    def _git(self, *args, timeout=30, allow_failure=False, cwd=None):
+        return self._run(["git", "-c", "credential.helper=", "-c",
+                          "credential.helper=!gh auth git-credential", *args],
+                         timeout=timeout, allow_failure=allow_failure, cwd=cwd)
+
+    def _head(self):
+        return self._git("rev-parse", "HEAD").stdout.decode("ascii").strip()
+
+    def _branch(self):
+        result = self._git("symbolic-ref", "--quiet", "--short", "HEAD", allow_failure=True)
+        return result.stdout.decode("utf-8", errors="replace").strip() if result.returncode == 0 else "(detached)"
+
+    def _remote_branches(self):
+        result = self._git("ls-remote", "--heads", "origin", timeout=30)
+        names = []
+        for line in result.stdout.decode("utf-8", errors="replace").splitlines():
+            _, _, ref = line.partition("\t")
+            if ref.startswith("refs/heads/"):
+                names.append(ref.removeprefix("refs/heads/"))
+        return sorted(set(names), key=str.casefold)
+
+    def status(self):
+        job = self.state.get("job")
+        return {
+            "version": self._head(), "branch": self._branch(),
+            "recent_commits": self._git("log", "-8", "--format=%H%x09%s").stdout.decode("utf-8", errors="replace").splitlines(),
+            "job": job, "history": self.history[-20:], "manager": "ready",
+        }
+
+    def targets(self):
+        targets = {"branches": [], "pull_requests": [], "target_errors": []}
+        try:
+            targets["branches"] = self._remote_branches()
+        except RuntimeError:
+            targets["target_errors"].append("GitHub 分支读取失败。")
+        try:
+            result = self._run([
+                "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
+                "--json", "number,title,state,headRefName,url", "--limit", "50",
+            ], timeout=30)
+            prs = json.loads(result.stdout)
+            if not isinstance(prs, list):
+                raise ValueError("Invalid GitHub PR response")
+            targets["pull_requests"] = prs
+        except (RuntimeError, ValueError):
+            targets["target_errors"].append("GitHub PR 读取失败，请检查网络和 Termux 的 GitHub CLI 登录。")
+        return targets
+
+    def _github_repo(self):
+        result = self._git("remote", "get-url", "origin", allow_failure=True)
+        remote = result.stdout.decode("utf-8", errors="replace").strip()
+        match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)", remote)
+        if not match:
+            raise RuntimeError("应用仓库没有有效的 GitHub origin")
+        return match.group(1).removesuffix(".git")
+
+    def enqueue(self, target: dict):
+        normalized = validate_target(target)
+        with self.job_lock:
+            current = self.state.get("job") or {}
+            if current.get("status") == "running":
+                raise RuntimeError("已有部署任务正在运行")
+            job = {
+                "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
+                "message": "部署任务已排队。", "target": normalized,
+                "started_at": _now(), "updated_at": _now(),
+            }
+            self.state["job"] = job
+            self._save_state()
+            task = asyncio.create_task(asyncio.to_thread(self._deploy, job["id"], normalized, None))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return job
+
+    def local_source(self, source_path):
+        candidate = Path(source_path)
+        source = candidate.resolve()
+        if candidate.is_symlink() or source.parent != self.projects_root or not source.is_dir():
+            raise ValueError("本地项目必须是配置的工作间项目目录")
+        protected = (self.root, self.data_dir, (self.home / "previews").resolve())
+        if any(_inside(source, path) or _inside(path, source) for path in protected):
+            raise ValueError("工作间项目与正式运行目录、数据目录或预览目录重叠")
+        return source
+
+    def _local_deploy_base(self, previous, source):
+        last_deployment = next(
+            (item for item in reversed(self.history) if item.get("deployed_commit") == previous), {}
+        )
+        baseline = last_deployment.get("local_base_commit") or previous
+        source_head = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
+        if not _HASH.fullmatch(source_head):
+            raise RuntimeError("无法读取本地项目版本")
+        result = self._git("merge-base", "--is-ancestor", baseline, source_head, allow_failure=True)
+        if result.returncode:
+            raise RuntimeError("本地项目未包含正式运行版本，请先保留未提交改动并更新项目基线，再部署")
+        return source_head
+
+    def enqueue_local(self, session_id: str, source_path: str):
+        normalized = validate_target({"kind": "local", "session_id": session_id})
+        source = self.local_source(source_path)
+        with self.job_lock:
+            current = self.state.get("job") or {}
+            if current.get("status") == "running":
+                raise RuntimeError("已有部署任务正在运行")
+            job = {
+                "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
+                "message": "本地部署任务已排队。", "target": normalized,
+                "started_at": _now(), "updated_at": _now(),
+            }
+            self.state["job"] = job
+            self._save_state()
+            task = asyncio.create_task(asyncio.to_thread(self._deploy, job["id"], normalized, source))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return job
+
+    def _update_job(self, job_id, **changes):
+        with self.job_lock:
+            job = self.state.get("job") or {}
+            if job.get("id") != job_id:
+                return
+            job.update(changes, updated_at=_now())
+            self._save_state()
+
+    def _resolve_target(self, target, source):
+        if target["kind"] == "commit":
+            commit = target["commit"]
+            if not _HASH.fullmatch(commit) or self._git("cat-file", "-e", f"{commit}^{{commit}}", allow_failure=True).returncode:
+                raise RuntimeError("目标提交不存在")
+            return commit
+        if target["kind"] == "branch":
+            name = target["name"]
+            self._git("fetch", "--no-tags", "origin", f"+refs/heads/{name}:refs/sienna/deploy/branch/{name}", timeout=120)
+            ref = f"refs/sienna/deploy/branch/{name}"
+        elif target["kind"] == "pr":
+            number = target["number"]
+            self._git("fetch", "--no-tags", "origin", f"+refs/pull/{number}/head:refs/sienna/deploy/pr/{number}", timeout=120)
+            ref = f"refs/sienna/deploy/pr/{number}"
+        else:
+            if source is None:
+                raise RuntimeError("本地工作区路径不可用")
+            commit = self._snapshot_local(source)
+            self._git("fetch", "--no-tags", str(source), commit, timeout=120)
+            ref = commit
+        result = self._git("rev-parse", "--verify", ref)
+        commit = result.stdout.decode("ascii").strip()
+        if not _HASH.fullmatch(commit):
+            raise RuntimeError("未能解析部署提交")
+        return commit
+
+    def _snapshot_local(self, source):
+        from server.workroom_git import _changes, _github_origin
+
+        current_remote = self._github_repo()
+        source_remote = _github_origin(source)
+        if not source_remote or source_remote != current_remote:
+            raise RuntimeError("本地项目必须来自同一个 GitHub 仓库")
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, check=False).stdout.decode("ascii").strip()
+        if not _HASH.fullmatch(head):
+            raise RuntimeError("本地项目没有有效的 Git 提交")
+        changes = _changes(source, lambda path: path.is_symlink())
+        if not changes:
+            return head
+        with tempfile.TemporaryDirectory(prefix="sienna-deploy-index-") as temporary:
+            index = Path(temporary) / "index"
+            env = self._env()
+            env["GIT_INDEX_FILE"] = str(index)
+            def git_source(*args):
+                result = subprocess.run(["git", "--literal-pathspecs", *args], cwd=source, env=env,
+                                        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                        stderr=subprocess.DEVNULL, check=False)
+                if result.returncode:
+                    raise RuntimeError("无法创建本地部署快照")
+                return result.stdout
+            git_source("read-tree", head)
+            git_source("add", "--", *(item["path"] for item in changes))
+            tree = git_source("write-tree").decode("ascii").strip()
+            commit_env = {**env, "GIT_AUTHOR_NAME": "Sienna Workroom", "GIT_AUTHOR_EMAIL": "sienna@localhost",
+                          "GIT_COMMITTER_NAME": "Sienna Workroom", "GIT_COMMITTER_EMAIL": "sienna@localhost"}
+            result = subprocess.run(["git", "-c", "credential.helper=", "commit-tree", tree, "-p", head,
+                                     "-m", "Local workroom deployment"], cwd=source, env=commit_env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                    check=False)
+            if result.returncode:
+                raise RuntimeError("无法创建本地部署快照")
+            return result.stdout.decode("ascii").strip()
+
+    def _set_phase(self, job_id, phase, message):
+        self._update_job(job_id, phase=phase, message=message)
+
+    def _stop_service(self):
+        self._set_phase(self.state["job"]["id"], "stopping", "正在停止小家服务。")
+        result = self._run(["sh", str(self.root / "scripts" / "stop-reading-mobile.sh")], timeout=30, allow_failure=True)
+        if result.returncode:
+            raise RuntimeError("小家服务未能安全停止")
+
+    def _start_service(self):
+        script = self.root / "scripts" / "start-reading-mobile.sh"
+        log = self.state_dir / "supervisor.log"
+        with log.open("ab") as output:
+            subprocess.Popen(["sh", str(script)], cwd=self.root, env=self._env(), stdin=subprocess.DEVNULL,
+                             stdout=output, stderr=output, start_new_session=True, close_fds=True)
+
+    def _wait_health(self):
+        url = f"http://127.0.0.1:{self.port}"
+        deadline = time.monotonic() + self.service_timeout
+        while time.monotonic() < deadline:
+            if _health_probe(url):
+                return True
+            time.sleep(0.5)
+        return False
+
+    def _install_dependencies(self):
+        self._run([self.python, "-m", "pip", "install", "--no-deps", "http-ece==1.2.1"], timeout=600)
+        self._run([self.python, "-m", "pip", "install", "--only-binary=:all:", "-r",
+                   str(self.root / "requirements.txt"), "-r", str(self.root / "requirements-reading-mcp.txt")],
+                  timeout=900)
+
+    def _record_history(self, job):
+        entry = {key: job.get(key) for key in (
+            "id", "status", "target", "previous_commit", "deployed_commit", "database_backup", "local_base_commit",
+            "started_at", "updated_at", "message",
+        ) if job.get(key) is not None}
+        self.history.append(entry)
+        self._save_history()
+
+    def _restore(self, job_id, previous, backup):
+        self._set_phase(job_id, "restoring", "部署失败，正在恢复之前的代码版本。")
+        with suppress(Exception):
+            self._stop_service()
+        self._git("checkout", "--detach", previous, timeout=60)
+        if backup:
+            backup_path = Path(backup)
+            restore_database_backup(self.db_path, backup_path, self.data_dir / "deploy-backups")
+        self._install_dependencies()
+        self._start_service()
+        if not self._wait_health():
+            raise RuntimeError("旧版本已恢复，但服务健康检查未通过")
+
+    def _deploy(self, job_id, target, source):
+        previous = ""
+        backup = None
+        stage = "preflight"
+        try:
+            if not checkout_is_clean(self.root):
+                raise RuntimeError("正式代码目录有未提交改动；为保护文件，已取消部署")
+            previous = self._head()
+            job = self.state.get("job") or {}
+            self._update_job(job_id, previous_commit=previous)
+            target_commit = self._resolve_target(target, source)
+            self._update_job(job_id, target_commit=target_commit)
+            if target["kind"] == "local":
+                base = self._local_deploy_base(previous, source)
+                if self._git("merge-base", "--is-ancestor", base, target_commit, allow_failure=True).returncode:
+                    raise RuntimeError("本地项目版本在生成快照期间发生变化，请重试")
+                self._update_job(job_id, local_base_commit=base)
+            if self.db_path.is_file():
+                stage = "database_backup"
+                self._set_phase(job_id, stage, "正在创建数据库安全备份。")
+                backup = backup_database(self.db_path, self.data_dir / "deploy-backups")
+                self._update_job(job_id, database_backup=backup.name)
+            if self.preview.get("status") == "running":
+                self.stop_preview(self.preview.get("id"))
+            stage = "service_stop"
+            self._stop_service()
+            stage = "checkout"
+            self._set_phase(job_id, stage, "正在切换代码版本。")
+            self._git("checkout", "--detach", target_commit, timeout=60)
+            stage = "dependencies"
+            self._set_phase(job_id, stage, "正在准备 Python 依赖。")
+            self._install_dependencies()
+            stage = "service_start"
+            self._set_phase(job_id, stage, "正在启动并检查新版本。")
+            self._start_service()
+            if not self._wait_health():
+                raise RuntimeError("新版本启动后的健康检查未通过")
+            job = self.state["job"]
+            job.update(status="completed", phase="complete", message="部署完成。",
+                       deployed_commit=target_commit, updated_at=_now())
+            self._record_history(job)
+            self._save_state()
+        except Exception as error:
+            job = self.state.get("job") or {}
+            safe_message = str(error) if isinstance(error, RuntimeError) else "部署过程遇到未预期错误"
+            if previous and stage not in {"preflight", "database_backup"}:
+                try:
+                    self._restore(job_id, previous, backup)
+                    job = self.state["job"]
+                    job.update(status="failed", phase="restored", message=f"{safe_message}；已恢复之前的版本。",
+                               updated_at=_now())
+                except Exception:
+                    job = self.state["job"]
+                    job.update(status="recovery_required", phase="recovery_required",
+                               message="部署失败且自动恢复未完成，请使用 Termux 应急启动命令检查服务。",
+                               updated_at=_now())
+            else:
+                job.update(status="failed", phase="failed", message=safe_message, updated_at=_now())
+            self._record_history(job)
+            self._save_state()
+
+    def enqueue_rollback(self, commit):
+        if not _HASH.fullmatch(commit):
+            raise ValueError("无效的回退提交")
+        result = self._git("cat-file", "-e", f"{commit}^{{commit}}", allow_failure=True)
+        if result.returncode:
+            raise ValueError("目标版本不在本地版本历史中")
+        return self._enqueue_commit(commit)
+
+    def _enqueue_commit(self, commit):
+        with self.job_lock:
+            current = self.state.get("job") or {}
+            if current.get("status") == "running":
+                raise RuntimeError("已有部署任务正在运行")
+            job = {"id": uuid.uuid4().hex, "status": "running", "phase": "queued",
+                   "message": "版本回退任务已排队。", "target": {"kind": "rollback", "commit": commit},
+                   "started_at": _now(), "updated_at": _now()}
+            self.state["job"] = job
+            self._save_state()
+            task = asyncio.create_task(asyncio.to_thread(self._deploy_commit, job["id"], commit))
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+            return job
+
+    def _deploy_commit(self, job_id, commit):
+        self._deploy(job_id, {"kind": "commit", "commit": commit}, None)
+
+    def job(self, job_id):
+        job = self.state.get("job") or {}
+        if job.get("id") != job_id:
+            for item in reversed(self.history):
+                if item.get("id") == job_id:
+                    return item
+            raise KeyError("Deployment job not found")
+        return dict(job)
+
+
+def _manager_from_environment():
+    root = Path(os.environ.get("SIENNA_MANAGER_APP_ROOT") or Path(__file__).resolve().parents[1])
+    home = Path(os.environ.get("SIENNA_MOBILE_HOME") or Path.home() / ".local/share/sienna-home")
+    data = Path(os.environ.get("SIENNA_DATA_DIR") or home / "data")
+    db_path = Path(os.environ.get("SIENNA_DB_PATH") or data / "relay.db")
+    projects = Path(os.environ.get("WORKROOM_PROJECTS_ROOT") or home / "projects")
+    return MobileManager(root, data, db_path, home,
+                         port=int(os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "18788")),
+                         python=os.environ.get("SIENNA_MANAGER_PYTHON") or root / ".venv-reading/bin/python",
+                         projects_root=projects)
+
+
+manager: MobileManager | None = None
+app = FastAPI(title="Sienna Mobile Manager")
+
+
+@app.middleware("http")
+async def require_manager_token(request, call_next):
+    if request.url.path == "/health":
+        supplied = request.headers.get("x-sienna-manager-token", "")
+        if manager_authorized(supplied, manager.token):
+            return await call_next(request)
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "Unavailable"}, status_code=404)
+    supplied = request.headers.get("x-sienna-manager-token", "")
+    if not manager_authorized(supplied, manager.token):
+        from starlette.responses import JSONResponse
+        return JSONResponse({"detail": "Unavailable"}, status_code=404)
+    return await call_next(request)
+
+
+@app.on_event("startup")
+async def recover_if_needed():
+    global manager
+    manager = _manager_from_environment()
+    job = manager.state.get("job") or {}
+    if job.get("status") == "recovery_required" and job.get("previous_commit"):
+        try:
+            manager._restore(job["id"], job["previous_commit"], job.get("database_backup"))
+            job.update(status="failed", phase="restored", message="管理进程重启后已恢复之前的代码版本。", updated_at=_now())
+        except Exception:
+            job["status"] = "recovery_required"
+            job["phase"] = "recovery_required"
+            job["message"] = "自动恢复未完成，请使用 Termux 应急启动命令检查服务。"
+        manager._record_history(job)
+        manager._save_state()
+
+
+@app.get("/health")
+async def health():
+    return {"ok": True}
+
+
+@app.get("/status")
+async def status():
+    try:
+        return await asyncio.to_thread(manager.status)
+    except (OSError, RuntimeError):
+        raise HTTPException(503, "无法读取当前应用版本") from None
+
+
+@app.get("/targets")
+async def targets():
+    try:
+        return await asyncio.to_thread(manager.targets)
+    except RuntimeError as error:
+        raise HTTPException(503, str(error)) from None
+
+
+@app.get("/preview")
+async def preview_status():
+    return await asyncio.to_thread(manager.preview_status)
+
+
+@app.post("/preview/start")
+async def preview_start(request: ManagerConfig):
+    source = None
+    try:
+        target = validate_target(request.model_dump(exclude_none=True))
+        if target["kind"] == "local":
+            source = manager.local_source(request.source_path or "")
+        return await asyncio.to_thread(manager.start_preview, target, source)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/preview/stop")
+async def preview_stop(body: dict):
+    preview_id = body.get("id") if isinstance(body, dict) else None
+    try:
+        return await asyncio.to_thread(manager.stop_preview, preview_id)
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/deploy")
+async def deploy(request: ManagerConfig):
+    try:
+        if request.kind == "local":
+            raise ValueError("本地来源必须由已校验的工作间会话提交")
+        return manager.enqueue(request.model_dump(exclude_none=True))
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/deploy/local")
+async def deploy_local(body: dict):
+    session_id = body.get("session_id") if isinstance(body, dict) else None
+    source_path = body.get("source_path") if isinstance(body, dict) else None
+    try:
+        return manager.enqueue_local(session_id, source_path)
+    except (ValueError, RuntimeError, TypeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.get("/jobs/{job_id}")
+async def job_status(job_id: str):
+    try:
+        return manager.job(job_id)
+    except KeyError:
+        raise HTTPException(404, "部署任务不存在") from None
+
+
+@app.post("/rollback")
+async def rollback(request: RollbackRequest):
+    try:
+        return manager.enqueue_rollback(request.commit)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+def mobile_manager_router(home_dir=None, workroom=None):
+    router = APIRouter(prefix="/relay/mobile-manager")
+    token_path = Path(home_dir or os.environ.get("SIENNA_MOBILE_HOME") or Path.home() / ".local/share/sienna-home") / "run" / "manager-token"
+
+    async def proxy(method, path, body=None):
+        try:
+            token = token_path.read_text(encoding="ascii").strip()
+        except OSError:
+            raise HTTPException(503, "本机版本管理进程尚未启动，请重新启动小家。") from None
+        payload = json.dumps(body).encode("utf-8") if body is not None else None
+        request = urllib.request.Request(
+            f"http://127.0.0.1:{MANAGER_PORT}{path}", data=payload, method=method,
+            headers={"X-Sienna-Manager-Token": token, "Content-Type": "application/json"},
+        )
+        try:
+            def send():
+                timeout = {"/targets": 65, "/preview/start": 200}.get(path, 10)
+                with urllib.request.urlopen(request, timeout=timeout) as response:
+                    return json.load(response)
+            return await asyncio.to_thread(send)
+        except urllib.error.HTTPError as error:
+            try:
+                detail = json.loads(error.read()).get("detail", "版本管理请求失败");
+            except (ValueError, OSError):
+                detail = "版本管理请求失败"
+            raise HTTPException(error.code, detail) from None
+        except (OSError, urllib.error.URLError, TimeoutError):
+            raise HTTPException(503, "本机版本管理进程暂不可用；小家数据未被修改。") from None
+
+    @router.get("/status")
+    async def get_status():
+        return await proxy("GET", "/status")
+
+    @router.get("/targets")
+    async def get_targets():
+        return await proxy("GET", "/targets")
+
+    @router.get("/preview")
+    async def get_preview_status():
+        return await proxy("GET", "/preview")
+
+    @router.post("/preview/start")
+    async def start_preview(body: ManagerConfig):
+        target = body.model_dump(exclude_none=True)
+        if body.kind == "local":
+            if workroom is None or not body.session_id:
+                raise HTTPException(422, "本地预览需要工作间会话")
+            source = workroom.project(body.session_id)
+            target["source_path"] = str(source)
+        return await proxy("POST", "/preview/start", target)
+
+    @router.post("/preview/stop")
+    async def stop_preview(body: dict):
+        preview_id = body.get("id") if isinstance(body, dict) else None
+        if not isinstance(preview_id, str) or not _LOCAL_SESSION_ID.fullmatch(preview_id):
+            raise HTTPException(422, "无效的预览会话")
+        return await proxy("POST", "/preview/stop", {"id": preview_id})
+
+    @router.post("/deploy")
+    async def post_deploy(body: ManagerConfig):
+        if body.kind == "local":
+            raise HTTPException(422, "本地部署需要工作间会话")
+        return await proxy("POST", "/deploy", body.model_dump(exclude_none=True))
+
+    @router.get("/jobs/{job_id}")
+    async def get_job(job_id: str):
+        if not re.fullmatch(r"[0-9a-f]{32}", job_id):
+            raise HTTPException(404, "部署任务不存在")
+        return await proxy("GET", f"/jobs/{job_id}")
+
+    @router.post("/rollback")
+    async def post_rollback(body: RollbackRequest):
+        return await proxy("POST", "/rollback", body.model_dump())
+
+    @router.post("/deploy/local")
+    async def post_local_deploy(body: dict):
+        if workroom is None:
+            raise HTTPException(503, "开发工作间不可用")
+        session_id = body.get("session_id") if isinstance(body, dict) else None
+        if not isinstance(session_id, str) or not _LOCAL_SESSION_ID.fullmatch(session_id):
+            raise HTTPException(422, "无效的工作间会话")
+        try:
+            source = workroom.project(session_id)
+        except HTTPException:
+            raise
+        return await proxy("POST", "/deploy/local", {"session_id": session_id, "source_path": str(source)})
+
+    @router.get("/health")
+    async def manager_health():
+        return await proxy("GET", "/health")
+
+    return router

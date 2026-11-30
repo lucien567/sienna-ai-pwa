@@ -460,3 +460,21 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class LocalCliProbeTest(unittest.IsolatedAsyncioTestCase):
+    async def test_distinguishes_missing_login_and_launch_errors(self):
+        import sys
+        from server.processes import probe_local_cli
+
+        cases = (
+            ("nonexistent-sienna-cli-test", [], "missing"),
+            (sys.executable, ["-c", "pass"], "ready"),
+            (sys.executable, ["-c", "import sys; print('Not logged in', file=sys.stderr); sys.exit(1)"], "not_logged_in"),
+            (sys.executable, ["-c", "raise SystemExit(1)"], "unavailable"),
+        )
+        for executable, args, expected in cases:
+            with self.subTest(expected=expected):
+                self.assertEqual(await probe_local_cli(
+                    executable, args, logged_out=lambda output: b"Not logged in" in output,
+                ), expected)

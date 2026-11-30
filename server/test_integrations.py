@@ -896,6 +896,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(models, ["model-a", "model-b"])
         self.assertEqual(calls[0][0], "https://gateway.test/v1/models")
         self.assertEqual(calls[0][2]["Authorization"], "Bearer secret")
+        self.assertEqual(calls[0][2]["User-Agent"], "Sienna-Home/1.0")
 
     async def test_multiple_saved_profiles_can_be_selected_without_reentering_keys(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -925,6 +926,33 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(config["profiles"]), 2)
         self.assertEqual(executor._config("openai_compatible")["api_key"], "key-one")
         self.assertEqual(executor._config("openai_compatible")["model"], "model-one")
+
+    async def test_models_share_connection_without_changing_active_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "settings.json", {})
+            provider = "openai_compatible"
+            connection = {"base_url": "https://gateway.test/v1", "api_key": "first"}
+            settings = await executor.update_settings(provider, {**connection, "model": "one"})
+            original = next(item for item in settings if item["provider_id"] == provider)
+            first_id = original["active_profile_id"]
+            settings = await executor.update_settings(provider, {
+                "source_profile_id": first_id, "base_url": connection["base_url"],
+                "api_key": "", "model": "two",
+            })
+            saved = next(item for item in settings if item["provider_id"] == provider)
+            self.assertEqual(saved["active_profile_id"], first_id)
+            second = next(item for item in saved["profiles"] if item["model"] == "two")
+            self.assertEqual(second["connection_id"], first_id)
+            await executor.update_settings(provider, {
+                "profile_id": first_id, "base_url": "https://other.test/v1",
+                "api_key": "second", "model": "one",
+            })
+            await executor.use_profile(provider, second["id"])
+            active = executor._config(provider)
+            self.assertEqual(active["base_url"], "https://other.test/v1")
+            self.assertEqual(active["api_key"], "second")
+            self.assertEqual(active["model"], "two")
 
     async def test_push_uses_sqlite_and_removes_expired_subscriptions(self):
         sent = []

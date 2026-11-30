@@ -4,15 +4,21 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#eaf4ff">
+  <meta name="application-name" content="Sienna × Lucien Home">
+  <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=65">
+  <link rel="manifest" href="manifest.webmanifest?v=66">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=115">
+  <link rel="stylesheet" href="app.css?v=117">
 </head>
 <body>
   <section id="startup" class="login" role="status">
-    <p>正在回家…</p>
+    <div class="startup-brand">
+      <img src="icon-192.png" width="64" height="64" alt="">
+      <p>Sienna × Lucien Home</p>
+      <p>正在回家…</p>
+    </div>
   </section>
   <section id="login" class="login hidden">
     <div class="card">
@@ -61,6 +67,7 @@
         <button type="button" class="dock-chat" onclick="location.hash='#/chat'" aria-label="打开聊天"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
         <span class="dock-divider" aria-hidden="true"></span>
         <span class="dock-label">S × L</span>
+        <a href="/workroom/" class="dock-workroom">开发工作间</a>
       </div>
     </section>
 
@@ -113,7 +120,21 @@
           <button type="button" data-cp="tiny" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="updates"><span class="settings-category-icon" aria-hidden="true">↻</span><span><strong>版本与更新</strong><small>查看版本、部署与回退</small></span><span aria-hidden="true">›</span></button>
         </nav>
+        <section class="settings-section hidden" data-settings-category="updates" id="mobileUpdates">
+          <h2>版本与更新</h2>
+          <p id="updateStatus" class="muted" role="status">读取当前版本…</p>
+          <div class="settings-row">
+            <label for="updateTarget">分支或 PR</label>
+            <select id="updateTarget"></select>
+          </div>
+          <button id="checkUpdates" type="button" class="secondary-button">检查 GitHub 更新</button>
+          <button id="previewUpdate" type="button" class="secondary-button">预览所选版本</button>
+          <button id="deployUpdate" type="button" class="secondary-button">部署所选版本</button>
+          <h3>历史版本</h3>
+          <div id="deploymentHistory" class="settings-list"></div>
+        </section>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
@@ -181,7 +202,7 @@
             <details id="modelProfilesDrawer" class="model-config-drawer">
               <summary><strong>可用连接</strong><small id="modelProfileCount"></small></summary>
               <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新配置</button></div>
-              <div id="modelSavedProfiles" class="model-saved-profiles"></div>
+              <div id="modelSavedProfiles"></div>
             </details>
           </div>
           <div class="model-manager-panel">
@@ -205,12 +226,14 @@
               <fieldset id="apiFields" class="hidden">
                 <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
                 <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
-                <label>Model<select id="apiModel"><option value="">请先获取模型</option></select></label>
+                <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
+                <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
                 <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>支持图片输入</span></label>
                 <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
                   <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
+                  <button id="addConnectionModel" class="secondary-button hidden" type="button">为此连接添加模型</button>
                 </div>
               </fieldset>
               <p id="settingsMessage" class="muted" role="status"></p>
@@ -631,6 +654,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=129"></script>
+  <script type="module" src="app.js?v=135"></script>
 </body>
 </html>

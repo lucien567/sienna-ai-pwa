@@ -20,11 +20,12 @@ from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
+from server.processes import probe_local_cli
 
 
 _LOG = logging.getLogger(__name__)
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-_CHAT_HOME = Path.home() / ".codex"
+_CHAT_HOME = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
 _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
@@ -148,6 +149,14 @@ def build_chat_environment() -> dict[str, str]:
         USERPROFILE=profile_root,
     )
     return environment
+
+
+async def codex_cli_status() -> str:
+    return await probe_local_cli(
+        os.environ.get("CODEX_BIN") or "codex", ["login", "status"],
+        logged_out=lambda output: b"not logged in" in output.lower(),
+        env=build_chat_environment(),
+    )
 
 
 def _codex_events(

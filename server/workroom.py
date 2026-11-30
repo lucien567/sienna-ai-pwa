@@ -1,0 +1,498 @@
+"""Mobile-only developer sessions and project previews."""
+
+import asyncio
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from itertools import islice
+import json
+import os
+from pathlib import Path
+import re
+import sqlite3
+import stat
+import uuid
+from typing import Literal
+
+from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel, Field
+
+from server.workroom_agents import PiRunError, agent_options, run_agent
+
+
+PREVIEW_BYTES = 128 * 1024
+HISTORY_EVENTS = 4000
+TURN_CHARS = 200_000
+REASONING = Literal["", "default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
+PRIVATE_NAMES = {
+    "uploads", "provider-settings.json", "tts-settings.json",
+    "node_modules", "credentials", "credentials.json", "secrets", "id_rsa", "id_ed25519",
+}
+PRIVATE_FILE = re.compile(
+    r"(^|[_.-])(api[_-]?keys?|credentials?|passwd|private[_-]?key|secrets?|tokens?)([_.-]|$)"
+    r"|\.(db|sqlite3?|pem|key|p12|pfx)([-.].*)?$",
+    re.IGNORECASE,
+)
+SECRET_TEXT = re.compile(
+    r"(?im)(\bBearer\s+)[\w.~-]{8,}"
+    r"|((?:api[_-]?(?:key|token)|password|secret|access[_-]?token)\s*[:=]\s*)[^\s,;]{8,}"
+)
+
+
+class SessionCreate(BaseModel):
+    project: str = Field(min_length=1, max_length=100)
+    agent: Literal["codex", "pi"]
+    model: str = Field(default="", max_length=250)
+    reasoning: REASONING = ""
+
+
+class SessionUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=120)
+    model: str | None = Field(default=None, max_length=250)
+    reasoning: REASONING | None = None
+
+
+class Prompt(BaseModel):
+    text: str = Field(min_length=1, max_length=16000)
+    allow_tools: bool = False
+
+
+class Approval(BaseModel):
+    allow: bool
+    id: str = Field(min_length=1, max_length=64)
+
+
+@dataclass
+class ActiveRun:
+    stop: asyncio.Event
+    approval: asyncio.Future | None = None
+    approval_id: str | None = None
+    command: str | None = None
+    task: asyncio.Task | None = None
+
+
+def _private_name(name: str) -> bool:
+    return name.startswith(".") or name.casefold() in PRIVATE_NAMES or bool(PRIVATE_FILE.search(name))
+
+
+def _unavailable() -> HTTPException:
+    return HTTPException(404, "Project path unavailable")
+
+
+class Workroom:
+    def __init__(self, state_dir: Path, projects_root: Path | None, executor, *,
+                 single_project: Path | None = None, private_paths=()):
+        self.state_dir = state_dir.resolve()
+        self.projects_root = projects_root.resolve() if projects_root else None
+        self.single_project = single_project.resolve() if single_project else None
+        self.executor = executor
+        self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
+        self.active = {}
+        self._initialized = False
+
+    @contextmanager
+    def db(self):
+        self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+        with closing(sqlite3.connect(self.state_dir / "workroom.sqlite3")) as db, db:
+            db.row_factory = sqlite3.Row
+            if not self._initialized:
+                db.executescript("""
+                    CREATE TABLE IF NOT EXISTS workroom_session (
+                        id TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL,
+                        model TEXT NOT NULL, reasoning TEXT NOT NULL, title TEXT NOT NULL,
+                        status TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
+                    );
+                    CREATE TABLE IF NOT EXISTS workroom_event (
+                        session_id TEXT NOT NULL, id INTEGER NOT NULL, type TEXT NOT NULL,
+                        text TEXT NOT NULL, PRIMARY KEY(session_id, id)
+                    );
+                """)
+                db.execute("UPDATE workroom_session SET status = 'stopped' WHERE status = 'running'")
+                db.commit()
+                self._initialized = True
+            yield db
+
+    def is_private(self, path: Path) -> bool:
+        return any(path.is_relative_to(private) for private in self.private_paths)
+
+    def projects(self) -> dict[str, Path]:
+        if self.projects_root and self.projects_root.is_dir():
+            candidates = self.projects_root.iterdir()
+        elif self.single_project:
+            candidates = (self.single_project,)
+        else:
+            candidates = ()
+        return {
+            path.name: path for path in candidates
+            if 0 < len(path.name) <= 100 and path.name.isprintable() and not _private_name(path.name)
+            and not path.is_symlink() and path.is_dir() and not self.is_private(path)
+        }
+
+    def _project(self, project_id: str) -> Path:
+        path = self.projects().get(project_id)
+        if path is None:
+            raise _unavailable()
+        return path
+
+    def project(self, session_id: str) -> Path:
+        return self._project(self.session(session_id)["project"])
+
+    def session(self, session_id: str) -> dict:
+        with self.db() as db:
+            row = db.execute("SELECT * FROM workroom_session WHERE id = ?", (session_id,)).fetchone()
+        if row is None:
+            raise HTTPException(404, "Workroom session unavailable")
+        return dict(row)
+
+    async def bootstrap(self) -> dict:
+        agents, models = await agent_options(self.executor)
+        with self.db() as db:
+            sessions = [dict(row) for row in db.execute(
+                "SELECT * FROM workroom_session ORDER BY rowid DESC LIMIT 200"
+            )]
+        projects = self.projects()
+        default_project = next((name for name, path in projects.items() if path == self.single_project), None)
+        return {
+            "projects": [{"id": item, "name": item} for item in sorted(projects, key=str.casefold)],
+            "default_project": default_project,
+            "agents": agents,
+            "models": [{key: model[key] for key in ("id", "label", "agent", "reasoning") if key in model}
+                       for model in models],
+            "sessions": sessions,
+        }
+
+    @staticmethod
+    def _select_model(agent, model, agents, models) -> str:
+        if not agents.get(agent):
+            raise HTTPException(503, "Workroom agent unavailable")
+        for option in models:
+            if option["agent"] == agent and (not model or option["id"] == model):
+                return option["id"]
+        raise HTTPException(422, "Workroom model unavailable")
+
+    async def create(self, request: SessionCreate) -> dict:
+        self._project(request.project)
+        agents, models = await agent_options(self.executor)
+        model = self._select_model(request.agent, request.model, agents, models)
+        session_id = uuid.uuid4().hex
+        with self.db() as db:
+            db.execute(
+                "INSERT INTO workroom_session (id, project, agent, model, reasoning, title, status)"
+                " VALUES (?, ?, ?, ?, ?, ?, 'idle')",
+                (session_id, request.project, request.agent, model, request.reasoning, request.project),
+            )
+        return self.session(session_id)
+
+    async def update(self, session_id: str, request: SessionUpdate) -> dict:
+        session = self.session(session_id)
+        if request.model is not None:
+            agents, models = await agent_options(self.executor)
+            model = self._select_model(session["agent"], request.model, agents, models)
+        if session_id in self.active:
+            raise HTTPException(409, "Workroom session is running")
+        session = self.session(session_id)
+        model = session["model"] if request.model is None else model
+        with self.db() as db:
+            db.execute(
+                "UPDATE workroom_session SET title = ?, model = ?, reasoning = ? WHERE id = ?",
+                ((request.title or "").strip() or session["title"], model,
+                 request.reasoning if request.reasoning is not None else session["reasoning"], session_id),
+            )
+        return self.session(session_id)
+
+    def _append(self, db, session_id: str, kind: str, text: str):
+        cursor = db.execute(
+            "UPDATE workroom_session SET cursor = cursor + 1 WHERE id = ? RETURNING cursor", (session_id,)
+        ).fetchone()["cursor"]
+        db.execute("INSERT INTO workroom_event VALUES (?, ?, ?, ?)", (session_id, cursor, kind, text))
+        if cursor > HISTORY_EVENTS:
+            db.execute(
+                "DELETE FROM workroom_event WHERE session_id = ? AND id <= ?", (session_id, cursor - HISTORY_EVENTS)
+            )
+
+    def _events(self, session_id: str, after: int, limit: int = HISTORY_EVENTS) -> list[dict]:
+        with self.db() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT id, type, text FROM workroom_event WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
+                (session_id, after, limit),
+            )]
+
+    def detail(self, session_id: str) -> dict:
+        session = self.session(session_id)
+        run = self.active.get(session_id)
+        session["pending_approval"] = (
+            {"id": run.approval_id, "command": run.command} if run and run.approval_id else None
+        )
+        session["events"] = self._events(session_id, 0)
+        return session
+
+    async def prompt(self, session_id: str, request: Prompt) -> dict:
+        session = self.session(session_id)
+        project = self._project(session["project"])
+        prompt = request.text.strip()
+        if not prompt:
+            raise HTTPException(422, "Workroom prompt is empty")
+        agents, models = await agent_options(self.executor)
+        session = self.session(session_id)
+        self._select_model(session["agent"], session["model"], agents, models)
+        with self.db() as db:
+            updated = db.execute("""
+                UPDATE workroom_session SET status = 'running'
+                WHERE id = ? AND NOT EXISTS (
+                    SELECT 1 FROM workroom_session WHERE project = ? AND status = 'running'
+                )
+            """, (session_id, session["project"]))
+            if not updated.rowcount:
+                raise HTTPException(409, "Workroom project is running")
+            redact, _ = self._redactor(models)
+            self._append(db, session_id, "user", redact(prompt))
+        run = self.active[session_id] = ActiveRun(stop=asyncio.Event())
+        run.task = asyncio.create_task(self._run(run, session, project, prompt, request.allow_tools, models))
+        return {"status": "running"}
+
+    @staticmethod
+    def _redactor(models):
+        fields = {"api_key", "apiKey", "token", "secret", "password"}
+        secrets = {
+            value for model in models for key, value in model.items()
+            if key in fields and isinstance(value, str) and value
+        }
+        secrets.update(value for key, value in os.environ.items()
+                       if value and len(value) >= 8 and key.endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")))
+        ordered = sorted(secrets, key=len, reverse=True)
+
+        def redact(text):
+            for value in ordered:
+                text = text.replace(value, "[redacted]")
+            return SECRET_TEXT.sub(lambda match: (match[1] or match[2]) + "[redacted]", text)
+
+        def partial_suffix(text):
+            size = 0
+            for value in ordered:
+                for length in range(min(len(value) - 1, len(text)), size, -1):
+                    if text.endswith(value[:length]):
+                        size = length
+                        break
+            return size
+
+        return redact, partial_suffix
+
+    async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models):
+        session_id = session["id"]
+        redact, partial_suffix = self._redactor(models)
+        remaining = TURN_CHARS
+        buffered = {}
+
+        def store(kind, text):
+            nonlocal remaining
+            text = text[:min(remaining, 16000)]
+            remaining -= len(text)
+            if text:
+                with self.db() as db:
+                    self._append(db, session_id, kind, text)
+
+        async def emit(kind, text):
+            if not text or remaining <= 0:
+                return
+            text = redact(buffered.pop(kind, "") + str(text))
+            length = partial_suffix(text) if kind in {"delta", "log"} else 0
+            if length:
+                buffered[kind] = text[-length:]
+                text = text[:-length]
+            store(kind, text)
+
+        async def approve(command):
+            if not allow_tools or run.stop.is_set() or run.approval:
+                return False
+            if len(command) > 16000 or redact(command) != command:
+                return False
+            run.approval = asyncio.get_running_loop().create_future()
+            run.approval_id = uuid.uuid4().hex
+            run.command = command
+            try:
+                with self.db() as db:
+                    self._append(db, session_id, "approval", command)
+                return await asyncio.wait_for(run.approval, timeout=90)
+            except TimeoutError:
+                return False
+            finally:
+                run.approval = None
+                run.approval_id = None
+                run.command = None
+                with self.db() as db:
+                    self._append(db, session_id, "approval_result", "")
+
+        status = "failed"
+        try:
+            runner_state = self.state_dir / "agents" / session_id
+            runner_state.mkdir(parents=True, mode=0o700, exist_ok=True)
+            if not run.stop.is_set():
+                await run_agent(session, project, prompt, allow_tools, models, emit, run.stop, runner_state, approve=approve)
+            status = "completed"
+        except asyncio.CancelledError:
+            status = "stopped"
+            raise
+        except PiRunError as exc:
+            await emit("error", str(exc))
+        except Exception:
+            await emit("error", "The workroom agent could not complete this turn.")
+        finally:
+            for kind, suffix in buffered.items():
+                store(kind, "[redacted]" if len(suffix) >= 4 else suffix)
+            status = "stopped" if run.stop.is_set() else status
+            with self.db() as db:
+                db.execute("UPDATE workroom_session SET status = ? WHERE id = ?", (status, session_id))
+                self._append(db, session_id, "status", status)
+            self.active.pop(session_id, None)
+
+    def approve(self, session_id: str, request: Approval):
+        self.session(session_id)
+        run = self.active.get(session_id)
+        if (not run or not run.approval or run.approval.done() or run.stop.is_set()
+                or request.id != run.approval_id):
+            raise HTTPException(409, "Workroom approval is no longer pending")
+        run.approval.set_result(request.allow)
+        return {"ok": True}
+
+    def stop(self, session_id: str):
+        session = self.session(session_id)
+        run = self.active.get(session_id)
+        if run:
+            run.stop.set()
+            if run.approval and not run.approval.done():
+                run.approval.set_result(False)
+        return {"status": "running" if run else session["status"]}
+
+    async def shutdown(self):
+        runs = list(self.active.items())
+        for session_id, _ in runs:
+            self.stop(session_id)
+        tasks = [run.task for _, run in runs if run.task]
+        if tasks:
+            _, pending = await asyncio.wait(tasks, timeout=5)
+            for task in pending:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def stream(self, session_id: str, after: int):
+        clock = asyncio.get_running_loop().time
+        next_keepalive = clock()
+        while True:
+            batch = self._events(session_id, after, 250)
+            for event in batch:
+                after = event["id"]
+                yield f"id: {after}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
+            session = self.session(session_id)
+            if session["status"] != "running" and after >= session["cursor"]:
+                return
+            if not batch:
+                if clock() >= next_keepalive:
+                    yield ": keepalive\n\n"
+                    next_keepalive = clock() + 15
+                await asyncio.sleep(0.25)
+
+    @contextmanager
+    def _open_project_path(self, session_id: str, path: str, *, file: bool):
+        project = self.project(session_id)
+        parts = path.split("/") if path else []
+        if ((file and not parts) or any(
+            not part or "\\" in part or "\0" in part or _private_name(part) for part in parts
+        ) or self.is_private(project.joinpath(*parts))):
+            raise _unavailable()
+        fd = None
+        try:
+            directory_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+            fd = os.open(project, directory_flags)
+            for i, part in enumerate(parts):
+                flags = (
+                    os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+                    if file and i == len(parts) - 1 else directory_flags
+                )
+                child_fd = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = child_fd
+            yield project.joinpath(*parts), fd
+        except OSError:
+            raise _unavailable() from None
+        finally:
+            if fd is not None:
+                os.close(fd)
+
+    def files(self, session_id: str, path: str) -> dict:
+        entries = []
+        with self._open_project_path(session_id, path, file=False) as (directory, fd), os.scandir(fd) as listing:
+            for entry in islice(listing, 2000):
+                if _private_name(entry.name) or self.is_private(directory / entry.name):
+                    continue
+                is_dir = entry.is_dir(follow_symlinks=False)
+                if not is_dir and not entry.is_file(follow_symlinks=False):
+                    continue
+                entries.append({"name": entry.name, "path": f"{path}/{entry.name}" if path else entry.name,
+                                "directory": is_dir})
+        entries.sort(key=lambda item: (not item["directory"], item["name"].casefold()))
+        return {"path": path, "entries": entries}
+
+    def file(self, session_id: str, path: str) -> dict:
+        with self._open_project_path(session_id, path, file=True) as (_, fd):
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise _unavailable()
+            if info.st_size <= PREVIEW_BYTES:
+                with os.fdopen(os.dup(fd), "rb") as preview:
+                    content = preview.read(PREVIEW_BYTES + 1)
+                if len(content) <= PREVIEW_BYTES and b"\0" not in content:
+                    try:
+                        text = content.decode("utf-8")
+                    except UnicodeError:
+                        pass
+                    else:
+                        return {"path": path, "text": text, "preview": True}
+        return {"path": path, "text": "", "preview": False}
+
+
+def workroom_router(workroom: Workroom) -> APIRouter:
+    router = APIRouter(prefix="/relay/workroom")
+
+    @router.get("/bootstrap")
+    async def bootstrap():
+        return await workroom.bootstrap()
+
+    @router.post("/sessions")
+    async def create(request: SessionCreate):
+        return await workroom.create(request)
+
+    @router.get("/sessions/{session_id}")
+    async def detail(session_id: str):
+        return workroom.detail(session_id)
+
+    @router.patch("/sessions/{session_id}")
+    async def update(session_id: str, request: SessionUpdate):
+        return await workroom.update(session_id, request)
+
+    @router.post("/sessions/{session_id}/prompt")
+    async def prompt(session_id: str, request: Prompt):
+        return await workroom.prompt(session_id, request)
+
+    @router.post("/sessions/{session_id}/stop")
+    async def stop(session_id: str):
+        return workroom.stop(session_id)
+
+    @router.post("/sessions/{session_id}/approval")
+    async def approve(session_id: str, request: Approval):
+        return workroom.approve(session_id, request)
+
+    @router.get("/sessions/{session_id}/events")
+    async def events(session_id: str, after: int = Query(default=0, ge=0, le=2**63 - 1)):
+        workroom.session(session_id)
+        return StreamingResponse(workroom.stream(session_id, after), media_type="text/event-stream",
+                                 headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+    @router.get("/sessions/{session_id}/files")
+    async def files(session_id: str, path: str = Query(default="", max_length=1000)):
+        return workroom.files(session_id, path)
+
+    @router.get("/sessions/{session_id}/file")
+    async def file(session_id: str, path: str = Query(min_length=1, max_length=1000)):
+        return workroom.file(session_id, path)
+
+    return router

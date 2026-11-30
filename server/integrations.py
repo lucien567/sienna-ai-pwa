@@ -19,6 +19,7 @@ from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from server.processes import probe_local_cli
 from server.image_input import prepare_image
 
 from server.model_input import (
@@ -59,19 +60,24 @@ class RouteSnapshot:
         return asdict(self)
 
 
+_PROVIDER_USER_AGENT = "Sienna-Home/1.0"
+
+
 def _http_error(error: HTTPError, label: str) -> ProviderError:
-    detail = ""
-    try:
-        payload = json.loads(error.read().decode("utf-8", errors="replace"))
-        value = payload.get("error") if isinstance(payload, dict) else None
-        if isinstance(value, dict):
-            detail = str(value.get("message") or "")
-        elif value:
-            detail = str(value)
-    except (OSError, json.JSONDecodeError):
-        pass
-    suffix = f": {detail[:300]}" if detail else ""
-    return ProviderError(f"{label} returned HTTP {error.code}{suffix}")
+    hint = {
+        401: "请检查 API Key 是否有效",
+        403: "服务商或网关拒绝了请求，请检查 Key 权限和服务商访问规则",
+        404: "请检查 Base URL、接口路径和模型 ID",
+        429: "请检查请求频率和账户额度",
+    }.get(error.code, "请检查服务商状态和连接配置")
+    return ProviderError(f"{label} returned HTTP {error.code}。{hint}。")
+
+
+def _connection_error(error: URLError | OSError) -> ProviderError:
+    reason = error.reason if isinstance(error, URLError) else error
+    if isinstance(reason, TimeoutError):
+        return ProviderError("连接服务商超时，请检查手机网络或稍后重试")
+    return ProviderError("无法连接服务商，请检查 Base URL、手机网络和 HTTPS 证书")
 
 
 async def request_json(
@@ -912,6 +918,19 @@ class LocalExecutor:
             return None
         return config
 
+    async def claude_cli_status(self) -> str:
+        def logged_out(output: bytes) -> bool:
+            try:
+                status = json.loads(output)
+            except (ValueError, UnicodeError):
+                return False
+            return isinstance(status, dict) and (
+                status.get("loggedIn") is False or status.get("authMethod") == "none"
+            )
+
+        config = self.configs.get("claude_code_cli", {})
+        return await probe_local_cli(config.get("bin") or "claude", ["auth", "status"], logged_out=logged_out)
+
     async def available_providers(self) -> set[str]:
         return {provider for provider in _PROVIDERS if self._config(provider) is not None}
 
@@ -982,6 +1001,7 @@ class LocalExecutor:
                 "profiles": [
                     {
                         "id": str(item.get("id") or ""),
+                        "connection_id": str(item.get("connection_id") or item["id"]),
                         "base_url": str(item.get("base_url") or ""),
                         "model": str(item.get("model") or ""),
                         "api_key_configured": bool(item.get("api_key")),
@@ -1000,11 +1020,17 @@ class LocalExecutor:
     ) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        allowed = {"profile_id", "base_url", "api_key", "model", "vision_enabled", "stream_enabled"}
+        allowed = {"profile_id", "source_profile_id", "base_url", "api_key", "model", "vision_enabled", "stream_enabled"}
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
-        previous = {**self.configs.get(provider, {}), **self._profile(provider, profile_id)}
+        source_id = str(settings.get("source_profile_id") or "")
+        selected = self._profile(provider, profile_id or source_id) if profile_id or source_id else {}
+        if source_id and (profile_id or not selected):
+            raise ProviderError("找不到要添加模型的连接")
+        previous = {**self.configs.get(provider, {}), **(selected or (
+            self._profile(provider) if not profile_id and not source_id else {}
+        ))}
         updated: dict[str, str] = {}
         for field, limit in (("base_url", 2048), ("api_key", 8192), ("model", 200)):
             value = settings.get(field)
@@ -1035,9 +1061,22 @@ class LocalExecutor:
             raise ProviderError("api_key must be re-entered when base_url changes")
         profile_id = profile_id or uuid.uuid4().hex
         updated["id"] = profile_id
+        connection_id = str(selected.get("connection_id") or selected.get("id") or profile_id)
+        updated["connection_id"] = connection_id
+        if source_id and any(updated[field] != selected.get(field) for field in ("base_url", "api_key")):
+            raise ProviderError("添加模型时请沿用现有连接；Base URL 和 Key 可在编辑连接时修改")
         saved = self.saved.get(provider, {})
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
-        profiles = [item for item in profiles if isinstance(item, dict) and item.get("id") != profile_id]
+        siblings = [item for item in profiles if isinstance(item, dict)
+                    and item.get("id") != profile_id]
+        if any((item.get("connection_id") or item["id"]) == connection_id
+               and item.get("model") == updated["model"] for item in siblings):
+            raise ProviderError("此连接已保存该模型")
+        profiles = [
+            {**item, "base_url": updated["base_url"], "api_key": updated["api_key"]}
+            if (item.get("connection_id") or item["id"]) == connection_id else item
+            for item in siblings
+        ]
         profiles.append(updated)
         active_id = str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else ""
         # Saving another profile must not switch the one currently in use.
@@ -1081,13 +1120,17 @@ class LocalExecutor:
             if base.endswith(suffix):
                 base = base.removesuffix(suffix)
         endpoint = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
-        headers = {"Authorization": f"Bearer {api_key}"}
+        headers = {"Authorization": f"Bearer {api_key}", "User-Agent": _PROVIDER_USER_AGENT}
         if provider == "anthropic_compatible":
             headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         try:
             result = await self.request(endpoint, headers=headers, timeout=30)
         except HTTPError as error:
             raise _http_error(error, "model endpoint") from error
+        except (URLError, OSError) as error:
+            raise _connection_error(error) from error
+        except (ValueError, RuntimeError) as error:
+            raise ProviderError("模型列表响应不是有效 JSON，请检查 Base URL，或手动填写模型 ID") from error
         items = result.get("data") or result.get("models")
         if not isinstance(items, list):
             raise ProviderError("model endpoint returned an unsupported response")
@@ -1538,7 +1581,7 @@ class LocalExecutor:
             if anthropic else
             {"model": config["model"], "messages": [{"role": "system", "content": system}, *messages]}
         )
-        headers = {"Authorization": f"Bearer {config['api_key']}"}
+        headers = {"Authorization": f"Bearer {config['api_key']}", "User-Agent": _PROVIDER_USER_AGENT}
         if anthropic:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
@@ -1550,9 +1593,14 @@ class LocalExecutor:
             callback = job["_reply_delta_observer"]
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
-        native_result = None if job.get("_summary_only") is True else await self._api_native_roundtrips(
-            endpoint, headers, body, anthropic, on_delta=on_delta,
-        )
+        try:
+            native_result = None if job.get("_summary_only") is True else await self._api_native_roundtrips(
+                endpoint, headers, body, anthropic, on_delta=on_delta,
+            )
+        except HTTPError as error:
+            raise _http_error(error, provider) from error
+        except (URLError, OSError) as error:
+            raise _connection_error(error) from error
         if native_result is not None:
             result = native_result
         elif streaming:
@@ -1567,6 +1615,8 @@ class LocalExecutor:
                 )
             except HTTPError as error:
                 raise _http_error(error, provider) from error
+            except (URLError, OSError) as error:
+                raise _connection_error(error) from error
             thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
             if anthropic:
                 uncached = raw_usage.get("input_tokens")
@@ -1594,6 +1644,8 @@ class LocalExecutor:
                 result = await self.request(endpoint, method="POST", body=body, headers=headers, timeout=120)
             except HTTPError as error:
                 raise _http_error(error, provider) from error
+            except (URLError, OSError) as error:
+                raise _connection_error(error) from error
         if anthropic:
             content = result.get("content")
             reply = "\n".join(

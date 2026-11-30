@@ -32,6 +32,7 @@ from server.codex_chat import (
     _codex_events,
     _generate_context_capsule,
     build_policy_command,
+    codex_cli_status,
     codex_route,
     list_codex_model_capabilities,
     list_codex_models,
@@ -61,6 +62,8 @@ from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
+_DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
+_MOBILE_PORT = os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "")
 
 
 class PwaStaticFiles(StaticFiles):
@@ -69,15 +72,29 @@ class PwaStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = (
                 "no-cache"
-                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest"}
+                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest", "workroom"} or path.startswith("workroom/")
                 else "public, max-age=86400"
             )
         return response
 
 
 app = FastAPI(title="Sienna × Lucien Home")
+
+
+@app.middleware("http")
+async def record_preview_activity(request: Request, call_next):
+    activity_path = os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE", "").strip()
+    response = await call_next(request)
+    if activity_path:
+        try:
+            Path(activity_path).touch(exist_ok=True)
+        except OSError:
+            pass
+    return response
 relay_auth = RelayAuth(os.environ.get("RELAY_SECRET", ""))
-app.add_middleware(RelayAuthMiddleware, auth=relay_auth)
+app.add_middleware(
+    RelayAuthMiddleware, auth=relay_auth, mobile_port=_MOBILE_PORT,
+)
 
 
 @app.exception_handler(HTTPException)
@@ -95,18 +112,18 @@ async def public_validation_error(request: Request, error: RequestValidationErro
 
 
 storage = ChatStorage(
-    Path(os.environ.get("SIENNA_DB_PATH") or _ROOT / "backend" / "relay.db")
+    Path(os.environ.get("SIENNA_DB_PATH") or _DATA_ROOT / "relay.db")
 )
 reading_library = ReadingLibrary(storage.path)
 space_continuity = SpaceContinuity(storage, reading_library)
-voice_service = VoiceService(storage, _ROOT / "backend" / "tts-settings.json")
+voice_service = VoiceService(storage, _DATA_ROOT / "tts-settings.json")
 app.router.routes.extend(voice_router(voice_service).routes)
 
 
 @app.exception_handler(TTSError)
 async def voice_error(request: Request, error: TTSError):
     return JSONResponse({"error": str(error)}, status_code=error.status)
-_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _ROOT / "backend" / "uploads")
+_UPLOAD_ROOT = Path(os.environ.get("SIENNA_UPLOAD_DIR") or _DATA_ROOT / "uploads")
 attachment_store = AttachmentStore(
     _UPLOAD_ROOT,
     int(os.environ.get("SIENNA_MAX_UPLOAD_BYTES") or 50 * 1024 * 1024),
@@ -130,7 +147,7 @@ def _xinchao_bridge_conversation_id() -> str:
 
 local_executor = LocalExecutor(
     storage,
-    _ROOT / "backend" / "provider-settings.json",
+    _DATA_ROOT / "provider-settings.json",
     {
         "claude_code_cli": {
             "bin": os.environ.get("CLAUDE_BIN", ""),
@@ -155,6 +172,26 @@ local_executor = LocalExecutor(
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
     memory_service=memory_service,
 )
+
+_WORKROOM_PROJECTS_ROOT = os.environ.get("WORKROOM_PROJECTS_ROOT", "").strip()
+_WORKROOM_PROJECT_ROOT = os.environ.get("WORKROOM_PROJECT_ROOT", "").strip()
+workroom = None
+if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
+    from server.workroom import Workroom, workroom_router
+    from server.workroom_git import workroom_git_router
+
+    workroom = Workroom(
+        _DATA_ROOT / "workroom",
+        Path(_WORKROOM_PROJECTS_ROOT) if _WORKROOM_PROJECTS_ROOT else None,
+        local_executor,
+        single_project=Path(_WORKROOM_PROJECT_ROOT) if _WORKROOM_PROJECT_ROOT else None,
+        private_paths=(_DATA_ROOT, storage.path, _UPLOAD_ROOT),
+    )
+    app.include_router(workroom_router(workroom))
+    app.include_router(workroom_git_router(workroom))
+    from server.mobile_manager import mobile_manager_router
+    app.include_router(mobile_manager_router(home_dir=os.environ.get("SIENNA_MOBILE_HOME"), workroom=workroom))
+    app.router.add_event_handler("shutdown", workroom.shutdown)
 
 
 memory_observability = MemoryObservability(storage)
@@ -240,6 +277,7 @@ class XinchaoCabinTargetUpdate(BaseModel):
 
 
 class ProviderSettingsUpdate(BaseModel):
+    source_profile_id: str = Field(default="", max_length=64)
     profile_id: str = Field(default="", max_length=64)
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(max_length=8_192)
@@ -1191,10 +1229,21 @@ async def get_settings():
             chat_model.get("reasoning_efforts"),
             capabilities,
         )
+        connections = await local_executor.settings()
+        models = list_codex_models()
+        local_cli = None
+        if _MOBILE_PORT:
+            codex, claude = await asyncio.gather(codex_cli_status(), local_executor.claude_cli_status())
+            local_cli = {"codex": codex, "claude_code_cli": claude}
+            for connection in connections:
+                if connection["provider_id"] == "claude_code_cli":
+                    connection["ready"] = claude == "ready"
+            models = (models or [str(chat_model["resolved_model"])]) if codex == "ready" else []
         return {
-            "claude": await local_executor.settings(),
+            "claude": connections,
+            "local_cli": local_cli,
             "chat_model": chat_model,
-            "codex_models": list_codex_models(),
+            "codex_models": models,
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
             "summary_settings": storage.get_summary_settings(),

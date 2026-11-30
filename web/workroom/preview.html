@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#eaf1f9">
+  <title>开发版本预览 · Sienna × Lucien Home</title>
+  <link rel="stylesheet" href="/workroom/workroom.css?v=1">
+  <link rel="stylesheet" href="/workroom/preview.css?v=1">
+  <script defer src="/workroom/preview.js?v=3"></script>
+</head>
+<body class="preview-body">
+  <main class="preview-shell">
+    <header class="preview-toolbar">
+      <a class="back" id="return-workroom">‹ 返回开发会话</a>
+      <span id="preview-status" role="status">连接预览中…</span>
+      <button id="refresh-preview" type="button">刷新</button>
+      <button id="continue-editing" type="button">继续修改</button>
+      <button id="deploy-preview" type="button" class="primary">确认部署</button>
+      <button id="close-preview" type="button">关闭预览</button>
+    </header>
+    <iframe id="app-preview" title="小家开发版本" referrerpolicy="no-referrer"></iframe>
+  </main>
+</body>
+</html>

@@ -1201,6 +1201,7 @@ const SETTINGS_TITLES = {
   notifications: "通知",
   voice: "语音服务",
   advanced: "诊断与高级设置",
+  updates: "版本与更新",
 };
 const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
 chatBubbleStyleSelect.value = chatBubbleStyle;
@@ -1224,9 +1225,20 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   else messages.scrollTop = scrollTop;
 });
 let modelSheetSignature = null;
+let localCliStatus = null;
+
+function localCliHint(provider) {
+  const status = localCliStatus?.[provider];
+  return {
+    missing: "未安装或找不到 CLI",
+    not_logged_in: "尚未登录",
+    unavailable: "CLI 无法启动或检查超时",
+  }[status] || "";
+}
 
 function applySettingsPayload(result) {
   settingsData = result.claude || settingsData;
+  localCliStatus = result.local_cli ?? null;
   chatModelSettings = result.chat_model || chatModelSettings;
   summarySettingsData = result.summary_settings || summarySettingsData;
   codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
@@ -1283,12 +1295,13 @@ function updateModelPill() {
   if (!modelPillLabel) return;
   const selected = activeChatModel();
   const effort = selected.reasoning_effort ? REASONING_LABELS[selected.reasoning_effort] || selected.reasoning_effort : "默认";
-  modelPillLabel.textContent = `${selected.display_name} · ${effort}`;
-  document.querySelector("#modelPill").title = `${selected.display_name} · ${effort}`;
+  const label = `${selected.display_name} · ${localCliHint(selected.provider_id) || effort}`;
+  modelPillLabel.textContent = label;
+  document.querySelector("#modelPill").title = label;
 }
 
 function availableChatModels() {
-  const items = codexModels.map(model => {
+  const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
     return {
       provider_id: "codex",
@@ -1297,7 +1310,7 @@ function availableChatModels() {
       provider_label: "Codex",
     };
   });
-  for (const config of settingsData.filter(item => item.ready)) {
+  for (const config of settingsData.filter(item => item.ready && !localCliHint(item.provider_id))) {
     if (config.provider_id === "claude_code_cli") {
       items.push({
         provider_id: config.provider_id,
@@ -1542,6 +1555,7 @@ function showSettingsCategory(category = "") {
     loadUsageSettings();
     refreshReplyDiagnostics();
   }
+  if (category === "updates") loadMobileUpdates();
   settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
   activeSettingsCategory = category;
   const update = () => {
@@ -1574,7 +1588,7 @@ function renderModelConnectionOverview() {
   for (const [label, value] of [
     ["接入类型", activeRoute?.[1] || providerId],
     ["当前配置", activeName],
-    ["当前模型", active.model || "默认模型"],
+    ["当前模型", localCliHint(providerId) || active.model || "默认模型"],
   ]) {
     const field = document.createElement("div");
     field.className = "model-current-field";
@@ -1588,25 +1602,28 @@ function renderModelConnectionOverview() {
   const selectedProvider = settingsProvider.value;
   const selectedProfile = document.querySelector("#settingsProfile").value;
   const profiles = [];
+  const connections = new Map();
   for (const [id, label] of ROUTES) {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        let host = profile.base_url || "";
-        try { host = new URL(profile.base_url).host; } catch {}
-        profiles.push({ provider: id, type: label, id: profile.id,
-          name: profile.model || "未命名模型", sub: host,
+        const connectionId = profile.connection_id || profile.id;
+        connections.set(connectionId, profile.base_url);
+        profiles.push({ provider: id, type: label, id: profile.id, connectionId,
+          name: profile.model || "未命名模型",
           current: providerId === id && saved.active_profile_id === profile.id });
       }
     } else {
+      const hint = localCliHint(id);
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
-        sub: id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接",
-        current: providerId === id });
+        sub: hint || (id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接"),
+        current: providerId === id && !hint });
     }
   }
-  document.querySelector("#modelProfileCount").textContent = profiles.length + " 个连接";
-  cards.replaceChildren(...profiles.map(profile => {
+  document.querySelector("#modelProfileCount").textContent = `${connections.size} 个 API 连接 · ${profiles.length} 个选项`;
+  const groups = new Map();
+  for (const profile of profiles) {
     const selected = selectedProvider === profile.provider
       && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
         || selectedProfile === profile.id);
@@ -1621,8 +1638,9 @@ function renderModelConnectionOverview() {
     const name = document.createElement("strong");
     name.textContent = profile.name;
     const sub = document.createElement("small");
-    sub.textContent = profile.sub;
-    button.append(type, name, sub);
+    sub.textContent = profile.sub || "";
+    button.append(type, name);
+    if (profile.sub) button.append(sub);
     if (profile.current) {
       const status = document.createElement("span");
       status.className = "model-profile-current";
@@ -1640,12 +1658,24 @@ function renderModelConnectionOverview() {
       document.querySelector("#modelProfilesDrawer").open = false;
       document.querySelector("#modelEditDrawer").open = true;
     });
-    return button;
-  }));
+    const groupId = profile.connectionId || "";
+    if (!groups.has(groupId)) {
+      const group = document.createElement("section");
+      const heading = document.createElement("p");
+      heading.className = "muted";
+      heading.textContent = connections.get(groupId) || "本机模型";
+      const grid = document.createElement("div");
+      grid.className = "model-saved-profiles";
+      group.append(heading, grid);
+      groups.set(groupId, { group, grid });
+    }
+    groups.get(groupId).grid.append(button);
+  }
+  cards.replaceChildren(...Array.from(groups.values(), item => item.group));
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
-  document.querySelector("#useProvider").disabled = isNew;
+  document.querySelector("#useProvider").disabled = isNew || Boolean(localCliHint(selectedProvider));
 }
 
 function showSettingsProviders() {
@@ -1733,15 +1763,25 @@ function showProviderFields() {
   renderModelConnectionOverview();
 }
 
+let sourceModelProfileId = "";
+const apiModelId = document.querySelector("#apiModelId");
+const addConnectionModel = document.querySelector("#addConnectionModel");
+
 function showProfileFields() {
+  sourceModelProfileId = "";
   apiKey.value = "";
   const config = settingsData.find(item => item.provider_id === settingsProvider.value);
   const profile = config?.profiles?.find(item => item.id === document.querySelector("#settingsProfile").value);
-  document.querySelector("#baseUrl").value = profile?.base_url || "";
+  const baseUrl = document.querySelector("#baseUrl");
+  baseUrl.value = profile?.base_url || "";
+  baseUrl.readOnly = false;
+  apiKey.disabled = false;
+  apiModelId.value = profile?.model || "";
+  addConnectionModel.classList.toggle("hidden", !profile);
   const model = document.querySelector("#apiModel");
   const modelOption = document.createElement("option");
   modelOption.value = profile?.model || "";
-  modelOption.textContent = profile?.model || "请先获取模型";
+  modelOption.textContent = profile?.model || "获取后选择模型";
   model.replaceChildren(modelOption);
   apiKey.placeholder = profile?.api_key_configured ? "已保存，留空保留原 Key" : "输入 API Key";
   document.querySelector("#visionEnabled").checked = profile?.vision_enabled === true;
@@ -1782,6 +1822,7 @@ async function loadSettings() {
     if (!response.ok) throw new Error("设置读取失败，请重新登录或稍后重试。");
     const result = await response.json();
     settingsData = result.claude;
+    localCliStatus = result.local_cli ?? null;
     chatModelSettings = result.chat_model || {};
     summarySettingsData = result.summary_settings || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
@@ -2063,6 +2104,120 @@ document.querySelector("#avatarEditorSave").addEventListener("click", async even
     button.textContent = "保存并使用";
   }
 });
+async function mobileManagerRequest(path, method = "GET", body) {
+  const response = await fetch(`/relay/mobile-manager${path}`, {
+    method, cache: "no-store",
+    headers: body === undefined ? {} : { "Content-Type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.error || result.detail || `版本管理请求失败（${response.status}）`);
+  return result;
+}
+
+function renderMobileTargets(select, targets) {
+  const selected = select.value;
+  const choices = [new Option("选择分支或 PR", "")];
+  for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
+  for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));
+  select.replaceChildren(...choices);
+  if (choices.some(option => option.value === selected)) select.value = selected;
+}
+
+async function loadMobileUpdates() {
+  const status = document.querySelector("#updateStatus");
+  const select = document.querySelector("#updateTarget");
+  if (!status || !select) return;
+  status.textContent = "正在读取版本与部署状态…";
+  try {
+    const [versionResult, targetsResult] = await Promise.allSettled([
+      mobileManagerRequest("/status"), mobileManagerRequest("/targets"),
+    ]);
+    if (versionResult.status === "rejected") throw versionResult.reason;
+    const version = versionResult.value;
+    const targets = targetsResult.value || {};
+    status.textContent = `运行版本 ${version.version.slice(0, 12)} · ${version.branch}`
+      + (version.job?.status === "running" ? ` · ${version.job.message}` : "");
+    if (targetsResult.status === "rejected") status.textContent += ` · ${targetsResult.reason.message}`;
+    else if (targets.target_errors?.length) status.textContent += ` · ${targets.target_errors.join(" ")}`;
+    if (targetsResult.status === "fulfilled") renderMobileTargets(select, targets);
+    const history = document.querySelector("#deploymentHistory");
+    history.replaceChildren();
+    for (const item of (version.history || []).slice().reverse()) {
+      const row = document.createElement("div");
+      row.className = "settings-row";
+      const label = document.createElement("span");
+      label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
+      row.append(label);
+      const rollbackCommit = item.status === "completed" ? item.deployed_commit : item.previous_commit;
+      if (rollbackCommit) {
+        const rollback = document.createElement("button");
+        rollback.type = "button";
+        rollback.textContent = "回退到此版本";
+        rollback.addEventListener("click", async () => {
+          if (!window.confirm(`确认回退到 ${rollbackCommit.slice(0, 12)}？小家会短暂重启，聊天、模型配置和附件数据会保留。`)) return;
+          try {
+            const job = await mobileManagerRequest("/rollback", "POST", { commit: rollbackCommit });
+            status.textContent = `回退任务已创建：${job.message}`;
+            pollMobileDeployment(job.id);
+          } catch (error) { status.textContent = error.message; }
+        });
+        row.append(rollback);
+      }
+      history.append(row);
+    }
+    if (version.job?.status === "running") pollMobileDeployment(version.job.id);
+  } catch (error) {
+    status.textContent = error.message;
+  }
+}
+
+async function pollMobileDeployment(id) {
+  const status = document.querySelector("#updateStatus");
+  for (let attempt = 0; attempt < 180; attempt += 1) {
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    try {
+      const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
+      status.textContent = job.message || job.phase || job.status;
+      if (job.status !== "running") { await loadMobileUpdates(); return; }
+    } catch (error) { status.textContent = error.message; return; }
+  }
+  status.textContent = "任务仍在后台运行，可稍后重新打开此页面查看。";
+}
+
+document.querySelector("#checkUpdates")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  try {
+    const targets = await mobileManagerRequest("/targets");
+    renderMobileTargets(document.querySelector("#updateTarget"), targets);
+    status.textContent = targets.target_errors?.join(" ") || `已检查 GitHub：${targets.branches.length} 个分支，${targets.pull_requests.length} 个 PR。`;
+  } catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  const raw = document.querySelector("#updateTarget").value;
+  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
+  const target = JSON.parse(raw);
+  const label = target.kind === "pr" ? `PR #${target.number}` : `分支 ${target.name}`;
+  if (!window.confirm(`确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`)) return;
+  try {
+    const job = await mobileManagerRequest("/deploy", "POST", target);
+    status.textContent = job.message;
+    pollMobileDeployment(job.id);
+  } catch (error) { status.textContent = error.message; }
+});
+document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
+  const status = document.querySelector("#updateStatus");
+  const raw = document.querySelector("#updateTarget").value;
+  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
+  const target = JSON.parse(raw);
+  status.textContent = "正在启动隔离预览…";
+  try {
+    const preview = await mobileManagerRequest("/preview/start", "POST", target);
+    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings`;
+  } catch (error) { status.textContent = error.message; }
+});
+
 document.querySelectorAll("[data-settings-target]").forEach(button => {
   button.addEventListener("click", () => showSettingsCategory(button.dataset.settingsTarget));
 });
@@ -2108,17 +2263,43 @@ document.querySelector("#toggleChatModelInput").addEventListener("click", () => 
   const manual = document.querySelector("#chatModelManualRow").classList.contains("hidden");
   showChatModelInput(manual, currentChatModel());
 });
+addConnectionModel.addEventListener("click", () => {
+  sourceModelProfileId = document.querySelector("#settingsProfile").value;
+  document.querySelector("#settingsProfile").value = "";
+  document.querySelector("#baseUrl").readOnly = true;
+  apiKey.disabled = true;
+  apiKey.placeholder = "沿用此连接的 Key";
+  apiModelId.value = "";
+  document.querySelector("#apiModel").selectedIndex = -1;
+  addConnectionModel.classList.add("hidden");
+  settingsMessage.textContent = "选择或输入要添加的模型 ID，保存后可在聊天中切换。";
+  renderModelConnectionOverview();
+  apiModelId.focus();
+});
+document.querySelector("#apiModel").addEventListener("change", event => {
+  apiModelId.value = event.target.value;
+});
+apiModelId.addEventListener("input", () => {
+  document.querySelector("#apiModel").value = apiModelId.value;
+});
 document.querySelector("#loadModels").addEventListener("click", async () => {
   const button = document.querySelector("#loadModels");
   button.disabled = true;
+  const provider = settingsProvider.value;
+  const profileId = sourceModelProfileId || document.querySelector("#settingsProfile").value;
+  const baseUrl = document.querySelector("#baseUrl").value;
+  const stillEditing = () => provider === settingsProvider.value
+    && profileId === (sourceModelProfileId || document.querySelector("#settingsProfile").value)
+    && baseUrl === document.querySelector("#baseUrl").value;
   settingsMessage.textContent = "正在获取模型…";
   try {
-    const response = await fetch(`${API}/app/settings/claude/${settingsProvider.value}/models`, {
+    const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value }),
+      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: apiKey.value }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "获取模型失败");
+    if (!stillEditing()) return;
     const options = result.models.map(model => {
       const option = document.createElement("option");
       option.value = model;
@@ -2126,12 +2307,13 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
       return option;
     });
     const model = document.querySelector("#apiModel");
-    const previous = model.value;
     model.replaceChildren(...options);
-    model.value = result.models.includes(previous) ? previous : result.models[0];
-    settingsMessage.textContent = `已获取 ${result.models.length} 个模型，请选择后保存。`;
+    model.value = apiModelId.value || result.models[0];
+    if (!apiModelId.value) apiModelId.value = model.value;
+    settingsMessage.textContent = `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。`;
   } catch (error) {
-    settingsMessage.textContent = `获取失败：${error.message}`;
+    if (!stillEditing()) return;
+    settingsMessage.textContent = `获取模型失败：${error.message}。可以手动填写模型 ID 后保存。`;
   } finally {
     button.disabled = false;
   }
@@ -2352,7 +2534,7 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: document.querySelector("#apiModel").value, vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
+      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, source_profile_id: sourceModelProfileId, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: apiModelId.value.trim(), vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
     });
     apiKey.value = "";
     const response = await request;
@@ -2381,6 +2563,8 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   const nextProvider = settingsProvider.value;
   const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
   try {
+    const unavailable = localCliHint(nextProvider);
+    if (unavailable) throw new Error(unavailable);
     const profileId = document.querySelector("#settingsProfile").value;
     if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
       throw new Error("请先保存新配置。");
@@ -4569,10 +4753,20 @@ function showLogin() {
   startup.classList.add("hidden");
   login.classList.remove("hidden");
 }
+async function enterWithLocalSession() {
+  const response = await fetch(`${API}/app/session`, { method: "POST" });
+  if (!response.ok) throw new Error("local session unavailable");
+  await enter();
+}
 if (oldSecret) {
   fetch(`${API}/app/session`, { method: "POST", headers: { Authorization: `Bearer ${oldSecret}` } })
-    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); }).catch(showLogin);
-} else enter().catch(showLogin);
+    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); })
+    .catch(enterWithLocalSession).catch(showLogin);
+} else enter().catch(error => {
+  if (error.message !== "401") throw error;
+  return enterWithLocalSession();
+}).catch(showLogin);
+
 
 updateHomeTime();
 setInterval(updateHomeTime, 60_000);

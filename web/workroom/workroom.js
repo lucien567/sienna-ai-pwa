@@ -1,0 +1,766 @@
+"use strict";
+
+const byId = id => document.getElementById(id);
+const project = byId("project");
+const agent = byId("agent");
+const model = byId("model");
+const reasoning = byId("reasoning");
+const title = byId("title");
+const transcript = byId("transcript");
+const empty = byId("empty");
+const prompt = byId("prompt");
+const status = byId("status");
+const notice = byId("notice");
+const approval = byId("approval");
+const fileViewer = byId("viewer");
+const statusLabels = {
+  idle: "就绪", running: "运行中", completed: "已完成",
+  failed: "运行失败", stopped: "已停止", stopping: "正在停止"
+};
+const agentLabels = { codex: "Codex", pi: "Pi" };
+const terminalStates = new Set(["completed", "failed", "stopped", "idle"]);
+
+let config;
+let current;
+let selection = 0;
+let pending = false;
+let stream;
+let retry;
+let cursor = 0;
+let lastMessage;
+let pendingApproval;
+let approvalEventId;
+let directory = "";
+let fileRequest = 0;
+let previewContent;
+let gitRevision = 0;
+let gitState;
+const drafts = new Map();
+
+async function api(path, method = "GET", payload) {
+  const options = { method, cache: "no-store" };
+  if (payload !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(payload);
+  }
+  const response = await fetch(`/relay/workroom${path}`, options);
+  if (!response.ok) {
+    const body = await response.json().catch(() => ({}));
+    const error = new Error(typeof body.detail === "string" ? body.detail : `请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
+  return response.status === 204 ? null : response.json();
+}
+
+function sessionPath(id = current.id) {
+  return `/sessions/${encodeURIComponent(id)}`;
+}
+
+function displayError(error, allowHome = false) {
+  notice.replaceChildren(document.createTextNode(error.message));
+  if (allowHome) {
+    const home = document.createElement("a");
+    home.href = "/#/home";
+    home.textContent = "前往小家登录";
+    notice.append("　", home);
+  }
+  notice.hidden = false;
+}
+
+function clearError() {
+  notice.hidden = true;
+}
+
+function options(select, entries, value) {
+  select.replaceChildren(...entries.map(item => new Option(item.label, item.id)));
+  if (entries.some(item => item.id === value)) select.value = value;
+}
+
+function updateModels(value) {
+  const models = config.models.filter(item => item.agent === agent.value);
+  options(model, models, value);
+  if (!models.length) model.append(new Option("暂无可用模型", ""));
+  for (const option of reasoning.options) {
+    option.hidden = option.disabled = !!option.dataset.agent && option.dataset.agent !== agent.value;
+  }
+  if (reasoning.selectedOptions[0]?.disabled) reasoning.value = "";
+}
+
+function updateControls() {
+  const running = !!current && !terminalStates.has(current.status);
+  const connected = !!current && config.agents[current.agent] !== false;
+  const statusKey = current?.status ?? "idle";
+  const label = statusLabels[statusKey] || (running ? "运行中" : statusKey);
+  if (status.textContent !== label) status.textContent = label;
+  status.dataset.running = running;
+  byId("send").disabled = pending || running || !connected;
+  byId("stop").hidden = !running;
+  byId("stop").disabled = pending || statusKey === "stopping";
+  byId("save-session").disabled = pending || running || (!current && (!project.value || !agent.value || !model.value));
+  byId("new-session").disabled = pending;
+  model.disabled = pending || running;
+  project.disabled = pending || !!current;
+  agent.disabled = pending || !!current;
+  const modelInfo = config.models.find(item => item.agent === agent.value && item.id === model.value);
+  reasoning.disabled = pending || running || modelInfo?.reasoning === false;
+  title.disabled = pending || running;
+  approval.hidden = !current || !pendingApproval?.id || !running;
+  byId("approve").disabled = pending;
+  byId("deny").disabled = pending;
+  const gitBlocked = pending || running || !gitState?.branch || gitState.branch === "main";
+  byId("commit").disabled = gitBlocked || !byId("changes").querySelector(":checked");
+  byId("push").disabled = gitBlocked || !gitState?.github;
+  byId("create-pull").disabled = gitBlocked || !gitState?.github;
+}
+
+function updateHeading() {
+  byId("heading").textContent = current?.title || "新会话";
+  const projectName = config.projects.find(item => item.id === current?.project)?.name || current?.project;
+  const modelName = config.models.find(item => item.agent === current?.agent && item.id === current?.model)?.label || current?.model;
+  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent], modelName].filter(Boolean).join(" · ") : "";
+}
+
+function row(list, label, action) {
+  const item = document.createElement("li");
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.addEventListener("click", action);
+  item.append(button);
+  list.append(item);
+  return button;
+}
+
+function renderHistory() {
+  const list = byId("sessions");
+  list.replaceChildren();
+  for (const session of config.sessions) {
+    const button = row(list, session.title || "未命名会话", () => {
+      if (pending) return;
+      openSession(session.id).catch(displayError);
+    });
+    if (session.id === current?.id) button.setAttribute("aria-current", "true");
+  }
+}
+
+function updateHistory() {
+  const position = config.sessions.findIndex(item => item.id === current.id);
+  if (position < 0) config.sessions.unshift(current);
+  else config.sessions[position] = current;
+  renderHistory();
+}
+
+function resetTranscript() {
+  transcript.replaceChildren(empty);
+  empty.hidden = false;
+  byId("logs").replaceChildren();
+  byId("empty-log").hidden = false;
+  lastMessage = undefined;
+  pendingApproval = undefined;
+  approvalEventId = undefined;
+  cursor = 0;
+}
+
+function appendMessage(role, text, delta) {
+  if ((delta && lastMessage?.role === role) || (role === "assistant" && lastMessage?.delta && !delta)) {
+    if (delta) lastMessage.body.append(text);
+    else if (text.startsWith(lastMessage.body.textContent)) lastMessage.body.textContent = text;
+    else if (!lastMessage.body.textContent.endsWith(text)) lastMessage.body.append(text);
+    lastMessage.delta = delta;
+    return;
+  }
+  const element = document.createElement("article");
+  const label = document.createElement("p");
+  const body = document.createElement("div");
+  element.className = "message";
+  element.dataset.role = role;
+  label.className = "message-label";
+  label.textContent = role === "user" ? "你" : agentLabels[current.agent];
+  body.className = "message-text";
+  body.textContent = text;
+  element.append(label, body);
+  empty.hidden = true;
+  transcript.append(element);
+  lastMessage = { role, body, delta };
+}
+
+function appendEvent(event, historical = false) {
+  const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+  const message = String(event.text ?? "");
+  switch (event.type) {
+    case "user":
+      appendMessage("user", message, false);
+      break;
+    case "assistant":
+      appendMessage("assistant", message, false);
+      break;
+    case "delta":
+      appendMessage("assistant", message, true);
+      break;
+    case "status":
+      if (Object.hasOwn(statusLabels, message)) current.status = message;
+      if (terminalStates.has(message)) {
+        pendingApproval = undefined;
+        approvalEventId = undefined;
+        lastMessage = undefined;
+      }
+      break;
+    case "approval":
+    case "approval_result":
+      pendingApproval = undefined;
+      approvalEventId = undefined;
+      break;
+    default: {
+      const line = document.createElement("li");
+      const labels = { tool: "工具", log: "日志", error: "错误" };
+      line.textContent = `${labels[event.type] || event.type} · ${message}`;
+      byId("logs").append(line);
+      byId("empty-log").hidden = true;
+      if (event.type === "error" && !historical) displayError(new Error(message));
+    }
+  }
+  if (atBottom) transcript.scrollTop = transcript.scrollHeight;
+}
+
+function applyDetail(detail, fresh) {
+  const serverStatus = detail.status;
+  if (fresh) resetTranscript();
+  const events = detail.events || [];
+  for (const event of events) {
+    if (event.id <= cursor) continue;
+    appendEvent(event, fresh);
+    cursor = event.id ?? cursor + 1;
+  }
+  Object.assign(current, detail, { status: serverStatus });
+  if (Object.hasOwn(detail, "pending_approval")) {
+    pendingApproval = detail.pending_approval;
+    if (pendingApproval) byId("approval-command").textContent = pendingApproval.text ?? pendingApproval.command ?? pendingApproval;
+  }
+  updateHeading();
+  updateControls();
+}
+
+async function resolveApproval(id, eventId, command) {
+  try {
+    const detail = await api(sessionPath(id));
+    const latestApproval = detail.events.filter(event => event.type === "approval" || event.type === "approval_result").at(-1);
+    if (current?.id !== id || approvalEventId !== eventId || latestApproval?.id !== eventId ||
+        detail.pending_approval?.command !== command) return;
+    pendingApproval = detail.pending_approval;
+    byId("approval-command").textContent = command;
+    updateControls();
+  } catch (error) {
+    if (current?.id === id && approvalEventId === eventId) {
+      displayError(error, error.status === 401);
+      disconnectStream();
+      retry = setTimeout(() => refreshAndConnect(id), 1500);
+    }
+  }
+}
+
+function disconnectStream() {
+  stream?.close();
+  stream = undefined;
+  clearTimeout(retry);
+}
+
+function connectStream(id) {
+  disconnectStream();
+  const source = new EventSource(`/relay/workroom${sessionPath(id)}/events?after=${cursor}`);
+  stream = source;
+  source.onmessage = event => {
+    if (source !== stream || current?.id !== id) return;
+    const eventId = Number(event.lastEventId) || cursor + 1;
+    if (eventId <= cursor) return;
+    try {
+      const message = JSON.parse(event.data);
+      appendEvent(message);
+      cursor = eventId;
+      if (message.type === "approval") {
+        approvalEventId = eventId;
+        resolveApproval(id, eventId, message.text);
+      }
+      updateControls();
+      if (terminalStates.has(current.status)) {
+        disconnectStream();
+        if (byId("files").open) loadFiles(directory);
+        if (byId("git").open) loadGit();
+      }
+    } catch (error) {
+      displayError(error);
+    }
+  };
+  source.onerror = () => {
+    if (source !== stream) return;
+    disconnectStream();
+    retry = setTimeout(() => refreshAndConnect(id), 1500);
+  };
+}
+
+async function refreshAndConnect(id) {
+  const revision = selection;
+  try {
+    const detail = await api(sessionPath(id));
+    if (selection !== revision || current?.id !== id) return;
+    applyDetail(detail, false);
+    if (!terminalStates.has(current.status)) connectStream(id);
+  } catch (error) {
+    if (selection !== revision || current?.id !== id) return;
+    displayError(error, error.status === 401);
+    if (error.status !== 401 && error.status !== 404) retry = setTimeout(() => refreshAndConnect(id), 3500);
+  }
+}
+
+function resetFiles() {
+  ++fileRequest;
+  directory = "";
+  byId("directory").textContent = "项目根目录";
+  byId("up").hidden = true;
+  byId("file-list").replaceChildren();
+  byId("file-status").textContent = "";
+  if (fileViewer.open) fileViewer.close();
+}
+
+function rememberDraft() {
+  if (current) drafts.set(current.id, prompt.value);
+}
+
+async function openSession(id) {
+  const revision = ++selection;
+  clearError();
+  const detail = await api(sessionPath(id));
+  if (revision !== selection) return;
+
+  rememberDraft();
+  disconnectStream();
+  resetFiles();
+  current = { ...detail };
+  prompt.value = drafts.get(id) || "";
+  byId("allow-tools").checked = false;
+  project.value = detail.project;
+  agent.value = detail.agent;
+  updateModels(detail.model);
+  if (![...model.options].some(item => item.value === detail.model)) model.append(new Option(detail.model, detail.model));
+  model.value = detail.model;
+  const effort = detail.reasoning === "none" ? "off" : detail.reasoning;
+  reasoning.value = [...reasoning.options].some(option => option.value === effort && !option.disabled) ? effort : "";
+  title.value = detail.title || "";
+  project.disabled = true;
+  agent.disabled = true;
+  byId("title-field").hidden = false;
+  byId("save-session").textContent = "保存设置";
+  byId("composer").hidden = false;
+  byId("activity").hidden = false;
+  byId("files").hidden = false;
+  resetGit(false);
+  byId("activity").open = false;
+  byId("files").open = false;
+  byId("settings").open = false;
+  byId("history").open = false;
+  applyDetail(detail, true);
+  transcript.scrollTop = transcript.scrollHeight;
+  updateHistory();
+  if (!terminalStates.has(current.status)) connectStream(id);
+  const url = new URL(location.href);
+  url.searchParams.set("session", id);
+  history.replaceState(null, "", url);
+}
+
+function newSession() {
+  ++selection;
+  rememberDraft();
+  disconnectStream();
+  current = undefined;
+  resetTranscript();
+  resetFiles();
+  clearError();
+  prompt.value = "";
+  project.disabled = false;
+  if (config.default_project) project.value = config.default_project;
+  agent.disabled = false;
+  if (agent.selectedOptions[0]?.disabled) agent.value = "";
+  updateModels(model.value);
+  title.value = "";
+  byId("title-field").hidden = true;
+  byId("save-session").textContent = "创建会话";
+  byId("composer").hidden = true;
+  byId("activity").hidden = true;
+  byId("files").hidden = true;
+  resetGit(true);
+  byId("history").open = false;
+  byId("settings").open = true;
+  updateHeading();
+  updateControls();
+  renderHistory();
+  const url = new URL(location.href);
+  url.searchParams.delete("session");
+  history.replaceState(null, "", url);
+}
+
+async function perform(action) {
+  if (pending) return;
+  pending = true;
+  clearError();
+  updateControls();
+  try {
+    await action();
+  } catch (error) {
+    displayError(error, error.status === 401);
+  } finally {
+    pending = false;
+    updateControls();
+  }
+}
+
+byId("setup").addEventListener("submit", event => {
+  event.preventDefault();
+  const settings = { model: model.value, reasoning: reasoning.value };
+  perform(async () => {
+    if (!current) {
+      const session = await api("/sessions", "POST", { ...settings, project: project.value, agent: agent.value });
+      config.sessions.unshift(session);
+      renderHistory();
+      await openSession(session.id);
+      prompt.focus();
+      return;
+    }
+    const id = current.id;
+    const changes = {};
+    if (settings.model !== current.model) changes.model = settings.model;
+    if (settings.reasoning !== current.reasoning) changes.reasoning = settings.reasoning;
+    if (title.value.trim()) changes.title = title.value.trim();
+    await api(sessionPath(id), "PATCH", changes);
+    const detail = await api(sessionPath(id));
+    applyDetail(detail, false);
+    title.value = current.title;
+    updateHistory();
+    byId("settings").open = false;
+  });
+});
+
+byId("composer").addEventListener("submit", event => {
+  event.preventDefault();
+  const text = prompt.value.trim();
+  if (!text || byId("send").disabled) return;
+  const id = current.id;
+  perform(async () => {
+    const accepted = await api(`${sessionPath(id)}/prompt`, "POST", {
+      text, allow_tools: byId("allow-tools").checked
+    });
+    if (prompt.value.trim() === text) prompt.value = "";
+    byId("allow-tools").checked = false;
+    current.status = accepted?.status || "running";
+    updateControls();
+    connectStream(id);
+  });
+});
+
+byId("stop").addEventListener("click", () => {
+  perform(async () => {
+    const id = current.id;
+    await api(`${sessionPath(id)}/stop`, "POST");
+    if (!terminalStates.has(current.status)) current.status = "stopping";
+    updateControls();
+  });
+});
+
+function respondToApproval(allow) {
+  perform(async () => {
+    const request = pendingApproval;
+    if (!request?.id) return;
+    await api(`${sessionPath()}/approval`, "POST", { allow, id: request.id });
+    if (request === pendingApproval) pendingApproval = undefined;
+  });
+}
+
+byId("approve").addEventListener("click", () => respondToApproval(true));
+byId("deny").addEventListener("click", () => respondToApproval(false));
+byId("new-session").addEventListener("click", newSession);
+agent.addEventListener("change", () => {
+  updateModels();
+  updateControls();
+});
+project.addEventListener("change", updateControls);
+model.addEventListener("change", updateControls);
+
+async function loadFiles(path) {
+  const request = ++fileRequest;
+  const message = byId("file-status");
+  message.textContent = "正在读取目录…";
+  try {
+    const result = await api(`${sessionPath()}/files?${new URLSearchParams({ path })}`);
+    if (request !== fileRequest) return;
+    directory = result.path || "";
+    byId("directory").textContent = directory || "项目根目录";
+    byId("up").hidden = !directory;
+    const list = byId("file-list");
+    list.replaceChildren();
+    for (const entry of result.entries) {
+      row(list, entry.directory ? `▸ ${entry.name}` : entry.name, () => {
+        if (entry.directory) loadFiles(entry.path);
+        else openFile(entry.path);
+      });
+    }
+    message.textContent = result.entries.length ? "" : "此目录为空";
+  } catch (error) {
+    if (request === fileRequest) message.textContent = error.message;
+  }
+}
+
+async function openFile(path) {
+  const request = ++fileRequest;
+  const message = byId("file-status");
+  message.textContent = "正在读取文件…";
+  try {
+    const result = await api(`${sessionPath()}/file?${new URLSearchParams({ path })}`);
+    if (request !== fileRequest) return;
+    message.textContent = "";
+    previewContent = result.preview && /\.html?$/i.test(result.path) ? result.text : undefined;
+    byId("file-name").textContent = result.path;
+    byId("file-text").textContent = result.preview ? result.text : "无法预览此文件。";
+    byId("file-text").hidden = false;
+    byId("preview").textContent = "HTML 预览";
+    byId("preview").hidden = previewContent === undefined;
+    byId("file-preview").hidden = true;
+    byId("file-preview").removeAttribute("srcdoc");
+    if (!fileViewer.open) fileViewer.showModal();
+  } catch (error) {
+    if (request === fileRequest) message.textContent = error.message;
+  }
+}
+
+function previewDocument(source) {
+  const safeTags = new Set((
+    "article aside b blockquote br caption cite code col colgroup dd del details div dl dt em figcaption figure " +
+    "footer h1 h2 h3 h4 h5 h6 header hr i img li main mark ol p pre s samp section small span strong style " +
+    "sub summary sup table tbody td th thead tfoot time tr u ul"
+  ).split(" "));
+  const safeAttributes = new Set(["class", "id", "style", "lang", "dir", "alt", "width", "height", "colspan", "rowspan"]);
+  const template = document.createElement("template");
+  template.innerHTML = source;
+  for (const node of [...template.content.querySelectorAll("*")]) {
+    if (node.tagName === "A") {
+      const span = template.content.ownerDocument.createElement("span");
+      span.append(...node.childNodes);
+      node.replaceWith(span);
+      continue;
+    }
+    if (node.namespaceURI !== "http://www.w3.org/1999/xhtml" || !safeTags.has(node.localName)) {
+      node.remove();
+      continue;
+    }
+    for (const attr of [...node.attributes]) {
+      const inlineImage = node.tagName === "IMG" && attr.name === "src" &&
+        /^data:image\/(?:png|jpeg|gif|webp);base64,[a-z0-9+/=\s]+$/i.test(attr.value);
+      if (!safeAttributes.has(attr.name) && !inlineImage) node.removeAttribute(attr.name);
+    }
+  }
+  const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; form-action 'none'; base-uri 'none'";
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="${policy}">${template.innerHTML}`;
+}
+
+byId("preview").addEventListener("click", () => {
+  const frame = byId("file-preview");
+  const show = frame.hidden;
+  if (show && !frame.hasAttribute("srcdoc")) frame.srcdoc = previewDocument(previewContent);
+  byId("preview").textContent = show ? "查看源码" : "HTML 预览";
+  frame.hidden = !show;
+  byId("file-text").hidden = show;
+});
+
+fileViewer.addEventListener("close", () => {
+  byId("file-preview").removeAttribute("srcdoc");
+  byId("file-text").textContent = "";
+  previewContent = undefined;
+});
+
+byId("files").addEventListener("toggle", () => {
+  if (byId("files").open && current) loadFiles(directory);
+});
+byId("up").addEventListener("click", () => loadFiles(directory.split("/").slice(0, -1).join("/")));
+byId("refresh-files").addEventListener("click", () => loadFiles(directory));
+
+function resetGit(hidden) {
+  ++gitRevision;
+  gitState = undefined;
+  byId("git").hidden = hidden;
+  byId("git").open = false;
+  byId("github-tools").hidden = true;
+  byId("git-branch").textContent = "";
+  byId("git-status").textContent = "";
+  byId("release-status").textContent = "";
+  byId("changes").replaceChildren();
+  byId("pulls").replaceChildren();
+  byId("commit-form").reset();
+  byId("pull-form").reset();
+}
+
+async function loadGit() {
+  const revision = ++gitRevision;
+  const output = byId("git-status");
+  output.textContent = "正在读取 Git 状态…";
+  try {
+    const detail = await api(`${sessionPath()}/git`);
+    if (revision !== gitRevision) return;
+    gitState = detail;
+    byId("git-branch").textContent = detail.branch ? `分支 · ${detail.branch}` : "当前未检出分支";
+    byId("github-tools").hidden = !detail.github;
+    const list = byId("changes");
+    const selected = new Set([...list.querySelectorAll(":checked")].map(input => input.value));
+    list.replaceChildren();
+    for (const change of detail.changes) {
+      const label = document.createElement("label");
+      const input = document.createElement("input");
+      label.className = "path-choice";
+      input.type = "checkbox";
+      input.value = change.path;
+      input.checked = selected.has(change.path);
+      label.append(input, `${change.status} ${change.path}`);
+      list.append(label);
+    }
+    output.textContent = detail.changes.length ? "" : "工作区干净";
+    updateControls();
+  } catch (error) {
+    if (revision !== gitRevision) return;
+    gitState = undefined;
+    output.textContent = error.message;
+    updateControls();
+  }
+}
+
+function appendPull(list, pull) {
+  const item = document.createElement("li");
+  const label = `#${pull.number} ${pull.title} · ${pull.state}`;
+  try {
+    const url = new URL(pull.url);
+    if (url.protocol !== "https:" || url.hostname !== "github.com") throw new Error();
+    const link = document.createElement("a");
+    link.href = url.href;
+    link.target = "_blank";
+    link.rel = "noopener noreferrer";
+    link.textContent = label;
+    item.append(link);
+  } catch {
+    item.textContent = label;
+  }
+  list.append(item);
+}
+
+async function loadPulls() {
+  const id = current.id;
+  byId("git-status").textContent = "正在读取 Pull Requests…";
+  try {
+    const result = await api(`${sessionPath(id)}/git/pulls`);
+    if (current?.id !== id) return;
+    const list = byId("pulls");
+    list.replaceChildren();
+    for (const pull of result.pulls) appendPull(list, pull);
+    byId("git-status").textContent = result.pulls.length ? "" : "暂无 Pull Request";
+  } catch (error) {
+    if (current?.id === id) byId("git-status").textContent = error.message;
+  }
+}
+
+byId("git").addEventListener("toggle", () => {
+  if (byId("git").open && current) loadGit();
+});
+byId("refresh-git").addEventListener("click", loadGit);
+async function mobileManager(path, method = "GET", payload) {
+  const response = await fetch(`/relay/mobile-manager${path}`, {
+    method, cache: "no-store",
+    headers: payload === undefined ? {} : { "Content-Type": "application/json" },
+    body: payload === undefined ? undefined : JSON.stringify(payload),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(result.detail || `版本管理失败（${response.status}）`);
+  return result;
+}
+
+byId("preview-app").addEventListener("click", async () => {
+  if (!current) { byId("release-status").textContent = "请先选择或创建一个开发会话。"; return; }
+  const button = byId("preview-app");
+  button.disabled = true;
+  byId("release-status").textContent = "正在启动隔离预览…";
+  try {
+    const preview = await mobileManager("/preview/start", "POST", { kind: "local", session_id: current.id });
+    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}`;
+  } catch (error) {
+    byId("release-status").textContent = error.message;
+    button.disabled = false;
+  }
+});
+
+byId("deploy-local").addEventListener("click", async () => {
+  if (!current) { byId("release-status").textContent = "请先选择或创建一个开发会话。"; return; }
+  if (!window.confirm("确认直接部署当前项目修改？小家会短暂重启，正式聊天记录、记忆、模型配置、图片及附件将保留。")) return;
+  byId("release-status").textContent = "正在提交部署任务…";
+  try {
+    const job = await mobileManager("/deploy/local", "POST", { session_id: current.id });
+    byId("release-status").textContent = job.message;
+  } catch (error) { byId("release-status").textContent = error.message; }
+});
+byId("changes").addEventListener("change", updateControls);
+byId("load-pulls").addEventListener("click", loadPulls);
+byId("commit-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (byId("commit").disabled) return;
+  const message = byId("commit-message").value.trim();
+  const paths = [...byId("changes").querySelectorAll(":checked")].map(input => input.value);
+  if (!message || !paths.length) return;
+  perform(async () => {
+    await api(`${sessionPath()}/git/commit`, "POST", { message, paths });
+    byId("commit-message").value = "";
+    await loadGit();
+  });
+});
+byId("push").addEventListener("click", () => {
+  const branch = gitState?.branch;
+  if (!branch || !window.confirm(`将 ${branch} 推送到远端？`)) return;
+  perform(async () => {
+    await api(`${sessionPath()}/git/push`, "POST", {});
+    byId("git-status").textContent = `已推送 ${branch}`;
+  });
+});
+byId("pull-form").addEventListener("submit", event => {
+  event.preventDefault();
+  if (byId("create-pull").disabled) return;
+  const title = byId("pull-title").value.trim();
+  const body = byId("pull-body").value;
+  const base = byId("pull-base").value.trim();
+  if (!title || !base || !window.confirm(`以 ${gitState.branch} → ${base} 创建草稿 PR？`)) return;
+  perform(async () => {
+    await api(`${sessionPath()}/git/pulls`, "POST", { title, body, base });
+    byId("pull-form").reset();
+    await loadPulls();
+  });
+});
+
+async function boot() {
+  try {
+    try {
+      config = await api("/bootstrap");
+    } catch (error) {
+      if (error.status !== 401) throw error;
+      const response = await fetch("/relay/app/session", { method: "POST" });
+      if (!response.ok) throw error;
+      config = await api("/bootstrap");
+    }
+    const id = new URLSearchParams(location.search).get("session");
+    options(project, config.projects.map(item => ({ id: item.id, label: item.name })));
+    if (!config.projects.length) project.append(new Option("暂无可用项目", ""));
+    for (const option of agent.options) {
+      if (config.agents[option.value] === false) option.disabled = true;
+    }
+    agent.value = [...agent.options].find(option => !option.disabled)?.value || "";
+    byId("workspace").hidden = false;
+    newSession();
+    const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
+    if (recent) await openSession(recent.id);
+  } catch (error) {
+    status.textContent = "连接失败";
+    displayError(error, error.status === 401);
+  }
+}
+
+boot();
