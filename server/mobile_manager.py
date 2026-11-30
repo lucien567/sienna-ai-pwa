@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from http.cookiejar import CookieJar
-from contextlib import closing, suppress
+from contextlib import closing, contextmanager, suppress
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -249,6 +249,19 @@ class ManagerConfig(BaseModel):
     source_path: str | None = Field(default=None, max_length=4096)
 
 
+class PullVersionRequest(BaseModel):
+    number: int = Field(gt=0, le=2**31 - 1)
+    expected: str = Field(min_length=40, max_length=64)
+
+
+class SharedWorkspaceRequest(BaseModel):
+    source_path: str = Field(min_length=1, max_length=4096)
+
+
+class CleanupPullRequest(PullVersionRequest, SharedWorkspaceRequest):
+    pass
+
+
 class RollbackRequest(BaseModel):
     commit: str = Field(min_length=40, max_length=64)
 
@@ -269,6 +282,7 @@ class MobileManager:
         self.service_timeout = service_timeout
         self.lock = threading.RLock()
         self.job_lock = threading.Lock()
+        self.maintenance_active = False
         self.tasks = set()
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
@@ -522,7 +536,7 @@ class MobileManager:
         try:
             result = self._run([
                 "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
-                "--json", "number,title,state,headRefName,url", "--limit", "50",
+                "--json", "number,title,state,headRefName,headRefOid,baseRefName,isDraft,url", "--limit", "50",
             ], timeout=30)
             prs = json.loads(result.stdout)
             if not isinstance(prs, list):
@@ -532,20 +546,147 @@ class MobileManager:
             targets["target_errors"].append("GitHub PR 读取失败，请检查网络和 Termux 的 GitHub CLI 登录。")
         return targets
 
-    def _github_repo(self):
-        result = self._git("remote", "get-url", "origin", allow_failure=True)
+    def _github_repo(self, cwd=None, *, push=False):
+        args = ("remote", "get-url", "--push", "origin") if push else ("remote", "get-url", "origin")
+        result = self._git(*args, allow_failure=True, cwd=cwd)
         remote = result.stdout.decode("utf-8", errors="replace").strip()
         match = re.fullmatch(r"(?:https://github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+/[A-Za-z0-9_.-]+)", remote)
         if not match:
             raise RuntimeError("应用仓库没有有效的 GitHub origin")
         return match.group(1).removesuffix(".git")
 
+    @contextmanager
+    def _version_maintenance(self):
+        with self.job_lock:
+            if self.maintenance_active or (self.state.get("job") or {}).get("status") == "running":
+                raise RuntimeError("已有版本管理任务正在运行，请稍后重试")
+            self.maintenance_active = True
+        try:
+            with self.lock:
+                yield
+        finally:
+            with self.job_lock:
+                self.maintenance_active = False
+
+    def _pull_details(self, number, expected):
+        number = validate_target({"kind": "pr", "number": number})["number"]
+        if not isinstance(expected, str) or not _HASH.fullmatch(expected):
+            raise ValueError("请刷新 GitHub 后重新选择 PR")
+        repo = self._github_repo()
+        path = f"repos/{repo}/pulls/{number}"
+        result = self._run(["gh", "api", path])
+        pr = json.loads(result.stdout)
+        if pr.get("base", {}).get("ref") != "main":
+            raise RuntimeError("只支持以 main 为目标的 PR")
+        if pr.get("head", {}).get("sha") != expected:
+            raise RuntimeError("PR 已更新，请重新预览验收并确认")
+        return repo, path, pr
+
+    def merge_pull(self, number, expected):
+        with self._version_maintenance():
+            _, path, pr = self._pull_details(number, expected)
+            if pr.get("state") != "open" or pr.get("draft"):
+                raise RuntimeError("只能合并已准备好且仍开放的 PR")
+            if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
+                raise RuntimeError("GitHub 尚未确认可合并，可能有冲突、检查未通过或权限限制；请刷新重试或交给 Agent 处理")
+            result = self._run(["gh", "api", "--method", "PUT", path + "/merge",
+                                "-f", f"sha={expected}", "-f", "merge_method=merge"], timeout=60)
+            merged = json.loads(result.stdout)
+            if merged.get("merged") is not True:
+                raise RuntimeError("GitHub 未确认合并成功，请刷新 PR 状态")
+            return {"ok": True, "commit": merged.get("sha"), "message": f"PR #{number} 已在 GitHub 合并；正式小家尚未部署。"}
+
+    def _shared_checkout(self, source_path):
+        source = self.local_source(source_path)
+        root = self._git("rev-parse", "--show-toplevel", cwd=source).stdout.decode().strip()
+        if Path(root).resolve() != source or self._github_repo(cwd=source).lower() != self._github_repo().lower():
+            raise RuntimeError("默认开发项目不是小家的同一 GitHub 仓库")
+        if not checkout_is_clean(source):
+            raise RuntimeError("开发工作区存在未提交修改，已保留，请先处理")
+        for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
+            path = Path(self._git("rev-parse", "--git-path", name, cwd=source).stdout.decode().strip())
+            if (source / path).exists():
+                raise RuntimeError("开发工作区有未完成的 Git 操作，请先处理")
+        return source
+
+    def _fetch_main(self, source):
+        self._git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main", cwd=source, timeout=120)
+        return self._git("rev-parse", "refs/remotes/origin/main", cwd=source).stdout.decode("ascii").strip()
+
+    def _is_ancestor(self, source, revision, main):
+        return self._git("merge-base", "--is-ancestor", revision, main, cwd=source, allow_failure=True).returncode == 0
+
+    def sync_workspace(self, source_path):
+        with self._version_maintenance():
+            source = self._shared_checkout(source_path)
+            main = self._fetch_main(source)
+            if not self._is_ancestor(source, "HEAD", main):
+                raise RuntimeError("当前开发分支有未合并的提交，已保留，不自动切换")
+            local_main = self._git("show-ref", "--verify", "--quiet", "refs/heads/main", cwd=source, allow_failure=True)
+            if local_main.returncode == 0:
+                if not self._is_ancestor(source, "refs/heads/main", main):
+                    raise RuntimeError("本地 main 存在独立提交，已保留")
+                self._git("checkout", "--no-overwrite-ignore", "main", cwd=source)
+                self._git("merge", "--ff-only", "--no-overwrite-ignore", main, cwd=source)
+            elif local_main.returncode == 1:
+                self._git("checkout", "--no-overwrite-ignore", "-b", "main", main, cwd=source)
+            else:
+                raise RuntimeError("无法确认本地 main 状态")
+            actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
+            if actual != main or not checkout_is_clean(source):
+                raise RuntimeError("开发工作区同步未通过验证")
+            return {"ok": True, "commit": main, "message": f"开发工作区已同步 main {main[:12]}，原有分支和文件未删除。"}
+
+    def cleanup_pull(self, number, expected, source_path):
+        with self._version_maintenance():
+            repo, _, pr = self._pull_details(number, expected)
+            head = pr.get("head", {})
+            name = head.get("ref")
+            if not pr.get("merged") or (head.get("repo") or {}).get("full_name", "").lower() != repo.lower():
+                raise RuntimeError("只清理已合并且属于小家仓库的 PR 分支")
+            name = validate_target({"kind": "branch", "name": name})["name"]
+            if name.lower() in {"main", "master"}:
+                raise RuntimeError("不允许清理主分支")
+            source = self._shared_checkout(source_path)
+            if self._github_repo(cwd=source, push=True).lower() != repo.lower():
+                raise RuntimeError("开发项目的推送仓库与小家不一致")
+            main = self._fetch_main(source)
+            actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
+            branch = self._git("symbolic-ref", "--quiet", "--short", "HEAD", cwd=source, allow_failure=True)
+            if actual != main or branch.stdout.strip() != b"main" or self._head() != main or not _health_probe(f"http://127.0.0.1:{self.port}"):
+                raise RuntimeError("请先部署最新 main、同步开发工作区并确认正式服务正常")
+            if not self._is_ancestor(source, expected, main):
+                raise RuntimeError("PR 提交未包含于当前 main，保留分支")
+            remote_ref = f"refs/heads/{name}"
+            remote = self._git("ls-remote", "--heads", "origin", remote_ref, cwd=source).stdout.decode().strip()
+            if remote and remote != f"{expected}\t{remote_ref}":
+                raise RuntimeError("远程分支已有新的提交，已保留")
+            opened = json.loads(self._run(["gh", "pr", "list", "--repo", repo, "--state", "open",
+                                           "--head", name, "--json", "number", "--limit", "1"]).stdout)
+            if opened:
+                raise RuntimeError("该分支仍有开放 PR，已保留")
+            local = self._git("show-ref", "--verify", "--quiet", remote_ref, cwd=source, allow_failure=True)
+            if local.returncode not in (0, 1):
+                raise RuntimeError("无法确认本地分支状态")
+            if local.returncode == 0:
+                if not self._is_ancestor(source, remote_ref, main):
+                    raise RuntimeError("本地分支存在独立提交，已保留")
+                # -d also refuses any branch checked out in another worktree.
+                self._git("branch", "-d", "--", name, cwd=source)
+            if remote:
+                # Delete only the reviewed remote revision; a concurrent push makes the lease fail.
+                result = self._git("push", f"--force-with-lease={remote_ref}:{expected}", "origin",
+                                   f":{remote_ref}", cwd=source, timeout=60, allow_failure=True)
+                if result.returncode:
+                    raise RuntimeError("远程分支清理未确认；本地已合并分支可能已删除，请刷新 GitHub 检查")
+            return {"ok": True, "message": f"已清理或确认不存在分支 {name}；其他分支和工作区未改动。"}
+
     def enqueue(self, target: dict):
         normalized = validate_target(target)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if current.get("status") == "running":
-                raise RuntimeError("已有部署任务正在运行")
+            if self.maintenance_active or current.get("status") == "running":
+                raise RuntimeError("已有版本管理任务正在运行")
             job = {
                 "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                 "message": "部署任务已排队。", "target": normalized,
@@ -586,8 +727,8 @@ class MobileManager:
         source = self.local_source(source_path)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if current.get("status") == "running":
-                raise RuntimeError("已有部署任务正在运行")
+            if self.maintenance_active or current.get("status") == "running":
+                raise RuntimeError("已有版本管理任务正在运行")
             job = {
                 "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                 "message": "本地部署任务已排队。", "target": normalized,
@@ -796,8 +937,8 @@ class MobileManager:
     def _enqueue_commit(self, commit):
         with self.job_lock:
             current = self.state.get("job") or {}
-            if current.get("status") == "running":
-                raise RuntimeError("已有部署任务正在运行")
+            if self.maintenance_active or current.get("status") == "running":
+                raise RuntimeError("已有版本管理任务正在运行")
             job = {"id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                    "message": "版本回退任务已排队。", "target": {"kind": "rollback", "commit": commit},
                    "started_at": _now(), "updated_at": _now()}
@@ -890,6 +1031,30 @@ async def targets():
         raise HTTPException(503, str(error)) from None
 
 
+@app.post("/merge")
+async def merge_pull(body: PullVersionRequest):
+    try:
+        return await asyncio.to_thread(manager.merge_pull, body.number, body.expected)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/workspace/sync")
+async def sync_workspace(body: SharedWorkspaceRequest):
+    try:
+        return await asyncio.to_thread(manager.sync_workspace, body.source_path)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/workspace/cleanup")
+async def cleanup_pull(body: CleanupPullRequest):
+    try:
+        return await asyncio.to_thread(manager.cleanup_pull, body.number, body.expected, body.source_path)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
 @app.get("/preview")
 async def preview_status():
     return await asyncio.to_thread(manager.preview_status)
@@ -968,7 +1133,8 @@ def mobile_manager_router(home_dir=None, workroom=None):
         )
         try:
             def send():
-                timeout = {"/targets": 65, "/preview/start": 200}.get(path, 10)
+                timeout = {"/targets": 65, "/preview/start": 200, "/merge": 110,
+                           "/workspace/sync": 240, "/workspace/cleanup": 360}.get(path, 10)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
             return await asyncio.to_thread(send)
@@ -1000,6 +1166,36 @@ def mobile_manager_router(home_dir=None, workroom=None):
         if os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
             return {"branches": [], "pull_requests": [], "preview": True}
         return await proxy("GET", "/targets")
+
+    def require_formal_version():
+        if os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
+            raise HTTPException(403, "隔离预览不能修改正式仓库")
+
+    async def maintain_workspace(path, body):
+        require_formal_version()
+        if workroom is None or not workroom.single_project:
+            raise HTTPException(409, "尚未配置默认开发项目，请先设置 WORKROOM_PROJECT_ROOT")
+        if not workroom.mutation_lock.acquire(blocking=False):
+            raise HTTPException(409, "开发工作间正在执行 Git 操作")
+        try:
+            if workroom.active:
+                raise HTTPException(409, "请先结束正在运行的开发任务")
+            return await proxy("POST", path, {**body, "source_path": str(workroom.single_project)})
+        finally:
+            workroom.mutation_lock.release()
+
+    @router.post("/merge")
+    async def post_merge(body: PullVersionRequest):
+        require_formal_version()
+        return await proxy("POST", "/merge", body.model_dump())
+
+    @router.post("/workspace/sync")
+    async def post_workspace_sync():
+        return await maintain_workspace("/workspace/sync", {})
+
+    @router.post("/workspace/cleanup")
+    async def post_workspace_cleanup(body: PullVersionRequest):
+        return await maintain_workspace("/workspace/cleanup", body.model_dump())
 
     @router.get("/preview")
     async def get_preview_status():

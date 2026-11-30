@@ -153,13 +153,46 @@ function showView() {
     if (!messageNodes.size || followLatest) schedulePinToLatest();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
-  if (active === "settings") loadSettings();
+  if (active === "settings") {
+    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
+    loadSettings();
+  }
   if (active === "memory") loadMemoryList(true);
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
+  restoreFunctionDrawer();
 }
 
+const versionEntry = new URLSearchParams(location.search).get("from") === "workroom";
+let versionEntryOpened = false;
+const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
+const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+let drawerFunctionOrigin = "";
+function enterDrawerFunction() {
+  drawerFunctionOrigin = currentView();
+  window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
+  closeDrawer(settingsDrawer, false);
+}
+function restoreFunctionDrawer() {
+  const url = new URL(location.href);
+  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
+  const next = { ...window.history.state };
+  delete next.restoreFunctions;
+  url.searchParams.delete("drawer");
+  window.history.replaceState(next, "", url);
+  drawerFunctionOrigin = "";
+  showSettingsDrawer();
+}
+function returnFromDrawerFunction(target) {
+  if (drawerFunctionOrigin === target) {
+    window.history.back();
+  } else {
+    go(target);
+  }
+}
 function go(view) {
   location.hash = `#/${view}`;
 }
@@ -170,7 +203,9 @@ function openSettings(returnView, category = "") {
   go("settings");
 }
 
+let memoryReturnView = "settings";
 function openMemoryCenter(tab = "important") {
+  memoryReturnView = currentView();
   setMemoryTab(tab, false);
   go("memory");
 }

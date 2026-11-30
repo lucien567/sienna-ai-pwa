@@ -1,16 +1,16 @@
 :root {
   color-scheme: light;
   font: 16px/1.5 system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  color: #594b3d;
-  background: #F1EAE0;
-  --ink: #594b3d;
-  --accent: #a58a6e;
-  --aux: #8f8171;
-  --muted: #756657;
-  --user-bubble: #e4d3bd;
-  --paper: #FFFCF7;
-  --card: #FFFCF7;
-  --border: #ddcbb6;
+  color: #604b3e;
+  background: #fff1e4;
+  --ink: #604b3e;
+  --accent: #c28a64;
+  --aux: #8e7361;
+  --muted: #816653;
+  --user-bubble: #fbdcc5;
+  --paper: #fffaf4;
+  --card: #fffaf4;
+  --border: #efd0b9;
 }
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
@@ -27,9 +27,9 @@ button, input:not([type="checkbox"]), select, textarea {
   background: var(--card);
 }
 button { min-height: 42px; padding: .35rem .7rem; }
-button:hover:not(:disabled) { background: #f3e6d7; }
+button:hover:not(:disabled) { background: #ffead9; }
 button:disabled, select:disabled { opacity: .55; cursor: default; }
-:focus-visible { outline: 2px solid #86694e; outline-offset: 2px; }
+:focus-visible { outline: 2px solid #a16a48; outline-offset: 2px; }
 
 .workroom {
   width: min(100%, 56rem);
@@ -52,7 +52,7 @@ button:disabled, select:disabled { opacity: .55; cursor: default; }
 .icon-button { display: grid; place-items: center; width: 42px; flex: none; padding: 0; }
 .icon-button svg { width: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
 .back { color: var(--ink); font-size: .83rem; white-space: nowrap; text-decoration: none; padding: .55rem .15rem; }
-.status { border-radius: 20px; background: #f3e6d7; padding: .22rem .48rem; font-size: .73rem; white-space: nowrap; }
+.status { border-radius: 20px; background: #ffead9; padding: .22rem .48rem; font-size: .73rem; white-space: nowrap; }
 .status[data-running="true"] { background: var(--user-bubble); }
 .notice { padding: .4rem .75rem; max-height: 20%; overflow: auto; color: #883e35; overflow-wrap: anywhere; }
 .notice a { color: inherit; }
@@ -138,7 +138,7 @@ summary:focus-visible { outline-offset: -3px; }
 .message-text.markdown-body ul, .message-text.markdown-body ol { padding-inline-start: 1.45em; }
 .message-text.markdown-body blockquote { margin-inline: 0; padding-inline-start: .7em; border-inline-start: 3px solid var(--border); }
 .message-text.markdown-body code { font-family: ui-monospace, monospace; }
-.message-text .markdown-code-block { overflow: hidden; background: #f2e8db; border: 1px solid var(--border); border-radius: 8px; }
+.message-text .markdown-code-block { overflow: hidden; background: #fff1e4; border: 1px solid var(--border); border-radius: 8px; }
 .message-text .markdown-code-toolbar { display: flex; align-items: center; justify-content: space-between; padding: .25rem .5rem; }
 .message-text .markdown-code-block pre { padding: .5rem; overflow: auto; white-space: pre; overflow-wrap: normal; }
 .message-text .markdown-table-wrap { overflow: auto; }
@@ -157,16 +157,16 @@ textarea { display: block; width: 100%; padding: .48rem .55rem; resize: vertical
 .composer-meta { align-items: baseline; flex-wrap: wrap; justify-content: space-between; margin-top: .22rem; }
 .tool-permission { display: flex; align-items: center; gap: .22rem; min-height: 28px; font-size: .78rem; }
 #session-usage { font-size: .75rem; overflow-wrap: anywhere; }
-input[type="checkbox"] { accent-color: #86694e; }
+input[type="checkbox"] { accent-color: #a16a48; }
 .primary { background: var(--user-bubble); border-color: var(--accent); color: var(--ink); font-weight: 650; }
-.primary:hover:not(:disabled) { background: #eddcc9; }
+.primary:hover:not(:disabled) { background: #f9d7bd; }
 
 .viewer { width: min(92vw, 60rem); max-height: 87dvh; }
 .viewer-header { flex-wrap: wrap; }
 .viewer-header h2 { flex: 1 1 6rem; min-width: 0; overflow-wrap: anywhere; }
 .viewer pre { min-height: 10rem; max-height: 65dvh; overflow: auto; padding: .75rem; }
 .viewer iframe { display: block; width: 100%; height: 65dvh; border: 0; background: var(--card); }
-.approval { flex: none; max-height: 48%; overflow: auto; padding: .48rem .65rem; background: #f4e7d7; border-top: 1px solid var(--accent); overflow-wrap: anywhere; }
+.approval { flex: none; max-height: 48%; overflow: auto; padding: .48rem .65rem; background: #fff0de; border-top: 1px solid var(--accent); overflow-wrap: anywhere; }
 .approval p { font-size: .83rem; }
 .approval details summary { padding-inline: 0; }
 .approval pre { max-height: 6rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -179,13 +179,30 @@ input[type="checkbox"] { accent-color: #86694e; }
 
 /* Theme browser feedback without disabling normal text selection/copying. */
 :root, * {
-  -webkit-tap-highlight-color: rgba(165, 138, 110, .24);
+  -webkit-tap-highlight-color: transparent;
   caret-color: var(--ink);
 }
 ::selection { background: var(--user-bubble); color: var(--ink); }
-button:not(:disabled):active, summary:active, .back:active { background-color: #e4d3bd66; }
+button:not(:disabled):active, summary:active, .back:active { background-color: #fbdcc566; }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 
 /* Keep deletion separate from the session selection button. */
 #sessions .session-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem; align-items: center; }
 #sessions .session-delete { width: auto; color: #883e35; font-size: .78rem; text-align: center; }
+
+.workroom-title { color:inherit; text-decoration:none; display:flex; min-height:44px; align-items:center; justify-content:center; }
+.workroom :is(button,summary,a) { -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
+.workroom :is(button:not(:disabled),summary,.workroom-title):active { background:#fbdcc566; }
+
+/* The version entry is a real navigation link, visually consistent with tool panels. */
+#workroomVersions {
+  display:flex; align-items:center; justify-content:space-between; gap:.5rem;
+  min-height:48px; padding:.65rem .75rem; box-sizing:border-box;
+  border:1px solid var(--border); border-radius:14px; background:#fbdcc5;
+  color:var(--ink); font-size:.93rem; font-weight:600; text-decoration:none;
+  -webkit-tap-highlight-color:transparent;
+}
+#workroomVersions:visited { color:var(--ink); }
+#workroomVersions span { color:var(--accent); font-size:1.25rem; line-height:1; }
+#workroomVersions:active { background:#f3c8a9; }
+.drawer-header h2[tabindex="-1"]:focus { outline:none; }

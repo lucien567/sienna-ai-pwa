@@ -287,13 +287,46 @@ function showView() {
     if (!messageNodes.size || followLatest) schedulePinToLatest();
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
-  if (active === "settings") loadSettings();
+  if (active === "settings") {
+    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
+    loadSettings();
+  }
   if (active === "memory") loadMemoryList(true);
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
+  restoreFunctionDrawer();
 }
 
+const versionEntry = new URLSearchParams(location.search).get("from") === "workroom";
+let versionEntryOpened = false;
+const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
+const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+let drawerFunctionOrigin = "";
+function enterDrawerFunction() {
+  drawerFunctionOrigin = currentView();
+  window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
+  closeDrawer(settingsDrawer, false);
+}
+function restoreFunctionDrawer() {
+  const url = new URL(location.href);
+  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
+  const next = { ...window.history.state };
+  delete next.restoreFunctions;
+  url.searchParams.delete("drawer");
+  window.history.replaceState(next, "", url);
+  drawerFunctionOrigin = "";
+  showSettingsDrawer();
+}
+function returnFromDrawerFunction(target) {
+  if (drawerFunctionOrigin === target) {
+    window.history.back();
+  } else {
+    go(target);
+  }
+}
 function go(view) {
   location.hash = `#/${view}`;
 }
@@ -304,7 +337,9 @@ function openSettings(returnView, category = "") {
   go("settings");
 }
 
+let memoryReturnView = "settings";
 function openMemoryCenter(tab = "important") {
+  memoryReturnView = currentView();
   setMemoryTab(tab, false);
   go("memory");
 }
@@ -1174,6 +1209,9 @@ function updateHomeTime() {
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
   document.querySelector("#homeTime").textContent = now.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   const hour = now.getHours();
+  const phase = hour >= 5 && hour < 8 ? "dawn" : hour >= 8 && hour < 17 ? "day" : hour >= 17 && hour < 19 ? "dusk" : "night";
+  document.querySelector("#homeView").dataset.windowPhase = phase;
+  document.querySelector("#windowNote").textContent = ({ dawn: "清晨的光，慢慢照进来。", day: "", dusk: "天色渐晚，窗边见。", night: "夜深了，家里的灯还亮着。" })[phase];
   document.querySelector("#homeGreeting").textContent = hour < 11 ? "早安，欢迎回家" : hour < 22 ? "回来了？" : "这么晚了，进来坐会儿吧";
 }
 
@@ -2121,16 +2159,29 @@ let updateRequest = 0;
 let targetsRequest = 0;
 let runningVersion;
 let latestTargets;
+let versionOperation = false;
 
 function selectedMobileTarget() {
   const raw = updateBranch?.value || updatePull?.value;
   return raw ? JSON.parse(raw) : null;
 }
 
+function selectedPullInfo() {
+  const target = selectedMobileTarget();
+  return target?.kind === "pr" ? latestTargets?.pull_requests?.find(pr => pr.number === target.number) : null;
+}
+
 function syncVersionActions() {
-  const disabled = !selectedMobileTarget();
+  const disabled = versionOperation || !selectedMobileTarget();
+  const ready = !versionOperation && Boolean(latestTargets?.main_commit) && !latestTargets?.preview;
+  const pr = selectedPullInfo();
+  const valid = ready && pr?.baseRefName === "main" && /^[0-9a-f]{40,64}$/.test(pr?.headRefOid || "");
   document.querySelector("#deployUpdate").disabled = disabled;
   document.querySelector("#previewUpdate").disabled = disabled;
+  document.querySelector("#mergeUpdate").disabled = !valid || pr.state !== "OPEN" || pr.isDraft;
+  document.querySelector("#cleanupUpdate").disabled = !valid || pr.state !== "MERGED";
+  document.querySelector("#deployMain").disabled = !ready;
+  document.querySelector("#syncWorkspace").disabled = !ready;
 }
 
 for (const [select, other] of [[updateBranch, updatePull], [updatePull, updateBranch]]) {
@@ -2146,7 +2197,8 @@ function renderMobileTargets(targets) {
   const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
   const older = targets.pull_requests.filter(pr => pr.state !== "OPEN");
   const pullOption = pr => new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }));
-  const branchOptions = targets.branches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
+  const developmentBranches = targets.branches.filter(name => name !== "main");
+  const branchOptions = developmentBranches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
   updateBranch.replaceChildren(new Option("选择分支", ""), ...branchOptions);
   updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pullOption));
   if (older.length) {
@@ -2157,7 +2209,7 @@ function renderMobileTargets(targets) {
   }
   updateBranch.value = [...updateBranch.options].some(option => option.value === selectedBranch) ? selectedBranch : "";
   updatePull.value = [...updatePull.options].some(option => option.value === selectedPull) ? selectedPull : "";
-  document.querySelector("#versionBranchCount").textContent = String(targets.branches.length);
+  document.querySelector("#versionBranchCount").textContent = String(developmentBranches.length);
   document.querySelector("#versionPullCount").textContent = String(open.length);
   syncVersionActions();
 }
@@ -2177,12 +2229,13 @@ async function refreshMobileTargets() {
   const refresh = document.querySelector("#checkUpdates");
   refresh.disabled = true;
   latestTargets = undefined;
+  syncVersionActions();
   status.textContent = "正在检查 GitHub…";
   try {
     const targets = await mobileManagerRequest("/targets");
     if (request !== targetsRequest) return;
-    renderMobileTargets(targets);
     latestTargets = targets;
+    renderMobileTargets(targets);
     status.textContent = displayGitHubSync(targets);
   } catch (error) {
     if (request === targetsRequest) status.textContent = error.message;
@@ -2271,6 +2324,50 @@ async function pollMobileDeployment(id) {
   status.textContent = "任务仍在后台运行，可稍后重新打开此页面查看。";
 }
 
+async function runVersionOperation(path, body, message) {
+  if (versionOperation || !window.confirm(message)) return;
+  versionOperation = true;
+  syncVersionActions();
+  const status = document.querySelector("#updateStatus");
+  status.textContent = "正在执行版本操作…";
+  try {
+    const result = await mobileManagerRequest(path, "POST", body);
+    status.textContent = result.message;
+    if (result.id) {
+      await pollMobileDeployment(result.id);
+    } else {
+      await refreshMobileTargets();
+    }
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    versionOperation = false;
+    syncVersionActions();
+  }
+}
+
+document.querySelector("#mergeUpdate")?.addEventListener("click", () => {
+  const pr = selectedPullInfo();
+  if (!pr || document.querySelector("#mergeUpdate").disabled) return;
+  runVersionOperation("/merge", { number: pr.number, expected: pr.headRefOid },
+    `确认已验收 PR #${pr.number}「${pr.title}」并将提交 ${pr.headRefOid.slice(0, 12)} 合并到 GitHub main？不会自动部署。`);
+});
+document.querySelector("#deployMain")?.addEventListener("click", () => {
+  if (document.querySelector("#deployMain").disabled) return;
+  runVersionOperation("/deploy", { kind: "branch", name: "main" },
+    "确认部署 GitHub 最新 main？小家将备份数据并短暂重启。");
+});
+document.querySelector("#syncWorkspace")?.addEventListener("click", () => {
+  if (document.querySelector("#syncWorkspace").disabled) return;
+  runVersionOperation("/workspace/sync", {}, "同步默认开发工作区到最新 main？未提交修改和独立提交会保留并阻止自动同步。");
+});
+document.querySelector("#cleanupUpdate")?.addEventListener("click", () => {
+  const pr = selectedPullInfo();
+  if (!pr || document.querySelector("#cleanupUpdate").disabled) return;
+  runVersionOperation("/workspace/cleanup", { number: pr.number, expected: pr.headRefOid },
+    `确认清理已合并 PR #${pr.number} 的本地和远程分支 ${pr.headRefName}？仅在正式版及开发工作区均已同步、且分支没有独立提交时执行。`);
+});
+
 document.querySelector("#checkUpdates")?.addEventListener("click", refreshMobileTargets);
 document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");
@@ -2291,7 +2388,7 @@ document.querySelector("#previewUpdate")?.addEventListener("click", async () => 
   status.textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManagerRequest("/preview/start", "POST", target);
-    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings`;
+    location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings&back=${encodeURIComponent(location.search)}`;
   } catch (error) { status.textContent = error.message; }
 });
 
@@ -3052,20 +3149,7 @@ function closeConversationDrawer(animate = true) {
   closeDrawer(conversationDialog, animate);
 }
 
-function populateSettingsDrawer() {
-  if (settingsDrawerCategories.childElementCount) return;
-  const categories = document.querySelector("#settingsCategories");
-  settingsDrawerCategories.replaceChildren(...[...categories.children].map(button => button.cloneNode(true)));
-  settingsDrawerCategories.querySelectorAll("[data-settings-target]").forEach(button => {
-    button.addEventListener("click", () => {
-      closeDrawer(settingsDrawer, false);
-      openSettings("chat", button.dataset.settingsTarget);
-    });
-  });
-}
-
 function showSettingsDrawer() {
-  populateSettingsDrawer();
   showDrawer(settingsDrawer);
 }
 
@@ -3104,6 +3188,7 @@ async function openConversations() {
       button.addEventListener("click", () => {
         setRoute(item.agent_id, item.provider_id, true);
         closeConversationDrawer(false);
+        go("chat");
         switchConversation(item.id);
       });
       const actions = document.createElement("details");
@@ -4591,7 +4676,7 @@ const DRAWER_INTENT_DISTANCE = 7;
 function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
   if (event.target.closest("textarea,input,[contenteditable='true']") || window.getSelection()?.toString()) return;
-  if (opening && event.target.closest("button,a,label,summary")) return;
+  if (opening && event.target.closest("button,a,label,summary") && !event.target.closest(".home-edge")) return;
   drawerGesture = {
     dialog,
     opening,
@@ -4663,18 +4748,17 @@ function finishDrawerGesture(event, cancelled = false) {
 
 // A broad inner trigger zone avoids Android's reserved edge; direction is
 // claimed only after the movement is clearly more horizontal than vertical.
-views.chat.addEventListener("pointerdown", event => {
-  if (conversationDialog.open || settingsDrawer.open || currentView() !== "chat") return;
-  const bounds = views.chat.getBoundingClientRect();
-  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, conversationDialog, true);
-  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, settingsDrawer, true);
-  }
-});
-views.chat.addEventListener("pointermove", moveDrawerGesture);
-views.chat.addEventListener("pointerup", event => finishDrawerGesture(event));
-views.chat.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+for (const surface of [views.home, views.chat]) {
+  surface.addEventListener("pointerdown", event => {
+    if (conversationDialog.open || settingsDrawer.open || surface.classList.contains("hidden")) return;
+    const bounds = surface.getBoundingClientRect();
+    if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, conversationDialog, true);
+    else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, settingsDrawer, true);
+  });
+  surface.addEventListener("pointermove", moveDrawerGesture);
+  surface.addEventListener("pointerup", event => finishDrawerGesture(event));
+  surface.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+}
 
 for (const dialog of [conversationDialog, settingsDrawer]) {
   dialog.addEventListener("pointerdown", event => {
@@ -4709,18 +4793,29 @@ for (const dialog of [conversationDialog, settingsDrawer]) {
   });
 }
 pushButton.addEventListener("click", togglePush);
-document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
+document.querySelector("#enterChat").addEventListener("click", () => { closeConversationDrawer(false); go("chat"); });
+document.querySelector("#homeConversations").addEventListener("click", openConversations);
+document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
-document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
+document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
+document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
+document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
 document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  if (activeSettingsCategory === "updates") {
+    if (versionEntry) location.href = workroomBackUrl();
+    else { location.href = "/workroom/?tools=1&return=home"; }
+  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
-  else go(settingsReturnView);
+  else returnFromDrawerFunction(settingsReturnView);
 });
-document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
+document.querySelector("#memoryBack").addEventListener("click", () => returnFromDrawerFunction(memoryReturnView));
+document.querySelector("#readingReturn").addEventListener("click", event => {
+  if (!drawerFunctionOrigin) return;
+  event.stopImmediatePropagation();
+  returnFromDrawerFunction(drawerFunctionOrigin);
+}, true);
+window.addEventListener("pageshow", restoreFunctionDrawer);
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
@@ -4749,7 +4844,10 @@ function bindSheetDrag(dialog, handle) {
 }
 bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
 installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
-window.addEventListener("hashchange", showView);
+window.addEventListener("hashchange", () => {
+  for (const dialog of [conversationDialog, settingsDrawer]) if (dialog.open) closeDrawer(dialog, false);
+  showView();
+});
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
   followLatest = distanceFromBottom() <= SCROLL_THRESHOLD;

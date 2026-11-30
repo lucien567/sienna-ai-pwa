@@ -26,6 +26,8 @@ function workroom(initialPreference) {
     close() { this.open = false; this.listeners.close?.(); },
   });
   const realm = {
+    URLSearchParams,
+    location: { search: "" },
     document: {
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, element());

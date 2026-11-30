@@ -3,11 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-  <meta name="theme-color" content="#F1EAE0">
+  <meta name="theme-color" content="#FFF1E4">
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/workroom/workroom.css?v=8">
-  <script type="module" src="/workroom/workroom.js?v=9"></script>
+  <link rel="stylesheet" href="/workroom/workroom.css?v=10">
+  <script type="module" src="/workroom/workroom.js?v=11"></script>
 </head>
 <body>
   <main class="workroom">
@@ -15,8 +15,7 @@
       <button id="open-history" class="icon-button" type="button" aria-label="会话" aria-controls="history" aria-expanded="false" aria-haspopup="dialog" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h13"/></svg>
       </button>
-      <a class="back" href="/#/home" aria-label="返回小家">‹ 小家</a>
-      <h1>开发工作间</h1>
+      <h1><a id="workroomReturn" class="workroom-title" href="/#/home" aria-label="开发工作间，返回上一级">开发工作间</a></h1>
       <span id="status" class="status" role="status">连接中</span>
       <button id="open-tools" class="icon-button" type="button" aria-label="项目工具" aria-controls="tools-menu" aria-expanded="false" aria-haspopup="dialog" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M9 7V4h6v3M4 12h16"/></svg>
@@ -26,7 +25,7 @@
     <div id="workspace" class="workspace" hidden>
       <dialog id="history" class="drawer drawer-left" data-drawer-side="left" aria-labelledby="history-heading">
         <header class="drawer-header">
-          <h2 id="history-heading">会话</h2>
+          <h2 id="history-heading" tabindex="-1" autofocus>会话</h2>
           <form method="dialog"><button type="submit" aria-label="关闭会话抽屉">关闭</button></form>
         </header>
         <div class="drawer-body">
@@ -36,10 +35,11 @@
       </dialog>
       <dialog id="tools-menu" class="drawer drawer-right" data-drawer-side="right" aria-labelledby="tools-heading">
         <header class="drawer-header">
-          <h2 id="tools-heading">项目工具</h2>
+          <h2 id="tools-heading" tabindex="-1" autofocus>项目工具</h2>
           <form method="dialog"><button type="submit" aria-label="关闭工具抽屉">关闭</button></form>
         </header>
         <div class="drawer-body tools">
+          <a id="workroomVersions" class="workroom-versions" href="/?from=workroom#/settings">版本与更新 <span aria-hidden="true">›</span></a>
           <p id="empty-tools" class="muted">创建会话后可查看项目文件、Git 和工具日志。</p>
           <details class="panel" id="activity" hidden>
             <summary>工具与日志</summary>

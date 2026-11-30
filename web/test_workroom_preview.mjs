@@ -54,12 +54,12 @@ test("closing renews an expired formal session and returns to the original workr
     ["/relay/app/session", "POST"],
     ["/relay/mobile-manager/preview/stop", "POST"],
   ]);
-  assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session"]);
+  assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session&return=home&tools=1"]);
 });
 
 test("reloading the toolbar for a stopped preview returns to the workroom", async () => {
   const page = await previewPage(async () => response(200, { id: "preview-id", status: "stopped" }));
-  assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session"]);
+  assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session&return=home&tools=1"]);
 });
 
 test("preview header shows a short status and preserves the URL only as a title", async () => {

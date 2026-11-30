@@ -293,3 +293,59 @@ class LocalDeploymentBaseTest(unittest.TestCase):
                 path.mkdir()
                 with self.assertRaisesRegex(ValueError, "重叠"):
                     manager.local_source(path)
+
+
+class NativeVersionControlTest(unittest.TestCase):
+    def test_merge_requires_exact_reviewed_head_and_clean_github_state(self):
+        from unittest.mock import Mock
+        from subprocess import CompletedProcess
+        from contextlib import nullcontext
+        from server.mobile_manager import MobileManager
+        import json
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._version_maintenance = nullcontext
+        manager._github_repo = Mock(return_value="owner/repo")
+        sha = "a" * 40
+        pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
+              "base": {"ref": "main"}, "head": {"sha": sha}}
+        response = lambda obj: CompletedProcess([], 0, stdout=json.dumps(obj).encode())
+        manager._run = Mock(side_effect=[response(pr), response({"merged": True, "sha": "b" * 40})])
+        self.assertTrue(manager.merge_pull(97, sha)["ok"])
+        self.assertIn(f"sha={sha}", manager._run.call_args.args[0])
+        self.assertIn("merge_method=merge", manager._run.call_args.args[0])
+        for altered in ({**pr, "mergeable": False}, {**pr, "draft": True},
+                        {**pr, "mergeable_state": "blocked"},
+                        {**pr, "head": {"sha": "c" * 40}},
+                        {**pr, "base": {"ref": "other"}}):
+            manager._run = Mock(return_value=response(altered))
+            with self.assertRaises(RuntimeError):
+                manager.merge_pull(97, sha)
+            self.assertEqual(manager._run.call_count, 1)
+
+    def test_workspace_sync_refuses_unique_head_before_checkout(self):
+        from unittest.mock import Mock
+        from contextlib import nullcontext
+        from server.mobile_manager import MobileManager
+        manager = MobileManager.__new__(MobileManager)
+        manager._version_maintenance = nullcontext
+        manager._shared_checkout = Mock(return_value=Path("/example"))
+        manager._fetch_main = Mock(return_value="a" * 40)
+        manager._is_ancestor = Mock(return_value=False)
+        manager._git = Mock()
+        with self.assertRaises(RuntimeError):
+            manager.sync_workspace("/example")
+        manager._git.assert_not_called()
+
+    def test_cleanup_refuses_nonmerged_or_cross_repository_pr(self):
+        from unittest.mock import Mock
+        from contextlib import nullcontext
+        from server.mobile_manager import MobileManager
+        manager = MobileManager.__new__(MobileManager)
+        manager._version_maintenance = nullcontext
+        manager._shared_checkout = Mock()
+        for pr in ({"merged": False}, {"merged": True, "head": {"repo": {"full_name": "other/repo"}}}):
+            manager._pull_details = Mock(return_value=("owner/repo", "", pr))
+            with self.assertRaises(RuntimeError):
+                manager.cleanup_pull(97, "a" * 40, "/example")
+        manager._shared_checkout.assert_not_called()

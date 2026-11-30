@@ -3,7 +3,6 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from threading import Lock
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
@@ -148,7 +147,7 @@ def _github_origin(project, *, push=False):
 
 def workroom_git_router(workroom):
     router = APIRouter(prefix="/relay/workroom")
-    mutation_lock = Lock()
+    mutation_lock = workroom.mutation_lock
 
     def repository(session_id):
         project = workroom.project(session_id)

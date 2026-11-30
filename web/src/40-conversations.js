@@ -104,20 +104,7 @@ function closeConversationDrawer(animate = true) {
   closeDrawer(conversationDialog, animate);
 }
 
-function populateSettingsDrawer() {
-  if (settingsDrawerCategories.childElementCount) return;
-  const categories = document.querySelector("#settingsCategories");
-  settingsDrawerCategories.replaceChildren(...[...categories.children].map(button => button.cloneNode(true)));
-  settingsDrawerCategories.querySelectorAll("[data-settings-target]").forEach(button => {
-    button.addEventListener("click", () => {
-      closeDrawer(settingsDrawer, false);
-      openSettings("chat", button.dataset.settingsTarget);
-    });
-  });
-}
-
 function showSettingsDrawer() {
-  populateSettingsDrawer();
   showDrawer(settingsDrawer);
 }
 
@@ -156,6 +143,7 @@ async function openConversations() {
       button.addEventListener("click", () => {
         setRoute(item.agent_id, item.provider_id, true);
         closeConversationDrawer(false);
+        go("chat");
         switchConversation(item.id);
       });
       const actions = document.createElement("details");

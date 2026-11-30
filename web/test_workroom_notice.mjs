@@ -16,6 +16,8 @@ function workroom() {
     scrollHeight: 0, scrollTop: 0, clientHeight: 0,
   });
   const realm = {
+    URLSearchParams,
+    location: { search: "" },
     document: {
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, element());
