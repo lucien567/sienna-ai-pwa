@@ -10,19 +10,32 @@ const status = document.querySelector("#preview-status");
 const frame = document.querySelector("#app-preview");
 const workroomUrl = session ? `/workroom/?session=${encodeURIComponent(session)}` : "/#/settings";
 
+let sessionRenewal;
+
 async function manager(path, method = "GET", body) {
-  const response = await fetch(`/relay/mobile-manager${path}`, {
+  const request = () => fetch(`/relay/mobile-manager${path}`, {
     method, cache: "no-store",
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
+  let response = await request();
+  if (response.status === 401) {
+    sessionRenewal ??= fetch("/relay/app/session", { method: "POST", cache: "no-store" })
+      .finally(() => { sessionRenewal = undefined; });
+    if ((await sessionRenewal).ok) response = await request();
+  }
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || result.detail || `请求失败（${response.status}）`);
+  if (!response.ok) {
+    const error = new Error(result.error || result.detail || `请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
 const refresh = document.querySelector("#refresh-preview");
 let refreshing = false;
+const close = document.querySelector("#close-preview");
 
 function showPreview(lease, forceReload = false) {
   const url = new URL("/", lease.url).href;
@@ -31,17 +44,18 @@ function showPreview(lease, forceReload = false) {
 }
 
 async function loadPreview() {
-  if (refreshing) return;
+  if (refreshing || close.disabled) return;
   const requestedId = previewId;
   try {
     const lease = await manager("/preview");
-    if (refreshing || previewId !== requestedId) return;
+    if (refreshing || close.disabled || previewId !== requestedId) return;
     if (lease.status !== "running" || lease.id !== previewId || !lease.url) {
-      throw new Error(lease.message || "预览已停止，请返回开发会话重新启动。");
+      location.replace(workroomUrl);
+      return;
     }
     showPreview(lease);
   } catch (error) {
-    if (!refreshing && previewId === requestedId) status.textContent = error.message;
+    if (!refreshing && !close.disabled && previewId === requestedId) status.textContent = error.message;
   }
 }
 
@@ -50,7 +64,7 @@ document.querySelector("#continue-editing").addEventListener("click", () => { lo
 refresh.addEventListener("click", async () => {
   if (!target) return loadPreview();
   refreshing = true;
-  refresh.disabled = true;
+  refresh.disabled = close.disabled = true;
   status.textContent = "正在更新预览…";
   try {
     const lease = await manager("/preview/start", "POST", target);
@@ -63,14 +77,21 @@ refresh.addEventListener("click", async () => {
   } catch (error) {
     status.textContent = error.message;
   } finally {
-    refresh.disabled = false;
+    refresh.disabled = close.disabled = false;
     refreshing = false;
   }
 });
-document.querySelector("#close-preview").addEventListener("click", async () => {
-  try { await manager("/preview/stop", "POST", { id: previewId }); }
-  catch (error) { status.textContent = error.message; return; }
-  location.href = workroomUrl;
+close.addEventListener("click", async () => {
+  close.disabled = refresh.disabled = true;
+  status.textContent = "正在关闭预览…";
+  try {
+    await manager("/preview/stop", "POST", { id: previewId });
+    location.replace(workroomUrl);
+  } catch (error) {
+    status.textContent = error.message;
+    close.disabled = refresh.disabled = false;
+    if (error.status === 409) await loadPreview();
+  }
 });
 document.querySelector("#deploy-preview").addEventListener("click", async () => {
   if (!window.confirm("确认部署此开发版本？小家会短暂重启，正式聊天记录、记忆、模型配置、图片和附件将保留。")) return;
