@@ -11,7 +11,7 @@ function workroom(initialPreference) {
   const element = () => ({
     hidden: true, open: false, dataset: {}, children: [], listeners: {},
     addEventListener(name, callback) { this.listeners[name] = callback; },
-    append(...children) { this.children.push(...children); },
+    append(...children) { this.children.push(...children); for (const child of children) if (child && typeof child === 'object') child.parentElement = this; },
     insertBefore(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
     scrollHeight: 0, scrollTop: 0, clientHeight: 0, offsetWidth: 300,
@@ -38,14 +38,14 @@ function workroom(initialPreference) {
       getItem: () => preference,
       setItem: (_key, value) => { preference = value; },
     },
-    window: { getSelection: () => "" },
+    window: { getSelection: () => "", confirm: () => false },
     clearTimeout() {},
     setTimeout: callback => { callback(); return 1; },
     matchMedia: () => ({ matches: true }),
     requestAnimationFrame() {},
   };
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
-    "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };", realm);
+    "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };\nfunction setTestSessions(sessions) { config = { sessions }; renderHistory(); }", realm);
   const node = id => realm.document.getElementById(id);
   node("history").dataset.drawerSide = "left";
   node("tools-menu").dataset.drawerSide = "right";
@@ -115,4 +115,23 @@ test("workroom drawers reuse chat gesture thresholds, support both directions an
   assert.equal(left.open, true);
   left.listeners.cancel({ preventDefault() {} });
   assert.equal(left.open, false);
+});
+
+test("session deletion is separate from selection, blocked while running and requires confirmation", () => {
+  const { realm, node } = workroom();
+  realm.setTestSessions([
+    { id: "session", title: "Running", status: "running" },
+    { id: "old", title: "Old project", status: "completed" }
+  ]);
+  const [running, old] = node("sessions").children;
+  assert.equal(running.children[1].disabled, true);
+  assert.equal(old.children[1].textContent, "删除");
+  assert.equal(old.children[1].disabled, false);
+  let confirmations = 0;
+  realm.window.confirm = () => { confirmations++; return false; };
+  running.children[1].listeners.click();
+  assert.equal(confirmations, 0);
+  old.children[1].listeners.click();
+  assert.equal(confirmations, 1);
+  assert.equal(node("sessions").children.length, 2);
 });

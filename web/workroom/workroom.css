@@ -185,3 +185,7 @@ input[type="checkbox"] { accent-color: #86694e; }
 ::selection { background: var(--user-bubble); color: var(--ink); }
 button:not(:disabled):active, summary:active, .back:active { background-color: #e4d3bd66; }
 input:focus, textarea:focus, select:focus { border-color: var(--accent); }
+
+/* Keep deletion separate from the session selection button. */
+#sessions .session-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .35rem; align-items: center; }
+#sessions .session-delete { width: auto; color: #883e35; font-size: .78rem; text-align: center; }

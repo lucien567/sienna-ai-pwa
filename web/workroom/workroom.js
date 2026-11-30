@@ -153,7 +153,30 @@ function renderHistory() {
       openSession(session.id).catch(displayError);
     });
     if (session.id === current?.id) button.setAttribute("aria-current", "true");
+    const item = button.parentElement;
+    item.className = "session-row";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "session-delete";
+    remove.textContent = "删除";
+    remove.setAttribute("aria-label", `删除会话：${session.title || "未命名会话"}`);
+    remove.disabled = !terminalStates.has(session.status);
+    remove.addEventListener("click", () => deleteSession(session));
+    item.append(remove);
   }
+}
+
+function deleteSession(session) {
+  if (pending || !terminalStates.has(session.status)) return;
+  if (!window.confirm(`删除「${session.title || "未命名会话"}」及其工作间聊天记录？此操作不可撤销，不会删除项目代码或 Git 分支。`)) return;
+  closeDrawer(byId("history"), false);
+  return perform(async () => {
+    await api(sessionPath(session.id), "DELETE");
+    config.sessions = config.sessions.filter(item => item.id !== session.id);
+    if (current?.id === session.id) newSession();
+    else renderHistory();
+    drafts.delete(session.id);
+  });
 }
 
 function updateHistory() {

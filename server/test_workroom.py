@@ -93,6 +93,38 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         ])
         self.assertEqual(detail["cursor"], 3)
 
+    async def test_delete_workroom_session_only_removes_its_history(self):
+        started = asyncio.Event()
+        async def runner(session, project, prompt, allow_tools, models, emit, stop, state_dir, approve):
+            await emit("assistant", "reply")
+            started.set()
+            await stop.wait()
+
+        marker = self.project / "README.md"
+        marker.write_text("keep project")
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            other = await self.create(client)
+            await client("POST", session + "/prompt", {"text": "old chat"})
+            await asyncio.wait_for(started.wait(), 1)
+            self.assertEqual((await client("DELETE", session)).status_code, 409)
+            await client("POST", session + "/stop")
+            await client("GET", session + "/events")
+
+        # The old project may have been renamed or removed from the project list.
+        renamed = self.project.with_name("archived")
+        self.project.rename(renamed)
+        self.assertEqual((await client("DELETE", session)).status_code, 200)
+        self.assertEqual((await client("GET", session)).status_code, 404)
+        self.assertEqual((await client("DELETE", session)).status_code, 404)
+        self.assertEqual((await client("GET", other)).status_code, 200)
+        self.assertEqual((renamed / marker.name).read_text(), "keep project")
+        workroom = Workroom(self.state, self.project.parent, None)
+        self.assertEqual(workroom._events(session.rsplit("/", 1)[-1], 0), [])
+        config = (await client("GET", "/relay/workroom/bootstrap")).json()
+        self.assertEqual([item["id"] for item in config["sessions"]], [other.rsplit("/", 1)[-1]])
+
     async def test_pi_failure_is_actionable_and_does_not_echo_provider_details(self):
         self.assertEqual(str(_pi_error("HTTP 403 Provider rejected the request")),
                          "模型服务返回 HTTP 403：服务商拒绝访问，请检查账号权限、来源限制或套餐状态")
