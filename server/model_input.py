@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from html import escape
 
 from server.context_projection import ProjectionResult
+from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
 @dataclass(frozen=True)
@@ -63,7 +64,7 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
 def serialize_message(item: dict[str, object]) -> str:
     body = [
         _message_header(item, include_role=True),
-        str(item.get("text") or ""),
+        dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
     return "\n".join(part for part in body if part)
@@ -106,6 +107,23 @@ def _typed_message(item: dict[str, object]) -> dict[str, object]:
     return value
 
 
+def _dialogue_capsule(capsule, conversation_id):
+    if capsule is None:
+        return None
+    value = dict(capsule)
+    if daily_chat(conversation_id):
+        for field in ("text", "bridge"):
+            if isinstance(value.get(field), str):
+                value[field] = strip_reply_headers(value[field])
+        if isinstance(value.get("items"), list):
+            value["items"] = [
+                dict(item, text=strip_reply_headers(item["text"]))
+                if isinstance(item, dict) and isinstance(item.get("text"), str) else item
+                for item in value["items"]
+            ]
+    return value
+
+
 def build_model_input(
     projection: ProjectionResult,
     external_inputs: dict[str, object],
@@ -117,7 +135,7 @@ def build_model_input(
     )
     tail = tuple(_typed_message(item) for item in projection.tail)
     return ModelInput(
-        capsule=dict(projection.capsule) if projection.capsule is not None else None,
+        capsule=_dialogue_capsule(projection.capsule, tail[-1].get("conversation_id") if tail else None),
         memories=memories,
         xinchao_session=_xinchao(
             external_inputs.get("xinchao_session")
@@ -237,7 +255,7 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
 def provider_message_text(item: dict[str, object]) -> str:
     body = [
         _message_header(item, include_role=False),
-        str(item.get("text") or ""),
+        dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
     return "\n".join(part for part in body if part)
