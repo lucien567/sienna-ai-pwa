@@ -758,7 +758,7 @@ def _manager_from_environment():
                          projects_root=projects)
 
 
-manager = _manager_from_environment()
+manager: MobileManager | None = None
 app = FastAPI(title="Sienna Mobile Manager")
 
 
@@ -779,6 +779,8 @@ async def require_manager_token(request, call_next):
 
 @app.on_event("startup")
 async def recover_if_needed():
+    global manager
+    manager = _manager_from_environment()
     job = manager.state.get("job") or {}
     if job.get("status") == "recovery_required" and job.get("previous_commit"):
         try:

@@ -1,6 +1,7 @@
 import os
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -17,6 +18,16 @@ from server.mobile_manager import (
 
 
 class MobileManagerSafetyTest(unittest.TestCase):
+    def test_importing_router_does_not_open_manager_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            subprocess.run(
+                [sys.executable, "-c", "from server.mobile_manager import mobile_manager_router"],
+                env={**os.environ, "SIENNA_MOBILE_HOME": str(home)},
+                check=True,
+            )
+            self.assertFalse((home / "run").exists())
+
     def test_preview_environment_excludes_production_configuration(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory) / "preview"
