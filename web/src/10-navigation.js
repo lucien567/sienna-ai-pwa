@@ -170,7 +170,9 @@ function openSettings(returnView, category = "") {
   go("settings");
 }
 
+let memoryReturnView = "settings";
 function openMemoryCenter(tab = "important") {
+  memoryReturnView = currentView();
   setMemoryTab(tab, false);
   go("memory");
 }

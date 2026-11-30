@@ -3,6 +3,9 @@ function updateHomeTime() {
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
   document.querySelector("#homeTime").textContent = now.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   const hour = now.getHours();
+  const phase = hour >= 5 && hour < 8 ? "dawn" : hour >= 8 && hour < 17 ? "day" : hour >= 17 && hour < 19 ? "dusk" : "night";
+  document.querySelector("#homeView").dataset.windowPhase = phase;
+  document.querySelector("#windowNote").textContent = ({ dawn: "清晨的光，慢慢照进来。", day: "", dusk: "天色渐晚，窗边见。", night: "夜深了，家里的灯还亮着。" })[phase];
   document.querySelector("#homeGreeting").textContent = hour < 11 ? "早安，欢迎回家" : hour < 22 ? "回来了？" : "这么晚了，进来坐会儿吧";
 }
 
@@ -988,7 +991,8 @@ function renderMobileTargets(targets) {
   const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
   const older = targets.pull_requests.filter(pr => pr.state !== "OPEN");
   const pullOption = pr => new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }));
-  const branchOptions = targets.branches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
+  const developmentBranches = targets.branches.filter(name => name !== "main");
+  const branchOptions = developmentBranches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
   updateBranch.replaceChildren(new Option("选择分支", ""), ...branchOptions);
   updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pullOption));
   if (older.length) {
@@ -999,7 +1003,7 @@ function renderMobileTargets(targets) {
   }
   updateBranch.value = [...updateBranch.options].some(option => option.value === selectedBranch) ? selectedBranch : "";
   updatePull.value = [...updatePull.options].some(option => option.value === selectedPull) ? selectedPull : "";
-  document.querySelector("#versionBranchCount").textContent = String(targets.branches.length);
+  document.querySelector("#versionBranchCount").textContent = String(developmentBranches.length);
   document.querySelector("#versionPullCount").textContent = String(open.length);
   syncVersionActions();
 }

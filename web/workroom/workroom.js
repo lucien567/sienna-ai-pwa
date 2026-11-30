@@ -1,6 +1,8 @@
 import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
+const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
+byId("workroomReturn").href = "/#/" + returnView;
 const project = byId("project");
 const agent = byId("agent");
 const model = byId("model");

@@ -304,7 +304,9 @@ function openSettings(returnView, category = "") {
   go("settings");
 }
 
+let memoryReturnView = "settings";
 function openMemoryCenter(tab = "important") {
+  memoryReturnView = currentView();
   setMemoryTab(tab, false);
   go("memory");
 }
@@ -1174,6 +1176,9 @@ function updateHomeTime() {
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
   document.querySelector("#homeTime").textContent = now.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
   const hour = now.getHours();
+  const phase = hour >= 5 && hour < 8 ? "dawn" : hour >= 8 && hour < 17 ? "day" : hour >= 17 && hour < 19 ? "dusk" : "night";
+  document.querySelector("#homeView").dataset.windowPhase = phase;
+  document.querySelector("#windowNote").textContent = ({ dawn: "清晨的光，慢慢照进来。", day: "", dusk: "天色渐晚，窗边见。", night: "夜深了，家里的灯还亮着。" })[phase];
   document.querySelector("#homeGreeting").textContent = hour < 11 ? "早安，欢迎回家" : hour < 22 ? "回来了？" : "这么晚了，进来坐会儿吧";
 }
 
@@ -2159,7 +2164,8 @@ function renderMobileTargets(targets) {
   const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
   const older = targets.pull_requests.filter(pr => pr.state !== "OPEN");
   const pullOption = pr => new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }));
-  const branchOptions = targets.branches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
+  const developmentBranches = targets.branches.filter(name => name !== "main");
+  const branchOptions = developmentBranches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
   updateBranch.replaceChildren(new Option("选择分支", ""), ...branchOptions);
   updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pullOption));
   if (older.length) {
@@ -2170,7 +2176,7 @@ function renderMobileTargets(targets) {
   }
   updateBranch.value = [...updateBranch.options].some(option => option.value === selectedBranch) ? selectedBranch : "";
   updatePull.value = [...updatePull.options].some(option => option.value === selectedPull) ? selectedPull : "";
-  document.querySelector("#versionBranchCount").textContent = String(targets.branches.length);
+  document.querySelector("#versionBranchCount").textContent = String(developmentBranches.length);
   document.querySelector("#versionPullCount").textContent = String(open.length);
   syncVersionActions();
 }
@@ -3110,20 +3116,7 @@ function closeConversationDrawer(animate = true) {
   closeDrawer(conversationDialog, animate);
 }
 
-function populateSettingsDrawer() {
-  if (settingsDrawerCategories.childElementCount) return;
-  const categories = document.querySelector("#settingsCategories");
-  settingsDrawerCategories.replaceChildren(...[...categories.children].map(button => button.cloneNode(true)));
-  settingsDrawerCategories.querySelectorAll("[data-settings-target]").forEach(button => {
-    button.addEventListener("click", () => {
-      closeDrawer(settingsDrawer, false);
-      openSettings("chat", button.dataset.settingsTarget);
-    });
-  });
-}
-
 function showSettingsDrawer() {
-  populateSettingsDrawer();
   showDrawer(settingsDrawer);
 }
 
@@ -3162,6 +3155,7 @@ async function openConversations() {
       button.addEventListener("click", () => {
         setRoute(item.agent_id, item.provider_id, true);
         closeConversationDrawer(false);
+        go("chat");
         switchConversation(item.id);
       });
       const actions = document.createElement("details");
@@ -4649,7 +4643,7 @@ const DRAWER_INTENT_DISTANCE = 7;
 function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
   if (event.target.closest("textarea,input,[contenteditable='true']") || window.getSelection()?.toString()) return;
-  if (opening && event.target.closest("button,a,label,summary")) return;
+  if (opening && event.target.closest("button,a,label,summary") && !event.target.closest(".home-edge")) return;
   drawerGesture = {
     dialog,
     opening,
@@ -4721,18 +4715,17 @@ function finishDrawerGesture(event, cancelled = false) {
 
 // A broad inner trigger zone avoids Android's reserved edge; direction is
 // claimed only after the movement is clearly more horizontal than vertical.
-views.chat.addEventListener("pointerdown", event => {
-  if (conversationDialog.open || settingsDrawer.open || currentView() !== "chat") return;
-  const bounds = views.chat.getBoundingClientRect();
-  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, conversationDialog, true);
-  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, settingsDrawer, true);
-  }
-});
-views.chat.addEventListener("pointermove", moveDrawerGesture);
-views.chat.addEventListener("pointerup", event => finishDrawerGesture(event));
-views.chat.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+for (const surface of [views.home, views.chat]) {
+  surface.addEventListener("pointerdown", event => {
+    if (conversationDialog.open || settingsDrawer.open || surface.classList.contains("hidden")) return;
+    const bounds = surface.getBoundingClientRect();
+    if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, conversationDialog, true);
+    else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, settingsDrawer, true);
+  });
+  surface.addEventListener("pointermove", moveDrawerGesture);
+  surface.addEventListener("pointerup", event => finishDrawerGesture(event));
+  surface.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+}
 
 for (const dialog of [conversationDialog, settingsDrawer]) {
   dialog.addEventListener("pointerdown", event => {
@@ -4767,18 +4760,21 @@ for (const dialog of [conversationDialog, settingsDrawer]) {
   });
 }
 pushButton.addEventListener("click", togglePush);
-document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
+document.querySelector("#enterChat").addEventListener("click", () => { closeConversationDrawer(false); go("chat"); });
+document.querySelector("#homeConversations").addEventListener("click", openConversations);
+document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
-document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
+document.querySelector("#homeSettings").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openSettings(currentView()); });
+document.querySelector("#homeMemory").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openMemoryCenter(); });
+document.querySelector("#homeReading").addEventListener("click", () => { closeDrawer(settingsDrawer, false); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => { closeDrawer(settingsDrawer, false); location.href = "/workroom/?return=" + (currentView() === "chat" ? "chat" : "home"); });
 document.querySelector("#settingsHome").addEventListener("click", () => {
   if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
   else go(settingsReturnView);
 });
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
+document.querySelector("#memoryBack").addEventListener("click", () => go(memoryReturnView));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
@@ -4807,7 +4803,10 @@ function bindSheetDrag(dialog, handle) {
 }
 bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
 installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
-window.addEventListener("hashchange", showView);
+window.addEventListener("hashchange", () => {
+  for (const dialog of [conversationDialog, settingsDrawer]) if (dialog.open) closeDrawer(dialog, false);
+  showView();
+});
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
   followLatest = distanceFromBottom() <= SCROLL_THRESHOLD;

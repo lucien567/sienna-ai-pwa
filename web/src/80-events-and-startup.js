@@ -177,7 +177,7 @@ const DRAWER_INTENT_DISTANCE = 7;
 function startDrawerGesture(event, dialog, opening) {
   if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
   if (event.target.closest("textarea,input,[contenteditable='true']") || window.getSelection()?.toString()) return;
-  if (opening && event.target.closest("button,a,label,summary")) return;
+  if (opening && event.target.closest("button,a,label,summary") && !event.target.closest(".home-edge")) return;
   drawerGesture = {
     dialog,
     opening,
@@ -249,18 +249,17 @@ function finishDrawerGesture(event, cancelled = false) {
 
 // A broad inner trigger zone avoids Android's reserved edge; direction is
 // claimed only after the movement is clearly more horizontal than vertical.
-views.chat.addEventListener("pointerdown", event => {
-  if (conversationDialog.open || settingsDrawer.open || currentView() !== "chat") return;
-  const bounds = views.chat.getBoundingClientRect();
-  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, conversationDialog, true);
-  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
-    startDrawerGesture(event, settingsDrawer, true);
-  }
-});
-views.chat.addEventListener("pointermove", moveDrawerGesture);
-views.chat.addEventListener("pointerup", event => finishDrawerGesture(event));
-views.chat.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+for (const surface of [views.home, views.chat]) {
+  surface.addEventListener("pointerdown", event => {
+    if (conversationDialog.open || settingsDrawer.open || surface.classList.contains("hidden")) return;
+    const bounds = surface.getBoundingClientRect();
+    if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, conversationDialog, true);
+    else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) startDrawerGesture(event, settingsDrawer, true);
+  });
+  surface.addEventListener("pointermove", moveDrawerGesture);
+  surface.addEventListener("pointerup", event => finishDrawerGesture(event));
+  surface.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+}
 
 for (const dialog of [conversationDialog, settingsDrawer]) {
   dialog.addEventListener("pointerdown", event => {
@@ -295,18 +294,21 @@ for (const dialog of [conversationDialog, settingsDrawer]) {
   });
 }
 pushButton.addEventListener("click", togglePush);
-document.querySelector("#enterChat").addEventListener("click", () => go("chat"));
+document.querySelector("#enterChat").addEventListener("click", () => { closeConversationDrawer(false); go("chat"); });
+document.querySelector("#homeConversations").addEventListener("click", openConversations);
+document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
 document.querySelector("#backHome").addEventListener("click", () => go("home"));
-document.querySelector("#homeSettings").addEventListener("click", () => openSettings("home"));
-document.querySelector("#homeMemory").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#homeReading").addEventListener("click", () => go("reading"));
+document.querySelector("#homeSettings").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openSettings(currentView()); });
+document.querySelector("#homeMemory").addEventListener("click", () => { closeDrawer(settingsDrawer, false); openMemoryCenter(); });
+document.querySelector("#homeReading").addEventListener("click", () => { closeDrawer(settingsDrawer, false); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => { closeDrawer(settingsDrawer, false); location.href = "/workroom/?return=" + (currentView() === "chat" ? "chat" : "home"); });
 document.querySelector("#settingsHome").addEventListener("click", () => {
   if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
   else go(settingsReturnView);
 });
 document.querySelector("#openMemoryCenter").addEventListener("click", () => openMemoryCenter());
-document.querySelector("#memoryBack").addEventListener("click", () => go("settings"));
+document.querySelector("#memoryBack").addEventListener("click", () => go(memoryReturnView));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
@@ -335,7 +337,10 @@ function bindSheetDrag(dialog, handle) {
 }
 bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
 installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
-window.addEventListener("hashchange", showView);
+window.addEventListener("hashchange", () => {
+  for (const dialog of [conversationDialog, settingsDrawer]) if (dialog.open) closeDrawer(dialog, false);
+  showView();
+});
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
   followLatest = distanceFromBottom() <= SCROLL_THRESHOLD;

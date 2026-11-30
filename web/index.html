@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=66">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=123">
+  <link rel="stylesheet" href="app.css?v=124">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -40,37 +40,30 @@
         <span class="home-brand">Sienna × Lucien <span>HOME</span></span>
         <span class="home-top-dot" aria-hidden="true"></span>
       </div>
-      <div class="home-clock">
-        <p id="homeTime" class="home-time">--:--</p>
-        <p id="homeDate" class="home-date"></p>
-        <h1 id="homeGreeting" class="visually-hidden">欢迎回家</h1>
-      </div>
-      <div class="home-desktop">
-        <p class="desktop-caption">OUR LITTLE WORLD</p>
-        <div class="home-icons">
-          <button id="enterChat" data-cp="none" class="desktop-app" type="button" aria-label="进入聊天">
-            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/><path d="M8 11.5h9M8 14.5h6"/></svg></span><span>聊天</span>
-          </button>
-          <button id="homeMemory" data-cp="none" class="desktop-app" type="button" aria-label="进入记忆中心">
-            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.3-8.8-8A5 5 0 0 1 12 6a5 5 0 0 1 8.8 6C19 15.7 12 20 12 20Z"/></svg></span><span>记忆</span>
-          </button>
-          <button id="homeReading" data-cp="none" class="desktop-app" type="button" aria-label="进入共读室">
-            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/><path d="M12 6v14"/></svg></span><span>共读</span>
-          </button>
-          <button id="homeSettings" data-cp="none" class="desktop-app" type="button" aria-label="进入设置">
-            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
-          </button>
-          <a href="/workroom/" data-cp="none" class="desktop-app" aria-label="进入开发工作间">
-            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M9 7V4h6v3M4 12h16"/></svg></span><span>开发</span>
-          </a>
+      <div class="window-home">
+        <div class="home-window" aria-hidden="true">
+          <svg viewBox="0 0 280 300" class="window-landscape">
+            <defs><clipPath id="windowClip"><rect x="13" y="13" width="254" height="274" rx="127"/></clipPath><linearGradient id="windowSky" x1="0" y1="0" x2="0" y2="1"><stop class="window-sky-top" stop-color="#afc9dc"/><stop class="window-sky-bottom" offset="1" stop-color="#e9e3d7"/></linearGradient></defs>
+            <rect width="280" height="300" rx="140" fill="#f9fbfc"/>
+            <g clip-path="url(#windowClip)">
+              <rect x="13" y="13" width="254" height="274" fill="url(#windowSky)"/>
+              <g class="window-stars" fill="#fff9e9"><circle cx="72" cy="58" r="1.8"/><circle cx="103" cy="94" r="1.2"/><circle cx="201" cy="57" r="1.4"/><circle cx="230" cy="116" r="1.6"/><circle cx="44" cy="128" r="1.3"/><circle cx="163" cy="37" r="1.4"/></g>
+              <circle class="window-sun" cx="198" cy="91" r="27"/>
+              <g class="window-moon"><circle cx="198" cy="91" r="25" fill="#fff4d9"/><circle cx="210" cy="80" r="23" class="window-moon-shadow"/></g>
+              <g class="window-cloud" fill="#fff"><path d="M38 108q10-15 23-8 10-18 28-8 14-5 26 16Z"/><path d="M183 143q10-10 20-5 14-15 25 5Z"/></g>
+              <path class="window-hill-far" d="M0 222Q39 159 80 190T159 184T280 170V300H0Z"/>
+              <path class="window-hill-near" d="M0 254Q60 207 120 235T280 211V300H0Z"/>
+              <path class="window-hill-front" d="M0 283Q61 242 135 265T280 252V300H0Z"/>
+              <path d="M140 12v276M13 152h254" stroke="#f2f6f7" fill="none" stroke-width="7"/>
+            </g>
+          </svg>
+          <div class="window-sill"><svg class="window-plant" viewBox="0 0 66 74"><path d="M32 57Q10 35 13 19 32 25 34 46M34 52Q33 19 52 8 56 32 34 52M33 48Q23 19 34 2 47 27 33 48" fill="#8da79d"/><path d="M33 59V26" stroke="#73978a" stroke-width="2"/><path d="M15 50H51L46 71H20Z" fill="#cbbcaf"/><rect x="12" y="47" width="42" height="7" rx="3" fill="#ded0bf"/></svg></div>
         </div>
-        <p class="home-subnote">慢慢来，日子会把这里填满。</p>
+        <div class="home-clock"><p id="homeTime" class="home-time">--:--</p><p id="homeDate" class="home-date"></p><h1 id="homeGreeting" class="visually-hidden">欢迎回家</h1></div>
+        <span class="window-breath" aria-hidden="true"></span><p class="home-subnote" id="windowNote"></p>
       </div>
-      <div class="home-dock" aria-label="快捷入口">
-        <button type="button" class="dock-chat" onclick="location.hash='#/chat'" aria-label="打开聊天"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
-        <span class="dock-divider" aria-hidden="true"></span>
-        <span class="dock-label">S × L</span>
-      </div>
+      <button id="homeConversations" class="home-edge home-edge-left" type="button" aria-label="打开会话抽屉" data-cp="none"><span></span></button>
+      <button id="homeFunctions" class="home-edge home-edge-right" type="button" aria-label="打开功能抽屉" data-cp="none"><span></span></button>
     </section>
 
     <section id="chatView" class="view chat-view hidden" aria-label="与 Lucien 聊天">
@@ -545,6 +538,7 @@
       <strong id="conversationDrawerTitle">会话</strong>
       <span aria-hidden="true"></span>
     </div>
+    <button id="enterChat" class="drawer-current-chat" type="button" data-cp="none">继续最近的聊天 <span aria-hidden="true">›</span></button>
     <div id="conversationList" class="conversation-list"></div>
     <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
   </dialog>
@@ -552,10 +546,16 @@
   <dialog id="settingsDrawer" class="side-drawer" data-drawer-side="right" aria-labelledby="settingsDrawerTitle">
     <div class="dialog-head">
       <span aria-hidden="true"></span>
-      <strong id="settingsDrawerTitle">设置</strong>
+      <strong id="settingsDrawerTitle">小家</strong>
       <button id="closeSettingsDrawer" class="drawer-trigger" type="button" aria-label="关闭设置分类"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/></svg></button>
     </div>
-    <nav id="settingsDrawerCategories" data-cp-group="off" class="settings-categories drawer-settings-categories" aria-label="设置分类"></nav>
+    <nav id="settingsDrawerCategories" data-cp-group="off" class="settings-categories drawer-settings-categories" aria-label="小家功能">
+      <button id="homeMemory" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆中心</strong><small>重要记忆与历史记录</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeReading" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/></svg></span><span><strong>共读书房</strong><small>一起读书</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeWorkroom" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16v13H4ZM9 7V4h6v3M4 12h16"/></svg></span><span><strong>开发工作间</strong><small>Codex 与 Pi</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeSettings" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5h4v4h-4ZM6 15h4v4H6Z"/></svg></span><span><strong>设置</strong><small>连接、个性化与版本更新</small></span><span aria-hidden="true">›</span></button>
+      <p class="drawer-home-signature">S × L</p>
+    </nav>
   </dialog>
 
   <dialog id="modelSheet" class="model-sheet" aria-labelledby="modelSheetTitle">
@@ -689,6 +689,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=139"></script>
+  <script type="module" src="app.js?v=140"></script>
 </body>
 </html>

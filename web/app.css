@@ -2733,3 +2733,40 @@ body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectShee
 #mobileUpdates .version-main-actions { padding-top: 0; }
 #mobileUpdates #mergeUpdate, #mobileUpdates #deployMain { background: #e4d3bd; }
 #mobileUpdates .version-actions button:disabled { opacity: .48; cursor: default; }
+
+/* Local window artwork and shared navigation. */
+#homeView { --window-top:#afc9dc; --window-bottom:#e9e3d7; --window-far:#a1b6c5; --window-near:#839fae; --window-front:#7696a5; --window-sun:#fff2ce; --window-moon:0; --window-day:1; --window-stars:0; touch-action:pan-y; }
+#homeView[data-window-phase="dawn"] { --window-top:#a9bdd5; --window-bottom:#f2d8c5; --window-far:#a8b3c4; --window-near:#879dae; --window-front:#778e9e; --window-sun:#ffe8ce; }
+#homeView[data-window-phase="dusk"] { --window-top:#aab1cd; --window-bottom:#efc9b4; --window-far:#9b9eb5; --window-near:#7e8ea5; --window-front:#697f98; --window-sun:#ffdeba; }
+#homeView[data-window-phase="night"] { --window-top:#536780; --window-bottom:#8296ac; --window-far:#61778e; --window-near:#506980; --window-front:#435e75; --window-moon:1; --window-day:0; --window-stars:.9; }
+#homeView .window-home { flex:1; min-height:0; display:flex; flex-direction:column; align-items:center; justify-content:center; gap:clamp(6px,2vh,18px); padding:12px 0; }
+#homeView .home-window { width:min(64vw,33dvh,280px); flex:none; position:relative; margin:0 auto 8px; filter:drop-shadow(0 14px 22px #547f9b26); }
+.window-landscape { display:block; width:100%; height:auto; overflow:visible; }
+.window-sky-top { stop-color:var(--window-top); } .window-sky-bottom { stop-color:var(--window-bottom); }
+.window-hill-far { fill:var(--window-far); } .window-hill-near { fill:var(--window-near); } .window-hill-front { fill:var(--window-front); }
+.window-sun { fill:var(--window-sun); opacity:var(--window-day); } .window-moon { opacity:var(--window-moon); } .window-moon-shadow { fill:var(--window-top); }
+.window-stars { opacity:var(--window-stars); } .window-cloud { opacity:calc(var(--window-day) * .42); animation:window-cloud-drift 24s ease-in-out infinite alternate; }
+@keyframes window-cloud-drift { from { transform:translateX(-5px); } to { transform:translateX(9px); } }
+.window-sill { position:absolute; left:-6%; right:-6%; bottom:0; height:9px; background:#f8fbfc; border-radius:8px; box-shadow:0 4px 8px #668ba820; }
+.window-plant { position:absolute; width:23%; bottom:3px; left:10%; height:auto; }
+#homeView .home-clock { margin:0; }
+#homeView .home-time { font-size:clamp(2.7rem,14vw,5rem); font-weight:400; letter-spacing:-.055em; }
+#homeView .home-date { margin-top:5px; font-size:.84rem; }
+#homeView .home-top-dot { visibility:hidden; }
+.window-breath { width:7px; height:7px; border-radius:50%; background:#87b1c8; box-shadow:0 0 0 6px #b5d1e14d; animation:window-breathing 5s ease-in-out infinite; }
+@keyframes window-breathing { 0%,100% { opacity:.65; transform:scale(.85); } 50% { opacity:1; transform:scale(1.1); } }
+#homeView .home-subnote { margin:5px 0 0; min-height:1.4em; font-size:.84rem; }
+#homeView .home-edge { position:absolute; top:50%; transform:translateY(-50%); z-index:2; width:40px; min-height:80px; padding:0; border:0; border-radius:0; box-shadow:none; background:transparent; display:grid; place-items:center; touch-action:pan-y; }
+#homeView .home-edge-left { left:0; } #homeView .home-edge-right { right:0; }
+#homeView .home-edge span { display:block; width:3px; height:38px; background:#8cabc0; border-radius:4px; opacity:.64; }
+#homeView .home-edge:active span { opacity:1; }
+#conversationDialog .drawer-current-chat { margin:8px 12px; display:flex; align-items:center; justify-content:space-between; min-height:44px; background:#e1edf6; color:#334b61; border:1px solid #cadce9; border-radius:12px; }
+.drawer-home-signature { text-align:center; font-family:Georgia,serif; color:#8aa2b5; letter-spacing:.2em; margin:22px 0 4px; }
+@media(max-height:480px) and (orientation:landscape) { #homeView .window-home { display:grid; grid-template-columns:auto auto; grid-template-rows:auto auto auto; justify-content:center; column-gap:30px; row-gap:6px; } #homeView .home-window { grid-row:1/4; width:min(30vw,48dvh); } #homeView .home-clock { align-self:end; } .window-breath { justify-self:center; } #homeView .home-subnote { text-align:center; } }
+@media(prefers-reduced-motion:reduce) { .window-cloud,.window-breath { animation:none; } }
+#homeView :is(button,a), #settingsDrawer :is(button,a,summary), #conversationDialog :is(button,a,summary),
+#settingsView:has(#mobileUpdates:not(.hidden)) :is(button,a,summary,.home-select-surface),
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet :is(button,a,summary) { -webkit-tap-highlight-color:transparent; -webkit-user-select:none; user-select:none; }
+#mobileUpdates .version-actions button, #mobileUpdates #checkUpdates, #mobileUpdates .version-entry button { background:#e4d3bd; color:#594b3d; border:1px solid #ddcbb6; border-radius:11px; min-height:42px; box-shadow:none; opacity:1; }
+#mobileUpdates .version-actions button:disabled { background:#eee7dd; color:#a39789; border-color:#e9e0d4; opacity:1; }
+#mobileUpdates button:not(:disabled):active { background:#d9c4ac; }
