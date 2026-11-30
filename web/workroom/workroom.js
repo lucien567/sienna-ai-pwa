@@ -1,4 +1,4 @@
-"use strict";
+import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
 const project = byId("project");
@@ -35,6 +35,9 @@ let fileRequest = 0;
 let previewContent;
 let gitRevision = 0;
 let gitState;
+let replyErrorVisible = false;
+const allowTools = byId("allow-tools");
+const taskResult = byId("task-result");
 const drafts = new Map();
 
 async function api(path, method = "GET", payload) {
@@ -57,7 +60,8 @@ function sessionPath(id = current.id) {
   return `/sessions/${encodeURIComponent(id)}`;
 }
 
-function displayError(error, allowHome = false) {
+function displayError(error, allowHome = false, recoverWithReply = false) {
+  replyErrorVisible = recoverWithReply;
   notice.replaceChildren(document.createTextNode(error.message));
   if (allowHome) {
     const home = document.createElement("a");
@@ -69,7 +73,13 @@ function displayError(error, allowHome = false) {
 }
 
 function clearError() {
+  replyErrorVisible = false;
   notice.hidden = true;
+  notice.replaceChildren();
+}
+
+function clearReplyError() {
+  if (replyErrorVisible) clearError();
 }
 
 function options(select, entries, value) {
@@ -118,7 +128,8 @@ function updateHeading() {
   byId("heading").textContent = current?.title || "新会话";
   const projectName = config.projects.find(item => item.id === current?.project)?.name || current?.project;
   const modelName = config.models.find(item => item.agent === current?.agent && item.id === current?.model)?.label || current?.model;
-  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent], modelName].filter(Boolean).join(" · ") : "";
+  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent]].filter(Boolean).join(" · ") : "";
+  byId("model-summary").textContent = current ? modelName : "";
 }
 
 function row(list, label, action) {
@@ -138,6 +149,7 @@ function renderHistory() {
   for (const session of config.sessions) {
     const button = row(list, session.title || "未命名会话", () => {
       if (pending) return;
+      byId("history").close();
       openSession(session.id).catch(displayError);
     });
     if (session.id === current?.id) button.setAttribute("aria-current", "true");
@@ -152,7 +164,9 @@ function updateHistory() {
 }
 
 function resetTranscript() {
-  transcript.replaceChildren(empty);
+  transcript.replaceChildren(empty, taskResult);
+  updateUsage({});
+  resetTaskTests();
   empty.hidden = false;
   byId("logs").replaceChildren();
   byId("empty-log").hidden = false;
@@ -162,12 +176,27 @@ function resetTranscript() {
   cursor = 0;
 }
 
+function paintMessage(message) {
+  if (message.role !== "assistant") {
+    message.body.textContent = message.text;
+  } else if (!message.paintPending) {
+    message.paintPending = true;
+    requestAnimationFrame(() => {
+      message.paintPending = false;
+      const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+      renderMarkdown(message.body, message.text);
+      if (atBottom && message.body.isConnected) transcript.scrollTop = transcript.scrollHeight;
+    });
+  }
+}
+
 function appendMessage(role, text, delta) {
   if ((delta && lastMessage?.role === role) || (role === "assistant" && lastMessage?.delta && !delta)) {
-    if (delta) lastMessage.body.append(text);
-    else if (text.startsWith(lastMessage.body.textContent)) lastMessage.body.textContent = text;
-    else if (!lastMessage.body.textContent.endsWith(text)) lastMessage.body.append(text);
+    if (delta) lastMessage.text += text;
+    else if (text.startsWith(lastMessage.text)) lastMessage.text = text;
+    else if (!lastMessage.text.endsWith(text)) lastMessage.text += text;
     lastMessage.delta = delta;
+    paintMessage(lastMessage);
     return;
   }
   const element = document.createElement("article");
@@ -178,11 +207,11 @@ function appendMessage(role, text, delta) {
   label.className = "message-label";
   label.textContent = role === "user" ? "你" : agentLabels[current.agent];
   body.className = "message-text";
-  body.textContent = text;
   element.append(label, body);
   empty.hidden = true;
-  transcript.append(element);
-  lastMessage = { role, body, delta };
+  transcript.insertBefore(element, taskResult);
+  lastMessage = { role, body, text, delta };
+  paintMessage(lastMessage);
 }
 
 function appendEvent(event, historical = false) {
@@ -190,21 +219,31 @@ function appendEvent(event, historical = false) {
   const message = String(event.text ?? "");
   switch (event.type) {
     case "user":
+      resetTaskTests();
       appendMessage("user", message, false);
       break;
     case "assistant":
+      if (message.trim() && !historical) clearReplyError();
       appendMessage("assistant", message, false);
       break;
     case "delta":
+      if (message.trim() && !historical) clearReplyError();
       appendMessage("assistant", message, true);
       break;
     case "status":
       if (Object.hasOwn(statusLabels, message)) current.status = message;
+      if (message === "completed" && !historical) clearReplyError();
       if (terminalStates.has(message)) {
         pendingApproval = undefined;
         approvalEventId = undefined;
         lastMessage = undefined;
       }
+      break;
+    case "usage":
+      try { updateUsage(JSON.parse(message)); } catch { /* Ignore malformed provider metrics. */ }
+      break;
+    case "test_result":
+      try { appendTestResult(JSON.parse(message)); } catch { /* Ignore malformed tool results. */ }
       break;
     case "approval":
     case "approval_result":
@@ -217,10 +256,54 @@ function appendEvent(event, historical = false) {
       line.textContent = `${labels[event.type] || event.type} · ${message}`;
       byId("logs").append(line);
       byId("empty-log").hidden = true;
-      if (event.type === "error" && !historical) displayError(new Error(message));
+      if (event.type === "error" && !historical) displayError(new Error(message), false, true);
     }
   }
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
+}
+
+function showApproval(request) {
+  byId("approval-purpose").textContent = request.purpose || "在当前项目中执行代理请求的终端命令。";
+  byId("approval-command").textContent = request.command;
+  byId("approval-details").open = false;
+}
+
+function updateUsage(value) {
+  const parts = [];
+  const number = key => Number.isSafeInteger(value?.[key]) && value[key] >= 0 ? value[key].toLocaleString() : "";
+  if (number("tokens")) parts.push(`会话 Token ${number("tokens")}`);
+  if (number("cached")) parts.push(`缓存 ${number("cached")}`);
+  if (number("context")) parts.push(`上下文 ${number("context")}${number("window") ? ` / ${number("window")}` : ""}`);
+  else if (number("window")) parts.push(`上下文窗口 ${number("window")}`);
+  const output = byId("session-usage");
+  output.textContent = parts.join(" · ");
+  output.hidden = !parts.length;
+}
+
+function resetTaskTests() {
+  byId("task-tests").replaceChildren();
+  byId("task-tests-status").hidden = false;
+}
+
+function appendTestResult(result) {
+  if (typeof result?.tool !== "string" || typeof result?.passed !== "boolean") return;
+  const item = document.createElement("li");
+  item.textContent = `${result.tool} · ${result.passed ? "通过" : "未通过"}`;
+  byId("task-tests").append(item);
+  byId("task-tests-status").hidden = true;
+}
+
+function showTaskResult(refresh = false) {
+  const visible = current?.status === "completed";
+  const scrollToResult = visible && taskResult.hidden &&
+    transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+  taskResult.hidden = !visible;
+  const host = byId(visible ? "task-release" : "release-home");
+  const actions = byId("release-actions");
+  if (actions.parentNode !== host) host.append(actions);
+  if (!visible) taskResult.open = false;
+  if (scrollToResult) transcript.scrollTop = transcript.scrollHeight;
+  if (visible && refresh) loadGit();
 }
 
 function applyDetail(detail, fresh) {
@@ -235,10 +318,11 @@ function applyDetail(detail, fresh) {
   Object.assign(current, detail, { status: serverStatus });
   if (Object.hasOwn(detail, "pending_approval")) {
     pendingApproval = detail.pending_approval;
-    if (pendingApproval) byId("approval-command").textContent = pendingApproval.text ?? pendingApproval.command ?? pendingApproval;
+    if (pendingApproval) showApproval(pendingApproval);
   }
   updateHeading();
   updateControls();
+  showTaskResult();
 }
 
 async function resolveApproval(id, eventId, command) {
@@ -248,11 +332,11 @@ async function resolveApproval(id, eventId, command) {
     if (current?.id !== id || approvalEventId !== eventId || latestApproval?.id !== eventId ||
         detail.pending_approval?.command !== command) return;
     pendingApproval = detail.pending_approval;
-    byId("approval-command").textContent = command;
+    showApproval(pendingApproval);
     updateControls();
   } catch (error) {
     if (current?.id === id && approvalEventId === eventId) {
-      displayError(error, error.status === 401);
+      displayError(error, error.status === 401, true);
       disconnectStream();
       retry = setTimeout(() => refreshAndConnect(id), 1500);
     }
@@ -285,10 +369,11 @@ function connectStream(id) {
       if (terminalStates.has(current.status)) {
         disconnectStream();
         if (byId("files").open) loadFiles(directory);
-        if (byId("git").open) loadGit();
+        showTaskResult(current.status === "completed");
+        if (current.status !== "completed" && byId("git").open) loadGit();
       }
     } catch (error) {
-      displayError(error);
+      displayError(error, false, true);
     }
   };
   source.onerror = () => {
@@ -304,10 +389,12 @@ async function refreshAndConnect(id) {
     const detail = await api(sessionPath(id));
     if (selection !== revision || current?.id !== id) return;
     applyDetail(detail, false);
+    if (current.status === "completed") clearReplyError();
     if (!terminalStates.has(current.status)) connectStream(id);
+    else showTaskResult(current.status === "completed");
   } catch (error) {
     if (selection !== revision || current?.id !== id) return;
-    displayError(error, error.status === 401);
+    displayError(error, error.status === 401, true);
     if (error.status !== 401 && error.status !== 404) retry = setTimeout(() => refreshAndConnect(id), 3500);
   }
 }
@@ -337,7 +424,6 @@ async function openSession(id) {
   resetFiles();
   current = { ...detail };
   prompt.value = drafts.get(id) || "";
-  byId("allow-tools").checked = false;
   project.value = detail.project;
   agent.value = detail.agent;
   updateModels(detail.model);
@@ -353,15 +439,17 @@ async function openSession(id) {
   byId("composer").hidden = false;
   byId("activity").hidden = false;
   byId("files").hidden = false;
+  byId("empty-tools").hidden = true;
   resetGit(false);
   byId("activity").open = false;
   byId("files").open = false;
   byId("settings").open = false;
-  byId("history").open = false;
+  if (byId("history").open) byId("history").close();
   applyDetail(detail, true);
   transcript.scrollTop = transcript.scrollHeight;
   updateHistory();
   if (!terminalStates.has(current.status)) connectStream(id);
+  else showTaskResult(current.status === "completed");
   const url = new URL(location.href);
   url.searchParams.set("session", id);
   history.replaceState(null, "", url);
@@ -387,8 +475,12 @@ function newSession() {
   byId("composer").hidden = true;
   byId("activity").hidden = true;
   byId("files").hidden = true;
+  byId("activity").open = false;
+  byId("files").open = false;
+  byId("empty-tools").hidden = false;
+  showTaskResult();
   resetGit(true);
-  byId("history").open = false;
+  if (byId("history").open) byId("history").close();
   byId("settings").open = true;
   updateHeading();
   updateControls();
@@ -446,11 +538,12 @@ byId("composer").addEventListener("submit", event => {
   const id = current.id;
   perform(async () => {
     const accepted = await api(`${sessionPath(id)}/prompt`, "POST", {
-      text, allow_tools: byId("allow-tools").checked
+      text, allow_tools: allowTools.checked
     });
     if (prompt.value.trim() === text) prompt.value = "";
-    byId("allow-tools").checked = false;
     current.status = accepted?.status || "running";
+    showTaskResult();
+    byId("activity").open = false;
     updateControls();
     connectStream(id);
   });
@@ -477,6 +570,23 @@ function respondToApproval(allow) {
 byId("approve").addEventListener("click", () => respondToApproval(true));
 byId("deny").addEventListener("click", () => respondToApproval(false));
 byId("new-session").addEventListener("click", newSession);
+for (const [trigger, drawer] of [["open-history", "history"], ["open-tools", "tools-menu"]]) {
+  byId(trigger).addEventListener("click", () => byId(drawer).showModal());
+}
+const toolPreference = "sienna.workroom.allow-tools";
+try { allowTools.checked = localStorage.getItem(toolPreference) !== "off"; } catch { /* Storage can be disabled. */ }
+allowTools.addEventListener("change", () => {
+  try { localStorage.setItem(toolPreference, allowTools.checked ? "on" : "off"); } catch { /* Keep the in-page choice. */ }
+});
+if (window.visualViewport) {
+  const resize = () => {
+    if (window.visualViewport.scale === 1) {
+      document.documentElement.style.setProperty("--workroom-height", `${window.visualViewport.height}px`);
+    }
+  };
+  window.visualViewport.addEventListener("resize", resize);
+  resize();
+}
 agent.addEventListener("change", () => {
   updateModels();
   updateControls();
@@ -591,6 +701,8 @@ function resetGit(hidden) {
   byId("git-status").textContent = "";
   byId("release-status").textContent = "";
   byId("changes").replaceChildren();
+  byId("task-files").replaceChildren();
+  byId("task-files-status").textContent = "";
   byId("pulls").replaceChildren();
   byId("commit-form").reset();
   byId("pull-form").reset();
@@ -609,7 +721,12 @@ async function loadGit() {
     const list = byId("changes");
     const selected = new Set([...list.querySelectorAll(":checked")].map(input => input.value));
     list.replaceChildren();
+    const taskFiles = byId("task-files");
+    taskFiles.replaceChildren();
     for (const change of detail.changes) {
+      const item = document.createElement("li");
+      item.textContent = `${change.status} ${change.path}`;
+      taskFiles.append(item);
       const label = document.createElement("label");
       const input = document.createElement("input");
       label.className = "path-choice";
@@ -620,11 +737,14 @@ async function loadGit() {
       list.append(label);
     }
     output.textContent = detail.changes.length ? "" : "工作区干净";
+    byId("task-files-status").textContent = output.textContent;
     updateControls();
   } catch (error) {
     if (revision !== gitRevision) return;
     gitState = undefined;
     output.textContent = error.message;
+    byId("task-files").replaceChildren();
+    byId("task-files-status").textContent = error.message;
     updateControls();
   }
 }
@@ -754,6 +874,8 @@ async function boot() {
     }
     agent.value = [...agent.options].find(option => !option.disabled)?.value || "";
     byId("workspace").hidden = false;
+    byId("open-history").hidden = false;
+    byId("open-tools").hidden = false;
     newSession();
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);

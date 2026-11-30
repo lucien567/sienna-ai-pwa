@@ -482,11 +482,14 @@ class MobileManager:
     def _remote_branches(self):
         result = self._git("ls-remote", "--heads", "origin", timeout=30)
         names = []
+        main_commit = None
         for line in result.stdout.decode("utf-8", errors="replace").splitlines():
-            _, _, ref = line.partition("\t")
+            commit, _, ref = line.partition("\t")
+            if ref == "refs/heads/main" and _HASH.fullmatch(commit):
+                main_commit = commit
             if ref.startswith("refs/heads/"):
                 names.append(ref.removeprefix("refs/heads/"))
-        return sorted(set(names), key=str.casefold)
+        return sorted(set(names), key=str.casefold), main_commit
 
     def _rollback_commit(self, entry):
         commit = entry.get("previous_commit")
@@ -513,7 +516,7 @@ class MobileManager:
     def targets(self):
         targets = {"branches": [], "pull_requests": [], "target_errors": []}
         try:
-            targets["branches"] = self._remote_branches()
+            targets["branches"], targets["main_commit"] = self._remote_branches()
         except RuntimeError:
             targets["target_errors"].append("GitHub 分支读取失败。")
         try:
@@ -980,10 +983,22 @@ def mobile_manager_router(home_dir=None, workroom=None):
 
     @router.get("/status")
     async def get_status():
+        if os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
+            root = os.environ.get("SIENNA_MANAGER_APP_ROOT")
+            try:
+                result = await asyncio.to_thread(
+                    subprocess.check_output, ["git", "rev-parse", "HEAD"], cwd=root,
+                    stderr=subprocess.DEVNULL, text=True, timeout=5,
+                )
+            except (OSError, subprocess.SubprocessError):
+                raise HTTPException(503, "无法读取隔离预览版本。") from None
+            return {"version": result.strip(), "branch": "", "history": [], "preview": True}
         return await proxy("GET", "/status")
 
     @router.get("/targets")
     async def get_targets():
+        if os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
+            return {"branches": [], "pull_requests": [], "preview": True}
         return await proxy("GET", "/targets")
 
     @router.get("/preview")

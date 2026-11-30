@@ -22,7 +22,7 @@ from server.codex_chat import (
     list_codex_models,
 )
 from server.workroom_pi_transport import pi_openai_transport
-from server.workroom_tools import TOOLS, command_tool, file_tool
+from server.workroom_tools import TOOLS, command_tool, file_tool, test_command_name
 
 _PI_GUARD = Path(__file__).with_name("workroom_pi_guard.mjs")
 _REASONING = {"off", "minimal", "low", "medium", "high", "xhigh", "max"}
@@ -200,6 +200,35 @@ def _text_parts(message):
                      if isinstance(item, dict) and item.get("type") == "text")
 
 
+def _metric_fields(**values):
+    return {key: value for key, value in values.items() if type(value) is int and value >= 0}
+
+
+async def _emit_pi_stats(process, stop, emit):
+    try:
+        async with asyncio.timeout(2):
+            await _send(process, {"id": "workroom-stats", "type": "get_session_stats"})
+            while (record := await _next(process, stop)) is not None:
+                if record.get("id") != "workroom-stats":
+                    continue
+                stats = record.get("data") or {}
+                tokens = stats.get("tokens") or {}
+                context = stats.get("contextUsage") or {}
+                usage = _metric_fields(tokens=tokens.get("total"), cached=tokens.get("cacheRead"),
+                                       context=context.get("tokens"), window=context.get("contextWindow"))
+                if usage:
+                    await emit("usage", json.dumps(usage))
+                return
+    except (OSError, RuntimeError, TimeoutError):
+        # Older agents may not support session stats. The completed reply is still usable.
+        return
+
+
+async def _emit_test_result(emit, test, exit_code):
+    if test and type(exit_code) is int:
+        await emit("test_result", json.dumps({"tool": test, "passed": exit_code == 0}))
+
+
 async def _pi(session, project, prompt, tools, config, emit, stop, directory, approve):
     pi = os.environ.get("PI_BIN") or "pi"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -262,6 +291,7 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
         command += ["--tools", "read,edit,write,bash", "--extension", str(_PI_GUARD)] if tools else ["--no-tools"]
         async with _agent_process(command, project, env) as process:
             await _send(process, {"id": "workspace-prompt", "type": "prompt", "message": prompt})
+            tests = {}
             while True:
                 record = await _next(process, stop)
                 if record is None:
@@ -277,9 +307,15 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
                     if delta.get("type") == "text_delta":
                         await emit("delta", str(delta.get("delta") or ""))
                 elif kind == "tool_execution_start":
-                    await emit("tool", str(record.get("toolName") or "tool"))
+                    name = str(record.get("toolName") or "tool")
+                    await emit("tool", name)
+                    if name == "bash" and (test := test_command_name(str((record.get("args") or {}).get("command") or ""))):
+                        tests[record.get("toolCallId")] = test
                 elif kind == "tool_execution_end":
-                    await emit("log", _text_parts(record.get("result") or {}))
+                    result = record.get("result") or {}
+                    await emit("log", _text_parts(result))
+                    await _emit_test_result(emit, tests.pop(record.get("toolCallId"), ""),
+                                            (result.get("structuredContent") or {}).get("exit_code"))
                 elif kind == "extension_ui_request" and record.get("method") == "confirm":
                     command_text = str(record.get("message") or "")
                     approved = bool(approve and await approve(command_text))
@@ -289,6 +325,7 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
                     if message.get("role") == "assistant" and message.get("stopReason") == "error":
                         raise _pi_error(message.get("errorMessage"))
                 elif kind == "agent_settled":
+                    await _emit_pi_stats(process, stop, emit)
                     return
 
 
@@ -371,6 +408,9 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
                     elif function == "workroom_command":
                         success, output = await command_tool(project, arguments, approve, stop)
                         await emit("log", output)
+                        if match := re.match(r"Exit (\d+)\n", output):
+                            await _emit_test_result(emit, test_command_name(str(arguments.get("command") or "")),
+                                                    int(match[1]))
                 await _send(process, {"id": record.get("id"), "result": {
                     "success": success, "contentItems": [{"type": "inputText", "text": output}],
                 }})
@@ -381,6 +421,13 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
                     # Escalation would leave the selected workspace sandbox.
                     result = {"decision": "decline"}
                 await _send(process, {"id": record.get("id"), "result": result})
+            elif method == "thread/tokenUsage/updated":
+                raw = params.get("tokenUsage") or {}
+                tokens = raw.get("total") or {}
+                usage = _metric_fields(tokens=tokens.get("totalTokens"), cached=tokens.get("cachedInputTokens"),
+                                       window=raw.get("modelContextWindow"))
+                if usage:
+                    await emit("usage", json.dumps(usage))
             elif method == "item/agentMessage/delta":
                 await emit("delta", str(params.get("delta") or ""))
             elif method == "item/commandExecution/outputDelta":

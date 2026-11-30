@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from server.workroom_agents import PiRunError, agent_options, run_agent
+from server.workroom_tools import command_purpose
 
 
 PREVIEW_BYTES = 128 * 1024
@@ -221,7 +222,8 @@ class Workroom:
         session = self.session(session_id)
         run = self.active.get(session_id)
         session["pending_approval"] = (
-            {"id": run.approval_id, "command": run.command} if run and run.approval_id else None
+            {"id": run.approval_id, "command": run.command, "purpose": command_purpose(run.command)}
+            if run and run.approval_id else None
         )
         session["events"] = self._events(session_id, 0)
         return session

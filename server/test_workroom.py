@@ -117,6 +117,7 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             await asyncio.wait_for(waiting.wait(), 1)
             detail = (await client("GET", session)).json()
             self.assertEqual(detail["pending_approval"]["command"], "git status --short")
+            self.assertIn("Git 状态", detail["pending_approval"]["purpose"])
             wrong = await client("POST", session + "/approval", {"id": "stale-id", "allow": True})
             self.assertEqual(wrong.status_code, 409)
             approved = await client("POST", session + "/approval", {

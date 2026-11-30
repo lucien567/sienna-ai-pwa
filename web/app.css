@@ -265,7 +265,9 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .home-dock{align-self:center;display:flex;align-items:center;justify-content:center;gap:22px;width:min(240px,85%);min-height:64px;border:1px solid #fff;border-radius:24px;background:#ffffff8a;box-shadow:0 14px 40px #4a90e21c,inset 0 1px 0 #fff;backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
 .home-dock button{display:grid;place-items:center;width:48px;height:48px;padding:0;background:transparent}
 .home-dock svg{width:25px;height:25px}
-.dock-workroom{display:flex;align-items:center;min-height:44px;color:#416d98;font-size:.78rem;text-decoration:none;white-space:nowrap}
+.home-workroom{position:absolute;inset-inline-end:max(10px,env(safe-area-inset-right));bottom:calc(100px + env(safe-area-inset-bottom));display:flex;align-items:center;gap:5px;min-height:44px;padding:0 9px;border:1px solid #fffe;border-radius:14px;background:#ffffffbd;color:#345c81;font-size:.75rem;text-decoration:none;z-index:2}
+.home-workroom svg{width:18px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+@media(min-width:480px){.home-workroom{bottom:calc(30px + env(safe-area-inset-bottom));inset-inline-end:max(16px,env(safe-area-inset-right))}}
 .dock-divider{width:1px;height:24px;background:#a7c8e0}
 .dock-label{font-family:Georgia,serif;letter-spacing:.17em;color:#618eb3;font-size:1rem}
 @media(max-height:620px){.home-clock{margin-top:15px}.home-time{font-size:4.2rem}.home-desktop{margin:22px 0}.home-subnote{margin-top:12px}.desktop-icon{min-width:54px;min-height:54px}}
@@ -2564,3 +2566,40 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
 .home-select-sheet .model-choice strong { white-space:normal; overflow-wrap:anywhere; }
 .home-select-sheet .model-choice:disabled { opacity:.5; cursor:default; }
 .home-select-sheet .model-choice-list > .muted { padding:8px 13px; }
+
+
+#mobileUpdates {
+  --version-ink: #594b3d;
+  --version-accent: #a58a6e;
+  --version-aux: #8f8171;
+  --version-border: #ddcbb6;
+  --version-paper: #fffaf3;
+  color: var(--version-ink);
+  background: #fff3e5;
+  border: 1px solid var(--version-border);
+  border-radius: 18px;
+  padding: clamp(10px, 3vw, 18px);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+#mobileUpdates:not(.hidden) { display: grid; }
+#mobileUpdates .version-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--version-border); border-radius: 13px; background: var(--version-paper); }
+#mobileUpdates .version-overview { display: flex; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; border-inline-start: 4px solid var(--version-accent); }
+#mobileUpdates .version-overview h2 { margin: 0; font-size: .87rem; font-weight: 650; line-height: 1.45; }
+#mobileUpdates .version-id { margin: 4px 0; font: 650 1.12rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+#mobileUpdates .version-sync { display: grid; align-content: start; justify-items: start; gap: 6px; }
+#mobileUpdates .version-note { color: #756657; font-size: .83rem; overflow-wrap: anywhere; }
+#mobileUpdates .version-status:empty { display: none; }
+#mobileUpdates summary { min-height: 34px; align-content: center; cursor: pointer; font-weight: 650; }
+#mobileUpdates summary .version-note { font-weight: 400; margin-inline-start: 4px; }
+#mobileUpdates label { display: block; margin: 4px 0; font-size: .85rem; }
+#mobileUpdates select { width: 100%; min-width: 0; max-width: 100%; }
+#mobileUpdates select, #mobileUpdates button { min-height: 42px; border: 1px solid var(--version-accent); border-radius: 10px; color: var(--version-ink); background: #fffdf8; }
+#mobileUpdates .version-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#mobileUpdates .version-actions #deployUpdate { background: #e4d3bd; }
+#mobileUpdates .version-entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--version-border); font-size: .85rem; }
+#mobileUpdates .version-entry span { min-width: 0; overflow-wrap: anywhere; }
+#mobileUpdates .version-history { margin-top: 6px; border-top: 1px solid var(--version-border); }
+
+#settingsView:has(#mobileUpdates:not(.hidden)) { background: #fff7ec; color: #594b3d; }
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header { background: #fffaf3; border-color: #ddcbb6; }

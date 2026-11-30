@@ -5,6 +5,7 @@ from contextlib import suppress
 import os
 from pathlib import Path
 import signal
+import shlex
 import stat
 import tempfile
 
@@ -52,6 +53,47 @@ TOOLS = [
         },
     },
 ]
+
+
+def _command_words(command):
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        words = list(lexer)
+    except ValueError:
+        return []
+    if any(word and set(word) <= set("();<>|&") for word in words):
+        return []
+    return words
+
+
+def test_command_name(command):
+    words = _command_words(command)
+    if not words:
+        return ""
+    program = Path(words[0]).name
+    args = words[1:]
+    if program == "pytest" or (program == "uv" and args[:2] == ["run", "pytest"]):
+        return "pytest"
+    if program in {"python", "python3"} and args[:1] == ["-m"] and args[1:2] in (["unittest"], ["pytest"]):
+        return args[1]
+    if program == "node" and args[:1] == ["--test"]:
+        return "node --test"
+    if program in {"npm", "pnpm", "yarn", "cargo", "go"} and (
+        args[:1] == ["test"] or args[:2] == ["run", "test"]
+    ):
+        return f"{program} test"
+    return ""
+
+
+def command_purpose(command):
+    test = test_command_name(command)
+    if test:
+        return f"在当前项目中运行 {test}，检查代码是否通过测试。"
+    words = _command_words(command)
+    if words[:2] in (["git", "status"], ["git", "diff"], ["git", "log"]):
+        return "查看当前项目的 Git 状态、改动或提交记录。"
+    return "在当前项目中执行代理请求的终端命令，可能读取或修改文件。请查看原始命令。"
 
 
 def file_tool(project: Path, args: dict) -> tuple[bool, str]:
