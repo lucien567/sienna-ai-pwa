@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=66">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=120">
+  <link rel="stylesheet" href="app.css?v=121">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -137,28 +137,30 @@
             </div>
           </div>
           <p id="updateStatus" class="version-note version-status" role="status"></p>
-          <details class="version-card">
-            <summary>开发分支 <span id="versionBranchCount" class="version-note"></span></summary>
-            <label for="updateBranch">选择分支</label>
-            <select id="updateBranch"></select>
-          </details>
-          <details class="version-card">
-            <summary>待验收 PR <span id="versionPullCount" class="version-note"></span></summary>
-            <label for="updatePull">选择 PR</label>
-            <select id="updatePull"></select>
-          </details>
-          <div class="version-actions">
-            <button id="previewUpdate" type="button" class="secondary-button" disabled>预览所选版本</button>
-            <button id="deployUpdate" type="button" class="secondary-button" disabled>部署所选版本</button>
-          </div>
-          <details class="version-card">
-            <summary>历史备份 <span id="versionBackupCount" class="version-note"></span></summary>
-            <div id="rollbackBackups" class="settings-list"></div>
-            <details class="version-history">
-              <summary>部署记录</summary>
+          <div class="version-card version-group">
+            <details class="version-category">
+              <summary><span>开发分支</span><span id="versionBranchCount" class="version-note"></span></summary>
+              <label for="updateBranch" class="visually-hidden">选择分支</label>
+              <select id="updateBranch"></select>
+            </details>
+            <details class="version-category">
+              <summary><span>待验收 PR</span><span id="versionPullCount" class="version-note"></span></summary>
+              <label for="updatePull" class="visually-hidden">选择 PR</label>
+              <select id="updatePull"></select>
+            </details>
+            <div class="version-actions">
+              <button id="previewUpdate" type="button" class="secondary-button" disabled>预览所选版本</button>
+              <button id="deployUpdate" type="button" class="secondary-button" disabled>部署所选版本</button>
+            </div>
+            <details class="version-category">
+              <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
+              <div id="rollbackBackups" class="settings-list"></div>
+            </details>
+            <details class="version-category">
+              <summary><span>部署记录</span><span></span></summary>
               <div id="deploymentHistory" class="settings-list"></div>
             </details>
-          </details>
+          </div>
         </section>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
