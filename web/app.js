@@ -2149,7 +2149,7 @@ async function loadMobileUpdates() {
       const label = document.createElement("span");
       label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
       row.append(label);
-      const rollbackCommit = item.status === "completed" ? item.deployed_commit : item.previous_commit;
+      const rollbackCommit = item.rollback_commit;
       if (rollbackCommit) {
         const rollback = document.createElement("button");
         rollback.type = "button";

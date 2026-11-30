@@ -93,11 +93,68 @@ class MobileManagerSafetyTest(unittest.TestCase):
             backup_dir = root / "data" / "deploy-backups"
             backups = [backup_database(database, backup_dir, timestamp=f"20261130T0000{i:02d}")
                        for i in range(12)]
-            self.assertTrue(all(path.exists() for path in backups[-10:]))
-            self.assertEqual(len(list(backup_dir.glob("relay-*.sqlite3"))), 10)
+            self.assertTrue(all(path.exists() for path in backups[-5:]))
+            self.assertEqual(len(list(backup_dir.glob("relay-*.sqlite3"))), 5)
             self.assertEqual(backups[-1].stat().st_mode & 0o777, 0o600)
             with sqlite3.connect(database) as connection:
                 self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone()[0], "preserved")
+
+    def test_pruning_prefers_valid_backups_and_leaves_unmanaged_paths(self):
+        from server.mobile_manager import prune_database_backups
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            database = root / "relay.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE fixture (value TEXT)")
+            folder = root / "backups"
+            valid = [backup_database(database, folder, timestamp=f"valid-{index}")
+                     for index in range(5)]
+            corrupt = folder / "relay-z-corrupt.sqlite3"
+            corrupt.touch()
+            link = folder / "relay-z-link.sqlite3"
+            link.symlink_to(database)
+
+            prune_database_backups(folder)
+
+            self.assertTrue(all(path.is_file() for path in valid))
+            self.assertFalse(corrupt.exists())
+            self.assertTrue(link.is_symlink())
+
+    def test_history_offers_only_previous_versions_with_available_backups(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            data = Path(directory)
+            database = data / "relay.db"
+            with sqlite3.connect(database) as connection:
+                connection.execute("CREATE TABLE fixture (value TEXT)")
+            folder = data / "deploy-backups"
+            first = backup_database(database, folder, timestamp="a")
+            second = backup_database(database, folder, timestamp="b")
+            first.unlink()
+            manager = MobileManager.__new__(MobileManager)
+            manager.data_dir = data
+            manager.state = {}
+            manager.history = [
+                {"previous_commit": "a" * 40, "deployed_commit": "b" * 40, "database_backup": first.name},
+                {"previous_commit": "b" * 40, "deployed_commit": "c" * 40, "database_backup": second.name},
+            ]
+            manager._head = Mock(return_value="c" * 40)
+            manager._branch = Mock(return_value="main")
+            manager._git = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=b""))
+            manager._enqueue_commit = Mock()
+
+            history = manager.status()["history"]
+
+            self.assertIsNone(history[0]["rollback_commit"])
+            self.assertEqual(history[1]["rollback_commit"], "b" * 40)
+            self.assertNotIn("rollback_commit", manager.history[1])
+            with self.assertRaises(ValueError):
+                manager.enqueue_rollback("a" * 40)
+            manager.enqueue_rollback("b" * 40)
+            manager._enqueue_commit.assert_called_once_with("b" * 40)
 
     def test_failed_deployment_database_restore_uses_only_managed_backup(self):
         with tempfile.TemporaryDirectory() as directory:
