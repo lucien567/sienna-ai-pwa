@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content">
-  <meta name="theme-color" content="#F1EAE0">
+  <meta name="theme-color" content="#FFF1E4">
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/workroom/workroom.css?v=9">
+  <link rel="stylesheet" href="/workroom/workroom.css?v=10">
   <script type="module" src="/workroom/workroom.js?v=11"></script>
 </head>
 <body>
@@ -25,7 +25,7 @@
     <div id="workspace" class="workspace" hidden>
       <dialog id="history" class="drawer drawer-left" data-drawer-side="left" aria-labelledby="history-heading">
         <header class="drawer-header">
-          <h2 id="history-heading">会话</h2>
+          <h2 id="history-heading" tabindex="-1" autofocus>会话</h2>
           <form method="dialog"><button type="submit" aria-label="关闭会话抽屉">关闭</button></form>
         </header>
         <div class="drawer-body">
@@ -35,7 +35,7 @@
       </dialog>
       <dialog id="tools-menu" class="drawer drawer-right" data-drawer-side="right" aria-labelledby="tools-heading">
         <header class="drawer-header">
-          <h2 id="tools-heading">项目工具</h2>
+          <h2 id="tools-heading" tabindex="-1" autofocus>项目工具</h2>
           <form method="dialog"><button type="submit" aria-label="关闭工具抽屉">关闭</button></form>
         </header>
         <div class="drawer-body tools">
