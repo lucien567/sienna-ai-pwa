@@ -61,3 +61,10 @@ test("reloading the toolbar for a stopped preview returns to the workroom", asyn
   const page = await previewPage(async () => response(200, { id: "preview-id", status: "stopped" }));
   assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session"]);
 });
+
+test("preview header shows a short status and preserves the URL only as a title", async () => {
+  const page = await previewPage(async () => response(200, { id: "preview-id", status: "running", url: "http://127.0.0.1:19000" }));
+  assert.equal(page.elements.get("#preview-status").textContent, "隔离预览");
+  assert.match(page.elements.get("#preview-status").title, /19000/);
+  assert.equal(page.elements.get("#app-preview").src, "http://127.0.0.1:19000/");
+});

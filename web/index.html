@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=66">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=117">
+  <link rel="stylesheet" href="app.css?v=122">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -60,6 +60,9 @@
           <button id="homeSettings" data-cp="none" class="desktop-app" type="button" aria-label="进入设置">
             <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.8 1.8 0 0 0 .36 2l-2 2a1.8 1.8 0 0 0-2-.36l-1.1.5a1.8 1.8 0 0 0-1 1.6h-2.8a1.8 1.8 0 0 0-1-1.6l-1.1-.5a1.8 1.8 0 0 0-2 .36l-2-2a1.8 1.8 0 0 0 .36-2l-.5-1.1a1.8 1.8 0 0 0-1.6-1V10a1.8 1.8 0 0 0 1.6-1l.5-1.1a1.8 1.8 0 0 0-.36-2l2-2a1.8 1.8 0 0 0 2 .36l1.1-.5a1.8 1.8 0 0 0 1-1.6h2.8a1.8 1.8 0 0 0 1 1.6l1.1.5a1.8 1.8 0 0 0 2-.36l2 2a1.8 1.8 0 0 0-.36 2l.5 1.1a1.8 1.8 0 0 0 1.6 1v2.8a1.8 1.8 0 0 0-1.6 1Z"/></svg></span><span>设置</span>
           </button>
+          <a href="/workroom/" data-cp="none" class="desktop-app" aria-label="进入开发工作间">
+            <span class="desktop-icon" aria-hidden="true"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="7" width="16" height="13" rx="3"/><path d="M9 7V4h6v3M4 12h16"/></svg></span><span>开发</span>
+          </a>
         </div>
         <p class="home-subnote">慢慢来，日子会把这里填满。</p>
       </div>
@@ -67,7 +70,6 @@
         <button type="button" class="dock-chat" onclick="location.hash='#/chat'" aria-label="打开聊天"><svg viewBox="0 0 24 24"><path d="M20 11.5a7.5 7.5 0 0 1-7.5 7.5 8 8 0 0 1-3.1-.6L4 20l1.6-5.1A7.5 7.5 0 1 1 20 11.5Z"/></svg></button>
         <span class="dock-divider" aria-hidden="true"></span>
         <span class="dock-label">S × L</span>
-        <a href="/workroom/" class="dock-workroom">开发工作间</a>
       </div>
     </section>
 
@@ -122,18 +124,43 @@
           <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="updates"><span class="settings-category-icon" aria-hidden="true">↻</span><span><strong>版本与更新</strong><small>查看版本、部署与回退</small></span><span aria-hidden="true">›</span></button>
         </nav>
-        <section class="settings-section hidden" data-settings-category="updates" id="mobileUpdates">
-          <h2>版本与更新</h2>
-          <p id="updateStatus" class="muted" role="status">读取当前版本…</p>
-          <div class="settings-row">
-            <label for="updateTarget">分支或 PR</label>
-            <select id="updateTarget"></select>
+        <section class="settings-section version-panel hidden" data-settings-category="updates" id="mobileUpdates">
+          <div class="version-card version-overview">
+            <div>
+              <h2>当前运行版本</h2>
+              <p id="runningVersion" class="version-id">读取中…</p>
+              <p id="runningBranch" class="version-note"></p>
+            </div>
+            <div class="version-sync">
+              <p id="githubSyncStatus" class="version-note" role="status">正在检查 GitHub…</p>
+              <button id="checkUpdates" type="button" class="secondary-button">刷新 GitHub</button>
+            </div>
           </div>
-          <button id="checkUpdates" type="button" class="secondary-button">检查 GitHub 更新</button>
-          <button id="previewUpdate" type="button" class="secondary-button">预览所选版本</button>
-          <button id="deployUpdate" type="button" class="secondary-button">部署所选版本</button>
-          <h3>历史版本</h3>
-          <div id="deploymentHistory" class="settings-list"></div>
+          <p id="updateStatus" class="version-note version-status" role="status"></p>
+          <div class="version-card version-group">
+            <details class="version-category">
+              <summary><span>开发分支</span><span id="versionBranchCount" class="version-note"></span></summary>
+              <label for="updateBranch" class="visually-hidden">选择分支</label>
+              <select id="updateBranch" data-picker-limit="5"></select>
+            </details>
+            <details class="version-category">
+              <summary><span>待验收 PR</span><span id="versionPullCount" class="version-note"></span></summary>
+              <label for="updatePull" class="visually-hidden">选择 PR</label>
+              <select id="updatePull" data-picker-limit="5"></select>
+            </details>
+            <div class="version-actions">
+              <button id="previewUpdate" type="button" class="secondary-button" disabled>预览所选版本</button>
+              <button id="deployUpdate" type="button" class="secondary-button" disabled>部署所选版本</button>
+            </div>
+            <details class="version-category">
+              <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
+              <div id="rollbackBackups" class="settings-list"></div>
+            </details>
+            <details class="version-category">
+              <summary><span>部署记录</span><span></span></summary>
+              <div id="deploymentHistory" class="settings-list"></div>
+            </details>
+          </div>
         </section>
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
@@ -654,6 +681,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=136"></script>
+  <script type="module" src="app.js?v=138"></script>
 </body>
 </html>

@@ -256,7 +256,7 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .home-desktop{margin:auto 0;position:relative;z-index:1}
 .desktop-caption{margin:0 0 20px;text-align:center;color:#7395b2;letter-spacing:.26em;font-size:.64rem}
 .home-icons{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px 16px;max-width:380px;margin:auto}
-.desktop-app{display:flex;flex-direction:column;align-items:center;gap:10px;min-width:0;padding:0;background:transparent;color:#476d8e;font-size:.86rem;cursor:pointer}
+.desktop-app{text-decoration:none;display:flex;flex-direction:column;align-items:center;gap:10px;min-width:0;padding:0;background:transparent;color:#476d8e;font-size:.86rem;cursor:pointer}
 .desktop-icon{display:grid;place-items:center;width:min(21vw,76px);height:min(21vw,76px);min-width:62px;min-height:62px;border:1px solid #ffffffd9;border-radius:23px;background:linear-gradient(145deg,#ffffffd9,#b4d4ff6e);box-shadow:0 12px 28px #4a90e21b,inset 0 1px 0 #fff;backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);transition:transform .18s ease,box-shadow .18s ease}
 .desktop-icon svg,.home-dock svg{width:29px;height:29px;fill:none;stroke:#4a90e2;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .desktop-app:active .desktop-icon{transform:scale(.94);box-shadow:0 5px 12px #4a90e21b}
@@ -265,7 +265,6 @@ dialog::backdrop { background: #28313a66; backdrop-filter: blur(3px); }
 .home-dock{align-self:center;display:flex;align-items:center;justify-content:center;gap:22px;width:min(240px,85%);min-height:64px;border:1px solid #fff;border-radius:24px;background:#ffffff8a;box-shadow:0 14px 40px #4a90e21c,inset 0 1px 0 #fff;backdrop-filter:blur(22px);-webkit-backdrop-filter:blur(22px)}
 .home-dock button{display:grid;place-items:center;width:48px;height:48px;padding:0;background:transparent}
 .home-dock svg{width:25px;height:25px}
-.dock-workroom{display:flex;align-items:center;min-height:44px;color:#416d98;font-size:.78rem;text-decoration:none;white-space:nowrap}
 .dock-divider{width:1px;height:24px;background:#a7c8e0}
 .dock-label{font-family:Georgia,serif;letter-spacing:.17em;color:#618eb3;font-size:1rem}
 @media(max-height:620px){.home-clock{margin-top:15px}.home-time{font-size:4.2rem}.home-desktop{margin:22px 0}.home-subnote{margin-top:12px}.desktop-icon{min-width:54px;min-height:54px}}
@@ -626,7 +625,7 @@ dialog::backdrop {
 }
 
 /* Co-reading room: quiet paper, pearl-blue glass, two-person discussion. */
-.home-icons { grid-template-columns: repeat(4, minmax(0, 1fr)); max-width: 440px; gap: 18px 8px; }
+.home-icons { grid-template-columns: repeat(5, minmax(0, 1fr)); max-width: 440px; gap: 18px 8px; }
 .reading-view {
   display: flex; flex-direction: column; height: 100%; min-height: 0; overflow: hidden;
   color: #365779;
@@ -710,7 +709,7 @@ dialog::backdrop {
 }
 @media (max-width: 760px) {
   .home-icons { gap: 14px 6px; }
-  .desktop-icon { width: min(65px, 100%); height: 65px; min-width: 0; }
+  .desktop-icon { width: min(65px, 100%); height: auto; aspect-ratio: 1; min-width: 0; min-height: 0; }
   .reading-toolbar { padding-inline: 12px; gap: 8px; }
   .reading-notice { padding-inline: 14px; }
   .reading-layout { grid-template-columns: 1fr; grid-template-rows: minmax(185px, 1fr) minmax(190px, .7fr); padding: 2px 10px calc(10px + env(safe-area-inset-bottom)); gap: 8px; }
@@ -2564,3 +2563,168 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
 .home-select-sheet .model-choice strong { white-space:normal; overflow-wrap:anywhere; }
 .home-select-sheet .model-choice:disabled { opacity:.5; cursor:default; }
 .home-select-sheet .model-choice-list > .muted { padding:8px 13px; }
+
+
+#mobileUpdates {
+  --version-ink: #594b3d;
+  --version-accent: #a58a6e;
+  --version-aux: #8f8171;
+  --version-border: #ddcbb6;
+  --version-paper: #FFFCF7;
+  color: var(--version-ink);
+  background: #F1EAE0;
+  border: 1px solid var(--version-border);
+  border-radius: 18px;
+  padding: clamp(10px, 3vw, 18px);
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+#mobileUpdates:not(.hidden) { display: grid; }
+#mobileUpdates .version-card { min-width: 0; padding: 10px 12px; border: 1px solid var(--version-border); border-radius: 13px; background: var(--version-paper); }
+#mobileUpdates .version-overview { display: flex; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; border-inline-start: 4px solid var(--version-accent); }
+#mobileUpdates .version-overview h2 { margin: 0; font-size: .87rem; font-weight: 650; line-height: 1.45; }
+#mobileUpdates .version-id { margin: 4px 0; font: 650 1.12rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; }
+#mobileUpdates .version-sync { display: grid; align-content: start; justify-items: start; gap: 6px; }
+#mobileUpdates .version-note { color: #756657; font-size: .83rem; overflow-wrap: anywhere; }
+#mobileUpdates .version-status:empty { display: none; }
+#mobileUpdates summary { min-height: 34px; align-content: center; cursor: pointer; font-weight: 650; }
+#mobileUpdates summary .version-note { font-weight: 400; margin-inline-start: 4px; }
+#mobileUpdates label { display: block; margin: 4px 0; font-size: .85rem; }
+#mobileUpdates select { width: 100%; min-width: 0; max-width: 100%; }
+#mobileUpdates select, #mobileUpdates button { min-height: 42px; border: 1px solid var(--version-accent); border-radius: 10px; color: var(--version-ink); background: #FFFCF7; }
+#mobileUpdates .version-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+#mobileUpdates .version-actions #deployUpdate { background: #e4d3bd; }
+#mobileUpdates .version-entry { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--version-border); font-size: .85rem; }
+#mobileUpdates .version-entry span { min-width: 0; overflow-wrap: anywhere; }
+#mobileUpdates .version-history { margin-top: 6px; border-top: 1px solid var(--version-border); }
+
+#settingsView:has(#mobileUpdates:not(.hidden)) { background: #F1EAE0; color: #594b3d; }
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header { background: #FFFCF7; border-color: #ddcbb6; }
+
+/* Apricot interaction feedback, including the shared picker only when opened
+   from the version page. Keep the rest of Home's theme unchanged. */
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet),
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet) * {
+  -webkit-tap-highlight-color: rgba(165, 138, 110, .24);
+  accent-color: #a58a6e;
+  caret-color: #594b3d;
+}
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet)::selection,
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet) *::selection {
+  color: #594b3d;
+  background: #e4d3bd;
+}
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet) :is(button, a, summary, input, textarea, select, [role="option"]):focus-visible {
+  outline-color: #a58a6e;
+}
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet) :is(input, textarea, select):focus {
+  border-color: #a58a6e;
+  box-shadow: 0 0 0 3px #a58a6e24;
+}
+:is(#settingsView:not(.hidden):has(#mobileUpdates:not(.hidden)), body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet) :is(button, summary, .home-select-surface):active {
+  background-color: #e4d3bd66;
+}
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice[aria-selected="true"] {
+  background: #e4d3bd;
+  border-color: #a58a6e;
+}
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-check {
+  color: #594b3d;
+}
+
+/* Version page: independent apricot theme, flat overview and one accordion card.
+   Shared controls need explicit overrides because they specify their own blue. */
+#settingsView:has(#mobileUpdates:not(.hidden)) {
+  background: #F1EAE0;
+  color: #594b3d;
+  scrollbar-color: #ddcbb6 transparent;
+}
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header {
+  background: #F1EAE0;
+  border: 0;
+  box-shadow: none;
+}
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header :is(h1, button) { color: #594b3d; }
+#settingsView:has(#mobileUpdates:not(.hidden)) > .page-header button:hover { background: #e4d3bd66; }
+#settingsView:has(#mobileUpdates:not(.hidden)) .settings-content { padding: 16px 14px calc(24px + env(safe-area-inset-bottom)); }
+#mobileUpdates {
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  gap: 12px;
+}
+#mobileUpdates .version-card { border: 0; border-radius: 16px; background: #FFFCF7; padding: 14px; }
+#mobileUpdates .version-overview { display: grid; grid-template-columns: minmax(0,1fr); gap: 12px; }
+#mobileUpdates .version-overview h2 { color: #756657; font-family: inherit; }
+#mobileUpdates .version-id { color: #594b3d; font-size: 1.25rem; }
+#mobileUpdates .version-sync { display: grid; gap: 10px; justify-items: stretch; }
+#mobileUpdates #checkUpdates { background: #e4d3bd; border: 0; box-shadow: none; }
+#mobileUpdates .version-group { padding: 4px 14px; }
+#mobileUpdates .version-category { border: 0; border-radius: 0; padding: 0; background: transparent; box-shadow: none; }
+#mobileUpdates .version-category + .version-category,
+#mobileUpdates .version-actions + .version-category { border-top: 1px solid #e9e0d4; }
+#mobileUpdates .version-category > summary {
+  display: grid;
+  grid-template-columns: minmax(0,1fr) auto 12px;
+  gap: 8px;
+  align-items: center;
+  min-height: 48px;
+  padding: 8px 0;
+  color: #594b3d;
+  list-style: none;
+}
+#mobileUpdates .version-category > summary::-webkit-details-marker { display: none; }
+#mobileUpdates .version-category > summary::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-right: 2px solid #a58a6e;
+  border-bottom: 2px solid #a58a6e;
+  transform: rotate(-45deg);
+}
+#mobileUpdates .version-category[open] > summary::after { transform: rotate(45deg); }
+#mobileUpdates .version-category:not([open]) > :not(summary) { display: none !important; }
+#mobileUpdates .version-category[open] { padding-bottom: 10px; }
+#mobileUpdates .version-category .visually-hidden { position: absolute !important; }
+#mobileUpdates .version-actions { padding: 8px 0 12px; }
+#mobileUpdates button { box-shadow: none; }
+#app #mobileUpdates .home-select-control > select {
+  color: #594b3d;
+  background: #FFFCF7;
+  border-color: #ddcbb6;
+  box-shadow: none;
+}
+#mobileUpdates .home-select-surface::after { border-color: #a58a6e; }
+#mobileUpdates .home-select-control:focus-within > select { border-color: #a58a6e; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet {
+  background: #F1EAE0;
+  color: #594b3d;
+  border-color: #ddcbb6;
+  box-shadow: 0 -16px 42px #594b3d26;
+}
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet::backdrop { background: #594b3d44; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-sheet-head h2 { color: #594b3d; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-sheet-head button { background: #e4d3bd; color: #594b3d; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .sheet-handle { background: #a58a6e80; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-search input,
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice { background: #FFFCF7; color: #594b3d; border-color: #ddcbb6; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice small,
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .muted { color: #756657; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice[aria-selected="true"] { background: #e4d3bd; border-color: #a58a6e; box-shadow: none; }
+
+/* Compact version overview and its opt-in picker. */
+#mobileUpdates .version-overview { gap: 7px; padding: 14px; }
+#mobileUpdates .version-overview :is(h2,p) { margin: 0; }
+#mobileUpdates .version-overview .version-id { margin: 3px 0; }
+#mobileUpdates .version-sync { gap: 7px; }
+#mobileUpdates #checkUpdates { min-height: 40px; }
+#mobileUpdates .version-category > summary { min-height: 44px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice { min-height: 44px; padding: 8px 10px; border-radius: 11px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice strong { font-size: .86rem; font-weight: 550; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .model-choice-list { gap: 5px; }
+#homeSelectSheet .picker-more { width: 100%; margin-top: 8px; min-height: 44px; border-radius: 10px; }
+body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectSheet .picker-more { background: #e4d3bd; color: #594b3d; }

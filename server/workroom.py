@@ -18,6 +18,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from server.workroom_agents import PiRunError, agent_options, run_agent
+from server.workroom_tools import command_purpose
 
 
 PREVIEW_BYTES = 128 * 1024
@@ -200,6 +201,19 @@ class Workroom:
             )
         return self.session(session_id)
 
+    def delete(self, session_id: str) -> dict:
+        if session_id in self.active:
+            raise HTTPException(409, "Workroom session is running")
+        with self.db() as db:
+            row = db.execute("SELECT status FROM workroom_session WHERE id = ?", (session_id,)).fetchone()
+            if row is None:
+                raise HTTPException(404, "Workroom session unavailable")
+            if row["status"] in ("running", "stopping"):
+                raise HTTPException(409, "Workroom session is running")
+            db.execute("DELETE FROM workroom_event WHERE session_id = ?", (session_id,))
+            db.execute("DELETE FROM workroom_session WHERE id = ?", (session_id,))
+        return {"ok": True}
+
     def _append(self, db, session_id: str, kind: str, text: str):
         cursor = db.execute(
             "UPDATE workroom_session SET cursor = cursor + 1 WHERE id = ? RETURNING cursor", (session_id,)
@@ -221,7 +235,8 @@ class Workroom:
         session = self.session(session_id)
         run = self.active.get(session_id)
         session["pending_approval"] = (
-            {"id": run.approval_id, "command": run.command} if run and run.approval_id else None
+            {"id": run.approval_id, "command": run.command, "purpose": command_purpose(run.command)}
+            if run and run.approval_id else None
         )
         session["events"] = self._events(session_id, 0)
         return session
@@ -468,6 +483,10 @@ def workroom_router(workroom: Workroom) -> APIRouter:
     @router.patch("/sessions/{session_id}")
     async def update(session_id: str, request: SessionUpdate):
         return await workroom.update(session_id, request)
+
+    @router.delete("/sessions/{session_id}")
+    async def delete(session_id: str):
+        return workroom.delete(session_id)
 
     @router.post("/sessions/{session_id}/prompt")
     async def prompt(session_id: str, request: Prompt):

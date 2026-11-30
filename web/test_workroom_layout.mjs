@@ -1,0 +1,137 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import test from "node:test";
+import { runInNewContext } from "node:vm";
+
+const script = await readFile(new URL("./workroom/workroom.js", import.meta.url), "utf8");
+
+function workroom(initialPreference) {
+  let preference = initialPreference;
+  const nodes = new Map();
+  const element = () => ({
+    hidden: true, open: false, dataset: {}, children: [], listeners: {},
+    addEventListener(name, callback) { this.listeners[name] = callback; },
+    append(...children) { this.children.push(...children); for (const child of children) if (child && typeof child === 'object') child.parentElement = this; },
+    insertBefore(child) { this.children.push(child); },
+    replaceChildren(...children) { this.children = children; },
+    scrollHeight: 0, scrollTop: 0, clientHeight: 0, offsetWidth: 300,
+    style: { values: {}, setProperty(key, value) { this.values[key] = value; }, getPropertyValue(key) { return this.values[key] || ""; }, removeProperty(key) { delete this.values[key]; } },
+    classList: { add() {}, remove() {} },
+    setAttribute() {},
+    getBoundingClientRect: () => ({ left: 0, right: 400, top: 0, bottom: 800, width: 400 }),
+    setPointerCapture() { this.captured = true; },
+    hasPointerCapture() { return !!this.captured; },
+    releasePointerCapture() { this.captured = false; },
+    showModal() { this.open = true; },
+    close() { this.open = false; this.listeners.close?.(); },
+  });
+  const realm = {
+    document: {
+      getElementById(id) {
+        if (!nodes.has(id)) nodes.set(id, element());
+        return nodes.get(id);
+      },
+      createElement: element,
+      createTextNode: value => value,
+    },
+    localStorage: {
+      getItem: () => preference,
+      setItem: (_key, value) => { preference = value; },
+    },
+    window: { getSelection: () => "", confirm: () => false },
+    clearTimeout() {},
+    setTimeout: callback => { callback(); return 1; },
+    matchMedia: () => ({ matches: true }),
+    requestAnimationFrame() {},
+  };
+  runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
+    "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };\nfunction setTestSessions(sessions) { config = { sessions }; renderHistory(); }", realm);
+  const node = id => realm.document.getElementById(id);
+  node("history").dataset.drawerSide = "left";
+  node("tools-menu").dataset.drawerSide = "right";
+  node("workspace").hidden = false;
+  return { realm, node, getPreference: () => preference };
+}
+
+test("tool permission is on by default and stores a user's decision to turn it off", () => {
+  const first = workroom();
+  const toggle = first.node("allow-tools");
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  toggle.listeners.change();
+  assert.equal(workroom(first.getPreference()).node("allow-tools").checked, false);
+});
+
+test("only reported metrics and test results are shown, and new turns clear old results", () => {
+  const { realm, node } = workroom();
+  realm.updateUsage({});
+  assert.equal(node("session-usage").hidden, true);
+  realm.appendEvent({ type: "usage", text: '{"tokens":128,"cached":0,"window":2048}' });
+  assert.match(node("session-usage").textContent, /Token 128.*缓存 0.*上下文窗口/);
+  realm.appendEvent({ type: "test_result", text: '{"tool":"pytest","passed":true}' });
+  assert.equal(node("task-tests").children[0].textContent, "pytest · 通过");
+  realm.appendEvent({ type: "user", text: "检查代码" });
+  assert.equal(node("task-tests").children.length, 0);
+  assert.equal(node("task-tests-status").hidden, false);
+});
+
+test("new approvals show the purpose and start with the exact command collapsed", () => {
+  const { realm, node } = workroom();
+  node("approval-details").open = true;
+  realm.showApproval({ purpose: "查看 Git 状态", command: "git status --short" });
+  assert.equal(node("approval-purpose").textContent, "查看 Git 状态");
+  assert.equal(node("approval-command").textContent, "git status --short");
+  assert.equal(node("approval-details").open, false);
+});
+
+test("workroom drawers reuse chat gesture thresholds, support both directions and keep scrolling and selection", () => {
+  const { node } = workroom();
+  const surface = node("workspace"), left = node("history"), right = node("tools-menu");
+  const event = (target, x, y, time, blocked = false) => ({
+    currentTarget: target, target: { closest: () => blocked },
+    isPrimary: true, pointerType: "touch", pointerId: 1,
+    clientX: x, clientY: y, timeStamp: time, preventDefault() {}, stopImmediatePropagation() {},
+  });
+  const swipe = (target, x, y, endX, endY, blocked = false) => {
+    target.listeners.pointerdown(event(target, x, y, 0, blocked));
+    target.listeners.pointermove(event(target, endX, endY, 500, blocked));
+    target.listeners.pointerup(event(target, endX, endY, 510, blocked));
+  };
+  swipe(surface, 45, 200, 48, 400);
+  assert.equal(left.open, false);
+  swipe(surface, 45, 200, 240, 205, true);
+  assert.equal(left.open, false);
+  swipe(surface, 45, 200, 240, 205);
+  assert.equal(left.open, true);
+  swipe(left, 250, 200, 50, 205);
+  assert.equal(left.open, false);
+  swipe(surface, 355, 200, 160, 205);
+  assert.equal(right.open, true);
+  swipe(right, 160, 200, 355, 205);
+  assert.equal(right.open, false);
+  swipe(surface, 45, 200, 70, 205);
+  assert.equal(left.open, false);
+  node("open-history").listeners.click();
+  assert.equal(left.open, true);
+  left.listeners.cancel({ preventDefault() {} });
+  assert.equal(left.open, false);
+});
+
+test("session deletion is separate from selection, blocked while running and requires confirmation", () => {
+  const { realm, node } = workroom();
+  realm.setTestSessions([
+    { id: "session", title: "Running", status: "running" },
+    { id: "old", title: "Old project", status: "completed" }
+  ]);
+  const [running, old] = node("sessions").children;
+  assert.equal(running.children[1].disabled, true);
+  assert.equal(old.children[1].textContent, "删除");
+  assert.equal(old.children[1].disabled, false);
+  let confirmations = 0;
+  realm.window.confirm = () => { confirmations++; return false; };
+  running.children[1].listeners.click();
+  assert.equal(confirmations, 0);
+  old.children[1].listeners.click();
+  assert.equal(confirmations, 1);
+  assert.equal(node("sessions").children.length, 2);
+});

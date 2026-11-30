@@ -11,6 +11,7 @@ function workroom() {
     hidden: true, dataset: {}, children: [],
     addEventListener() {},
     append(...children) { this.children.push(...children); },
+    insertBefore(child) { this.children.push(child); },
     replaceChildren(...children) { this.children = children; },
     scrollHeight: 0, scrollTop: 0, clientHeight: 0,
   });
@@ -23,6 +24,7 @@ function workroom() {
       createElement: element,
       createTextNode: value => value,
     },
+    window: {},
     requestAnimationFrame() {},
   };
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +

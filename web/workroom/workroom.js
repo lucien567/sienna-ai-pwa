@@ -36,6 +36,8 @@ let previewContent;
 let gitRevision = 0;
 let gitState;
 let replyErrorVisible = false;
+const allowTools = byId("allow-tools");
+const taskResult = byId("task-result");
 const drafts = new Map();
 
 async function api(path, method = "GET", payload) {
@@ -126,7 +128,8 @@ function updateHeading() {
   byId("heading").textContent = current?.title || "新会话";
   const projectName = config.projects.find(item => item.id === current?.project)?.name || current?.project;
   const modelName = config.models.find(item => item.agent === current?.agent && item.id === current?.model)?.label || current?.model;
-  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent], modelName].filter(Boolean).join(" · ") : "";
+  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent]].filter(Boolean).join(" · ") : "";
+  byId("model-summary").textContent = current ? modelName : "";
 }
 
 function row(list, label, action) {
@@ -146,10 +149,34 @@ function renderHistory() {
   for (const session of config.sessions) {
     const button = row(list, session.title || "未命名会话", () => {
       if (pending) return;
+      byId("history").close();
       openSession(session.id).catch(displayError);
     });
     if (session.id === current?.id) button.setAttribute("aria-current", "true");
+    const item = button.parentElement;
+    item.className = "session-row";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "session-delete";
+    remove.textContent = "删除";
+    remove.setAttribute("aria-label", `删除会话：${session.title || "未命名会话"}`);
+    remove.disabled = !terminalStates.has(session.status);
+    remove.addEventListener("click", () => deleteSession(session));
+    item.append(remove);
   }
+}
+
+function deleteSession(session) {
+  if (pending || !terminalStates.has(session.status)) return;
+  if (!window.confirm(`删除「${session.title || "未命名会话"}」及其工作间聊天记录？此操作不可撤销，不会删除项目代码或 Git 分支。`)) return;
+  closeDrawer(byId("history"), false);
+  return perform(async () => {
+    await api(sessionPath(session.id), "DELETE");
+    config.sessions = config.sessions.filter(item => item.id !== session.id);
+    if (current?.id === session.id) newSession();
+    else renderHistory();
+    drafts.delete(session.id);
+  });
 }
 
 function updateHistory() {
@@ -160,7 +187,9 @@ function updateHistory() {
 }
 
 function resetTranscript() {
-  transcript.replaceChildren(empty);
+  transcript.replaceChildren(empty, taskResult);
+  updateUsage({});
+  resetTaskTests();
   empty.hidden = false;
   byId("logs").replaceChildren();
   byId("empty-log").hidden = false;
@@ -203,7 +232,7 @@ function appendMessage(role, text, delta) {
   body.className = "message-text";
   element.append(label, body);
   empty.hidden = true;
-  transcript.append(element);
+  transcript.insertBefore(element, taskResult);
   lastMessage = { role, body, text, delta };
   paintMessage(lastMessage);
 }
@@ -213,6 +242,7 @@ function appendEvent(event, historical = false) {
   const message = String(event.text ?? "");
   switch (event.type) {
     case "user":
+      resetTaskTests();
       appendMessage("user", message, false);
       break;
     case "assistant":
@@ -232,6 +262,12 @@ function appendEvent(event, historical = false) {
         lastMessage = undefined;
       }
       break;
+    case "usage":
+      try { updateUsage(JSON.parse(message)); } catch { /* Ignore malformed provider metrics. */ }
+      break;
+    case "test_result":
+      try { appendTestResult(JSON.parse(message)); } catch { /* Ignore malformed tool results. */ }
+      break;
     case "approval":
     case "approval_result":
       pendingApproval = undefined;
@@ -249,6 +285,50 @@ function appendEvent(event, historical = false) {
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
 }
 
+function showApproval(request) {
+  byId("approval-purpose").textContent = request.purpose || "在当前项目中执行代理请求的终端命令。";
+  byId("approval-command").textContent = request.command;
+  byId("approval-details").open = false;
+}
+
+function updateUsage(value) {
+  const parts = [];
+  const number = key => Number.isSafeInteger(value?.[key]) && value[key] >= 0 ? value[key].toLocaleString() : "";
+  if (number("tokens")) parts.push(`会话 Token ${number("tokens")}`);
+  if (number("cached")) parts.push(`缓存 ${number("cached")}`);
+  if (number("context")) parts.push(`上下文 ${number("context")}${number("window") ? ` / ${number("window")}` : ""}`);
+  else if (number("window")) parts.push(`上下文窗口 ${number("window")}`);
+  const output = byId("session-usage");
+  output.textContent = parts.join(" · ");
+  output.hidden = !parts.length;
+}
+
+function resetTaskTests() {
+  byId("task-tests").replaceChildren();
+  byId("task-tests-status").hidden = false;
+}
+
+function appendTestResult(result) {
+  if (typeof result?.tool !== "string" || typeof result?.passed !== "boolean") return;
+  const item = document.createElement("li");
+  item.textContent = `${result.tool} · ${result.passed ? "通过" : "未通过"}`;
+  byId("task-tests").append(item);
+  byId("task-tests-status").hidden = true;
+}
+
+function showTaskResult(refresh = false) {
+  const visible = current?.status === "completed";
+  const scrollToResult = visible && taskResult.hidden &&
+    transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
+  taskResult.hidden = !visible;
+  const host = byId(visible ? "task-release" : "release-home");
+  const actions = byId("release-actions");
+  if (actions.parentNode !== host) host.append(actions);
+  if (!visible) taskResult.open = false;
+  if (scrollToResult) transcript.scrollTop = transcript.scrollHeight;
+  if (visible && refresh) loadGit();
+}
+
 function applyDetail(detail, fresh) {
   const serverStatus = detail.status;
   if (fresh) resetTranscript();
@@ -261,10 +341,11 @@ function applyDetail(detail, fresh) {
   Object.assign(current, detail, { status: serverStatus });
   if (Object.hasOwn(detail, "pending_approval")) {
     pendingApproval = detail.pending_approval;
-    if (pendingApproval) byId("approval-command").textContent = pendingApproval.text ?? pendingApproval.command ?? pendingApproval;
+    if (pendingApproval) showApproval(pendingApproval);
   }
   updateHeading();
   updateControls();
+  showTaskResult();
 }
 
 async function resolveApproval(id, eventId, command) {
@@ -274,7 +355,7 @@ async function resolveApproval(id, eventId, command) {
     if (current?.id !== id || approvalEventId !== eventId || latestApproval?.id !== eventId ||
         detail.pending_approval?.command !== command) return;
     pendingApproval = detail.pending_approval;
-    byId("approval-command").textContent = command;
+    showApproval(pendingApproval);
     updateControls();
   } catch (error) {
     if (current?.id === id && approvalEventId === eventId) {
@@ -311,7 +392,8 @@ function connectStream(id) {
       if (terminalStates.has(current.status)) {
         disconnectStream();
         if (byId("files").open) loadFiles(directory);
-        if (byId("git").open) loadGit();
+        showTaskResult(current.status === "completed");
+        if (current.status !== "completed" && byId("git").open) loadGit();
       }
     } catch (error) {
       displayError(error, false, true);
@@ -332,6 +414,7 @@ async function refreshAndConnect(id) {
     applyDetail(detail, false);
     if (current.status === "completed") clearReplyError();
     if (!terminalStates.has(current.status)) connectStream(id);
+    else showTaskResult(current.status === "completed");
   } catch (error) {
     if (selection !== revision || current?.id !== id) return;
     displayError(error, error.status === 401, true);
@@ -364,7 +447,6 @@ async function openSession(id) {
   resetFiles();
   current = { ...detail };
   prompt.value = drafts.get(id) || "";
-  byId("allow-tools").checked = false;
   project.value = detail.project;
   agent.value = detail.agent;
   updateModels(detail.model);
@@ -380,15 +462,17 @@ async function openSession(id) {
   byId("composer").hidden = false;
   byId("activity").hidden = false;
   byId("files").hidden = false;
+  byId("empty-tools").hidden = true;
   resetGit(false);
   byId("activity").open = false;
   byId("files").open = false;
   byId("settings").open = false;
-  byId("history").open = false;
+  if (byId("history").open) byId("history").close();
   applyDetail(detail, true);
   transcript.scrollTop = transcript.scrollHeight;
   updateHistory();
   if (!terminalStates.has(current.status)) connectStream(id);
+  else showTaskResult(current.status === "completed");
   const url = new URL(location.href);
   url.searchParams.set("session", id);
   history.replaceState(null, "", url);
@@ -414,8 +498,12 @@ function newSession() {
   byId("composer").hidden = true;
   byId("activity").hidden = true;
   byId("files").hidden = true;
+  byId("activity").open = false;
+  byId("files").open = false;
+  byId("empty-tools").hidden = false;
+  showTaskResult();
   resetGit(true);
-  byId("history").open = false;
+  if (byId("history").open) byId("history").close();
   byId("settings").open = true;
   updateHeading();
   updateControls();
@@ -473,11 +561,12 @@ byId("composer").addEventListener("submit", event => {
   const id = current.id;
   perform(async () => {
     const accepted = await api(`${sessionPath(id)}/prompt`, "POST", {
-      text, allow_tools: byId("allow-tools").checked
+      text, allow_tools: allowTools.checked
     });
     if (prompt.value.trim() === text) prompt.value = "";
-    byId("allow-tools").checked = false;
     current.status = accepted?.status || "running";
+    showTaskResult();
+    byId("activity").open = false;
     updateControls();
     connectStream(id);
   });
@@ -504,6 +593,223 @@ function respondToApproval(allow) {
 byId("approve").addEventListener("click", () => respondToApproval(true));
 byId("deny").addEventListener("click", () => respondToApproval(false));
 byId("new-session").addEventListener("click", newSession);
+// Adapt the existing chat drawer motion and gesture implementation from
+// src/40-conversations.js and src/80-events-and-startup.js. Keep the same
+// intent, trigger zones, velocity, drag progress and settle thresholds.
+const DRAWER_BACKDROP_OPACITY = .1;
+let drawerSettleTimer;
+const drawerSurface = byId("workspace");
+const workroomDrawers = [byId("history"), byId("tools-menu")];
+function drawerClosedX(dialog) {
+  return (dialog.dataset.drawerSide === "left" ? -1 : 1) * dialog.offsetWidth;
+}
+
+function resetDrawerPosition(dialog, preserveReady = false) {
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging", "drawer-settling");
+  if (!preserveReady) dialog.classList.remove("drawer-ready");
+  dialog.style.removeProperty("--drawer-x");
+  dialog.style.removeProperty("--drawer-backdrop");
+}
+
+function syncDrawerButton(dialog, open) {
+  const button = byId(dialog.dataset.drawerSide === "left" ? "open-history" : "open-tools");
+  button.setAttribute("aria-expanded", String(open));
+}
+
+function showDrawer(dialog) {
+  for (const other of workroomDrawers) {
+    if (other !== dialog && other.open) closeDrawer(other, false);
+  }
+  if (dialog.open) return;
+  resetDrawerPosition(dialog);
+  dialog.showModal();
+  syncDrawerButton(dialog, true);
+}
+
+function settleDrawer(dialog, keepOpen) {
+  if (!dialog.open) return;
+  clearTimeout(drawerSettleTimer);
+  dialog.classList.remove("drawer-dragging");
+  dialog.classList.add("drawer-settling");
+  if (!dialog.style.getPropertyValue("--drawer-x")) {
+    dialog.style.setProperty("--drawer-x", "0px");
+    dialog.style.setProperty("--drawer-backdrop", String(DRAWER_BACKDROP_OPACITY));
+    void dialog.offsetWidth;
+  }
+  dialog.style.setProperty("--drawer-x", keepOpen ? "0px" : `${drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", keepOpen ? String(DRAWER_BACKDROP_OPACITY) : "0");
+  const duration = matchMedia("(prefers-reduced-motion: reduce)").matches ? 0 : 210;
+  drawerSettleTimer = setTimeout(() => {
+    if (!keepOpen && dialog.open) dialog.close();
+    else {
+      dialog.classList.add("drawer-ready");
+      resetDrawerPosition(dialog, true);
+    }
+  }, duration);
+}
+
+function closeDrawer(dialog, animate = true) {
+  if (!dialog.open) return;
+  if (animate) settleDrawer(dialog, false);
+  else dialog.close();
+}
+
+let drawerGesture = null;
+let suppressDrawerClick = false;
+const DRAWER_TRIGGER_RATIO = .28;
+const DRAWER_INTENT_DISTANCE = 7;
+
+function startDrawerGesture(event, dialog, opening) {
+  if (!event.isPrimary || (event.pointerType === "mouse" && event.button !== 0)) return;
+  if (event.target.closest("textarea,input,select,[contenteditable='true'],pre,.markdown-table-wrap") || window.getSelection()?.toString()) return;
+  if (opening && event.target.closest("button,a,label,summary")) return;
+  drawerGesture = {
+    dialog,
+    opening,
+    active: false,
+    captureTarget: event.currentTarget,
+    pointerId: event.pointerId,
+    startX: event.clientX,
+    startY: event.clientY,
+    lastX: event.clientX,
+    lastTime: event.timeStamp,
+    velocity: 0,
+    progress: opening ? 0 : 1,
+  };
+}
+
+function moveDrawerGesture(event) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  const dialog = gesture.dialog;
+  const dx = event.clientX - gesture.startX;
+  const dy = event.clientY - gesture.startY;
+  const direction = dialog.dataset.drawerSide === "left" ? 1 : -1;
+  const travel = dx * direction;
+  if (!gesture.active) {
+    if (Math.max(Math.abs(dx), Math.abs(dy)) < DRAWER_INTENT_DISTANCE) return;
+    const wrongDirection = gesture.opening ? travel <= 0 : travel >= 0;
+    if (Math.abs(dx) <= Math.abs(dy) * 1.15 || wrongDirection) {
+      finishDrawerGesture(event, true);
+      return;
+    }
+    gesture.active = true;
+    clearTimeout(drawerSettleTimer);
+    gesture.captureTarget.setPointerCapture(event.pointerId);
+    if (gesture.opening) {
+      showDrawer(dialog);
+    }
+    dialog.classList.remove("drawer-settling");
+    dialog.classList.add("drawer-dragging");
+    dialog.style.setProperty("--drawer-x", gesture.opening ? `${drawerClosedX(dialog)}px` : "0px");
+    dialog.style.setProperty("--drawer-backdrop", gesture.opening ? "0" : String(DRAWER_BACKDROP_OPACITY));
+  }
+  event.preventDefault();
+  const width = Math.max(1, dialog.offsetWidth);
+  gesture.progress = gesture.opening
+    ? Math.max(0, Math.min(1, travel / width))
+    : Math.max(0, Math.min(1, 1 + travel / width));
+  dialog.style.setProperty("--drawer-x", `${(1 - gesture.progress) * drawerClosedX(dialog)}px`);
+  dialog.style.setProperty("--drawer-backdrop", String(gesture.progress * DRAWER_BACKDROP_OPACITY));
+  const elapsed = event.timeStamp - gesture.lastTime;
+  if (elapsed > 0) gesture.velocity = ((event.clientX - gesture.lastX) * direction) / elapsed;
+  gesture.lastX = event.clientX;
+  gesture.lastTime = event.timeStamp;
+}
+
+function finishDrawerGesture(event, cancelled = false) {
+  const gesture = drawerGesture;
+  if (!gesture || event.pointerId !== gesture.pointerId) return;
+  if (gesture.captureTarget.hasPointerCapture(event.pointerId)) gesture.captureTarget.releasePointerCapture(event.pointerId);
+  drawerGesture = null;
+  if (!gesture.active) return;
+  suppressDrawerClick = true;
+  const keepOpen = cancelled
+    ? !gesture.opening
+    : gesture.velocity > .45 || (gesture.velocity >= -.45 && gesture.progress >= (gesture.opening ? .35 : .65));
+  settleDrawer(gesture.dialog, keepOpen);
+  setTimeout(() => { suppressDrawerClick = false; }, 0);
+}
+
+// A broad inner trigger zone avoids Android's reserved edge; direction is
+// claimed only after the movement is clearly more horizontal than vertical.
+drawerSurface.addEventListener("pointerdown", event => {
+  if (drawerSurface.hidden || workroomDrawers.some(dialog => dialog.open) || fileViewer.open) return;
+  const bounds = drawerSurface.getBoundingClientRect();
+  if (event.clientX <= bounds.left + bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, workroomDrawers[0], true);
+  } else if (event.clientX >= bounds.right - bounds.width * DRAWER_TRIGGER_RATIO) {
+    startDrawerGesture(event, workroomDrawers[1], true);
+  }
+});
+drawerSurface.addEventListener("pointermove", moveDrawerGesture);
+drawerSurface.addEventListener("pointerup", event => finishDrawerGesture(event));
+drawerSurface.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+drawerSurface.addEventListener("click", event => {
+  if (!suppressDrawerClick) return;
+  event.preventDefault();
+  event.stopImmediatePropagation();
+  suppressDrawerClick = false;
+}, true);
+
+for (const dialog of workroomDrawers) {
+  dialog.addEventListener("pointerdown", event => {
+    const bounds = dialog.getBoundingClientRect();
+    if (event.clientX >= bounds.left && event.clientX <= bounds.right
+      && event.clientY >= bounds.top && event.clientY <= bounds.bottom) {
+      startDrawerGesture(event, dialog, false);
+    }
+  });
+  dialog.addEventListener("pointermove", moveDrawerGesture);
+  dialog.addEventListener("pointerup", event => finishDrawerGesture(event));
+  dialog.addEventListener("pointercancel", event => finishDrawerGesture(event, true));
+  dialog.addEventListener("click", event => {
+    const bounds = dialog.getBoundingClientRect();
+    const outside = event.clientX < bounds.left || event.clientX > bounds.right
+      || event.clientY < bounds.top || event.clientY > bounds.bottom;
+    if (suppressDrawerClick) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      suppressDrawerClick = false;
+    } else if (event.target === dialog && outside) {
+      closeDrawer(dialog);
+    }
+  }, true);
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeDrawer(dialog);
+  });
+  dialog.addEventListener("close", () => {
+    syncDrawerButton(dialog, false);
+    resetDrawerPosition(dialog);
+  });
+}
+
+for (const [trigger, drawer] of [["open-history", "history"], ["open-tools", "tools-menu"]]) {
+  byId(trigger).addEventListener("click", () => showDrawer(byId(drawer)));
+}
+for (const drawer of workroomDrawers) {
+  drawer.addEventListener("submit", event => {
+    if (event.target.getAttribute("method") !== "dialog") return;
+    event.preventDefault();
+    closeDrawer(drawer);
+  });
+}
+const toolPreference = "sienna.workroom.allow-tools";
+try { allowTools.checked = localStorage.getItem(toolPreference) !== "off"; } catch { /* Storage can be disabled. */ }
+allowTools.addEventListener("change", () => {
+  try { localStorage.setItem(toolPreference, allowTools.checked ? "on" : "off"); } catch { /* Keep the in-page choice. */ }
+});
+if (window.visualViewport) {
+  const resize = () => {
+    if (window.visualViewport.scale === 1) {
+      document.documentElement.style.setProperty("--workroom-height", `${window.visualViewport.height}px`);
+    }
+  };
+  window.visualViewport.addEventListener("resize", resize);
+  resize();
+}
 agent.addEventListener("change", () => {
   updateModels();
   updateControls();
@@ -618,6 +924,8 @@ function resetGit(hidden) {
   byId("git-status").textContent = "";
   byId("release-status").textContent = "";
   byId("changes").replaceChildren();
+  byId("task-files").replaceChildren();
+  byId("task-files-status").textContent = "";
   byId("pulls").replaceChildren();
   byId("commit-form").reset();
   byId("pull-form").reset();
@@ -636,7 +944,12 @@ async function loadGit() {
     const list = byId("changes");
     const selected = new Set([...list.querySelectorAll(":checked")].map(input => input.value));
     list.replaceChildren();
+    const taskFiles = byId("task-files");
+    taskFiles.replaceChildren();
     for (const change of detail.changes) {
+      const item = document.createElement("li");
+      item.textContent = `${change.status} ${change.path}`;
+      taskFiles.append(item);
       const label = document.createElement("label");
       const input = document.createElement("input");
       label.className = "path-choice";
@@ -647,11 +960,14 @@ async function loadGit() {
       list.append(label);
     }
     output.textContent = detail.changes.length ? "" : "工作区干净";
+    byId("task-files-status").textContent = output.textContent;
     updateControls();
   } catch (error) {
     if (revision !== gitRevision) return;
     gitState = undefined;
     output.textContent = error.message;
+    byId("task-files").replaceChildren();
+    byId("task-files-status").textContent = error.message;
     updateControls();
   }
 }
@@ -781,6 +1097,8 @@ async function boot() {
     }
     agent.value = [...agent.options].find(option => !option.disabled)?.value || "";
     byId("workspace").hidden = false;
+    byId("open-history").hidden = false;
+    byId("open-tools").hidden = false;
     newSession();
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);

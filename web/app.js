@@ -4,7 +4,7 @@ import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
 import { createReadingRoom } from "./reading.js?v=71";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=11";
-import { installSelectSheet } from "./select-sheet.js?v=1";
+import { installSelectSheet } from "./select-sheet.js?v=2";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -2115,59 +2115,145 @@ async function mobileManagerRequest(path, method = "GET", body) {
   return result;
 }
 
-function renderMobileTargets(select, targets) {
-  const selected = select.value;
-  const choices = [new Option("选择分支或 PR", "")];
-  for (const branch of targets.branches || []) choices.push(new Option(`分支 · ${branch}`, JSON.stringify({ kind: "branch", name: branch })));
-  for (const pr of targets.pull_requests || []) choices.push(new Option(`PR #${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number })));
-  select.replaceChildren(...choices);
-  if (choices.some(option => option.value === selected)) select.value = selected;
+const updateBranch = document.querySelector("#updateBranch");
+const updatePull = document.querySelector("#updatePull");
+let updateRequest = 0;
+let targetsRequest = 0;
+let runningVersion;
+let latestTargets;
+
+function selectedMobileTarget() {
+  const raw = updateBranch?.value || updatePull?.value;
+  return raw ? JSON.parse(raw) : null;
+}
+
+function syncVersionActions() {
+  const disabled = !selectedMobileTarget();
+  document.querySelector("#deployUpdate").disabled = disabled;
+  document.querySelector("#previewUpdate").disabled = disabled;
+}
+
+for (const [select, other] of [[updateBranch, updatePull], [updatePull, updateBranch]]) {
+  select?.addEventListener("change", () => {
+    if (select.value) other.value = "";
+    syncVersionActions();
+  });
+}
+
+function renderMobileTargets(targets) {
+  const selectedBranch = updateBranch.value;
+  const selectedPull = updatePull.value;
+  const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
+  const older = targets.pull_requests.filter(pr => pr.state !== "OPEN");
+  const pullOption = pr => new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }));
+  const branchOptions = targets.branches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
+  updateBranch.replaceChildren(new Option("选择分支", ""), ...branchOptions);
+  updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pullOption));
+  if (older.length) {
+    const group = document.createElement("optgroup");
+    group.label = "其他 PR";
+    group.append(...older.map(pullOption));
+    updatePull.append(group);
+  }
+  updateBranch.value = [...updateBranch.options].some(option => option.value === selectedBranch) ? selectedBranch : "";
+  updatePull.value = [...updatePull.options].some(option => option.value === selectedPull) ? selectedPull : "";
+  document.querySelector("#versionBranchCount").textContent = String(targets.branches.length);
+  document.querySelector("#versionPullCount").textContent = String(open.length);
+  syncVersionActions();
+}
+
+function displayGitHubSync(targets) {
+  if (targets.preview) return "隔离预览未连接 GitHub";
+  if (targets.target_errors?.length) return targets.target_errors.join(" ");
+  if (targets.main_commit && runningVersion) {
+    return targets.main_commit === runningVersion ? "与 GitHub main 一致" : "与 GitHub main 不同";
+  }
+  return `已获取 GitHub · ${targets.branches.length} 个分支`;
+}
+
+async function refreshMobileTargets() {
+  const request = ++targetsRequest;
+  const status = document.querySelector("#githubSyncStatus");
+  const refresh = document.querySelector("#checkUpdates");
+  refresh.disabled = true;
+  latestTargets = undefined;
+  status.textContent = "正在检查 GitHub…";
+  try {
+    const targets = await mobileManagerRequest("/targets");
+    if (request !== targetsRequest) return;
+    renderMobileTargets(targets);
+    latestTargets = targets;
+    status.textContent = displayGitHubSync(targets);
+  } catch (error) {
+    if (request === targetsRequest) status.textContent = error.message;
+  } finally {
+    if (request === targetsRequest) refresh.disabled = false;
+  }
+}
+
+function renderDeploymentHistory(version) {
+  const history = document.querySelector("#deploymentHistory");
+  const backups = document.querySelector("#rollbackBackups");
+  const status = document.querySelector("#updateStatus");
+  history.replaceChildren();
+  backups.replaceChildren();
+  let count = 0;
+  for (const item of (version.history || []).slice().reverse()) {
+    const row = document.createElement("div");
+    row.className = "version-entry";
+    const label = document.createElement("span");
+    label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
+    row.append(label);
+    history.append(row);
+    const commit = item.rollback_commit;
+    if (!commit) continue;
+    count += 1;
+    const backup = document.createElement("div");
+    backup.className = "version-entry";
+    const name = document.createElement("span");
+    name.textContent = `切换前 · ${commit.slice(0, 12)}`;
+    const rollback = document.createElement("button");
+    rollback.type = "button";
+    rollback.textContent = "回退";
+    rollback.addEventListener("click", async () => {
+      if (!window.confirm(`确认回退到 ${commit.slice(0, 12)}？小家会短暂重启，聊天、模型配置和附件数据会保留。`)) return;
+      try {
+        const job = await mobileManagerRequest("/rollback", "POST", { commit });
+        status.textContent = job.message;
+        pollMobileDeployment(job.id);
+      } catch (error) { status.textContent = error.message; }
+    });
+    backup.append(name, rollback);
+    backups.append(backup);
+  }
+  document.querySelector("#versionBackupCount").textContent = `${count} 份可用`;
+  if (!count) {
+    const empty = document.createElement("p");
+    empty.className = "version-note";
+    empty.textContent = version.preview ? "隔离预览不读取正式回退备份。" : "暂无可用回退备份。";
+    backups.append(empty);
+  }
 }
 
 async function loadMobileUpdates() {
+  if (!updateBranch || !updatePull) return;
+  const request = ++updateRequest;
   const status = document.querySelector("#updateStatus");
-  const select = document.querySelector("#updateTarget");
-  if (!status || !select) return;
-  status.textContent = "正在读取版本与部署状态…";
+  void refreshMobileTargets();
   try {
-    const [versionResult, targetsResult] = await Promise.allSettled([
-      mobileManagerRequest("/status"), mobileManagerRequest("/targets"),
-    ]);
-    if (versionResult.status === "rejected") throw versionResult.reason;
-    const version = versionResult.value;
-    const targets = targetsResult.value || {};
-    status.textContent = `运行版本 ${version.version.slice(0, 12)} · ${version.branch}`
-      + (version.job?.status === "running" ? ` · ${version.job.message}` : "");
-    if (targetsResult.status === "rejected") status.textContent += ` · ${targetsResult.reason.message}`;
-    else if (targets.target_errors?.length) status.textContent += ` · ${targets.target_errors.join(" ")}`;
-    if (targetsResult.status === "fulfilled") renderMobileTargets(select, targets);
-    const history = document.querySelector("#deploymentHistory");
-    history.replaceChildren();
-    for (const item of (version.history || []).slice().reverse()) {
-      const row = document.createElement("div");
-      row.className = "settings-row";
-      const label = document.createElement("span");
-      label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
-      row.append(label);
-      const rollbackCommit = item.rollback_commit;
-      if (rollbackCommit) {
-        const rollback = document.createElement("button");
-        rollback.type = "button";
-        rollback.textContent = "回退到此版本";
-        rollback.addEventListener("click", async () => {
-          if (!window.confirm(`确认回退到 ${rollbackCommit.slice(0, 12)}？小家会短暂重启，聊天、模型配置和附件数据会保留。`)) return;
-          try {
-            const job = await mobileManagerRequest("/rollback", "POST", { commit: rollbackCommit });
-            status.textContent = `回退任务已创建：${job.message}`;
-            pollMobileDeployment(job.id);
-          } catch (error) { status.textContent = error.message; }
-        });
-        row.append(rollback);
-      }
-      history.append(row);
-    }
+    const version = await mobileManagerRequest("/status");
+    if (request !== updateRequest) return;
+    runningVersion = version.version;
+    document.querySelector("#runningVersion").textContent = version.version.slice(0, 12);
+    if (latestTargets) document.querySelector("#githubSyncStatus").textContent = displayGitHubSync(latestTargets);
+    document.querySelector("#runningBranch").textContent = version.preview ? "隔离预览" : version.branch;
+    status.textContent = version.job?.status === "running" ? version.job.message : "";
+    renderDeploymentHistory(version);
     if (version.job?.status === "running") pollMobileDeployment(version.job.id);
   } catch (error) {
+    if (request !== updateRequest) return;
+    runningVersion = undefined;
+    document.querySelector("#runningVersion").textContent = "版本不可用";
     status.textContent = error.message;
   }
 }
@@ -2185,19 +2271,11 @@ async function pollMobileDeployment(id) {
   status.textContent = "任务仍在后台运行，可稍后重新打开此页面查看。";
 }
 
-document.querySelector("#checkUpdates")?.addEventListener("click", async () => {
-  const status = document.querySelector("#updateStatus");
-  try {
-    const targets = await mobileManagerRequest("/targets");
-    renderMobileTargets(document.querySelector("#updateTarget"), targets);
-    status.textContent = targets.target_errors?.join(" ") || `已检查 GitHub：${targets.branches.length} 个分支，${targets.pull_requests.length} 个 PR。`;
-  } catch (error) { status.textContent = error.message; }
-});
+document.querySelector("#checkUpdates")?.addEventListener("click", refreshMobileTargets);
 document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");
-  const raw = document.querySelector("#updateTarget").value;
-  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
-  const target = JSON.parse(raw);
+  const target = selectedMobileTarget();
+  if (!target) return;
   const label = target.kind === "pr" ? `PR #${target.number}` : `分支 ${target.name}`;
   if (!window.confirm(`确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`)) return;
   try {
@@ -2208,9 +2286,8 @@ document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
 });
 document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");
-  const raw = document.querySelector("#updateTarget").value;
-  if (!raw) { status.textContent = "请先选择一个分支或 PR。"; return; }
-  const target = JSON.parse(raw);
+  const target = selectedMobileTarget();
+  if (!target) return;
   status.textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManagerRequest("/preview/start", "POST", target);
