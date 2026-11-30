@@ -2,9 +2,9 @@
 
 ## Current baseline
 
-The Android release accepted by Sienna includes the API model settings, local reading MCP, Codex and Pi workroom, GitHub version management, isolated preview, and deployment from PRs #86–#91. Start new tasks from the latest `origin/main`. Fetch it and check the current branch, commit, and local changes before choosing or updating a development checkout. The phone's deployed version may lag behind `main`.
+The Android release accepted by Sienna includes the API model settings, local reading MCP, Codex and Pi workroom, GitHub version management, isolated preview, and deployment from PRs #86–#91, with five retained rollback backups after #92. The latest `origin/main` is the formal development baseline.
 
-Use the same updated development project for Codex and Pi. Keep it separate from the running Android checkout and private data. See [Android setup and recovery](docs/reading-mcp-android.md) for the shared default project and service commands. Preserve dirty worktrees, unique commits, and local development records during cleanup.
+Use the same up-to-date development project for Codex and Pi, based on the latest formal release. Check its branch, commit, and local changes before each new task. Keep it separate from the running Android checkout and private data. See [Android setup and recovery](docs/reading-mcp-android.md) for the shared default project and service commands. Preserve dirty worktrees, unique commits, and local development records during cleanup.
 
 ## Working agreements
 
@@ -16,6 +16,11 @@ Homecoming is for explicit homecoming, private Obsidian notes, and shared-memory
 
 For interaction design or UI changes, consult `docs/interaction-patterns.md` when a relevant established pattern exists. It is a reference, not a mandate to add features or refactor. Respect the NEST attribution and licensing notes if reusing its adapted code or styles.
 
-Create a task branch, commit and push changes to that branch, then open a pull request to `main`. Never push directly to `main` or merge a PR without Sienna's explicit approval.
+1. Fetch the latest `origin/main` and create a temporary task branch from it.
+2. Complete the requested changes and relevant tests, push the task branch, and open a pull request to `main`. Wait for Sienna's acceptance and explicit merge approval.
+3. After approval, merge through the pull request, synchronize the phone deployment and shared development baseline, and verify both before cleaning up merged local and remote task branches.
+4. When no tasks are active, keep `main` as the only development branch where possible. Retain branches and worktrees with unique code or uncommitted changes. Use the existing Git and deployment workflow.
+
+Direct pushes to `main` are prohibited.
 
 Never commit or push secrets, local databases, user uploads, provider settings, or other sensitive local configuration. If necessary verification fails, report it instead of pushing.
