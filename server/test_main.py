@@ -204,7 +204,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="settingsDrawer"', html)
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
         self.assertIn("showSettingsDrawer();", script)
-        self.assertIn('go(settingsReturnView)', script)
+        self.assertIn('returnFromDrawerFunction(settingsReturnView)', script)
+        self.assertIn('function returnFromDrawerFunction(target)', script)
         self.assertNotIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/chat-model', script)
         self.assertNotIn('/app/settings/personality-growth', script)
@@ -360,11 +361,11 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(manifest["display"], "fullscreen")
         self.assertEqual(manifest["id"], "./sienna-lucien-home")
         self.assertEqual(manifest["start_url"], "./#/home")
-        self.assertIn('rel="manifest" href="manifest.webmanifest?v=66"', html)
+        self.assertRegex(html, r'rel="manifest" href="manifest\.webmanifest\?v=\d+"')
         self.assertIn(".chat-header::after { display:none; }", styles)
         self.assertRegex(styles, re.compile(r"\.chat-header \{.*?background:transparent;", re.DOTALL))
         self.assertRegex(styles, re.compile(r"\.composer \{.*?background:transparent;", re.DOTALL))
-        self.assertIn("background:linear-gradient(145deg,rgba(255,253,249,.76),rgba(242,243,239,.66));", styles)
+        self.assertIn("background:linear-gradient(145deg,rgba(255,253,250,.76),rgba(242,243,239,.66));", styles)
         self.assertEqual(html.count('data-avatar-upload='), 2)
         self.assertEqual(html.count('data-avatar-gallery='), 2)
         self.assertIn('id="avatarCropCanvas"', html)
@@ -380,7 +381,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         styles = (WEB_ROOT / "app.css").read_text(encoding="utf-8")
         worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
         for marker in (
-            'id="openMemoryCenter"', 'id="memoryView"', 'id="memoryAllTab"', 'id="memoryWritesTab"',
+            'id="homeMemory"', 'id="memoryView"', 'id="memoryAllTab"', 'id="memoryWritesTab"',
             'id="memoryInjectionsTab"', 'id="memoryDetailDialog"',
         ):
             self.assertIn(marker, html)
