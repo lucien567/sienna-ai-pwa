@@ -6,7 +6,7 @@ import { runInNewContext } from "node:vm";
 const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
 const presence = source.slice(source.indexOf("function reportNotificationPresence"), source.indexOf("localNotificationTest.addEventListener"));
 
-test("reports background promptly and restores the current conversation on return", () => {
+test("reports conversation switches and background promptly and restores presence on return", () => {
   const handlers = {};
   const requests = [];
   const listen = (name, handler) => { handlers[name] = handler; };
@@ -20,7 +20,9 @@ test("reports background promptly and restores the current conversation on retur
     window: { addEventListener: listen, setInterval: (_, interval) => assert.equal(interval, 3000) },
   };
 
-  runInNewContext("let notificationPresenceClient, notificationPresenceSequence = 0;\n" + presence + "startNotificationPresence();", context);
+  runInNewContext("let notificationPresenceClient, notificationPresenceSequence = 0, lastReportedNotificationConversation = '';\n" + presence + "startNotificationPresence();", context);
+  context.conversationId = "other";
+  runInNewContext("reportNotificationPresence()", context);
   document.visibilityState = "hidden";
   handlers.visibilitychange();
   queued = false;
@@ -32,9 +34,10 @@ test("reports background promptly and restores the current conversation on retur
     JSON.parse(typeof body === "string" ? body : await body.text()), transport, keepalive,
   ])).then(result => assert.deepEqual(result, [
     [{ client: "tab", conversation: "first", sequence: 1 }, "fetch", true],
-    [{ client: "tab", conversation: "", sequence: 2 }, "beacon", undefined],
+    [{ client: "tab", conversation: "other", sequence: 2 }, "beacon", undefined],
     [{ client: "tab", conversation: "", sequence: 3 }, "beacon", undefined],
-    [{ client: "tab", conversation: "", sequence: 3 }, "fetch", true],
-    [{ client: "tab", conversation: "second", sequence: 4 }, "fetch", true],
+    [{ client: "tab", conversation: "", sequence: 4 }, "beacon", undefined],
+    [{ client: "tab", conversation: "", sequence: 4 }, "fetch", true],
+    [{ client: "tab", conversation: "second", sequence: 5 }, "fetch", true],
   ]));
 });

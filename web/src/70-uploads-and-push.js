@@ -414,6 +414,7 @@ let savingNotificationSettings = false;
 let localNotificationSettings;
 let notificationPresenceClient;
 let notificationPresenceSequence = 0;
+let lastReportedNotificationConversation = "";
 
 async function localNotificationRequest(path = "", method = "GET", data) {
   const response = await fetch(`${API}/app/local-notifications${path}`, {
@@ -450,7 +451,9 @@ function reportNotificationPresence(leaving = false) {
   }
   const url = `${API}/app/local-notifications/presence`;
   const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
-  if (!conversation && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
+  const leftConversation = lastReportedNotificationConversation && lastReportedNotificationConversation !== conversation;
+  lastReportedNotificationConversation = conversation;
+  if ((!conversation || leftConversation) && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
   fetch(url, {
     method: "POST",
     headers: { ...auth(), "Content-Type": "application/json" },
