@@ -34,6 +34,14 @@ BACKUP_LIMIT = 5
 _BACKUP_NAME = re.compile(r"relay-[0-9A-Za-z_-]{1,64}\.sqlite3")
 _LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{40,64}$")
+_PREVIEW_PHASES = {
+    "check": ("正在检查预览条件…", "无法检查预览条件"),
+    "fetch": ("正在解析所选版本并检查是否需要拉取 Git 提交…", "无法读取所选 Git 版本，请检查网络、GitHub 登录和版本是否仍存在"),
+    "prepare": ("正在准备隔离工作区和测试数据目录…", "无法准备隔离工作区，请检查存储空间和目录权限"),
+    "stop": ("正在关闭旧预览…", "无法关闭旧预览"),
+    "start": ("正在启动隔离预览服务…", "无法启动隔离预览服务，请检查预览环境依赖"),
+    "health": ("正在等待预览服务通过健康检查…", "预览健康检查失败"),
+}
 
 
 def validate_target(value: dict) -> dict:
@@ -249,6 +257,10 @@ class ManagerConfig(BaseModel):
     source_path: str | None = Field(default=None, max_length=4096)
 
 
+class PreviewStartRequest(ManagerConfig):
+    request_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+
+
 class PullVersionRequest(BaseModel):
     number: int = Field(gt=0, le=2**31 - 1)
     expected: str = Field(min_length=40, max_length=64)
@@ -290,6 +302,7 @@ class MobileManager:
         self.state = self._read_json(self.state_path, {"job": None})
         self.history = self._read_json(self.history_path, {"deployments": []}).get("deployments", [])
         self.preview_process: subprocess.Popen | None = None
+        self.preview_start_progress: dict = {}
         self.preview_path = self.state_dir / "preview.json"
         self.preview = self._read_json(self.preview_path, {"id": None, "status": "stopped"})
         old_job = self.state.get("job")
@@ -344,13 +357,39 @@ class MobileManager:
                 pass
         return self._resolve_target(target, source)
 
-    def start_preview(self, target, source=None):
+    def preview_progress(self, request_id):
+        # The startup lock is held throughout the operation. Publish whole snapshots for polling.
+        progress = self.preview_start_progress
+        return progress if progress.get("request_id") == request_id else {}
+
+    def _preview_phase(self, phase):
+        self.preview_start_progress = {
+            **self.preview_start_progress, "phase": phase, "message": _PREVIEW_PHASES[phase][0],
+        }
+
+    def start_preview(self, target, source=None, request_id=None):
         with self.lock:
-            return self._start_preview(validate_target(target), source)
+            self.preview_start_progress = {"request_id": request_id}
+            self._preview_phase("check")
+            try:
+                return self._start_preview(validate_target(target), source)
+            except (RuntimeError, OSError) as error:
+                phase = self.preview_start_progress["phase"]
+                reason = _PREVIEW_PHASES[phase][1]
+                if isinstance(error.__cause__, subprocess.TimeoutExpired):
+                    reason = f"{_PREVIEW_PHASES[phase][0].removeprefix('正在').rstrip('…')}超时"
+                elif isinstance(error, RuntimeError) and str(error) not in {
+                    "运行环境不可用或操作超时", "Git 或部署命令失败",
+                }:
+                    reason = str(error)
+                raise RuntimeError(reason) from error
+            finally:
+                self.preview_start_progress = {}
 
     def _start_preview(self, normalized, source):
         if not checkout_is_clean(self.root):
             raise RuntimeError("正式代码目录有未提交改动；为保护文件，无法准备预览")
+        self._preview_phase("fetch")
         commit = self._resolve_preview_target(normalized, source)
         tree = self._git("rev-parse", f"{commit}^{{tree}}").stdout.decode("ascii").strip()
         same_target = self.preview.get("target") == normalized
@@ -358,6 +397,7 @@ class MobileManager:
             lease = self.preview_status()
             if lease["status"] == "running":
                 return lease
+        self._preview_phase("prepare")
         preview_id = uuid.uuid4().hex
         preview_root = (
             Path(self.preview["data_root"]).parent
@@ -380,7 +420,9 @@ class MobileManager:
         finally:
             port_socket.close()
         if self.preview.get("status") == "running":
+            self._preview_phase("stop")
             self.stop_preview(self.preview["id"])
+            self._preview_phase("prepare")
         self._git("worktree", "add", "--detach", str(code_root), commit, timeout=120)
         secret_file = data_root / "preview-secret"
         secret_file.write_text(secrets.token_urlsafe(32), encoding="ascii")
@@ -393,6 +435,7 @@ class MobileManager:
         activity = Path(env["SIENNA_PREVIEW_ACTIVITY_FILE"])
         python = self.python
         log_path = preview_root / "preview.log"
+        self._preview_phase("start")
         with log_path.open("ab") as output:
             process = subprocess.Popen(
                 [python, "-c", "import runpy, sys; runpy.run_path(sys.argv[1], run_name='__main__')",
@@ -408,19 +451,23 @@ class MobileManager:
             "message": "开发版本预览已启动。测试数据与正式小家隔离。", "updated_at": _now(),
         }
         self._save_preview()
-        if not self._wait_preview_health(self.preview["url"], 60):
+        self._preview_phase("health")
+        failure = self._wait_preview_health(self.preview["url"], 60, process)
+        if failure:
             self.stop_preview(preview_id)
-            raise RuntimeError("预览版本启动失败，请检查隔离环境依赖")
+            raise RuntimeError(failure)
         return self._preview_info()
 
     @staticmethod
-    def _wait_preview_health(url, timeout):
+    def _wait_preview_health(url, timeout, process):
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
+            if (exit_code := process.poll()) is not None:
+                return f"预览服务在就绪前退出（退出码 {exit_code}），请检查预览环境依赖或启动日志"
             if _health_probe(url):
-                return True
+                return ""
             time.sleep(0.5)
-        return False
+        return f"预览健康检查超时（{timeout} 秒），服务未能通过本地会话和健康接口检查"
 
     def stop_preview(self, preview_id=None, automatic=False):
         with self.lock:
@@ -1088,14 +1135,19 @@ async def preview_status():
     return await asyncio.to_thread(manager.preview_status)
 
 
+@app.get("/preview/progress/{request_id}")
+async def preview_progress(request_id: str):
+    return manager.preview_progress(request_id)
+
+
 @app.post("/preview/start")
-async def preview_start(request: ManagerConfig):
+async def preview_start(request: PreviewStartRequest):
     source = None
     try:
         target = validate_target(request.model_dump(exclude_none=True))
         if target["kind"] == "local":
             source = manager.local_source(request.source_path or "")
-        return await asyncio.to_thread(manager.start_preview, target, source)
+        return await asyncio.to_thread(manager.start_preview, target, source, request.request_id)
     except (ValueError, RuntimeError) as error:
         raise HTTPException(409, str(error)) from None
 
@@ -1161,7 +1213,7 @@ def mobile_manager_router(home_dir=None, workroom=None):
         )
         try:
             def send():
-                timeout = {"/targets": 65, "/preview/start": 200, "/merge": 110,
+                timeout = {"/targets": 65, "/preview/start": 330, "/merge": 110,
                            "/workspace/sync": 240, "/workspace/cleanup": 360}.get(path, 10)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
@@ -1172,7 +1224,11 @@ def mobile_manager_router(home_dir=None, workroom=None):
             except (ValueError, OSError):
                 detail = "版本管理请求失败"
             raise HTTPException(error.code, detail) from None
-        except (OSError, urllib.error.URLError, TimeoutError):
+        except (OSError, urllib.error.URLError) as error:
+            if path == "/preview/start" and (
+                isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
+            ):
+                raise HTTPException(504, "等待预览启动响应超时，请查看最后显示的启动阶段。") from None
             raise HTTPException(503, "本机版本管理进程暂不可用；小家数据未被修改。") from None
 
     @router.get("/status")
@@ -1229,8 +1285,14 @@ def mobile_manager_router(home_dir=None, workroom=None):
     async def get_preview_status():
         return await proxy("GET", "/preview")
 
+    @router.get("/preview/progress/{request_id}")
+    async def get_preview_progress(request_id: str):
+        if not _LOCAL_SESSION_ID.fullmatch(request_id):
+            raise HTTPException(404, "无效的预览请求")
+        return await proxy("GET", f"/preview/progress/{request_id}")
+
     @router.post("/preview/start")
-    async def start_preview(body: ManagerConfig):
+    async def start_preview(body: PreviewStartRequest):
         target = body.model_dump(exclude_none=True)
         if body.kind == "local":
             if workroom is None or not body.session_id:

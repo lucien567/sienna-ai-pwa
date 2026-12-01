@@ -211,6 +211,38 @@ class MobileCheckoutTest(unittest.TestCase):
 
 
 class PreviewRefreshTest(unittest.TestCase):
+    def test_startup_progress_is_scoped_and_git_timeout_names_the_stage(self):
+        from threading import RLock
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.lock = RLock()
+        request_id = "a" * 32
+
+        def fail(target, source):
+            manager._preview_phase("fetch")
+            self.assertEqual(manager.preview_progress(request_id)["phase"], "fetch")
+            self.assertEqual(manager.preview_progress("b" * 32), {})
+            raise RuntimeError("运行环境不可用或操作超时") from subprocess.TimeoutExpired("git", 120)
+
+        manager._start_preview = Mock(side_effect=fail)
+        with self.assertRaisesRegex(RuntimeError, "Git.*超时"):
+            manager.start_preview({"kind": "pr", "number": 99}, request_id=request_id)
+        self.assertEqual(manager.preview_progress(request_id), {})
+
+    def test_startup_health_distinguishes_process_exit_and_timeout(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        url = "http://127.0.0.1:19001"
+        with patch("server.mobile_manager._health_probe", return_value=True) as health:
+            self.assertIn("退出码 1", MobileManager._wait_preview_health(url, 60, Mock(poll=Mock(return_value=1))))
+            health.assert_not_called()
+            process = Mock(poll=Mock(return_value=None))
+            self.assertEqual(MobileManager._wait_preview_health(url, 60, process), "")
+            self.assertIn("健康检查超时", MobileManager._wait_preview_health(url, 0, process))
+
     def test_repeat_pr_preview_checks_remote_head_before_skipping_fetch(self):
         from unittest.mock import Mock
         from server.mobile_manager import MobileManager

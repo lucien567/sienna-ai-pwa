@@ -2382,15 +2382,47 @@ document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
     pollMobileDeployment(job.id);
   } catch (error) { status.textContent = error.message; }
 });
-document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
+let startingSelectedPreview = false;
+document.querySelector("#previewUpdate")?.addEventListener("click", async event => {
   const status = document.querySelector("#updateStatus");
   const target = selectedMobileTarget();
-  if (!target) return;
-  status.textContent = "正在启动隔离预览…";
+  if (!target || startingSelectedPreview) return;
+  const button = event.currentTarget;
+  const requestId = crypto.randomUUID().replaceAll("-", "");
+  let lastStage = "正在等待版本管理进程接收预览请求…";
+  let pollTimer;
+  let active = true;
+  startingSelectedPreview = true;
+  button.disabled = true;
+  status.textContent = lastStage;
+
+  async function pollProgress() {
+    try {
+      const progress = await mobileManagerRequest(`/preview/progress/${requestId}`);
+      if (active && progress.message) {
+        lastStage = progress.message;
+        status.textContent = lastStage;
+      }
+    } catch {
+      // The startup request still returns its own result when polling is unavailable.
+    }
+    if (active) pollTimer = window.setTimeout(pollProgress, 500);
+  }
+
   try {
-    const preview = await mobileManagerRequest("/preview/start", "POST", target);
+    pollTimer = window.setTimeout(pollProgress, 300);
+    const preview = await mobileManagerRequest("/preview/start", "POST", { ...target, request_id: requestId });
     location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings&back=${encodeURIComponent(location.search)}`;
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) {
+    status.textContent = error.message.startsWith("等待预览启动响应超时")
+      ? `等待预览启动响应超时。最后阶段为「${lastStage.replace(/…$/, "")}」。`
+      : error.message;
+  } finally {
+    active = false;
+    startingSelectedPreview = false;
+    window.clearTimeout(pollTimer);
+    button.disabled = false;
+  }
 });
 
 document.querySelectorAll("[data-settings-target]").forEach(button => {
