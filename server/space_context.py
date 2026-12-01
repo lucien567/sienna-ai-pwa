@@ -2,18 +2,89 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Awaitable, Callable
+from datetime import datetime, timedelta
 import json
+import logging
 import re
+from time import monotonic
+
+from server.context_projection import SummaryRequest, estimate_text_tokens, project_context
+from server.model_input import ModelInput, build_model_input, serialize_model_input
 
 from server.reading import _search_terms, _term_score
 from server.reply_headers import dialogue_text
 from server.xinchao_bridge import is_user_originated_sender
 
 
+_LOG = logging.getLogger("uvicorn.error.space_context")
+_CONTINUATION = re.compile(
+    r"(?:刚才|方才|刚刚|之前|上次).{0,8}(?:说|聊|提|谈|反驳|讨论)"
+    r"|(?:继续|接着).{0,6}(?:刚才|刚刚|上[一]?轮|话题|说下去)"
+    r"|^(?:继续|接着说|接着聊|continue)[吧。！!. ]*$"
+    r"|\b(?:continue (?:our|the|that)|we (?:said|discussed) earlier)\b",
+    re.I,
+)
+_EXTERNAL_CONTINUATION = re.compile(
+    r"别的(?:窗口|会话|书)|另一个(?:窗口|会话|空间)|上(?:一)?个(?:窗口|会话)|"
+    r"跨书|上一本|聊天里|共读时|another (?:chat|conversation)|previous (?:window|chat)", re.I,
+)
+_CHAT_REFERENCE = re.compile(r"普通聊天|聊天里|聊天时|聊天窗口")
+_READING_REFERENCE = re.compile(r"共读时|共读里|读书时|另一本|上一本")
+_RECALL_MAX_AGE = timedelta(minutes=30)
+
+
 _ACTION_OPEN = "<home-actions>"
 _ACTION_CLOSE = "</home-actions>"
+_READING_FOCUS = re.compile(r"这[段句页章]|这一[段页章]|这里的原文|这段话")
+_READING_EXCERPT = re.compile(r"【已读原文开始】(.*?)【已读原文结束】", re.DOTALL)
 _READING_POSITION = re.compile(r"已读进度：(\d+)/")
 _SIENNA_MARKER = "\n【Sienna 的话】\n"
+_LEGACY_READING_RECALL = re.compile(
+    r"【按需检索到的跨书共读证据】.*?【跨书证据结束】\n?", re.DOTALL,
+)
+
+
+def strip_legacy_reading_recall(value: str) -> str:
+    return _LEGACY_READING_RECALL.sub("", value)
+
+
+def space_action_instructions(space_context: str) -> str:
+    if not space_context.strip():
+        return ""
+    try:
+        payload = json.loads(space_context)
+    except json.JSONDecodeError:
+        return ""
+    if not isinstance(payload, dict):
+        return ""
+
+    schemas: list[str] = []
+    bookshelf = payload.get("bookshelf")
+    if isinstance(bookshelf, list) and bookshelf:
+        schemas.append('{"type":"reading_invite","book_id":"...","reason":"..."}')
+
+    sources: list[object] = []
+    for key in ("recent_continuation", "related_real_history"):
+        value = payload.get(key)
+        if isinstance(value, list):
+            sources.extend(value)
+    if any(
+        isinstance(item, dict) and item.get("source_type") and item.get("source_id")
+        for item in sources
+    ):
+        schemas.append(
+            '{"type":"source_quote","source_type":"...","source_id":"...","book_id":"..."}'
+        )
+
+    if not schemas:
+        return ""
+    return (
+        "Home action protocol for this turn: if using one of the available actions, "
+        "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
+        + " ".join(schemas)
+    )
 
 
 class ActionStreamFilter:
@@ -46,9 +117,11 @@ class ActionStreamFilter:
 
 
 class SpaceContinuity:
-    def __init__(self, storage, reading_library) -> None:
+    def __init__(self, storage, reading_library, *, recall_timeout: float = 1.0, recall_token_budget: int = 2400) -> None:
         self.storage = storage
         self.reading = reading_library
+        self.recall_timeout = recall_timeout
+        self.recall_token_budget = recall_token_budget
 
     @staticmethod
     def _reading_action(text: str) -> dict[str, object] | None:
@@ -73,15 +146,15 @@ class SpaceContinuity:
                 return "" if action["action"] == "skip" else str(action.get("text") or "").strip()
         return text
 
-    def _message_source(self, row: dict[str, object]) -> dict[str, object] | None:
+    def _message_source(self, row: dict[str, object], source: dict[str, object] | None = None) -> dict[str, object] | None:
         text = self.visible_text(row)
         if not text or text == "[SKIP]":
             return None
         conversation_id = str(row["conversation_id"])
         reading = conversation_id.startswith("reading-")
-        source = row
-        if reading and row.get("role") == "assistant" and row.get("reply_to_message_id"):
-            source = self.storage.message_by_id(int(row["reply_to_message_id"])) or row
+        if source is None and reading and row.get("role") == "assistant" and row.get("reply_to_message_id"):
+            source = self.storage.message_by_id(int(row["reply_to_message_id"]))
+        source = source or row
         context = str(source.get("turn_context") or source.get("text") or "")
         match = _READING_POSITION.search(context)
         sender_id = str(row.get("sender_id") or "")
@@ -98,7 +171,7 @@ class SpaceContinuity:
         return {
             "source_type": "message",
             "source_id": str(row["id"]),
-            "space": "reading" if reading else "chat",
+            "space": row.get("recorded_space") or ("reading" if reading else "chat"),
             "conversation_id": conversation_id,
             "book_id": conversation_id.removeprefix("reading-") if reading else "",
             "position": int(match.group(1)) if match else None,
@@ -109,53 +182,178 @@ class SpaceContinuity:
             "text": text[-900:],
         }
 
-    def context(self, conversation_id: str, current_message_id: int, query: str) -> str:
-        bridge = [
-            source for row in self.storage.cross_space_bridge(conversation_id, current_message_id)
-            if (source := self._message_source(row)) is not None
-        ]
-        bridge_ids = {source["source_id"] for source in bridge}
-        terms = _search_terms(query)
-        related_messages: list[dict[str, object]] = []
-        if terms:
-            ranked = []
-            for row in self.storage.cross_space_messages(conversation_id, current_message_id):
-                source = self._message_source(row)
-                if source is None or source["source_id"] in bridge_ids:
-                    continue
-                score = _term_score(str(source["text"]), terms)
-                if score >= 4:
-                    ranked.append((score, int(row["id"]), source))
-            related_messages = [item[2] for item in sorted(ranked, reverse=True)[:4]]
+    def record_interaction(
+        self, conversation_id: str, user_message_id: int, assistant_message_id: int, *, space: str | None = None,
+    ) -> None:
+        """Record a real, settled interaction using immutable references to local history."""
+        self.storage.record_completed_interaction(
+            conversation_id, user_message_id, assistant_message_id,
+            space or ("reading" if conversation_id.startswith("reading-") else "chat"),
+        )
 
-        reading_sources = []
-        if not conversation_id.startswith("reading-") and terms:
-            reading_sources = [
-                {
-                    **item,
-                    "source_type": "message" if item["type"] == "discussion" else item["type"],
-                    "space": "reading",
-                }
-                for item in self.reading.related_any(query, limit=4)
-            ]
+    async def prepare_context(
+        self, conversation_id: str, current_message_id: int, external: dict[str, object],
+        *,
+        normalize_messages: Callable[[str, int, list[dict[str, object]]], list[dict[str, object]]],
+        summarize: Callable[[SummaryRequest, str, dict[str, object]], Awaitable[str]],
+        persist_state: bool = True,
+        diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
+    ) -> ModelInput:
+        """Project the local conversation and attach separately selected cross-space evidence."""
+        messages, state = self.storage.load_projection_inputs(conversation_id, current_message_id)
+        messages = normalize_messages(conversation_id, current_message_id, messages)
+        settings = self.storage.get_summary_settings()
+        projection = await project_context(
+            messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
+        )
+        if persist_state and projection.state_to_persist is not None:
+            self.storage.save_context_state(conversation_id, projection.state_to_persist)
 
-        books = []
-        if not conversation_id.startswith("reading-"):
-            for book in self.reading.list_books()[:30]:
-                books.append({
-                    "book_id": book["id"],
-                    "title": book["title"],
-                    "author": book.get("author") or "",
-                    "position": book["position"],
-                    "length": book["length"],
-                })
-        if not bridge and not related_messages and not reading_sources:
+        cross_space = str(external.get("space_context") or "")
+        current = messages[-1]
+        query = self.visible_text(current)
+        reading_query = ""
+        if conversation_id.startswith("reading-"):
+            turn_context = str(current.get("turn_context") or "")
+            automatic = current.get("sender_id") == "co-reading"
+            if automatic:
+                # Treat the annotation's real words as the query, never the system prompt.
+                marker = "【共读真实 Sienna 事件】"
+                if marker in turn_context:
+                    query = turn_context.split(marker, 1)[1].strip()
+            if (automatic or _READING_FOCUS.search(query)) and (excerpt := _READING_EXCERPT.search(turn_context)):
+                reading_query = excerpt.group(1).strip()[-800:]
+        if (query or reading_query) and not cross_space:
+            started = monotonic()
+            try:
+                cross_space = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        self.context, conversation_id, current_message_id, query, reading_query=reading_query,
+                    ),
+                    timeout=self.recall_timeout,
+                )
+            except Exception as error:
+                _LOG.warning("continuity_recall_failed message_id=%s elapsed_ms=%d error=%s",
+                             current_message_id, (monotonic() - started) * 1000, type(error).__name__)
+            else:
+                _LOG.info("continuity_recall message_id=%s elapsed_ms=%d injected=%s",
+                          current_message_id, (monotonic() - started) * 1000, bool(cross_space))
+
+        application = str(external.get("application_context") or "").strip()
+        if cross_space:
+            application = "\n\n".join(filter(None, (
+                application,
+                "Prioritize the current conversation and request. Cross-conversation evidence is optional background. "
+                "Use it only when relevant, and bring it up only when it helps the reply.",
+                space_action_instructions(cross_space),
+            )))
+        model_input = build_model_input(projection, {
+            **external, "space_context": cross_space, "application_context": application,
+        })
+        if diagnostics_observer:
+            serialized = serialize_model_input(model_input)
+            diagnostics_observer({
+                "projection_mode": projection.mode,
+                "input_chars": len(serialized),
+                "estimated_input_tokens": estimate_text_tokens(serialized),
+            })
+        return model_input
+
+    def context(self, conversation_id: str, current_message_id: int, query: str, *, reading_query: str = "") -> str:
+        current = self.storage.message_by_id(current_message_id)
+        if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
             return ""
+        previous = [
+            item for item in self.storage.history_before(conversation_id, current_message_id, 6)
+            if item.get("reply_status") == "succeeded" and self.visible_text(item) not in {"", "[SKIP]"}
+        ]
+        prior = previous[-1] if previous else None
+        reading = conversation_id.startswith("reading-")
+        terms = _search_terms(query)
+        reading_terms = _search_terms(query + "\n" + reading_query) if reading_query else terms
+        exchanges = self.storage.cross_space_exchanges(conversation_id, current_message_id)
+        local_score = max((_term_score(self.visible_text(item), terms) for item in previous), default=0)
+        has_local_reply = any(item["role"] == "assistant" for item in previous)
+        requested_space = (
+            "chat" if _CHAT_REFERENCE.search(query) else "reading" if _READING_REFERENCE.search(query) else ""
+        )
+        external_cue = bool(requested_space or _EXTERNAL_CONTINUATION.search(query))
+        continuation = bool(_CONTINUATION.search(query) or (
+            external_cue and re.search(r"继续|接着|刚才|刚刚", query)
+        ))
+        can_continue = continuation and (not has_local_reply or external_cue)
+        recent_cutoff = datetime.fromisoformat(str(current["created_at"])) - _RECALL_MAX_AGE
+        ranked = []
+        bridge = []
+        for reply in exchanges:
+            request = reply.get("source_message") or {}
+            assistant = self._message_source(reply, request)
+            if not assistant or (requested_space and assistant["space"] != requested_space):
+                continue
+            user = (
+                self._message_source({**request, "recorded_space": assistant["space"]})
+                if request.get("sender_id") == "sienna" else None
+            )
+            sources = [user, assistant] if user else [assistant]
+            # Native co-reading notes and replies are already available as canonical reading evidence.
+            action = self._reading_action(str(reply["text"])) if assistant["space"] == "reading" else None
+            if action and action["action"] in {"annotate", "reply"}:
+                continue
+            score = _term_score(
+                " ".join(str(item["text"]) for item in sources),
+                reading_terms if assistant["space"] == "reading" else terms,
+            )
+            if score >= 4 and (local_score < 4 or external_cue):
+                ranked.append((score, int(reply["id"]), sources))
+            if (not bridge and can_continue and (external_cue or local_score < 4)
+                    and (not prior or external_cue or int(reply["id"]) > int(prior["id"]))
+                    and datetime.fromisoformat(str(reply["completed_at"])) >= recent_cutoff):
+                bridge = sources
+
+        related = [source for _, _, sources in sorted(ranked, reverse=True)[:2] for source in sources]
+        if reading_terms and requested_space != "chat" and (local_score < 4 or external_cue):
+            reading_sources = self.reading.related(
+                conversation_id.removeprefix("reading-") if reading else None,
+                query + "\n" + reading_query, limit=4, include_discussion=False,
+            )
+            related.extend({**item, "source_type": item["type"], "space": "reading"} for item in reading_sources)
+
+        seen = set()
+        seen_text = set()
+        budget = self.recall_token_budget
+
+        def select(items):
+            nonlocal budget
+            result = []
+            for item in items:
+                key = (item["source_type"], str(item["source_id"]))
+                text = " ".join(str(item["text"]).split())
+                tokens = estimate_text_tokens(json.dumps(item, ensure_ascii=False))
+                if key in seen or text in seen_text or tokens > budget:
+                    continue
+                result.append(item)
+                seen.add(key)
+                seen_text.add(text)
+                budget -= tokens
+            return result
+
+        related = select(related)
+        bridge = [] if related else select(bridge)
+        if not bridge and not related:
+            return ""
+        books = self.reading.list_books()
+        titles = {book["id"]: book["title"] for book in books}
+        for source in [*bridge, *related]:
+            if title := titles.get(source.get("book_id")):
+                source.setdefault("book_title", title)
         payload = {
-            "current_space": "reading" if conversation_id.startswith("reading-") else "chat",
+            "current_space": "reading" if reading else "chat",
             "recent_continuation": bridge,
-            "related_real_history": [*related_messages, *reading_sources],
-            "bookshelf": books,
+            "related_real_history": related,
+            "bookshelf": [
+                {"book_id": book["id"], **{key: book[key] for key in ("title", "author", "position", "length")}}
+                for book in books[:12]
+            ] if not reading else [],
         }
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 

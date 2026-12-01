@@ -48,14 +48,13 @@ from server.memory_observability import MemoryObservability
 from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
     ModelInput,
-    build_model_input,
     context_items as model_input_context_items,
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
 from server.storage import ChatStorage
-from server.space_context import SpaceContinuity
+from server.space_context import SpaceContinuity, strip_legacy_reading_recall
 from server.voice import VoiceService, voice_router
 from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
@@ -332,10 +331,15 @@ def _reading_projection_messages(
         return messages
     projected = []
     for item in messages:
+        text = str(item.get("text") or "")
+        if item.get("role") == "user" and (
+            item.get("sender_id") == "co-reading" or _READING_SIENNA_MARKER in text
+        ):
+            text = strip_legacy_reading_recall(text)
+            item = {**item, "text": text}
         if int(item["id"]) == current_message_id:
             projected.append(item)
             continue
-        text = str(item.get("text") or "")
         if item.get("role") == "assistant":
             action = _reading_ai_action(text)
             if action and action.get("action") == "skip":
@@ -408,49 +412,25 @@ async def prepare_chat_prompt(
     *,
     persist_state: bool = True,
 ) -> ModelInput:
+    def normalize(conversation_id, message_id, messages):
+        messages = _reading_projection_messages(conversation_id, message_id, messages)
+        if daily_chat(conversation_id):
+            return [dict(item, text=dialogue_text(item)) for item in messages]
+        return messages
+
     try:
-        messages, context_state = storage.load_projection_inputs(
-            body.conversation_id,
-            body.current_message_id,
+        continuity = SpaceContinuity(storage, reading_library)
+        fields = body.model_dump(exclude={"conversation_id", "current_message_id"})
+        return await continuity.prepare_context(
+            body.conversation_id, body.current_message_id, fields,
+            normalize_messages=normalize, summarize=_summarize_for_conversation,
+            diagnostics_observer=diagnostics_observer, persist_state=persist_state,
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
-    messages = _reading_projection_messages(
-        body.conversation_id, body.current_message_id, messages,
-    )
-    if daily_chat(body.conversation_id):
-        messages = [dict(item, text=dialogue_text(item)) for item in messages]
-    summary_options = storage.get_summary_settings()
-    projection = await project_context(
-        messages, context_state,
-        lambda request: _summarize_for_conversation(request, body.conversation_id, summary_options),
-        settings=summary_options,
-    )
-    if persist_state and projection.state_to_persist is not None:
-        storage.save_context_state(body.conversation_id, projection.state_to_persist)
-    model_input = build_model_input(
-        projection,
-        {
-            "home_memory": body.home_memory,
-            "ob_memory": body.ob_memory,
-            "xinchao_session": body.xinchao_session,
-            "xinchao_now": body.xinchao_now,
-            "application_context": body.application_context,
-            "quoted_context": body.quoted_context,
-            "space_context": body.space_context,
-        },
-    )
-    if diagnostics_observer:
-        serialized = serialize_model_input(model_input)
-        diagnostics_observer({
-            "projection_mode": projection.mode,
-            "input_chars": len(serialized),
-            "estimated_input_tokens": estimate_text_tokens(serialized),
-        })
-    return model_input
 
 async def collect_codex_reply(
     conversation_id: str,
@@ -623,7 +603,7 @@ reply_coordinator = ReplyCoordinator(
     memory_observability,
     context_prompt=prepare_provider_prompt,
     auto_reconcile=reconcile_reading_auto_comment,
-    space_context=space_continuity.context,
+    record_interaction=space_continuity.record_interaction,
     present_reply=space_continuity.present_reply,
     settle_reading_action=lambda *args: settle_reading_action(*args),
     voice_service=voice_service,
@@ -1639,28 +1619,6 @@ def settle_reading_action(
     }
 
 
-def _reading_related_context(book_id: str, query: str) -> str:
-    storage.initialize()
-    related = reading_library.related(book_id, query)
-    if not related:
-        return ""
-    kinds = {"annotation": "批注", "annotation_reply": "批注回复", "discussion": "共读对话", "passage": "已读原文"}
-    speakers = {"sienna": "Sienna", "lucien": "Lucien", "book": "原文"}
-    lines = []
-    for item in related:
-        source = (
-            f"《{item['book_title']}》 · {kinds[str(item['type'])]} · "
-            f"位置 {item['position']} · 来源 {item['source_id']} · "
-            f"{speakers.get(str(item['speaker']), item['speaker'])}"
-        )
-        lines.append(f"[{source}]\n{item['text']}")
-    return (
-        "\n【按需检索到的跨书共读证据】\n"
-        + "\n\n".join(lines)
-        + "\n【跨书证据结束】\n"
-    )
-
-
 @app.get("/relay/app/reading/books/{book_id}/related")
 async def related_reading_evidence(
     book_id: str, q: str = Query(min_length=2, max_length=1600),
@@ -1750,8 +1708,7 @@ async def reading_talk(book_id: str, body: ReadingTalk):
         raise HTTPException(status_code=409, detail="阅读位置尚未保存")
     _, excerpt = reading_library.excerpt(book_id, body.position)
     reading_library.note_manual_activity(book_id)
-    related = _reading_related_context(book_id, body.text + "\n" + excerpt[-800:])
-    turn_context = _reading_context({**book, "position": body.position}, excerpt) + related
+    turn_context = _reading_context({**book, "position": body.position}, excerpt)
     try:
         message = await reply_coordinator.submit(
             str(book["conversation_id"]), "sienna", body.agent_id, body.provider_id,
@@ -1833,9 +1790,6 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         + "\n【当前批注事件结束】\n"
         if selected_note else ""
     )
-    related = _reading_related_context(
-        book_id, (str(selected_note["note"]) if selected_note else "") + "\n" + excerpt[-800:],
-    )
     # Recent real messages, not synthetic prior auto prompts.
     history, _ = storage.history_page(str(book["conversation_id"]), None, 14)
     dialogue = []
@@ -1868,7 +1822,6 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
     )
     turn_context = (
         _reading_context({**book, "position": body.position}, excerpt, auto=True)
-        + related
         + "\n【最近真实对话】\n" + "\n".join(dialogue[-7:])
         + "\n【Sienna 近期批注】\n" + notes_context + focus
         + (

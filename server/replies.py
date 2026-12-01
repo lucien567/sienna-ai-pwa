@@ -15,7 +15,7 @@ from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
-from server.space_context import ActionStreamFilter
+from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -119,43 +119,6 @@ def _split_turn_context(turn_context: str) -> tuple[str, str]:
     return value, ""
 
 
-def _space_action_instructions(space_context: str) -> str:
-    if not space_context.strip():
-        return ""
-    try:
-        payload = json.loads(space_context)
-    except json.JSONDecodeError:
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-
-    schemas: list[str] = []
-    bookshelf = payload.get("bookshelf")
-    if isinstance(bookshelf, list) and bookshelf:
-        schemas.append('{"type":"reading_invite","book_id":"...","reason":"..."}')
-
-    sources: list[object] = []
-    for key in ("recent_continuation", "related_real_history"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            sources.extend(value)
-    if any(
-        isinstance(item, dict) and item.get("source_type") and item.get("source_id")
-        for item in sources
-    ):
-        schemas.append(
-            '{"type":"source_quote","source_type":"...","source_id":"...","book_id":"..."}'
-        )
-
-    if not schemas:
-        return ""
-    return (
-        "Home action protocol for this turn: if using one of the available actions, "
-        "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
-        + " ".join(schemas)
-    )
-
-
 class ReplyCoordinator:
     def __init__(
         self,
@@ -168,7 +131,7 @@ class ReplyCoordinator:
         memory_observability=None,
         context_prompt: Callable[[str, int, dict[str, object]], Awaitable[ModelInput]] | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
-        space_context: Callable[[str, int, str], str] | None = None,
+        record_interaction: Callable[[str, int, int], None] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
@@ -187,7 +150,7 @@ class ReplyCoordinator:
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
         self.auto_reconcile = auto_reconcile
-        self.space_context = space_context
+        self.record_interaction = record_interaction
         self.present_reply = present_reply
         self.settle_reading_action = settle_reading_action
         self.voice_service = voice_service
@@ -713,9 +676,6 @@ class ReplyCoordinator:
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             include_memory = False
-            context_query = "\n".join(
-                part for part in (turn_context[:1400], text) if part
-            ).strip()
             xinchao_session_id = f"sienna-pwa:lucien:{conversation_id}"[:120]
             refresh_xinchao_session = (
                 not bool(conversation.get("memory_loaded"))
@@ -832,22 +792,13 @@ class ReplyCoordinator:
                     return
                 visible_prose(action_filter.feed(delta))
 
-            try:
-                cross_space = (
-                    self.space_context(conversation_id, message_id, context_query)
-                    if self.space_context else ""
-                )
-            except Exception:
-                _LOG.warning("Cross-space context retrieval failed", exc_info=True)
-                cross_space = ""
             voice_instruction = ""
             if self.voice_service and not independent_auto:
                 try:
                     voice_instruction = self.voice_service.instructions(conversation_id)
                 except Exception:
                     _LOG.warning("Voice settings unavailable; continuing text reply")
-            application_context, quoted_context = _split_turn_context(turn_context)
-            action_instruction = _space_action_instructions(cross_space)
+            application_context, quoted_context = _split_turn_context(strip_legacy_reading_recall(turn_context))
             application_context = "\n\n".join(
                 part for part in (
                     application_context,
@@ -856,7 +807,6 @@ class ReplyCoordinator:
                         "Use them to identify messages and speakers. Keep them out of your reply."
                         if header_filter else ""
                     ),
-                    action_instruction,
                     voice_instruction,
                     (
                         "Home will mirror your final reply into the Xinchao cabin for this letter. "
@@ -874,7 +824,6 @@ class ReplyCoordinator:
                 "xinchao_now": now_result,
                 "application_context": application_context,
                 "quoted_context": quoted_context,
-                "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
                 "_projection_observer": projection_prepared,
@@ -911,7 +860,7 @@ class ReplyCoordinator:
                 reset_claude = bool(
                     projected_input is not None
                     and provider_id == "claude_code_cli"
-                    and (not thread_id or projection_mode in {"incremental", "rebuild"})
+                    and (not thread_id or projected_input.space_context or projection_mode in {"incremental", "rebuild"})
                 )
                 use_projection = bool(
                     projected_input is not None
@@ -947,7 +896,6 @@ class ReplyCoordinator:
                         "xinchao_now": {} if use_projection else now_result,
                         "application_context": "" if use_projection else application_context,
                         "quoted_context": "" if use_projection else quoted_context,
-                        "space_context": "" if use_projection else external["space_context"],
                         "history": [] if use_projection else prior,
                         "attachments": vision_attachments if use_projection else attachments,
                         "_context_prepared_observer": context_prepared,
@@ -962,6 +910,9 @@ class ReplyCoordinator:
                     "model": "",
                 })
                 next_thread_id = str(result.get("thread_id") or "")
+                if provider_id == "claude_code_cli" and projected_input and projected_input.space_context:
+                    # A resumed provider session must not retain transient cross-space evidence.
+                    next_thread_id = ""
 
             provider_done = time.monotonic()
             phase_times["provider_finished"] = provider_done
@@ -1056,6 +1007,14 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            recordable = source_sender_id == "sienna" or (
+                source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
+            )
+            if self.record_interaction and recordable and reply_text.strip() not in {"", "[SKIP]"}:
+                try:
+                    self.record_interaction(conversation_id, message_id, int(assistant_row["id"]))
+                except Exception:
+                    _LOG.warning("Completed interaction indexing failed", exc_info=True)
             if bridge_reason == "user_note":
                 try:
                     await self.memory.write_cabin_note(

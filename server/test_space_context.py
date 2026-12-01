@@ -1,13 +1,16 @@
+import asyncio
+import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from server.reading import ReadingLibrary
 from server.space_context import ActionStreamFilter, SpaceContinuity
 from server.storage import ChatStorage
 
 
-class SpaceContinuityTest(unittest.TestCase):
+class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
@@ -92,6 +95,116 @@ class SpaceContinuityTest(unittest.TestCase):
         self.assertEqual(self_source["speaker"], "Xinchao")
         self.assertEqual(self_source["sender_id"], "xinchao-bridge-self-signal")
         self.assertFalse(self_source["user_originated"])
+
+    def test_new_chat_can_continue_a_completed_turn_but_starts_unrelated_topics_cleanly(self):
+        user = self.storage.save_message("chat-old", "sienna", "codex", "user", "琥珀灯塔规划", [])
+        reply = self.storage.save_message(
+            "chat-old", "lucien", "codex", "assistant", "选在北面的山上。", [],
+            reply_to_message_id=user["id"],
+        )
+        self.continuity.record_interaction("chat-old", user["id"], reply["id"])
+        self.continuity.record_interaction("chat-old", user["id"], reply["id"])
+        fresh = self.storage.save_message("chat-fresh", "sienna", "codex", "user", "我应该怎么继续学做荞麦面？", [])
+        self.assertEqual(self.continuity.context("chat-fresh", fresh["id"], fresh["text"]), "")
+        follow = self.storage.save_message("chat-follow", "sienna", "codex", "user", "继续刚才的话题", [])
+        context = self.continuity.context("chat-follow", follow["id"], follow["text"])
+        self.assertIn("琥珀灯塔规划", context)
+        self.assertEqual(context.count(f'"source_id":"{reply["id"]}"'), 1)
+        self.assertEqual([row["text"] for row in self.storage.history("chat-follow", 0, 10)], [follow["text"]])
+
+    async def test_parallel_projection_keeps_cross_space_evidence_out_of_local_inputs(self):
+        user = self.storage.save_message("chat-plan", "sienna", "codex", "user", "琥珀灯塔", [])
+        reply = self.storage.save_message(
+            "chat-plan", "lucien", "codex", "assistant", "周四完成灯塔测绘。", [],
+            reply_to_message_id=user["id"],
+        )
+        self.continuity.record_interaction("chat-plan", user["id"], reply["id"])
+        book = self.reading.add("山路.txt", "山路上的故事。".encode())
+        room = "reading-" + book["id"]
+        reading = self.storage.save_message(room, "sienna", "codex", "user", "琥珀灯塔", [])
+        local = self.storage.save_message("main", "sienna", "codex", "user", "荞麦面", [])
+        self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "水沸腾后下面。", [],
+            reply_to_message_id=local["id"],
+        )
+        self.storage.save_message(
+            room, "lucien", "codex", "assistant", "我们说回灯塔。", [],
+            reply_to_message_id=reading["id"],
+        )
+        current = self.storage.save_message("main", "sienna", "codex", "user", "继续刚才的话题", [])
+        normalized = {}
+
+        def normalize(conversation_id, _, messages):
+            normalized[conversation_id] = messages
+            return messages
+
+        async def summarize(*_):
+            self.fail("Short conversations should not need a summary")
+
+        async def prepare(message):
+            return await self.continuity.prepare_context(
+                message["conversation_id"], message["id"], {},
+                normalize_messages=normalize, summarize=summarize,
+            )
+
+        reading_input, chat_input = await asyncio.gather(prepare(reading), prepare(current))
+        sources = json.loads(reading_input.space_context)["related_real_history"]
+        self.assertEqual([source["source_id"] for source in sources], [str(user["id"]), str(reply["id"])])
+        self.assertTrue(all(source["created_at"] for source in sources))
+        self.assertEqual(reading_input.history, ())
+        self.assertEqual(chat_input.history[0]["id"], local["id"])
+        self.assertEqual(chat_input.space_context, "")
+        self.assertEqual([item["id"] for item in normalized[room]], [reading["id"]])
+        self.assertEqual(len(normalized["main"]), 3)
+        self.assertTrue(all(item["conversation_id"] == "main" for item in normalized["main"]))
+
+        with patch.object(self.continuity, "context", side_effect=RuntimeError("offline")):
+            with self.assertLogs("uvicorn.error.space_context", level="WARNING"):
+                fallback = await prepare(reading)
+        self.assertEqual(fallback.space_context, "")
+        self.assertEqual(fallback.current_message["id"], reading["id"])
+
+    def test_retry_cannot_recall_text_completed_after_the_current_turn_started(self):
+        user = self.storage.save_message("chat-original", "sienna", "codex", "user", "灯塔计划", [])
+        reply = self.storage.save_message(
+            "chat-original", "lucien", "codex", "assistant", "旧答复", [],
+            reply_to_message_id=user["id"],
+        )
+        self.continuity.record_interaction("chat-original", user["id"], reply["id"])
+        self.storage.update_reply(reply["id"], "", "retrying")
+        early = self.storage.save_message("chat-early", "sienna", "codex", "user", "继续刚才的话题", [])
+        self.storage.update_reply(reply["id"], "修改后的答复", "succeeded")
+        self.assertEqual(self.continuity.context("chat-early", early["id"], early["text"]), "")
+        self.continuity.record_interaction("chat-original", user["id"], reply["id"])
+        self.assertEqual(self.continuity.context("chat-early", early["id"], early["text"]), "")
+        later = self.storage.save_message("chat-later", "sienna", "codex", "user", "继续刚才的话题", [])
+        self.assertIn("修改后的答复", self.continuity.context("chat-later", later["id"], later["text"]))
+
+    async def test_current_passage_can_recall_other_books_without_bridging_unrelated_chat(self):
+        other = self.reading.add("旧书.txt", "选择留下。余页未读。".encode())
+        self.reading.update_position(other["id"], 5)
+        self.reading.save_annotation(other["id"], 0, 4, "选择留下", "旧书中也有这个决定")
+        user = self.storage.save_message("main", "sienna", "codex", "user", "选择留下", [])
+        self.storage.save_message(
+            "main", "lucien", "codex", "assistant", "这个词也出现在普通聊天。", [],
+            reply_to_message_id=user["id"],
+        )
+        book = self.reading.add("新书.txt", "选择留下。".encode())
+        room = "reading-" + book["id"]
+        message = self.storage.save_message(
+            room, "sienna", "codex", "user", "这段你怎么看？", [],
+            turn_context="【已读原文开始】选择留下。【已读原文结束】",
+        )
+
+        async def summarize(*_):
+            self.fail("Short conversations should not need a summary")
+
+        result = await self.continuity.prepare_context(
+            room, message["id"], {}, normalize_messages=lambda *args: args[-1], summarize=summarize,
+        )
+        self.assertIn("旧书中也有这个决定", result.space_context)
+        self.assertNotIn("余页未读", result.space_context)
+        self.assertNotIn("这个词也出现在普通聊天", result.space_context)
 
     def test_model_actions_are_optional_validated_metadata(self):
         book = self.reading.add("窄门.txt", "真实原文。".encode())

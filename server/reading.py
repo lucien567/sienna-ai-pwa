@@ -740,7 +740,9 @@ class ReadingLibrary:
                 }
         return None
 
-    def related(self, current_book_id: str | None, query: str, *, limit: int = 6) -> list[dict[str, object]]:
+    def related(
+        self, current_book_id: str | None, query: str, *, limit: int = 6, include_discussion: bool = True,
+    ) -> list[dict[str, object]]:
         """Retrieve traceable cross-book evidence from this SQLite file only."""
         if current_book_id:
             self._valid_id(current_book_id)
@@ -785,7 +787,7 @@ class ReadingLibrary:
                         "created_at": row["created_at"], "text": str(row["text"])[:700], "score": score + 1,
                     })
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
-            if "messages" in tables:
+            if include_discussion and "messages" in tables:
                 message_columns = {row[1] for row in db.execute("PRAGMA table_info(messages)")}
                 source_text = (
                     "COALESCE(source.turn_context,source.text,m.turn_context,m.text)"
@@ -822,7 +824,7 @@ class ReadingLibrary:
                         })
             for term in terms[:5]:
                 fragment_rows = db.execute(
-                    "SELECT id,title,position,instr(substr(content,1,position),?) AS hit,"
+                    "SELECT id,title,position,updated_at,instr(substr(content,1,position),?) AS hit,"
                     "substr(substr(content,1,position),max(1,instr(substr(content,1,position),?)-180),520) AS snippet "
                     "FROM reading_books WHERE (?='' OR id<>?) AND position>0 "
                     "AND instr(substr(content,1,position),?)>0 ORDER BY updated_at DESC LIMIT 8",
@@ -834,7 +836,7 @@ class ReadingLibrary:
                         candidates.append({
                             "type": "passage", "source_id": f"{row['id']}:{int(row['hit']) - 1}", "book_id": row["id"],
                             "book_title": row["title"], "position": int(row["hit"]) - 1,
-                            "speaker": "book", "text": str(row["snippet"]), "score": score,
+                            "speaker": "book", "created_at": row["updated_at"], "text": str(row["snippet"]), "score": score,
                         })
         unique: dict[tuple[str, object], dict[str, object]] = {}
         for item in candidates:

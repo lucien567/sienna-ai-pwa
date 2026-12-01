@@ -16,10 +16,10 @@ from server.model_input import ModelInput
 from server.replies import (
     ReplyCoordinator,
     ReplyError,
-    _space_action_instructions,
     _split_turn_context,
     recent_reply_diagnostics,
 )
+from server.space_context import space_action_instructions
 from server.storage import ChatStorage
 
 
@@ -252,14 +252,14 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             ],
         }, ensure_ascii=False)
 
-        instruction = _space_action_instructions(context)
+        instruction = space_action_instructions(context)
         self.assertIn('"type":"reading_invite"', instruction)
         self.assertIn('"type":"source_quote"', instruction)
         self.assertIn("<home-actions>", instruction)
         self.assertNotIn("不得", instruction)
         self.assertNotIn("只能", instruction)
-        self.assertEqual(_space_action_instructions("{}"), "")
-        self.assertEqual(_space_action_instructions("not-json"), "")
+        self.assertEqual(space_action_instructions("{}"), "")
+        self.assertEqual(space_action_instructions("not-json"), "")
 
     def test_reading_turn_context_separates_application_rules_from_quoted_material(self):
         application, quoted = _split_turn_context(
@@ -1339,29 +1339,17 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assistant["meta"]["presentation"]["actions"][0]["book_id"], "book-1")
         await stream.aclose()
 
-    async def test_cross_space_query_includes_current_reading_context(self):
-        queries = []
+    async def test_completed_interaction_hook_receives_canonical_message_references(self):
+        from unittest.mock import Mock
 
-        coordinator = ReplyCoordinator(
-            self.storage,
-            self.attachments,
-            self.events,
-            self.memory,
-            self.executor,
-            self.coordinator.codex_reply,
-            self.memory_observability,
-            space_context=lambda _conversation_id, _message_id, query: queries.append(("space", query)) or "",
-        )
-
-        await coordinator.submit(
-            "reading-book", "sienna", "codex", "codex", "你怎么看这段？", [],
-            "书名：窄门\n原文片段：她在爱与自由之间迟疑。",
-        )
-        await coordinator.wait_idle("reading-book")
-
-        self.assertEqual([source for source, _query in queries], ["space"])
-        self.assertIn("她在爱与自由之间迟疑", queries[0][1])
-        self.assertIn("你怎么看这段", queries[0][1])
+        record = Mock()
+        self.coordinator.record_interaction = record
+        conversation = "reading-book"
+        user = await self.coordinator.submit(conversation, "sienna", "codex", "codex", "这段怎么看？", [])
+        await self.coordinator.wait_idle(conversation)
+        reply = self.storage.history(conversation, 0, 10)[-1]
+        self.assertEqual(reply["reply_status"], "succeeded")
+        record.assert_called_once_with(conversation, user["id"], reply["id"])
 
     async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
         started = []

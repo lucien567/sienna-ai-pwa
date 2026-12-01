@@ -64,12 +64,18 @@ class ChatStorage:
                       attachments TEXT NOT NULL DEFAULT '[]',
                       reply_to_message_id INTEGER,
                       reply_status TEXT NOT NULL DEFAULT 'succeeded',
+                      reply_completed_at TEXT,
                       turn_context TEXT NOT NULL DEFAULT '',
                       presentation TEXT NOT NULL DEFAULT '{}',
                       created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS messages_conversation_id_id
                       ON messages (conversation_id, id);
+                    CREATE TABLE IF NOT EXISTS completed_interactions (
+                      assistant_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                      space TEXT NOT NULL,
+                      completed_at TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS xinchao_bridge_deliveries (
                       delivery_id TEXT PRIMARY KEY,
                       reason TEXT NOT NULL,
@@ -855,6 +861,7 @@ class ChatStorage:
             "agent_id": "TEXT NOT NULL DEFAULT 'codex'",
             "reply_to_message_id": "INTEGER",
             "reply_status": "TEXT NOT NULL DEFAULT 'succeeded'",
+            "reply_completed_at": "TEXT",
             "turn_context": "TEXT NOT NULL DEFAULT ''",
             "presentation": "TEXT NOT NULL DEFAULT '{}'",
         }.items():
@@ -1406,22 +1413,27 @@ class ChatStorage:
         presentation: dict[str, object] | None = None,
     ) -> dict[str, object]:
         self.initialize()
+        completed_at = (
+            datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            if reply_status == "succeeded" else None
+        )
         with self._database() as db:
             cursor = db.execute(
                 """
                 UPDATE messages
-                SET text = ?, reply_status = ?,
+                SET text = ?, reply_status = ?, reply_completed_at = ?,
                     reply_to_message_id = COALESCE(?, reply_to_message_id),
                     presentation = ?
                 WHERE id = ? AND role = 'assistant'
                 """,
                 (
-                    text, reply_status, reply_to_message_id,
+                    text, reply_status, completed_at, reply_to_message_id,
                     json.dumps(presentation or {}, ensure_ascii=False), message_id,
                 ),
             )
             if cursor.rowcount == 0:
                 raise LookupError("assistant message not found")
+            db.execute("DELETE FROM completed_interactions WHERE assistant_message_id=?", (message_id,))
             row = db.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
         return dict(row)
 
@@ -1505,50 +1517,60 @@ class ChatStorage:
         rows, _ = self.history_page(conversation_id, before_id, limit)
         return rows
 
-    def cross_space_bridge(
-        self,
-        conversation_id: str,
-        current_message_id: int,
-        limit: int = 8,
-    ) -> list[dict[str, object]]:
-        """Messages created in the other room since this room was last active."""
+    def record_completed_interaction(
+        self, conversation_id: str, user_message_id: int, assistant_message_id: int, space: str,
+    ) -> None:
+        """Index a completed turn by its canonical reply, keeping original text in messages."""
         self.initialize()
-        reading = conversation_id.startswith("reading-")
-        other = "conversation_id NOT LIKE 'reading-%'" if reading else "conversation_id LIKE 'reading-%'"
+        completed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
-            prior = db.execute(
-                "SELECT COALESCE(MAX(id), 0) AS id FROM messages "
-                "WHERE conversation_id=? AND id < ?",
-                (conversation_id, current_message_id),
-            ).fetchone()
-            rows = db.execute(
-                f"""
-                SELECT * FROM (
-                  SELECT * FROM messages
-                  WHERE {other} AND id > ? AND id < ?
-                  ORDER BY id DESC LIMIT ?
-                ) ORDER BY id ASC
+            db.execute(
+                """
+                INSERT INTO completed_interactions (assistant_message_id, space, completed_at)
+                SELECT reply.id, ?, ? FROM messages reply
+                JOIN messages source ON source.id=reply.reply_to_message_id
+                WHERE reply.id=? AND source.id=? AND reply.conversation_id=?
+                  AND source.conversation_id=reply.conversation_id
+                  AND source.role='user' AND reply.role='assistant' AND reply.reply_status='succeeded'
+                ON CONFLICT(assistant_message_id) DO NOTHING
                 """,
-                (int(prior["id"]), current_message_id, max(1, min(limit, 20))),
-            ).fetchall()
-        return [dict(row) for row in rows]
+                (space, completed_at, assistant_message_id, user_message_id, conversation_id),
+            )
 
-    def cross_space_messages(
-        self,
-        conversation_id: str,
-        current_message_id: int,
-        limit: int = 400,
+    def cross_space_exchanges(
+        self, conversation_id: str, current_message_id: int, limit: int = 200,
     ) -> list[dict[str, object]]:
-        """A bounded candidate set for query-driven recall from the other room."""
+        """Read completed exchanges in other conversations as of the current turn."""
         self.initialize()
-        reading = conversation_id.startswith("reading-")
-        other = "conversation_id NOT LIKE 'reading-%'" if reading else "conversation_id LIKE 'reading-%'"
         with self._database() as db:
             rows = db.execute(
-                f"SELECT * FROM messages WHERE {other} AND id < ? ORDER BY id DESC LIMIT ?",
-                (current_message_id, max(1, min(limit, 500))),
+                """
+                SELECT reply.*, completed.space AS recorded_space,
+                       COALESCE(completed.completed_at, reply.reply_completed_at, reply.created_at) AS completed_at
+                FROM messages reply
+                JOIN messages source ON source.id=reply.reply_to_message_id
+                JOIN messages current ON current.id=? AND current.conversation_id=?
+                LEFT JOIN completed_interactions completed ON completed.assistant_message_id=reply.id
+                WHERE reply.id < current.id AND source.id < current.id
+                  AND reply.conversation_id<>current.conversation_id
+                  AND source.conversation_id=reply.conversation_id
+                  AND source.role='user' AND reply.role='assistant' AND reply.reply_status='succeeded'
+                  AND (source.sender_id='sienna' OR completed.assistant_message_id IS NOT NULL)
+                  AND COALESCE(completed.completed_at, reply.reply_completed_at, reply.created_at) <= current.created_at
+                ORDER BY completed_at DESC, reply.id DESC LIMIT ?
+                """,
+                (current_message_id, conversation_id, max(1, min(limit, 500))),
             ).fetchall()
-        return [dict(row) for row in rows]
+            sources = {}
+            if rows:
+                ids = {row["reply_to_message_id"] for row in rows}
+                sources = {
+                    row["id"]: dict(row) for row in db.execute(
+                        "SELECT * FROM messages WHERE id IN (" + ",".join("?" for _ in ids) + ")",
+                        tuple(ids),
+                    )
+                }
+        return [dict(row, source_message=sources.get(row["reply_to_message_id"])) for row in rows]
 
     def later_message_count(self, conversation_id: str, message_id: int) -> int:
         self.initialize()
