@@ -173,14 +173,14 @@ class ReplyCoordinator:
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
-        mobile_notify_reply: Callable[[str, str], Awaitable[None]] | None = None,
+        mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
         self.memory = memory
         self.executor = executor
-        self.mobile_notify_reply = mobile_notify_reply
+        self.mobile_notify = mobile_notify
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
@@ -1082,14 +1082,19 @@ class ReplyCoordinator:
                 diagnostic["estimated_input_tokens"], diagnostic["input_tokens"],
                 diagnostic["cached_input_tokens"], diagnostic["cache_hit_percent"],
             )
-            if not conversation_id.startswith("reading-"):
-                try:
-                    if self.mobile_notify_reply:
-                        await self.mobile_notify_reply(conversation_id, str(assistant["text"] or ""))
-                    elif not publication["active_subscribers"]:
-                        await self.executor.notify_reply(int(assistant["id"]))
-                except Exception:
-                    _LOG.warning("Reply notification failed", exc_info=True)
+            try:
+                reading = conversation_id.startswith("reading-")
+                if self.mobile_notify:
+                    if not reading or source_sender_id != "co-reading":
+                        source = "reading_reply" if reading else "chat"
+                        await self.mobile_notify(source, conversation_id, str(assistant["text"] or ""))
+                    elif visible_text := reading_outcome.get("text"):
+                        source = "reading_reply" if reading_event_text else "reading_annotation"
+                        await self.mobile_notify(source, conversation_id, str(visible_text))
+                elif not reading and not publication["active_subscribers"]:
+                    await self.executor.notify_reply(int(assistant["id"]))
+            except Exception:
+                _LOG.warning("Reply notification failed", exc_info=True)
             try:
                 xinchao_settlement: dict[str, object] | None = None
                 if source_sender_id == "co-reading" and effective_memory_eligible:

@@ -1,6 +1,7 @@
 """Android delivery for the phone's loopback server."""
 
 import asyncio
+import json
 import os
 from pathlib import Path
 import re
@@ -10,6 +11,9 @@ import signal
 import tempfile
 from time import monotonic
 from urllib.parse import urlencode
+
+
+NOTIFICATION_SOURCES = {"chat": True, "reading_reply": True, "reading_annotation": False}
 
 
 def notification_excerpt(reply: str) -> str:
@@ -31,7 +35,7 @@ class MobileNotifications:
         self.settings = settings
         self.port = port
         self.preview = preview
-        self.foreground: dict[str, tuple[float, str]] = {}
+        self.foreground: dict[str, tuple[float, str, int]] = {}
 
     def unavailable_reason(self) -> str:
         if self.preview:
@@ -40,36 +44,63 @@ class MobileNotifications:
             return "缺少 Termux:API 通知或回跳命令，请检查 Termux 环境"
         return ""
 
+    def preferences(self) -> dict:
+        try:
+            saved = json.loads(self.settings.with_suffix(".categories.json").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            saved = {}
+        if not isinstance(saved, dict):
+            raise ValueError("Notification categories must be an object")
+        return {
+            "enabled": self.enabled(),
+            "categories": {
+                source: saved.get(source, default) is True
+                for source, default in NOTIFICATION_SOURCES.items()
+            },
+        }
+
     def enabled(self) -> bool:
         return self.settings.exists()
 
-    def set_enabled(self, enabled: bool) -> None:
-        if enabled:
-            with tempfile.NamedTemporaryFile(dir=self.settings.parent, delete=False) as marker:
-                temporary = Path(marker.name)
+    def set_enabled(self, enabled: bool, source: str | None = None) -> None:
+        if source is None:
+            if enabled:
+                self.settings.touch(mode=0o600)
+            else:
+                self.settings.unlink(missing_ok=True)
+            return
+
+        target = self.settings.with_suffix(".categories.json")
+        categories = self.preferences()["categories"]
+        categories[source] = enabled
+        with tempfile.NamedTemporaryFile(dir=target.parent, delete=False, mode="w", encoding="utf-8") as marker:
+            temporary = Path(marker.name)
             try:
-                temporary.replace(self.settings)
+                json.dump(categories, marker)
+                marker.close()
+                temporary.replace(target)
             finally:
                 temporary.unlink(missing_ok=True)
-        else:
-            self.settings.unlink(missing_ok=True)
 
     def _expire_presence(self, now: float) -> None:
-        for client, (deadline, _) in list(self.foreground.items()):
+        for client, (deadline, _, _) in list(self.foreground.items()):
             if deadline <= now:
                 del self.foreground[client]
 
-    def mark_presence(self, client: str, conversation: str) -> None:
+    def mark_presence(self, client: str, conversation: str, sequence: int = 0) -> None:
         now = monotonic()
         self._expire_presence(now)
-        if conversation:
-            self.foreground[client] = (now + 15, conversation)
-        else:
-            self.foreground.pop(client, None)
+        previous = self.foreground.get(client)
+        if previous and previous[2] and sequence <= previous[2]:
+            return
+        self.foreground[client] = (now + 15, conversation, sequence)
 
-    async def notify_reply(self, conversation: str, reply: str) -> None:
+    async def notify(self, source: str, conversation: str, reply: str) -> None:
+        """Notify for a message already committed and published by its originating module."""
         self._expire_presence(monotonic())
-        if self.enabled() and not any(active == conversation for _, active in self.foreground.values()):
+        preferences = self.preferences()
+        if (preferences["enabled"] and preferences["categories"].get(source)
+                and not (conversation and any(active == conversation for _, active, _ in self.foreground.values()))):
             await self.send(conversation, content=notification_excerpt(reply) or "小家来消息啦。")
 
     async def send(self, conversation: str = "", *, content: str = "", test: bool = False) -> str:
@@ -78,7 +109,9 @@ class MobileNotifications:
         if reason:
             return reason
         url = f"http://127.0.0.1:{self.port}/"
-        if conversation:
+        if re.fullmatch(r"reading-[0-9a-f]{32}", conversation):
+            url += "?" + urlencode({"notification_book": conversation.removeprefix("reading-")}) + "#/reading"
+        elif conversation:
             url += "?" + urlencode({"notification_conversation": conversation}) + "#/chat"
         action = shlex.join([shutil.which("termux-open-url"), url])
         try:

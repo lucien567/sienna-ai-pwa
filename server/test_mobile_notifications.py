@@ -28,7 +28,7 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             settings = Path(directory) / "enabled"
             notifier = MobileNotifications(settings, "18788")
             with patch.object(notifier, "send", new_callable=AsyncMock) as send:
-                await notifier.notify_reply("main", "**早安**")
+                await notifier.notify("chat", "main", "**早安**")
                 send.assert_not_awaited()
 
                 notifier.set_enabled(True)
@@ -36,20 +36,49 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
                 notifier.mark_presence("tab-a", "main")
                 notifier.mark_presence("tab-b", "main")
                 notifier.mark_presence("tab-a", "")
-                await notifier.notify_reply("main", "**早安**")
+                await notifier.notify("chat", "main", "**早安**")
                 send.assert_not_awaited()
-                await notifier.notify_reply("another", "**早安**")
+                await notifier.notify("chat", "another", "**早安**")
                 send.assert_awaited_once_with("another", content="早安")
                 send.reset_mock()
 
                 notifier.mark_presence("tab-b", "")
-                await notifier.notify_reply("main", "**早安**")
+                await notifier.notify("chat", "main", "**早安**")
                 send.assert_awaited_once_with("main", content="早安")
                 notifier.set_enabled(False)
                 self.assertFalse(MobileNotifications(settings, "18788").enabled())
                 send.reset_mock()
-                await notifier.notify_reply("main", "**早安**")
+                await notifier.notify("chat", "main", "**早安**")
                 send.assert_not_awaited()
+
+    async def test_reading_sources_keep_independent_preferences_and_presence(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "mobile-notifications.enabled"
+            marker.touch()  # Existing installations use the empty enable marker.
+            notifier = MobileNotifications(marker, "18788")
+            book = "reading-" + "a" * 32
+            with patch.object(notifier, "send", new_callable=AsyncMock) as send:
+                await notifier.notify("reading_annotation", book, "自动批注")
+                send.assert_not_awaited()
+                notifier.mark_presence("reader", book, 1)
+                await notifier.notify("reading_reply", book, "共读回复")
+                send.assert_not_awaited()
+                notifier.mark_presence("reader", "", 3)
+                notifier.mark_presence("reader", book, 2)
+                await notifier.notify("reading_reply", book, "共读回复")
+                send.assert_awaited_once_with(book, content="共读回复")
+                send.reset_mock()
+                notifier.set_enabled(True, "reading_annotation")
+                notifier.set_enabled(False, "reading_reply")
+                notifier.set_enabled(False)
+                self.assertFalse(marker.exists())
+                await notifier.notify("reading_annotation", book, "自动批注")
+                send.assert_not_awaited()
+                notifier.set_enabled(True)
+                await notifier.notify("reading_reply", book, "共读回复")
+                await notifier.notify("agent_task", book, "待接入")
+                await notifier.notify("reading_annotation", book, "自动批注")
+                send.assert_awaited_once_with(book, content="自动批注")
 
     async def test_suspended_tab_expires(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,7 +87,7 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             with patch("server.mobile_notifications.monotonic", side_effect=[0, 15]):
                 notifier.mark_presence("tab-a", "main")
                 with patch.object(notifier, "send", new_callable=AsyncMock) as send:
-                    await notifier.notify_reply("main", "**早安**")
+                    await notifier.notify("chat", "main", "**早安**")
                     send.assert_awaited_once_with("main", content="早安")
 
     async def test_command_contains_reply_excerpt_and_quoted_conversation_link(self):
@@ -79,6 +108,19 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
                 "/termux/bin/termux-open-url",
                 "http://127.0.0.1:18788/?notification_conversation=chat+%27%26#/chat",
             ])
+
+    async def test_reading_notification_opens_the_book(self):
+        notifier = MobileNotifications(Path("unused"), "18788")
+        book = "b" * 32
+        with (
+            patch("server.mobile_notifications.shutil.which", side_effect=lambda name: f"/termux/bin/{name}"),
+            patch("server.mobile_notifications.asyncio.create_subprocess_exec") as spawn,
+        ):
+            spawn.return_value.wait = AsyncMock(return_value=0)
+            await notifier.send(f"reading-{book}", content="共读回复")
+            args = spawn.call_args.args
+            self.assertEqual(shlex.split(args[args.index("--action") + 1])[-1],
+                             f"http://127.0.0.1:18788/?notification_book={book}#/reading")
 
     async def test_preview_or_missing_command_returns_actionable_error(self):
         with patch("server.mobile_notifications.shutil.which", return_value=None):

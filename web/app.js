@@ -1,7 +1,7 @@
 import { createSummaryUi } from "./summary-ui.js?v=6";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=72";
+import { createReadingRoom } from "./reading.js?v=73";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=11";
 import { installSelectSheet } from "./select-sheet.js?v=2";
@@ -110,7 +110,9 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
-const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+const readingRoom = createReadingRoom({
+  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence,
+});
 
 const summaryUi = createSummaryUi({
   api: API,
@@ -4049,7 +4051,15 @@ function connectStream() {
 async function enter(forceHome = false) {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
-  if (target && target.length <= 100) {
+  const bookId = link.searchParams.get("notification_book") || "";
+  if (/^[0-9a-f]{32}$/.test(bookId)) {
+    await loadConversation();
+    forceHome = false;
+    link.searchParams.delete("notification_book");
+    link.hash = "#/reading";
+    window.history.replaceState(null, "", link);
+    readingRoom.openFrom({ bookId, returnView: "home" });
+  } else if (target && target.length <= 100) {
     const previous = conversationId;
     conversationId = target;
     try {
@@ -4079,7 +4089,7 @@ async function enter(forceHome = false) {
   showView();
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
-    pushButton.title = "通知状态读取失败";
+    localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";
   });
 }
 
@@ -4540,8 +4550,12 @@ function urlBase64ToUint8Array(value) {
 
 const localNotificationTest = document.querySelector("#localNotificationTest");
 const localNotificationStatus = document.querySelector("#localNotificationStatus");
+const localNotificationCategories = document.querySelector("#localNotificationCategories");
+const notificationSourceSwitches = [...localNotificationCategories.querySelectorAll("[data-notification-source]")];
+let savingNotificationSettings = false;
 let localNotificationSettings;
 let notificationPresenceClient;
+let notificationPresenceSequence = 0;
 
 async function localNotificationRequest(path = "", method = "GET", data) {
   const response = await fetch(`${API}/app/local-notifications${path}`, {
@@ -4556,22 +4570,30 @@ async function localNotificationRequest(path = "", method = "GET", data) {
 
 function showLocalNotificationSettings(settings) {
   localNotificationSettings = settings;
-  pushButton.textContent = settings.enabled ? "通知✓" : "通知";
-  pushButton.setAttribute("aria-pressed", String(settings.enabled));
+  pushButton.setAttribute("aria-checked", String(settings.enabled));
   pushButton.disabled = Boolean(settings.error && !settings.enabled);
+  localNotificationCategories.hidden = false;
+  for (const button of notificationSourceSwitches) {
+    button.setAttribute("aria-checked", String(Boolean(settings.categories?.[button.dataset.notificationSource])));
+    button.disabled = Boolean(settings.error);
+  }
   localNotificationTest.hidden = false;
   localNotificationTest.disabled = Boolean(settings.error);
-  localNotificationStatus.textContent = settings.error ||
-    "锁屏提醒需要允许 Termux:API 通知，并保持小家在 Termux 中运行。";
+  localNotificationStatus.textContent = settings.error || "";
 }
 
 function reportNotificationPresence(leaving = false) {
   if (!notificationPresenceClient) return;
-  const visible = !leaving && document.visibilityState === "visible" && currentView() === "chat";
+  let conversation = "";
+  if (!leaving && document.visibilityState === "visible") {
+    const view = currentView();
+    if (view === "chat") conversation = conversationId;
+    if (view === "reading") conversation = readingRoom.activeConversationId() || "";
+  }
   fetch(`${API}/app/local-notifications/presence`, {
     method: "POST",
     headers: { ...auth(), "Content-Type": "application/json" },
-    body: JSON.stringify({ client: notificationPresenceClient, conversation: visible ? conversationId : "" }),
+    body: JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence }),
     keepalive: true,
   }).catch(() => {});
 }
@@ -4583,7 +4605,7 @@ function startNotificationPresence() {
   window.addEventListener("pagehide", () => reportNotificationPresence(true));
   window.addEventListener("pageshow", () => reportNotificationPresence());
   window.setInterval(() => {
-    if (document.visibilityState === "visible" && currentView() === "chat") reportNotificationPresence();
+    if (document.visibilityState === "visible" && ["chat", "reading"].includes(currentView())) reportNotificationPresence();
   }, 5000);
   reportNotificationPresence();
 }
@@ -4609,26 +4631,44 @@ async function refreshPushButton() {
   }
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     pushButton.disabled = true;
-    pushButton.title = "这台设备不支持网页通知";
+    localNotificationStatus.textContent = "这台设备不支持网页通知";
     return;
   }
   const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
-  pushButton.textContent = subscription ? "通知✓" : "通知";
-  pushButton.title = subscription ? "关闭锁屏通知" : "开启锁屏通知";
+  pushButton.setAttribute("aria-checked", String(Boolean(subscription)));
+  pushButton.disabled = false;
+}
+
+async function saveLocalNotificationSetting(enabled, source = undefined) {
+  if (savingNotificationSettings) return;
+  savingNotificationSettings = true;
+  pushButton.disabled = true;
+  for (const button of notificationSourceSwitches) button.disabled = true;
+  let errorMessage;
+  try {
+    localNotificationSettings = await localNotificationRequest("", "PUT", { enabled, source });
+  } catch (error) {
+    errorMessage = error.message;
+  } finally {
+    savingNotificationSettings = false;
+    showLocalNotificationSettings(localNotificationSettings);
+    if (errorMessage) localNotificationStatus.textContent = errorMessage;
+  }
+}
+
+for (const button of notificationSourceSwitches) {
+  button.addEventListener("click", () => {
+    const source = button.dataset.notificationSource;
+    void saveLocalNotificationSetting(button.getAttribute("aria-checked") !== "true", source);
+  });
 }
 
 async function togglePush() {
-  pushButton.disabled = true;
   if (localNotificationSettings) {
-    try {
-      const settings = await localNotificationRequest("", "PUT", { enabled: !localNotificationSettings.enabled });
-      showLocalNotificationSettings(settings);
-    } catch (error) {
-      localNotificationStatus.textContent = error.message;
-      pushButton.disabled = false;
-    }
+    await saveLocalNotificationSetting(!localNotificationSettings.enabled);
     return;
   }
+  pushButton.disabled = true;
   try {
     const registration = await navigator.serviceWorker.ready;
     const existing = await registration.pushManager.getSubscription();
@@ -4671,7 +4711,7 @@ async function togglePush() {
     await refreshPushButton();
   } catch (error) {
     const message = String(error.message || "");
-    status.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知开启失败，请在手机 PWA 中重试";
+    localNotificationStatus.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知设置失败，请重试";
   } finally {
     pushButton.disabled = false;
   }

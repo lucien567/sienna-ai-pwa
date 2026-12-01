@@ -185,7 +185,7 @@ export function completeReadingReply(state, message) {
   return Number.isInteger(replyTo) && replyTo !== state.messageId ? state : null;
 }
 
-export function createReadingRoom({ api, getRoute }) {
+export function createReadingRoom({ api, getRoute, onReaderChange }) {
   const el = id => document.getElementById(id);
   const shelfView = el("readingLibrary");
   const shelf = el("readingShelfGrid");
@@ -1183,6 +1183,7 @@ export function createReadingRoom({ api, getRoute }) {
     await transitionReadingSurface(() => {
       shelfView.classList.add("hidden");
       reader.classList.add("hidden");
+      onReaderChange?.();
       detail.classList.remove("hidden");
       el("readingView").classList.add("reading-has-book");
     });
@@ -1335,6 +1336,7 @@ export function createReadingRoom({ api, getRoute }) {
     setPanel(false);
     transitionReadingSurface(() => {
       reader.classList.add("hidden");
+      onReaderChange?.();
       detail.classList.add("hidden");
       el("readingView").classList.remove("reading-has-book");
       shelfView.classList.remove("hidden");
@@ -1724,6 +1726,7 @@ export function createReadingRoom({ api, getRoute }) {
       shelfView.classList.add("hidden");
       detail.classList.add("hidden");
       reader.classList.remove("hidden");
+      onReaderChange?.();
       el("readingView").classList.add("reading-has-book");
     });
     renderAnnotations({ offset: initialPosition });
@@ -2206,6 +2209,7 @@ export function createReadingRoom({ api, getRoute }) {
       shelfView.classList.remove("hidden");
       detail.classList.add("hidden");
       reader.classList.add("hidden");
+      onReaderChange?.();
       say("正在打开书架…");
       try {
         await loadShelf(false);

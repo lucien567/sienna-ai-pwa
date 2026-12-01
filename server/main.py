@@ -639,7 +639,7 @@ reply_coordinator = ReplyCoordinator(
     present_reply=space_continuity.present_reply,
     settle_reading_action=lambda *args: settle_reading_action(*args),
     voice_service=voice_service,
-    mobile_notify_reply=mobile_notifications.notify_reply if mobile_notifications else None,
+    mobile_notify=mobile_notifications.notify if mobile_notifications else None,
 )
 
 
@@ -1337,34 +1337,36 @@ async def use_provider_profile(provider: str, profile_id: str):
 
 class MobileNotificationSetting(BaseModel):
     enabled: bool
+    source: Literal["chat", "reading_reply", "reading_annotation"] | None = None
 
 
 class MobileNotificationPresence(BaseModel):
     client: str = Field(min_length=1, max_length=64)
     conversation: str = Field(max_length=100)
+    sequence: int = Field(default=0, ge=0)
 
 
 @app.get("/relay/app/local-notifications")
 async def local_notification_status():
     if not mobile_notifications:
         return {"mode": "web_push"}
-    return {
-        "mode": "android",
-        "enabled": mobile_notifications.enabled(),
-        "error": mobile_notifications.unavailable_reason(),
-    }
+    try:
+        preferences = mobile_notifications.preferences()
+    except (OSError, ValueError):
+        raise HTTPException(503, "无法读取手机通知设置，请检查小家的本地数据目录") from None
+    return {"mode": "android", **preferences, "error": mobile_notifications.unavailable_reason()}
 
 
 @app.put("/relay/app/local-notifications")
 async def update_local_notifications(body: MobileNotificationSetting):
     if not mobile_notifications:
         raise HTTPException(404, "当前服务不支持安卓通知")
-    if body.enabled and (reason := mobile_notifications.unavailable_reason()):
+    if body.source is None and body.enabled and (reason := mobile_notifications.unavailable_reason()):
         raise HTTPException(503, reason)
     try:
-        mobile_notifications.set_enabled(body.enabled)
-    except OSError:
-        raise HTTPException(503, "无法保存通知设置，请检查小家的本地数据目录")
+        mobile_notifications.set_enabled(body.enabled, body.source)
+    except (OSError, ValueError):
+        raise HTTPException(503, "无法保存通知设置，请检查小家的本地数据目录") from None
     return await local_notification_status()
 
 
@@ -1380,7 +1382,7 @@ async def test_local_notifications():
 @app.post("/relay/app/local-notifications/presence", status_code=204)
 async def update_local_notification_presence(body: MobileNotificationPresence):
     if mobile_notifications and not mobile_notifications.preview:
-        mobile_notifications.mark_presence(body.client, body.conversation)
+        mobile_notifications.mark_presence(body.client, body.conversation, body.sequence)
     return Response(status_code=204)
 
 

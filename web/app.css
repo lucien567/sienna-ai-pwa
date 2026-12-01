@@ -963,6 +963,13 @@ dialog::backdrop {
 .reading-toggle[aria-checked="true"] .reading-toggle-knob { transform: translateX(14px); }
 .reading-reader .reading-layout { padding-top: 0; }
 .reading-privacy { display: none !important; }
+#notificationSettings .settings-row { align-items: center; min-height: 44px; gap: 10px; }
+#localNotificationCategories .settings-row { border-top: 1px solid #dbbba17d; }
+#notificationSettings .notification-switch { display: inline-flex; align-items: center; min-height: 44px; padding: 5px; border: 0; background: transparent; box-shadow: none; }
+#notificationSettings .notification-switch[aria-checked="true"] .reading-toggle-track { background: #8c6c54; }
+#notificationSettings .notification-switch:focus-visible { outline: 2px solid #6f6052; outline-offset: 2px; }
+#localNotificationTest:not([hidden]) { margin-top: 12px; }
+#localNotificationStatus:empty { display: none; }
 @media (max-width:760px) {
   .reading-reader .reading-toolbar {
     gap: clamp(3px,1.5vw,8px); padding: 7px 6px 6px; max-height: 54px;

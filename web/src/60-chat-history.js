@@ -163,7 +163,15 @@ function connectStream() {
 async function enter(forceHome = false) {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
-  if (target && target.length <= 100) {
+  const bookId = link.searchParams.get("notification_book") || "";
+  if (/^[0-9a-f]{32}$/.test(bookId)) {
+    await loadConversation();
+    forceHome = false;
+    link.searchParams.delete("notification_book");
+    link.hash = "#/reading";
+    window.history.replaceState(null, "", link);
+    readingRoom.openFrom({ bookId, returnView: "home" });
+  } else if (target && target.length <= 100) {
     const previous = conversationId;
     conversationId = target;
     try {
@@ -193,7 +201,7 @@ async function enter(forceHome = false) {
   showView();
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
-    pushButton.title = "通知状态读取失败";
+    localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";
   });
 }
 

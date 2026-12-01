@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=127">
+  <link rel="stylesheet" href="app.css?v=128">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -358,16 +358,21 @@
             </article>
           </div>
         </section>
-        <section class="settings-section settings-row hidden" data-settings-category="notifications">
-          <div>
-            <h2>通知</h2>
-            <p class="muted">Lucien 回复时在锁屏上轻轻提醒你。</p>
-            <p id="localNotificationStatus" class="muted" role="status"></p>
+        <section class="settings-section hidden" id="notificationSettings" data-settings-category="notifications">
+          <h2>通知</h2>
+          <div class="settings-row"><span>通知总开关</span><button id="pushButton" type="button" class="reading-toggle notification-switch" role="switch" aria-checked="false" aria-label="通知总开关" disabled><span class="reading-toggle-track" aria-hidden="true"><span class="reading-toggle-knob"></span></span></button></div>
+          <div id="localNotificationCategories" hidden>
+            <div class="settings-row"><span>日常聊天</span><button data-notification-source="chat" type="button" class="reading-toggle notification-switch" role="switch" aria-checked="false" aria-label="日常聊天" disabled><span class="reading-toggle-track" aria-hidden="true"><span class="reading-toggle-knob"></span></span></button></div>
+            <div class="settings-row"><span>主动消息</span><small class="muted">待接入</small></div>
+            <div class="settings-row"><span>共读回复</span><button data-notification-source="reading_reply" type="button" class="reading-toggle notification-switch" role="switch" aria-checked="false" aria-label="共读回复" disabled><span class="reading-toggle-track" aria-hidden="true"><span class="reading-toggle-knob"></span></span></button></div>
+            <div class="settings-row"><span>自主批注</span><button data-notification-source="reading_annotation" type="button" class="reading-toggle notification-switch" role="switch" aria-checked="false" aria-label="自主批注" disabled><span class="reading-toggle-track" aria-hidden="true"><span class="reading-toggle-knob"></span></span></button></div>
+            <div class="settings-row"><span>记忆中心</span><small class="muted">待接入</small></div>
+            <div class="settings-row"><span>开发工作间</span><small class="muted">待接入</small></div>
+            <div class="settings-row"><span>Agent 任务</span><small class="muted">待接入</small></div>
+            <div class="settings-row"><span>微信消息</span><small class="muted">待接入</small></div>
           </div>
-          <div>
-            <button id="pushButton" class="secondary-button" type="button">通知</button>
-            <button id="localNotificationTest" class="secondary-button" type="button" hidden>测试通知</button>
-          </div>
+          <button id="localNotificationTest" class="secondary-button" type="button" hidden>测试通知</button>
+          <p id="localNotificationStatus" class="muted" role="status"></p>
         </section>
       </div>
     </section>
@@ -696,6 +701,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=145"></script>
+  <script type="module" src="app.js?v=146"></script>
 </body>
 </html>
