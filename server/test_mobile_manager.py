@@ -211,6 +211,30 @@ class MobileCheckoutTest(unittest.TestCase):
 
 
 class PreviewRefreshTest(unittest.TestCase):
+    def test_repeat_pr_preview_checks_remote_head_before_skipping_fetch(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        target = {"kind": "pr", "number": 99}
+        cached = "a" * 40
+        manager.preview = {"target": target, "commit": cached}
+        manager._github_repo = Mock(return_value="owner/repo")
+        manager._run = Mock(return_value=Mock(stdout=cached.encode() + b"\n"))
+        manager._git = Mock(return_value=Mock(returncode=0))
+        manager._resolve_target = Mock(return_value="b" * 40)
+
+        self.assertEqual(manager._resolve_preview_target(target, None), cached)
+        manager._resolve_target.assert_not_called()
+
+        manager._run.return_value.stdout = b"b" * 40
+        self.assertEqual(manager._resolve_preview_target(target, None), "b" * 40)
+        manager._resolve_target.assert_called_once_with(target, None)
+
+        manager._run.side_effect = RuntimeError("GitHub API unavailable")
+        self.assertEqual(manager._resolve_preview_target(target, None), "b" * 40)
+        self.assertEqual(manager._resolve_target.call_count, 2)
+
     def test_running_preview_resolves_latest_source_before_reusing_lease(self):
         from threading import RLock
         from unittest.mock import Mock, patch

@@ -289,6 +289,7 @@ class MobileManager:
         self.token = ensure_manager_token(self.token_path)
         self.state = self._read_json(self.state_path, {"job": None})
         self.history = self._read_json(self.history_path, {"deployments": []}).get("deployments", [])
+        self.preview_process: subprocess.Popen | None = None
         self.preview_path = self.state_dir / "preview.json"
         self.preview = self._read_json(self.preview_path, {"id": None, "status": "stopped"})
         old_job = self.state.get("job")
@@ -321,7 +322,27 @@ class MobileManager:
             if self.preview.get("status") == "running":
                 if not _health_probe(self.preview["url"]):
                     return self.stop_preview(self.preview.get("id"), automatic=True)
-            return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
+            return self._preview_info()
+
+    def _preview_info(self):
+        return {key: self.preview.get(key) for key in ("id", "status", "url", "message", "updated_at")}
+
+    def _resolve_preview_target(self, target, source):
+        cached = self.preview.get("commit")
+        if target["kind"] == "pr" and self.preview.get("target") == target and cached:
+            try:
+                repo = self._github_repo()
+                head = self._run(
+                    ["gh", "api", f"repos/{repo}/pulls/{target['number']}", "--jq", ".head.sha"],
+                    timeout=8,
+                ).stdout.decode("ascii").strip()
+                if head == cached:
+                    result = self._git("cat-file", "-e", f"{head}^{{commit}}", allow_failure=True)
+                    if result.returncode == 0:
+                        return head
+            except (RuntimeError, UnicodeError):
+                pass
+        return self._resolve_target(target, source)
 
     def start_preview(self, target, source=None):
         with self.lock:
@@ -330,7 +351,7 @@ class MobileManager:
     def _start_preview(self, normalized, source):
         if not checkout_is_clean(self.root):
             raise RuntimeError("正式代码目录有未提交改动；为保护文件，无法准备预览")
-        commit = self._resolve_target(normalized, source)
+        commit = self._resolve_preview_target(normalized, source)
         tree = self._git("rev-parse", f"{commit}^{{tree}}").stdout.decode("ascii").strip()
         same_target = self.preview.get("target") == normalized
         if same_target and self.preview.get("tree") == tree:
@@ -378,6 +399,7 @@ class MobileManager:
                  str(self.root / "server" / "mobile_preview.py"), str(preview_port)], cwd=code_root, env=env,
                 stdin=subprocess.DEVNULL, stdout=output, stderr=output, start_new_session=True, close_fds=True,
             )
+        self.preview_process = process
         self.preview = {
             "id": preview_id, "status": "running", "commit": commit, "tree": tree, "target": normalized,
             "url": f"http://127.0.0.1:{preview_port}", "port": preview_port,
@@ -389,7 +411,7 @@ class MobileManager:
         if not self._wait_preview_health(self.preview["url"], 60):
             self.stop_preview(preview_id)
             raise RuntimeError("预览版本启动失败，请检查隔离环境依赖")
-        return self.preview_status()
+        return self._preview_info()
 
     @staticmethod
     def _wait_preview_health(url, timeout):
@@ -422,7 +444,10 @@ class MobileManager:
                     and str(preview["port"]).encode() in cmdline:
                 os.killpg(process_group, 15)
                 deadline = time.monotonic() + 5
+                process = self.preview_process
                 while time.monotonic() < deadline:
+                    if process is not None and process.pid == pid:
+                        process.poll()  # Reap our child so its zombie no longer keeps the group alive.
                     try:
                         os.killpg(process_group, 0)
                     except ProcessLookupError:
@@ -432,6 +457,9 @@ class MobileManager:
                     os.killpg(process_group, 9)
         except (OSError, KeyError, ValueError, ProcessLookupError):
             pass
+        if self.preview_process is not None:
+            self.preview_process.poll()
+            self.preview_process = None
         code_root = Path(preview.get("code_root", ""))
         if code_root and _inside(code_root.resolve(), self.home / "previews"):
             self._git("worktree", "remove", "--force", str(code_root), allow_failure=True)
