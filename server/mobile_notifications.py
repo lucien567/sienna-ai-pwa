@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -12,6 +13,8 @@ import tempfile
 from time import monotonic
 from urllib.parse import urlencode
 
+
+_LOG = logging.getLogger("uvicorn.error.mobile_notifications")
 
 NOTIFICATION_SOURCES = {"chat": True, "reading_reply": True, "reading_annotation": False}
 
@@ -94,19 +97,34 @@ class MobileNotifications:
         if previous and previous[2] and sequence <= previous[2]:
             return
         self.foreground[client] = (now + 15, conversation, sequence)
+        if (previous[1] if previous else "") != conversation:
+            _LOG.info("notification_presence state=%s", "foreground" if conversation else "left")
 
     async def notify(self, source: str, conversation: str, reply: str) -> None:
         """Notify for a message already committed and published by its originating module."""
         self._expire_presence(monotonic())
         preferences = self.preferences()
-        if (preferences["enabled"] and preferences["categories"].get(source)
-                and not (conversation and any(active == conversation for _, active, _ in self.foreground.values()))):
-            await self.send(conversation, content=notification_excerpt(reply) or "小家来消息啦。")
+        if source not in NOTIFICATION_SOURCES:
+            return
+        reason = ""
+        if not preferences["enabled"]:
+            reason = "master_disabled"
+        elif not preferences["categories"][source]:
+            reason = "category_disabled"
+        elif conversation and any(active == conversation for _, active, _ in self.foreground.values()):
+            reason = "foreground"
+        if reason:
+            _LOG.info("notification_skipped source=%s reason=%s", source, reason)
+            return
+        _LOG.info("notification_triggered source=%s", source)
+        await self.send(conversation, content=notification_excerpt(reply) or "小家来消息啦。")
 
     async def send(self, conversation: str = "", *, content: str = "", test: bool = False) -> str:
         """Return a user-facing delivery error, or an empty string after submission."""
+        kind = "test" if test else "reply"
         reason = self.unavailable_reason()
         if reason:
+            _LOG.info("notification_unavailable kind=%s reason=%s", kind, reason)
             return reason
         url = f"http://127.0.0.1:{self.port}/"
         if re.fullmatch(r"reading-[0-9a-f]{32}", conversation):
@@ -114,6 +132,7 @@ class MobileNotifications:
         elif conversation:
             url += "?" + urlencode({"notification_conversation": conversation}) + "#/chat"
         action = shlex.join([shutil.which("termux-open-url"), url])
+        _LOG.info("notification_command_started kind=%s", kind)
         try:
             process = await asyncio.create_subprocess_exec(
                 shutil.which("termux-notification"),
@@ -124,20 +143,33 @@ class MobileNotifications:
                 "--sound",
                 "--action", action,
                 stdout=asyncio.subprocess.DEVNULL,
-                stderr=asyncio.subprocess.DEVNULL,
+                stderr=asyncio.subprocess.PIPE,
                 stdin=asyncio.subprocess.DEVNULL,
                 start_new_session=True,
             )
             try:
-                if await asyncio.wait_for(process.wait(), timeout=5) == 0:
-                    return ""
+                _, stderr = await asyncio.wait_for(process.communicate(), timeout=5)
             except (TimeoutError, asyncio.CancelledError):
                 try:
                     os.killpg(process.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
-                await process.wait()
+                await process.communicate()
                 raise
-        except (OSError, TimeoutError):
-            pass
-        return "无法投递安卓通知，请检查 Termux:API 是否可用、与 Termux 同源安装，以及系统通知权限"
+        except TimeoutError:
+            _LOG.warning("notification_command_timeout kind=%s timeout_s=5", kind)
+            return "Termux:API 通知调用超时（5 秒），未收到 Android API 响应"
+        except OSError as error:
+            _LOG.warning("notification_command_start_failed kind=%s errno=%s", kind, error.errno)
+            return f"无法执行 Termux:API 通知命令（系统错误 {error.errno}）"
+
+        exit_code = process.returncode
+        if exit_code == 0:
+            _LOG.info("notification_submitted kind=%s exit_code=0", kind)
+            return ""
+        permission_denied = any(word in stderr.lower() for word in (b"permission denial", b"permission denied", b"securityexception"))
+        reason = "permission_denied" if permission_denied else "command_failed"
+        _LOG.warning("notification_command_failed kind=%s exit_code=%s reason=%s", kind, exit_code, reason)
+        if permission_denied:
+            return f"Android 拒绝 Termux:API 通知调用（退出码 {exit_code}），请检查应用通知权限"
+        return f"Termux:API 通知命令执行失败（退出码 {exit_code}），可查看小家服务日志"

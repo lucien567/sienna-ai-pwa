@@ -96,7 +96,8 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             patch("server.mobile_notifications.shutil.which", side_effect=lambda name: f"/termux/bin/{name}"),
             patch("server.mobile_notifications.asyncio.create_subprocess_exec") as spawn,
         ):
-            spawn.return_value.wait = AsyncMock(return_value=0)
+            spawn.return_value.communicate = AsyncMock(return_value=(None, b""))
+            spawn.return_value.returncode = 0
             self.assertEqual(await notifier.send("chat '&", content="早安"), "")
             args = spawn.call_args.args
             self.assertEqual(args[0], "/termux/bin/termux-notification")
@@ -116,7 +117,8 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             patch("server.mobile_notifications.shutil.which", side_effect=lambda name: f"/termux/bin/{name}"),
             patch("server.mobile_notifications.asyncio.create_subprocess_exec") as spawn,
         ):
-            spawn.return_value.wait = AsyncMock(return_value=0)
+            spawn.return_value.communicate = AsyncMock(return_value=(None, b""))
+            spawn.return_value.returncode = 0
             await notifier.send(f"reading-{book}", content="共读回复")
             args = spawn.call_args.args
             self.assertEqual(shlex.split(args[args.index("--action") + 1])[-1],
@@ -135,7 +137,8 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             patch("server.mobile_notifications.asyncio.wait_for") as wait_for,
             patch("server.mobile_notifications.os.killpg") as kill,
         ):
-            spawn.return_value.wait = AsyncMock(return_value=0)
+            spawn.return_value.communicate = AsyncMock(return_value=(None, b""))
+            spawn.return_value.returncode = 0
             spawn.return_value.pid = 123
 
             async def timeout(awaitable, timeout):
@@ -143,5 +146,20 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
                 raise asyncio.TimeoutError
 
             wait_for.side_effect = timeout
-            self.assertIn("权限", await notifier.send(test=True))
+            self.assertIn("超时（5 秒）", await notifier.send(test=True))
             kill.assert_called_once()
+
+    async def test_termux_api_error_reports_exit_code_without_logging_raw_output(self):
+        notifier = MobileNotifications(Path("unused"), "18788")
+        with (
+            patch("server.mobile_notifications.shutil.which", side_effect=lambda name: f"/termux/bin/{name}"),
+            patch("server.mobile_notifications.asyncio.create_subprocess_exec") as spawn,
+            self.assertLogs("uvicorn.error.mobile_notifications", level="WARNING") as logs,
+        ):
+            spawn.return_value.returncode = 3
+            spawn.return_value.communicate = AsyncMock(return_value=(None, b"Permission Denial: private detail"))
+            error = await notifier.send(test=True)
+            self.assertIn("退出码 3", error)
+            self.assertIn("拒绝", error)
+            self.assertIn("permission_denied", logs.output[0])
+            self.assertNotIn("private detail", logs.output[0])

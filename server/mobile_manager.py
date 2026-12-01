@@ -900,8 +900,14 @@ class MobileManager:
     def _start_service(self):
         script = self.root / "scripts" / "start-reading-mobile.sh"
         log = self.state_dir / "supervisor.log"
+        env = self._env()
+        # Android's Termux:API helper needs the host runtime when launched from PRoot.
+        for key in ("ANDROID_ROOT", "ANDROID_DATA", "ANDROID_ART_ROOT", "ANDROID_I18N_ROOT",
+                    "ANDROID_TZDATA_ROOT", "BOOTCLASSPATH", "DEX2OATBOOTCLASSPATH"):
+            if value := os.environ.get(key):
+                env[key] = value
         with log.open("ab") as output:
-            subprocess.Popen(["sh", str(script)], cwd=self.root, env=self._env(), stdin=subprocess.DEVNULL,
+            subprocess.Popen(["sh", str(script)], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
                              stdout=output, stderr=output, start_new_session=True, close_fds=True)
 
     def _wait_health(self):

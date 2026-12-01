@@ -18,6 +18,25 @@ from server.mobile_manager import (
 
 
 class MobileManagerSafetyTest(unittest.TestCase):
+    def test_formal_start_preserves_android_runtime_without_widening_preview_environment(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = MobileManager.__new__(MobileManager)
+            manager.root = root
+            manager.state_dir = root
+            manager._env = Mock(return_value={"PATH": "/usr/bin"})
+            with (
+                patch.dict(os.environ, {"ANDROID_ART_ROOT": "/apex/com.android.art", "BOOTCLASSPATH": "platform.jar"}),
+                patch("server.mobile_manager.subprocess.Popen") as spawn,
+            ):
+                manager._start_service()
+            env = spawn.call_args.kwargs["env"]
+            self.assertEqual(env["ANDROID_ART_ROOT"], "/apex/com.android.art")
+            self.assertEqual(env["BOOTCLASSPATH"], "platform.jar")
+
     def test_importing_router_does_not_open_manager_state(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
