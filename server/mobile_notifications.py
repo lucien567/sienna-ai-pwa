@@ -96,7 +96,7 @@ class MobileNotifications:
         previous = self.foreground.get(client)
         if previous and previous[2] and sequence <= previous[2]:
             return
-        self.foreground[client] = (now + 15, conversation, sequence)
+        self.foreground[client] = (now + 8, conversation, sequence)
         if (previous[1] if previous else "") != conversation:
             _LOG.info("notification_presence state=%s", "foreground" if conversation else "left")
 

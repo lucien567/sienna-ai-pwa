@@ -84,9 +84,11 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             notifier = MobileNotifications(Path(directory) / "enabled", "18788")
             notifier.set_enabled(True)
-            with patch("server.mobile_notifications.monotonic", side_effect=[0, 15]):
+            with patch("server.mobile_notifications.monotonic", side_effect=[0, 7.9, 8]):
                 notifier.mark_presence("tab-a", "main")
                 with patch.object(notifier, "send", new_callable=AsyncMock) as send:
+                    await notifier.notify("chat", "main", "**早安**")
+                    send.assert_not_awaited()
                     await notifier.notify("chat", "main", "**早安**")
                     send.assert_awaited_once_with("main", content="早安")
 

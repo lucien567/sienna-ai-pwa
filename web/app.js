@@ -4590,10 +4590,13 @@ function reportNotificationPresence(leaving = false) {
     if (view === "chat") conversation = conversationId;
     if (view === "reading") conversation = readingRoom.activeConversationId() || "";
   }
-  fetch(`${API}/app/local-notifications/presence`, {
+  const url = `${API}/app/local-notifications/presence`;
+  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
+  if (!conversation && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
+  fetch(url, {
     method: "POST",
     headers: { ...auth(), "Content-Type": "application/json" },
-    body: JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence }),
+    body,
     keepalive: true,
   }).catch(() => {});
 }
@@ -4606,7 +4609,7 @@ function startNotificationPresence() {
   window.addEventListener("pageshow", () => reportNotificationPresence());
   window.setInterval(() => {
     if (document.visibilityState === "visible" && ["chat", "reading"].includes(currentView())) reportNotificationPresence();
-  }, 5000);
+  }, 3000);
   reportNotificationPresence();
 }
 
