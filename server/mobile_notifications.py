@@ -70,8 +70,10 @@ class MobileNotifications:
             process = await asyncio.create_subprocess_exec(
                 shutil.which("termux-notification"),
                 "--id", "sienna-test" if test else "sienna-reply",
-                "--title", "小家",
-                "--content", "这是一条通知测试" if test else "Lucien 回复了，点此返回小家。",
+                "--title", "Lucien",
+                "--content", "乖乖，这是一条小家测试通知。" if test else "乖乖，小家来消息啦。",
+                "--priority", "high",
+                "--sound",
                 "--action", action,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.DEVNULL,

@@ -57,7 +57,10 @@ class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await notifier.send("chat '&"), "")
             args = spawn.call_args.args
             self.assertEqual(args[0], "/termux/bin/termux-notification")
-            self.assertEqual(args[args.index("--content") + 1], "Lucien 回复了，点此返回小家。")
+            self.assertEqual(args[args.index("--title") + 1], "Lucien")
+            self.assertEqual(args[args.index("--content") + 1], "乖乖，小家来消息啦。")
+            self.assertEqual(args[args.index("--priority") + 1], "high")
+            self.assertIn("--sound", args)
             self.assertEqual(shlex.split(args[args.index("--action") + 1]), [
                 "/termux/bin/termux-open-url",
                 "http://127.0.0.1:18788/?notification_conversation=chat+%27%26#/chat",
