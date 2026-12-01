@@ -173,7 +173,7 @@ class ReplyCoordinator:
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
-        mobile_notify_reply: Callable[[str], Awaitable[None]] | None = None,
+        mobile_notify_reply: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -1085,7 +1085,7 @@ class ReplyCoordinator:
             if not conversation_id.startswith("reading-"):
                 try:
                     if self.mobile_notify_reply:
-                        await self.mobile_notify_reply(conversation_id)
+                        await self.mobile_notify_reply(conversation_id, str(assistant["text"] or ""))
                     elif not publication["active_subscribers"]:
                         await self.executor.notify_reply(int(assistant["id"]))
                 except Exception:

@@ -3,12 +3,27 @@
 import asyncio
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import signal
 import tempfile
 from time import monotonic
 from urllib.parse import urlencode
+
+
+def notification_excerpt(reply: str) -> str:
+    text = reply.replace("\x00", "")
+    text = re.sub(r"(?m)^[ \t]*(?:`{3,}|~{3,}).*$", "", text)
+    text = re.sub(r"(?m)^[ \t]*(?:(?:[-*_][ \t]*){3,}|={3,})$", "", text)
+    text = re.sub(r"(?m)^[ \t]*(?:>[ \t]*)+", "", text)
+    text = re.sub(r"(?m)^[ \t]*(?:#{1,6}|[-+*]|\d+[.)])[ \t]+", "", text)
+    text = re.sub(r"(?m)[ \t]+#+[ \t]*$", "", text)
+    text = re.sub(r"!?\[([^\]\n]*)\]\((?:[^()\n]|\([^()\n]*\))*\)", r"\1", text)
+    for marker in (r"`+", r"\*{1,3}", r"_{1,3}", r"~~"):
+        text = re.sub(rf"({marker})(?=\S)(.+?)(?<=\S)\1", r"\2", text)
+    text = " ".join(text.split())
+    return text[:10].rstrip() + "…" if len(text) > 10 else text
 
 
 class MobileNotifications:
@@ -52,12 +67,12 @@ class MobileNotifications:
         else:
             self.foreground.pop(client, None)
 
-    async def notify_reply(self, conversation: str) -> None:
+    async def notify_reply(self, conversation: str, reply: str) -> None:
         self._expire_presence(monotonic())
         if self.enabled() and not any(active == conversation for _, active in self.foreground.values()):
-            await self.send(conversation)
+            await self.send(conversation, content=notification_excerpt(reply) or "小家来消息啦。")
 
-    async def send(self, conversation: str = "", *, test: bool = False) -> str:
+    async def send(self, conversation: str = "", *, content: str = "", test: bool = False) -> str:
         """Return a user-facing delivery error, or an empty string after submission."""
         reason = self.unavailable_reason()
         if reason:
@@ -71,7 +86,7 @@ class MobileNotifications:
                 shutil.which("termux-notification"),
                 "--id", "sienna-test" if test else "sienna-reply",
                 "--title", "Lucien",
-                "--content", "乖乖，这是一条小家测试通知。" if test else "乖乖，小家来消息啦。",
+                "--content", "乖乖，这是一条小家测试通知。" if test else content,
                 "--priority", "high",
                 "--sound",
                 "--action", action,
