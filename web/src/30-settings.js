@@ -425,8 +425,8 @@ function showSettingsCategory(category = "") {
 }
 
 const memoryRecallForm = document.querySelector("#memoryRecallForm");
-const recallModelFields = ["embedding", "reranker"];
-const recallNumberFields = ["candidate_count", "min_relevance", "token_budget", "timeout_ms", "cooldown_seconds"];
+const recallModelFields = ["embedding"];
+const recallNumberFields = ["token_budget", "timeout_ms"];
 
 async function loadMemoryRecallSettings() {
   const fieldset = memoryRecallForm.querySelector("fieldset");

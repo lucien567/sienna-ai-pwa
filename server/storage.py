@@ -272,6 +272,31 @@ class ChatStorage:
                  for memory_id, updated_at, content, vector in entries],
             )
 
+    def breath_lexical_hits(self, terms):
+        self.initialize()
+        if not terms:
+            return {}
+        with self._database() as db:
+            # FTS is an optional acceleration; LIKE remains available on older SQLite builds.
+            try:
+                db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS breath_fts USING fts5(content, tokenize='trigram')")
+                db.execute("CREATE TRIGGER IF NOT EXISTS breath_fts_insert AFTER INSERT ON long_term_memories BEGIN INSERT INTO breath_fts(rowid,content) VALUES(new.id,new.content); END")
+                db.execute("CREATE TRIGGER IF NOT EXISTS breath_fts_update AFTER UPDATE OF content ON long_term_memories BEGIN DELETE FROM breath_fts WHERE rowid=old.id; INSERT INTO breath_fts(rowid,content) VALUES(new.id,new.content); END")
+                db.execute("CREATE TRIGGER IF NOT EXISTS breath_fts_delete AFTER DELETE ON long_term_memories BEGIN DELETE FROM breath_fts WHERE rowid=old.id; END")
+                db.execute("INSERT INTO breath_fts(rowid,content) SELECT id,content FROM long_term_memories WHERE id NOT IN (SELECT rowid FROM breath_fts)")
+                phrases = list(dict.fromkeys(terms + [a + b[-1] for a,b in zip(terms,terms[1:]) if len(a)==len(b)==2 and a[-1]==b[0]]))
+                match = " OR ".join('"' + term.replace('"','""') + '"' for term in phrases if len(term)>=3)
+                full = {row[0] for row in db.execute("SELECT rowid FROM breath_fts WHERE breath_fts MATCH ?", (match,))} if match else set()
+            except sqlite3.OperationalError:
+                full = set()
+            scores = {}
+            for term in terms:
+                for row in db.execute("SELECT id FROM long_term_memories WHERE archived=0 AND lower(content) LIKE ?", ("%"+term+"%",)):
+                    scores[row[0]] = scores.get(row[0],0)+1
+            for mid in full:
+                scores[mid] = scores.get(mid,0)+1
+            return scores
+
     def current_memory_versions(self, ids: list[int]) -> dict[int, str]:
         self.initialize()
         if not ids:
@@ -279,7 +304,7 @@ class ChatStorage:
         placeholders = ",".join("?" for _ in ids)
         with self._database() as db:
             return dict(db.execute(
-                f"SELECT id, updated_at FROM long_term_memories WHERE id IN ({placeholders})", ids,
+                f"SELECT id, updated_at FROM long_term_memories WHERE archived=0 AND id IN ({placeholders})", ids,
             ).fetchall())
 
     def get_memory_recall_settings(self) -> dict:

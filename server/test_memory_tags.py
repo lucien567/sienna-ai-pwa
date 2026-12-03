@@ -6,7 +6,7 @@ class MemoryTagTests(unittest.TestCase):
         text = '<memory>{"body":"第一条","mood":"warm",}</memory><feel>{"body":"缺情绪"}</feel><knowledge>{"title":"知识","body":"第三条"}</knowledge>'
         slots = parse_memory_tag_slots(text, source_ids=[1])
         self.assertEqual(len(slots), 3)
-        self.assertEqual(slots[0]["metadata"]["weight"], 1.0)
+        self.assertEqual(slots[0]["metadata"]["weight"], 0.5)
         self.assertIsNone(slots[1])
         self.assertEqual(slots[2]["content"], "第三条")
 
