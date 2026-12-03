@@ -100,6 +100,7 @@ class DreamService:
             db.execute("BEGIN IMMEDIATE")
             old=settings_from_db(db)
             c=validate_settings(raw,config_from_db(db)["drives"])
+            if c["conversation_id"].startswith("reading-"): raise ValueError("梦境主会话须为聊天会话")
             if c["conversation_id"] and not db.execute("SELECT 1 FROM conversations WHERE id=?",(c["conversation_id"],)).fetchone():
                 raise ValueError("主会话不存在")
             decay_dreams(db,settings=old)
@@ -175,6 +176,7 @@ class DreamService:
             db.execute("UPDATE dream_runs SET status='succeeded',finished_at=?,memory_id=? WHERE id=?",(now,row["id"],run["id"]))
             return row["id"]
     async def tick(self,manual=False):
+        if self.lock.locked(): return {"status":"not_eligible"}
         async with self.lock:
             run=await asyncio.to_thread(self._claim,manual,now_utc())
             if not run: return {"status":"not_eligible"}

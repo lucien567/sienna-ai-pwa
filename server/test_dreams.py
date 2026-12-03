@@ -1,0 +1,70 @@
+import asyncio
+import tempfile
+import unittest
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from server.storage import ChatStorage
+from server.dreams import DEFAULTS, DreamService, decay_dreams, parse_topics, stamp, window
+from server.thoughts import ThoughtPool
+
+class DreamTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp=tempfile.TemporaryDirectory()
+        self.storage=ChatStorage(Path(self.tmp.name)/"test.sqlite")
+        self.storage.initialize()
+    def tearDown(self):
+        self.tmp.cleanup()
+    def test_decay_and_pin(self):
+        t=datetime(2026,1,1,0,tzinfo=timezone.utc)
+        with self.storage._database() as db:
+            row,_=self.storage._create_memory(db,"一场想象的梦",None,[],"experience",stamp(t),
+                {"memory_type":"dream","title":"梦","weight":.5})
+            plain,_=self.storage._create_memory(db,"经历",None,[],"experience",stamp(t),
+                {"memory_type":"memory","mood":"warm","weight":.5})
+            mid=row["id"]
+            decay_dreams(db,t+timedelta(hours=12))
+            def weight(i): return db.execute("SELECT weight FROM long_term_memories WHERE id=?",(i,)).fetchone()[0]
+            self.assertAlmostEqual(weight(mid),.5*__import__("math").exp(-1))
+            self.assertEqual(weight(plain["id"]),.5)
+            db.execute("UPDATE long_term_memories SET pinned=1 WHERE id=?",(mid,))
+            decay_dreams(db,t+timedelta(hours=24))
+            self.assertAlmostEqual(weight(mid),.5*__import__("math").exp(-1))
+            db.execute("UPDATE long_term_memories SET pinned=0 WHERE id=?",(mid,))
+            decay_dreams(db,t+timedelta(hours=48))
+            self.assertAlmostEqual(weight(mid),.15)
+            self.assertEqual(db.execute("SELECT content FROM long_term_memories WHERE id=?",(mid,)).fetchone()[0],"一场想象的梦")
+    def test_window_and_topics(self):
+        t=datetime(2026,1,1,0,tzinfo=timezone.utc)
+        self.assertTrue(window(t,DEFAULTS))
+        self.assertFalse(window(t+timedelta(hours=8),DEFAULTS))
+        self.assertEqual(len(parse_topics('<topics>[{},{},{},{}]</topics>')),3)
+    def test_scheduler_and_manual_generation(self):
+        async def generate(prompt,conversation_id,settings):
+            self.assertIn("不是聊天回复",prompt)
+            return '<dream>{"title":"图书馆","body":"梦里我走进一座图书馆。"}</dream><topics>[{"body":"我想继续探索图书馆","keywords":["图书馆"],"drive":"explore"}]</topics>'
+        service=DreamService(self.storage,generate)
+        t=datetime.now(timezone.utc)-timedelta(hours=4)
+        with self.storage._database() as db:
+            db.execute("INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES('main','sienna','user','今天聊书',?)",(stamp(t),))
+        result=asyncio.run(service.tick(manual=True))
+        self.assertEqual(result["status"],"succeeded")
+        row=self.storage.read_memory(result["memory_id"])
+        self.assertEqual(row["memory_type"],"dream")
+        self.assertEqual(row["weight"],.5)
+        self.assertEqual(len(ThoughtPool(self.storage).list()),1)
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM messages").fetchone()[0],1)
+        c=service.settings()
+        c.update(start_hour=0,end_hour=23,interval_hours=20)
+        service.save_settings(c)
+        self.assertIsNone(service._claim(False,datetime.now(timezone.utc)))
+    def test_failure_retry(self):
+        async def generate(*args): return "bad response"
+        service=DreamService(self.storage,generate)
+        t=datetime.now(timezone.utc)-timedelta(hours=4)
+        with self.storage._database() as db:
+            db.execute("INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES('main','sienna','user','你好',?)",(stamp(t),))
+        result=asyncio.run(service.tick(manual=True))
+        self.assertEqual(result["status"],"failed")
+        self.assertEqual(service.history()[0]["status"],"failed")
+        self.assertIsNone(service._claim(False,datetime.now(timezone.utc)))
