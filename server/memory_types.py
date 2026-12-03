@@ -1,5 +1,6 @@
 """Shared rock-layer record schema. Legacy rows retain unknown mood rather than inventing one."""
 import math
+import re
 from datetime import datetime, timezone
 
 MOODS = ("warm", "sweet", "calm", "flutter", "fire", "hope", "joy", "yearn",
@@ -15,7 +16,7 @@ def validate_memory_metadata(value, *, legacy=False, moods=MOODS):
         raise ValueError("记忆分类无效")
     mood, intensity, weight, pinned, title = (value.get(k) for k in ("mood", "intensity", "weight", "pinned", "title"))
     if category in ("memory", "feel"):
-        if mood not in moods and not (legacy and (mood is None or (isinstance(mood, str) and __import__("re").fullmatch(r"[a-z][a-z0-9_]{0,31}", mood)))):
+        if mood not in moods and not (legacy and (mood is None or (isinstance(mood, str) and re.fullmatch(r"[a-z][a-z0-9_]{0,31}", mood)))):
             raise ValueError("情绪必须从已注册选项中选择")
     elif mood is not None:
         raise ValueError("梦境和知识不使用情绪字段")

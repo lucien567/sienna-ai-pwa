@@ -37,7 +37,7 @@ DEFAULTS = {
                       links=links.split(), fallback=links.split()[0], stimulus=.03)
               for k,label,links in MOOD_ROWS},
     "actions": {
-        "chat": {"label":"实际交流", "satisfy":{"social":.90}, "inhibit":{}},
+        "chat": {"label":"实际交流", "satisfy":{"social":.97}, "inhibit":{}, "stimulate":{"solitude":.01}},
         "read": {"label":"阅读", "satisfy":{"reflection":.70,"solitude":.90}, "inhibit":{"intimacy":.95}},
         "write": {"label":"写随记", "satisfy":{"reflection":.70}, "inhibit":{"intimacy":.95}},
         "browse": {"label":"探索", "satisfy":{"explore":.70,"boredom":.90}, "inhibit":{"intimacy":.95}},
@@ -46,6 +46,7 @@ DEFAULTS = {
         "rest": {"label":"休息", "satisfy":{"solitude":.70}, "inhibit":{}},
     },
     "cross": {},
+    "satisfaction_levels":{"light":.90,"medium":.70,"full":.45},
     "fatigue_links":{"possess":.15,"solitude":.10},
     "timezone":"Asia/Shanghai", "night_start":0, "night_end":6,
     "fatigue_growth":.025, "fatigue_recovery":.08,
@@ -54,6 +55,9 @@ DEFAULTS = {
     "max_effect":.20, "round_effect":.30, "max_dimensions":3, "max_feels":3,
     "distill_recent_hours":3,
 }
+for action in DEFAULTS["actions"].values():
+    action.setdefault("stimulate",{})
+
 for k,actions in {
     "explore":["browse"],"reflection":["read","write"],"social":["chat","call"],
     "intimacy":["chat","call"],"duty":["chat"],"possess":["chat","call"],
@@ -127,10 +131,14 @@ def validate_config(value):
         ident(k)
         if not isinstance(v,dict): raise ValueError("行动配置无效")
         c["actions"][k]=dict(label=label(v.get("label")),satisfy=factors(v.get("satisfy",{}),allowed),
-                            inhibit=factors(v.get("inhibit",{}),allowed))
+                            inhibit=factors(v.get("inhibit",{}),allowed),
+                            stimulate=factors(v.get("stimulate",{}),allowed,-.20,.20))
     if not isinstance(c["cross"],dict) or set(c["cross"])-set(c["drives"]): raise ValueError("交叉联动无效")
     c["cross"]={k:factors(v,c["drives"],-1,1) for k,v in c["cross"].items()}
     c["fatigue_links"]=factors(c["fatigue_links"],c["drives"],-1,1)
+    c["satisfaction_levels"]=factors(c["satisfaction_levels"], {"light","medium","full"})
+    if set(c["satisfaction_levels"])!={"light","medium","full"} or not c["satisfaction_levels"]["full"] <= c["satisfaction_levels"]["medium"] <= c["satisfaction_levels"]["light"]:
+        raise ValueError("满足等级无效")
     try: ZoneInfo(c["timezone"])
     except (KeyError,TypeError,ValueError): raise ValueError("时区无效")
     for k,lo,hi in [("night_start",0,23),("night_end",0,23),("stable_minutes",1,60),
@@ -305,6 +313,17 @@ class DriveEngine:
             s["intent_until"]=None
             save_state(db,s)
         return c
+    def reset_config(self):
+        old=self.config()
+        c=copy.deepcopy(DEFAULTS)
+        # Retain custom IDs and historical labels, disabling custom categories.
+        for k,v in old["drives"].items():
+            if k not in c["drives"]: c["drives"][k]=dict(v,enabled=False)
+        for k,v in old["moods"].items():
+            if k not in c["moods"]: c["moods"][k]=dict(v,enabled=False)
+        for k,v in old["actions"].items():
+            if k not in c["actions"]: c["actions"][k]=v
+        return self.save_config(c)
     def snapshot(self):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -327,14 +346,24 @@ class DriveEngine:
             if not entry or not receipt(db,"action:"+source,now): return s
             before=dict(s["values"],fatigue=s["fatigue"])
             allowed=set(active_drives(c))|{"fatigue"}
-            for field in ("satisfy","inhibit"):
-                for k,f in entry[field].items():
+            satisfy=dict(entry["satisfy"])
+            # Optional model assessment is only applied to an independently confirmed action.
+            if action=="chat" and isinstance(degree,dict):
+                level=degree.get("level")
+                keys=degree.get("drives")
+                if isinstance(level,str) and level in c["satisfaction_levels"] and isinstance(keys,list):
+                    keys=list(dict.fromkeys(k for k in keys if isinstance(k,str) and k in active_drives(c)))[:c["max_dimensions"]]
+                    for k in keys:
+                        satisfy[k]=c["satisfaction_levels"][level]
+            for k,v in entry.get("stimulate",{}).items():
+                if k in allowed: change(s,k,v)
+            for field, mapping in (("satisfy",satisfy),("inhibit",entry["inhibit"])):
+                for k,f in mapping.items():
                     if k in allowed:
                         value=s["fatigue"] if k=="fatigue" else s["values"][k]
-                        factor=f if degree is None or field=="inhibit" else number(degree)
-                        change(s,k,value*(factor-1))
+                        change(s,k,value*(f-1))
             # Cross links are proportional to actual satisfaction, not to a mere intention.
-            for k in entry["satisfy"]:
+            for k in satisfy:
                 if k not in c["drives"] or k not in allowed: continue
                 drop=max(0,before[k]-s["values"][k])
                 for other,mult in c["cross"].get(k,{}).items():
@@ -356,4 +385,14 @@ class DriveEngine:
                 "参考关系（不是强制映射）："+json.dumps({k:{"label":v["label"],"links":v["links"]} for k,v in c["moods"].items() if v["enabled"]},ensure_ascii=False)
                 +"；驱动力："+json.dumps({k:v["label"] for k,v in c["drives"].items() if v["enabled"]},ensure_ascii=False)
                 +"。例：尴尬想解释可增加 social，尴尬于亲昵可增加 intimacy；愉快交流可降低 anger。"
-                +"当前行动倾向只是参考，不是指令；不得声称完成未实际发生的行动。")
+                +"当前行动倾向只是参考，不是指令；不得声称完成未实际发生的行动。"
+                +'若实际交流使某些驱动力获得明显满足，可追加一次 <satisfy>{"level":"light","drives":["social"]}</satisfy>；等级 light/medium/full，最多三个当前启用维度。仅评价已经发生的真实交流，不评价想象或未完成行动；没有则不输出。后台整理不使用 satisfy。 ')
+
+
+def parse_satisfaction(text):
+    match=re.search(r"<satisfy>(.*?)</satisfy>",text,re.S)
+    if not match or len(match[1])>2000: return None
+    try:
+        value=json.loads(match[1])
+        return value if isinstance(value,dict) else None
+    except (ValueError,RecursionError): return None

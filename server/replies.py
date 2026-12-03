@@ -23,7 +23,7 @@ from server.model_input import ModelInput, context_items as model_input_context_
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
 from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
-from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods
+from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, parse_satisfaction
 from server.memory_tags import emit_instructions
 from server.xinchao_bridge import bridge_display_text
 
@@ -1071,7 +1071,7 @@ class ReplyCoordinator:
                     _LOG.warning("Thought write failed", exc_info=True)
             if effective_memory_eligible and not independent_auto and source_sender_id == "sienna" and reply_text.strip() not in {"", "[SKIP]"}:
                 try:
-                    await asyncio.to_thread(DriveEngine(self.storage).complete, "chat", f"reply:{assistant_row['id']}")
+                    await asyncio.to_thread(DriveEngine(self.storage).complete, "chat", f"reply:{assistant_row['id']}", parse_satisfaction(raw_mind_reply))
                 except Exception:
                     _LOG.warning("Drive action receipt failed", exc_info=True)
             recordable = source_sender_id == "sienna" or (

@@ -1064,6 +1064,11 @@ def update_drive_registry(body: dict):
     except (ValueError, TypeError, KeyError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
+@app.post("/relay/app/settings/drives/reset")
+def reset_drive_registry():
+    from server.drives import DriveEngine
+    return {"settings": DriveEngine(storage).reset_config()}
+
 @app.get("/relay/app/memory-center/thoughts")
 def list_thought_pool(history: bool = False):
     from server.thoughts import ThoughtPool
