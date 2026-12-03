@@ -18,6 +18,38 @@ from server.mobile_manager import (
 
 
 class MobileManagerSafetyTest(unittest.TestCase):
+    def test_stop_failure_does_not_restore_a_database_before_checkout(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = MobileManager(root / "code", root / "data", root / "data" / "relay.db", root)
+            manager.state["job"] = {"id": "test"}
+            manager._head = Mock(return_value="a" * 40)
+            manager._resolve_target = Mock(return_value="b" * 40)
+            manager._stop_service = Mock(side_effect=RuntimeError("小家服务未能安全停止"))
+            manager._restore = Mock()
+            with patch("server.mobile_manager.checkout_is_clean", return_value=True):
+                manager._deploy("test", {"kind": "pr", "number": 100}, None)
+            manager._restore.assert_not_called()
+            self.assertEqual(manager.state["job"]["phase"], "failed")
+
+    def test_restore_requires_service_to_stop_before_checkout(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._set_phase = Mock()
+        manager._stop_service = Mock(side_effect=RuntimeError("小家服务未能安全停止"))
+        manager._git = Mock()
+        manager._install_dependencies = Mock()
+        manager._start_service = Mock()
+        manager._wait_health = Mock(return_value=True)
+        with self.assertRaisesRegex(RuntimeError, "小家服务未能安全停止"):
+            manager._restore("test", "a" * 40, None)
+        manager._git.assert_not_called()
+
     def test_formal_start_preserves_android_runtime_without_widening_preview_environment(self):
         from unittest.mock import Mock, patch
         from server.mobile_manager import MobileManager
@@ -429,6 +461,9 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._fetch_main = Mock(return_value="a" * 40)
         manager._is_ancestor = Mock(return_value=False)
         manager._git = Mock()
+        manager._install_dependencies = Mock()
+        manager._start_service = Mock()
+        manager._wait_health = Mock(return_value=True)
         with self.assertRaises(RuntimeError):
             manager.sync_workspace("/example")
         manager._git.assert_not_called()

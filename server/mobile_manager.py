@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import hashlib
 import hmac
 import json
+import logging
 import os
 from pathlib import Path
 import re
@@ -554,11 +555,11 @@ class MobileManager:
             env["GH_CONFIG_DIR"] = gh_config
         return env
 
-    def _run(self, args, *, timeout=30, cwd=None, allow_failure=False):
+    def _run(self, args, *, timeout=30, cwd=None, allow_failure=False, stderr=subprocess.DEVNULL):
         try:
             result = self.command_runner(
                 args, cwd=cwd or self.root, env=self._env(), stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=False,
+                stdout=subprocess.PIPE, stderr=stderr, timeout=timeout, check=False,
             )
         except (OSError, ValueError, subprocess.TimeoutExpired) as error:
             raise RuntimeError("运行环境不可用或操作超时") from error
@@ -903,8 +904,15 @@ class MobileManager:
 
     def _stop_service(self):
         self._set_phase(self.state["job"]["id"], "stopping", "正在停止小家服务。")
-        result = self._run(["sh", str(self.root / "scripts" / "stop-reading-mobile.sh")], timeout=30, allow_failure=True)
+        result = self._run(
+            ["sh", str(self.root / "scripts" / "stop-reading-mobile.sh")],
+            timeout=30, allow_failure=True, stderr=subprocess.PIPE,
+        )
         if result.returncode:
+            logging.getLogger(__name__).error(
+                "Mobile service stop failed (exit %d): %s",
+                result.returncode, result.stderr.decode("utf-8", errors="replace").strip(),
+            )
             raise RuntimeError("小家服务未能安全停止")
 
     def _start_service(self):
@@ -945,8 +953,7 @@ class MobileManager:
 
     def _restore(self, job_id, previous, backup):
         self._set_phase(job_id, "restoring", "部署失败，正在恢复之前的代码版本。")
-        with suppress(Exception):
-            self._stop_service()
+        self._stop_service()
         self._git("checkout", "--detach", previous, timeout=60)
         if backup:
             backup_path = Path(backup)
@@ -1001,7 +1008,7 @@ class MobileManager:
         except Exception as error:
             job = self.state.get("job") or {}
             safe_message = str(error) if isinstance(error, RuntimeError) else "部署过程遇到未预期错误"
-            if previous and stage not in {"preflight", "database_backup"}:
+            if previous and stage not in {"preflight", "database_backup", "service_stop"}:
                 try:
                     self._restore(job_id, previous, backup)
                     job = self.state["job"]
