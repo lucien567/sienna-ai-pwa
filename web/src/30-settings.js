@@ -27,7 +27,7 @@ const REASONING_LABELS = {
 };
 const SETTINGS_TITLES = {
   connections: "连接与服务",
-  model: "对话模型",
+  model: "模型管理",
   memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
@@ -132,6 +132,15 @@ function updateModelPill() {
   document.querySelector("#modelPill").title = label;
 }
 
+function modelConnectionLabel(config, profile) {
+  const connectionId = item => item.connection_id || item.id;
+  const sameAddress = [...new Set(config.profiles
+    .filter(item => item.base_url === profile.base_url).map(connectionId))].sort();
+  return sameAddress.length > 1
+    ? `${profile.base_url} · 连接 ${sameAddress.indexOf(connectionId(profile)) + 1}`
+    : profile.base_url;
+}
+
 function availableChatModels() {
   const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
@@ -142,8 +151,9 @@ function availableChatModels() {
       provider_label: "Codex",
     };
   });
-  for (const config of settingsData.filter(item => item.ready && !localCliHint(item.provider_id))) {
+  for (const config of settingsData.filter(item => !localCliHint(item.provider_id))) {
     if (config.provider_id === "claude_code_cli") {
+      if (!config.ready) continue;
       items.push({
         provider_id: config.provider_id,
         model: config.model || "",
@@ -160,6 +170,7 @@ function availableChatModels() {
         model: profile.model,
         display_name: profile.model,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
+        connection_label: modelConnectionLabel(config, profile),
       });
     }
   }
@@ -183,7 +194,7 @@ function renderSummaryModelSettings() {
   const choices = availableChatModels().map(item => {
     const option = document.createElement("option");
     option.value = summaryModelValue(item);
-    option.textContent = item.provider_label + " · " + item.display_name;
+    option.textContent = [item.provider_label, item.display_name, item.connection_label].filter(Boolean).join(" · ");
     return option;
   });
   field.replaceChildren(follow, ...choices);
@@ -244,7 +255,7 @@ function renderModelSheet(filter = "") {
   const active = activeChatModel();
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
-  const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const visible = items.filter(item => `${item.display_name} ${item.provider_label} ${item.connection_label || ""}`.toLocaleLowerCase("zh-CN").includes(query));
   const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
   const efforts = capability?.supported_reasoning_efforts || [];
   const signature = JSON.stringify([query, items.length, active, visible, efforts]);
@@ -262,7 +273,7 @@ function renderModelSheet(filter = "") {
     button.setAttribute("aria-selected", String(selected));
     button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
     button.querySelector("strong").textContent = item.display_name;
-    button.querySelector("small").textContent = item.provider_label;
+    button.querySelector("small").textContent = [item.provider_label, item.connection_label].filter(Boolean).join(" · ");
     button.addEventListener("click", () => selectChatModel(item, button));
     return button;
   }));
@@ -297,6 +308,11 @@ function renderModelSheet(filter = "") {
 }
 
 async function switchChatProvider(item) {
+  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+    const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
+    if (!response.ok) throw new Error("模型配置切换失败。");
+    settingsData = (await response.json()).claude;
+  }
   if (conversationBound && item.provider_id !== providerId) {
     const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
       method: "PATCH",
@@ -305,16 +321,15 @@ async function switchChatProvider(item) {
     });
     if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换模型。" : "聊天通道切换失败。");
   }
-  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
-    const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
-    if (!response.ok) throw new Error("模型配置切换失败。");
-    settingsData = (await response.json()).claude;
-  }
   const nextAgent = ROUTES.find(([id]) => id === item.provider_id)?.[2] || "codex";
   setRoute(nextAgent, item.provider_id, conversationBound);
 }
 
+let modelSwitchPending = false;
+
 async function selectChatModel(item, button) {
+  if (modelSwitchPending) return;
+  modelSwitchPending = true;
   button.disabled = true;
   try {
     await switchChatProvider(item);
@@ -332,6 +347,8 @@ async function selectChatModel(item, button) {
     renderModelSheet(document.querySelector("#modelSearch").value);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
+  } finally {
+    modelSwitchPending = false;
     button.disabled = false;
   }
 }
@@ -396,7 +413,7 @@ function showSettingsCategory(category = "") {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
   };
   if (currentView() === "settings") transitionSurface(update);
   else update();
@@ -474,11 +491,11 @@ function renderModelConnectionOverview() {
   const activeRoute = ROUTES.find(([id]) => id === providerId);
   const activeName = providerId === "codex" ? "Codex 本地"
     : providerId === "claude_code_cli" ? "Claude Code CLI"
-    : activeProfile?.model || "未配置";
+    : activeProfile ? modelConnectionLabel(activeConfig, activeProfile) : activeConfig?.base_url || "未配置";
   summary.replaceChildren();
   for (const [label, value] of [
     ["接入类型", activeRoute?.[1] || providerId],
-    ["当前配置", activeName],
+    ["当前连接", activeName],
     ["当前模型", localCliHint(providerId) || active.model || "默认模型"],
   ]) {
     const field = document.createElement("div");
@@ -498,8 +515,8 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        const connectionId = profile.connection_id || profile.id;
-        connections.set(connectionId, profile.base_url);
+        const connectionId = id + ":" + (profile.connection_id || profile.id);
+        connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
           name: profile.model || "未命名模型",
           current: providerId === id && saved.active_profile_id === profile.id });
@@ -539,12 +556,9 @@ function renderModelConnectionOverview() {
       button.append(status);
     }
     button.addEventListener("click", () => {
+      if (settingsProvider.disabled) return;
       settingsProvider.value = profile.provider;
-      showProviderFields();
-      if (profile.id) {
-        document.querySelector("#settingsProfile").value = profile.id;
-        showProfileFields();
-      }
+      showProviderFields(profile.id);
       settingsMessage.textContent = "";
       document.querySelector("#modelProfilesDrawer").open = false;
       document.querySelector("#modelEditDrawer").open = true;
@@ -566,7 +580,7 @@ function renderModelConnectionOverview() {
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
-  document.querySelector("#useProvider").disabled = isNew || Boolean(localCliHint(selectedProvider));
+  document.querySelector("#useProvider").disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
 }
 
 function showSettingsProviders() {
@@ -625,7 +639,7 @@ function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
   }
 }
 
-function showProviderFields() {
+function showProviderFields(profileId) {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
@@ -648,10 +662,9 @@ function showProviderFields() {
   newOption.value = "";
   newOption.textContent = "＋ 新配置";
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
-  document.querySelector("#settingsProfile").value = config?.active_profile_id || "";
+  document.querySelector("#settingsProfile").value = profileId ?? config?.active_profile_id ?? "";
   showProfileFields();
   settingsMessage.textContent = "";
-  renderModelConnectionOverview();
 }
 
 let sourceModelProfileId = "";
@@ -667,6 +680,12 @@ function showProfileFields() {
   baseUrl.value = profile?.base_url || "";
   baseUrl.readOnly = false;
   apiKey.disabled = false;
+  document.querySelector("#apiConnectionFields").open = !profile;
+  document.querySelector("#apiConnectionFields").classList.remove("hidden");
+  document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(profile) || !isExternalProvider(settingsProvider.value));
+  document.querySelector("#modelEditTitle").textContent = profile ? `编辑模型 · ${profile.model}`
+    : isExternalProvider(settingsProvider.value) ? "新建 API 连接" : "本机接入设置";
+  document.querySelector("#modelConnectionInfo").textContent = profile ? modelConnectionLabel(config, profile) : "";
   apiModelId.value = profile?.model || "";
   addConnectionModel.classList.toggle("hidden", !profile);
   const model = document.querySelector("#apiModel");
@@ -1331,15 +1350,14 @@ document.querySelector("#manageModels").addEventListener("click", () => {
   closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
-settingsProvider.addEventListener("change", showProviderFields);
+settingsProvider.addEventListener("change", () => showProviderFields(""));
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
 document.querySelector("#modelNewConfig").addEventListener("click", () => {
+  if (settingsProvider.disabled) return;
   const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
     ? settingsProvider.value : "openai_compatible";
   settingsProvider.value = preferred;
-  showProviderFields();
-  document.querySelector("#settingsProfile").value = "";
-  showProfileFields();
+  showProviderFields("");
   document.querySelector("#modelProfilesDrawer").open = false;
   document.querySelector("#modelEditDrawer").open = true;
   document.querySelector("#baseUrl").focus();
@@ -1371,6 +1389,9 @@ addConnectionModel.addEventListener("click", () => {
   sourceModelProfileId = document.querySelector("#settingsProfile").value;
   document.querySelector("#settingsProfile").value = "";
   document.querySelector("#baseUrl").readOnly = true;
+  document.querySelector("#apiConnectionFields").classList.add("hidden");
+  document.querySelector("#modelEditTitle").textContent = "为此连接添加模型";
+  apiKey.value = "";
   apiKey.disabled = true;
   apiKey.placeholder = "沿用此连接的 Key";
   apiModelId.value = "";
@@ -1392,14 +1413,15 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
   const provider = settingsProvider.value;
   const profileId = sourceModelProfileId || document.querySelector("#settingsProfile").value;
   const baseUrl = document.querySelector("#baseUrl").value;
+  const requestedKey = apiKey.value;
   const stillEditing = () => provider === settingsProvider.value
     && profileId === (sourceModelProfileId || document.querySelector("#settingsProfile").value)
-    && baseUrl === document.querySelector("#baseUrl").value;
+    && baseUrl === document.querySelector("#baseUrl").value && requestedKey === apiKey.value;
   settingsMessage.textContent = "正在获取模型…";
   try {
     const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: apiKey.value }),
+      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: requestedKey }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "获取模型失败");
@@ -1609,6 +1631,7 @@ document.querySelector("#detailLoggingToggle").addEventListener("change", async 
 });
 document.querySelector("#settingsForm").addEventListener("submit", async event => {
   event.preventDefault();
+  if (settingsProvider.disabled || modelSwitchPending || settingsProvider.value === "claude_code_cli") return;
   const save = document.querySelector("#saveSettings");
   const saveChatModel = document.querySelector("#saveChatModel");
   save.disabled = true;
@@ -1647,12 +1670,10 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
     settingsData = result.claude;
     const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
     const savedId = savedConfig?.profiles?.at(-1)?.id || document.querySelector("#settingsProfile").value;
-    showProviderFields();
-    if (savedId) {
-      document.querySelector("#settingsProfile").value = savedId;
-      showProfileFields();
-    }
-    settingsMessage.textContent = "配置已保存。";
+    showProviderFields(savedId);
+    updateModelPill();
+    renderSummaryModelSettings();
+    settingsMessage.textContent = "模型配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
     apiKey.value = "";
@@ -1664,30 +1685,23 @@ document.querySelector("#settingsForm").addEventListener("submit", async event =
   }
 });
 document.querySelector("#useProvider").addEventListener("click", async () => {
+  if (settingsProvider.disabled || modelSwitchPending) return;
   const nextProvider = settingsProvider.value;
-  const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
+  const profileId = document.querySelector("#settingsProfile").value;
+  modelSwitchPending = true;
+  renderModelConnectionOverview();
   try {
     const unavailable = localCliHint(nextProvider);
     if (unavailable) throw new Error(unavailable);
-    const profileId = document.querySelector("#settingsProfile").value;
-    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
-      throw new Error("请先保存新配置。");
-    }
-    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && profileId) {
-      const profileResponse = await fetch(`${API}/app/settings/claude/${nextProvider}/profiles/${profileId}/use`, { method: "POST" });
-      if (!profileResponse.ok) throw new Error("配置切换失败，请稍后重试。");
-      settingsData = (await profileResponse.json()).claude;
-    }
-    if (conversationBound) {
-      const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: nextProvider }),
-      });
-      if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
-    }
-    setRoute(nextAgent, nextProvider, conversationBound);
+    if (isExternalProvider(nextProvider) && !profileId) throw new Error("请先保存新配置。");
+    await switchChatProvider({ provider_id: nextProvider, profile_id: profileId });
+    settingsMessage.textContent = "已切换对话模型，下一条回复生效。";
+  } catch (error) {
+    settingsMessage.textContent = error.message;
+  } finally {
+    modelSwitchPending = false;
     renderModelConnectionOverview();
-    settingsMessage.textContent = "已设为当前使用，下一条回复生效。";
-  } catch (error) { settingsMessage.textContent = error.message; }
+  }
 });
 
 

@@ -344,7 +344,7 @@ class ProviderSettingsUpdate(BaseModel):
 
 
 class ProviderModelsRequest(BaseModel):
-    profile_id: str = Field(default="", max_length=64)
+    profile_id: str | None = Field(default=None, max_length=64)
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(default="", max_length=8_192)
 
@@ -1636,7 +1636,7 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
             status_code=409,
         )
     try:
-        return {"claude": await local_executor.update_settings(provider, body.model_dump())}
+        return {"claude": await local_executor.update_settings(provider, body.model_dump(exclude_unset=True))}
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
 

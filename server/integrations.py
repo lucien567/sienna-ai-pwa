@@ -1064,9 +1064,11 @@ class LocalExecutor:
         selected = self._profile(provider, profile_id or source_id) if profile_id or source_id else {}
         if source_id and (profile_id or not selected):
             raise ProviderError("找不到要添加模型的连接")
-        previous = {**self.configs.get(provider, {}), **(selected or (
-            self._profile(provider) if not profile_id and not source_id else {}
-        ))}
+        if profile_id and not selected:
+            raise ProviderError("saved configuration not found")
+        previous = selected
+        if "profile_id" not in settings and not source_id:
+            previous = {**self.configs.get(provider, {}), **self._profile(provider)}
         updated: dict[str, str] = {}
         for field, limit in (("base_url", 2048), ("api_key", 8192), ("model", 200)):
             value = settings.get(field)
@@ -1132,11 +1134,18 @@ class LocalExecutor:
         provider: str,
         base_url: str,
         api_key: str,
-        profile_id: str = "",
+        profile_id: str | None = None,
     ) -> list[str]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        previous = {**self.configs.get(provider, {}), **self._profile(provider, profile_id)}
+        if profile_id is None:
+            previous = {**self.configs.get(provider, {}), **self._profile(provider)}
+        elif profile_id:
+            previous = self._profile(provider, profile_id)
+            if not previous:
+                raise ProviderError("saved configuration not found")
+        else:
+            previous = {}
         base_url = base_url.strip() or previous.get("base_url", "")
         entered_api_key = api_key.strip()
         api_key = entered_api_key or previous.get("api_key", "")

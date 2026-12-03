@@ -989,6 +989,52 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(executor._config("openai_compatible")["api_key"], "key-one")
         self.assertEqual(executor._config("openai_compatible")["model"], "model-one")
 
+    async def test_switching_saved_models_keeps_connections_and_keys_isolated(self):
+        requests = []
+
+        async def request(endpoint, *, headers, timeout):
+            requests.append((endpoint, headers["Authorization"]))
+            return {"data": [{"id": "shared"}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            path = root / "settings.json"
+            executor = LocalExecutor(storage, path, {}, request=request)
+            url = "https://gateway.test/v1"
+            profiles = []
+            for provider, key, model, source in [
+                ("openai_compatible", "first-key", "shared", ""),
+                ("anthropic_compatible", "anthropic-key", "shared", ""),
+                ("openai_compatible", "second-key", "shared", ""),
+                ("openai_compatible", "", "another", "first"),
+            ]:
+                settings = await executor.update_settings(provider, {
+                    "profile_id": "", "source_profile_id": profiles[0][1] if source else "",
+                    "base_url": url, "api_key": key, "model": model,
+                })
+                config = next(item for item in settings if item["provider_id"] == provider)
+                profiles.append((provider, config["profiles"][-1]["id"], model, key or "first-key"))
+
+            with self.assertRaisesRegex(ProviderError, "api_key.+required"):
+                await executor.update_settings("openai_compatible", {
+                    "profile_id": "", "base_url": url, "api_key": "", "model": "unrelated",
+                })
+            with self.assertRaisesRegex(ProviderError, "api_key.+required"):
+                await executor.list_models("openai_compatible", url, "", "")
+
+            for _ in range(2):
+                for provider, profile_id, model, key in profiles:
+                    executor = LocalExecutor(storage, path, {})
+                    await executor.use_profile(provider, profile_id)
+                    reloaded = LocalExecutor(storage, path, {}, request=request)
+                    active = reloaded._config(provider)
+                    self.assertEqual((active["base_url"], active["model"], active["api_key"]), (url, model, key))
+                    await reloaded.list_models(provider, "", "", profile_id)
+                    self.assertEqual(requests[-1], (url + "/models", "Bearer " + key))
+                    saved = await reloaded.settings()
+                    self.assertEqual(sum(len(item["profiles"]) for item in saved), len(profiles))
+
     async def test_models_share_connection_without_changing_active_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

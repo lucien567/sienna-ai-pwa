@@ -167,7 +167,7 @@
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
-            <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>当前对话模型、API 连接、本机接入</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-memory-shortcut="recall"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-memory-shortcut="organizer"><span class="connection-service-icon" aria-hidden="true">≡</span><span><strong>记忆整理</strong><small>整理规则与运行记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
@@ -224,23 +224,23 @@
           <p id="voiceSettingsStatus" class="muted" role="status"></p>
         </section>
         <section class="settings-section model-settings hidden" data-settings-category="model">
-          <h2>对话模型</h2>
+          <h2>模型管理</h2>
           <div class="model-manager-panel">
-            <h3>当前使用</h3>
+            <h3>当前对话使用</h3>
             <div id="modelCurrentSummary" class="model-current-summary" aria-live="polite"></div>
           </div>
           <div class="model-manager-panel">
-            <details id="modelProfilesDrawer" class="model-config-drawer">
-              <summary><strong>可用连接</strong><small id="modelProfileCount"></small></summary>
-              <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新配置</button></div>
+            <details id="modelProfilesDrawer" class="model-config-drawer" open>
+              <summary><strong>已保存模型与连接</strong><small id="modelProfileCount"></small></summary>
+              <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新建 API 连接</button></div>
               <div id="modelSavedProfiles"></div>
             </details>
           </div>
           <div class="model-manager-panel">
             <details id="modelEditDrawer" class="model-config-drawer">
-              <summary><strong>配置详情</strong></summary>
+              <summary><strong id="modelEditTitle">编辑模型</strong></summary>
               <form id="settingsForm" autocomplete="off">
-              <label>接入类型<select id="settingsProvider"></select></label>
+              <label id="settingsProviderRow">接入协议<select id="settingsProvider"></select></label>
               <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
               <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
               <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
@@ -255,20 +255,24 @@
                 <button id="saveChatModel" class="secondary-button" type="submit">保存模型设置</button>
               </fieldset>
               <fieldset id="apiFields" class="hidden">
-                <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
-                <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
+                <details id="apiConnectionFields" class="model-config-drawer">
+                  <summary>API 连接凭据</summary>
+                  <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
+                  <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
+                </details>
+                <div id="modelConnectionInfo" class="muted"></div>
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
                 <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>支持图片输入</span></label>
                 <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
-                  <button id="saveSettings" class="secondary-button" type="submit">保存配置</button>
+                  <button id="saveSettings" class="secondary-button" type="submit">保存模型配置</button>
                   <button id="addConnectionModel" class="secondary-button hidden" type="button">为此连接添加模型</button>
                 </div>
               </fieldset>
               <p id="settingsMessage" class="muted" role="status"></p>
-              <button id="useProvider" class="primary-button" type="button">设为当前使用</button>
+              <button id="useProvider" class="primary-button" type="button">切换对话到此模型</button>
               </form>
             </details>
           </div>
@@ -742,7 +746,7 @@
             <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" min="500" max="8000" step="500" required></label>
           </div>
           <label>全家通用摘要规则<textarea id="summaryBaseRules" rows="7" maxlength="8000" required></textarea></label>
-          <p class="muted summary-hint">设置影响后续压缩和重新生成，不会立即改写已有摘要。摘要模型在「连接与服务 → 对话模型」设置。</p>
+          <p class="muted summary-hint">设置影响后续压缩和重新生成，不会立即改写已有摘要。摘要模型在「连接与服务 → 模型管理」设置。</p>
           <p class="muted" id="summaryGlobalNotice" role="status"></p>
           <div class="dialog-footer">
             <button id="summaryRestoreRules" type="button" class="secondary-button">恢复默认规则</button>
@@ -809,6 +813,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=154"></script>
+  <script type="module" src="app.js?v=155"></script>
 </body>
 </html>

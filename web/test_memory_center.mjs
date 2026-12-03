@@ -358,3 +358,32 @@ test("memory center opens one panel and loads only its associated data", () => {
   assert.equal(title.textContent, "自动整理");
   assert.equal(back.label, "返回记忆中心");
 });
+
+test("model management returns to the memory configuration it opened from", () => {
+  const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
+  const navigation = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
+  const handlers = events.slice(events.indexOf('document.querySelector("#settingsHome")'),
+    events.indexOf('document.querySelector("#readingReturn")'));
+  const navigate = navigation.slice(navigation.indexOf("function returnFromDrawerFunction"),
+    navigation.indexOf('let memoryReturnView'));
+  const callbacks = new Map();
+  const location = { hash: "#/memory" };
+  const context = {
+    location, drawerFunctionOrigin: "home", memoryPage: "recall",
+    document: {
+      querySelector: selector => ({ addEventListener: (_, handler) => callbacks.set(selector, handler) }),
+      querySelectorAll: selector => [{ addEventListener: (_, handler) => callbacks.set(selector, handler) }],
+    },
+    showSettingsCategory(category) { context.activeSettingsCategory = category; },
+  };
+  vm.runInNewContext(navigate + handlers, context);
+  for (const page of ["recall", "organizer"]) {
+    context.memoryPage = page;
+    callbacks.get("[data-memory-connections]")();
+    assert.equal(location.hash, "#/settings");
+    assert.equal(context.activeSettingsCategory, "model");
+    callbacks.get("#settingsHome")();
+    assert.equal(location.hash, "#/memory");
+    assert.equal(context.memoryPage, page);
+  }
+});
