@@ -350,7 +350,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory");
 }
 
-import { createMindUI } from "./mind-ui.js?v=1";
+import { createMindUI } from "./mind-ui.js?v=2";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",

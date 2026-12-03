@@ -556,13 +556,25 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   const root = new Element("main");
   let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
   const writes = [];
+  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24 } };
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
       querySelector: selector => selector === "#mindSettings" ? root : null,
     },
     fetch: async (url, request) => {
-      assert.equal(url, "/relay/app/settings/drives");
+      const section = url.split("/").at(-1);
+      if (section in defaults) {
+        const settings = request.method === "PUT" ? JSON.parse(request.body) : { edited: true };
+        if (request.method === "PUT") writes.push({ section, settings });
+        return { ok: true, json: async () => ({ settings, defaults: defaults[section] }) };
+      }
+      if (url.endsWith("/drives/reset")) {
+        assert.equal(request.method, "POST");
+        stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
+      } else {
+        assert.equal(url, "/relay/app/settings/drives");
+      }
       if (request.method === "PUT") {
         stored = JSON.parse(request.body);
         writes.push(stored);
@@ -582,4 +594,17 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
   await mind.settingsPage();
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
+  const click = async label => {
+    const button = root.querySelectorAll("button").find(button => button.textContent === label);
+    assert.ok(button, label);
+    await button.handlers.click({ currentTarget: button });
+  };
+  await click("恢复默认（保留历史）");
+  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
+  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
+    await click(label);
+    await new Promise(resolve => setImmediate(resolve));
+    await click("恢复默认（保留历史）");
+    assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
+  }
 });

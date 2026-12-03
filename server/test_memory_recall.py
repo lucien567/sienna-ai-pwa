@@ -1,6 +1,7 @@
 import asyncio
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from server.context_projection import estimate_text_tokens
@@ -34,6 +35,29 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in self.continuity.search_memories("蓝门")], [record["id"]])
         other = await recall.recall("reading-book", "如何配置 SQLite", ["北岸琥珀灯塔有一座蓝门"])
         self.assertFalse(any(item["selection_status"] == "selected" for item in other))
+
+    async def test_classification_layers_and_breath_share_archive_state(self):
+        message = self.storage.save_message("main", "sienna", "codex", "user", "琥珀灯塔", [])
+        base = {"content": "琥珀灯塔的手记", "source_ids": [message["id"]]}
+        experience = {**base, "metadata": {"memory_type": "memory", "mood": "calm"}}
+        knowledge = {**base, "metadata": {"memory_type": "knowledge", "title": "灯塔"}}
+        normal, duplicate, fact = self.storage.write_rock_records([experience, experience, knowledge])
+        self.assertEqual(normal["id"], duplicate["id"])
+        self.assertNotEqual(normal["id"], fact["id"])
+        self.assertEqual(len(self.storage.memory_sources(normal["id"])), 1)
+        for days, layer in ((1, "active"), (10, "faded"), (45, "sleeping")):
+            old = datetime.now(timezone.utc) - timedelta(days=days)
+            with self.storage._database() as db:
+                db.execute("UPDATE long_term_memories SET created_at=? WHERE id=?", (old.isoformat(), normal["id"]))
+            rows = self.storage.browse_memories("", 2**63-1, 10, "memory", layer)
+            self.assertEqual([(row["id"], row["layer"]) for row in rows], [(normal["id"], layer)])
+
+        self.storage.set_memory_management(normal["id"], pinned=True, archived=True)
+        archived = self.storage.browse_memories("", 2**63-1, 10, "memory", "archived")
+        self.assertEqual([row["id"] for row in archived], [normal["id"]])
+        result = await MemoryRecall(self.storage).recall("main", "琥珀灯塔的手记", [])
+        self.assertEqual([row["source_id"] for row in result if row["selection_status"] == "selected"],
+                         [str(fact["id"])])
 
     async def test_vector_cache_tracks_edits_and_deletion(self):
         first = self.continuity.create_memory("海边信标")

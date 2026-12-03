@@ -160,9 +160,20 @@ class ActionService:
         self.storage.initialize()
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            c=validate_config({**config(db),**value},config_from_db(db))
+            previous = config(db)
+            c=validate_config({**previous,**value},config_from_db(db))
             if c["conversation_id"] and not db.execute("SELECT 1 FROM conversations WHERE id=?",(c["conversation_id"],)).fetchone(): raise ValueError("会话不存在")
             db.execute("INSERT INTO app_preferences VALUES('inner_actions',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(c,ensure_ascii=False),))
+            current_hooks = {hook["id"]: hook for hook in c["hooks"]}
+            changed_hooks = [hook["id"] for hook in previous["hooks"]
+                             if current_hooks.get(hook["id"]) != hook]
+            if changed_hooks:
+                schema(db)
+                db.executemany("""
+                    UPDATE action_intents
+                    SET status='cancelled', updated_at=?, result='Hook 配置已变更'
+                    WHERE status IN ('pending', 'running') AND json_extract(trigger, '$.hook_id')=?
+                """, [(stamp(now()), hook_id) for hook_id in changed_hooks])
             return c
     def list(self):
         self.storage.initialize()

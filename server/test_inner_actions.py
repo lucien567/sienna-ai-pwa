@@ -73,3 +73,20 @@ class InnerActionTests(unittest.TestCase):
         self.assertEqual([row["body"] for row in records["notes"]], ["我的随记"])
         self.assertEqual(len(records["receipts"]), 1)
         self.assertEqual([row["text"] for row in self.storage.history("main", 0, 10)], ["聊天原文"])
+
+    def test_disabling_hook_cancels_its_queued_and_running_intents(self):
+        service = ActionService(self.storage, None)
+        hook = service.settings()["hooks"][0]
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            for source, hook_id in (("queued", hook["id"]), ("running", hook["id"]), ("other", "other")):
+                intent = enqueue(db, source=source, conversation_id="main", action="write",
+                                 reason="fixture", trigger={"hook_id": hook_id},
+                                 earliest_at=stamp(at), expires_at=stamp(at+timedelta(hours=1)), at=at)
+                if source == "running":
+                    db.execute("UPDATE action_intents SET status='running' WHERE id=?", (intent,))
+
+        service.save_settings({"hooks": [{**hook, "enabled": False}]})
+        reopened = ActionService(ChatStorage(self.storage.path), None)
+        self.assertEqual({row["source"]: row["status"] for row in reopened.list()["intents"]},
+                         {"queued": "cancelled", "running": "cancelled", "other": "pending"})
