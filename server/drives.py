@@ -46,6 +46,7 @@ DEFAULTS = {
         "rest": {"label":"休息", "satisfy":{"solitude":.70}, "inhibit":{}},
     },
     "cross": {},
+    "thought_links": {k:{k:1} for k,_,_,_ in DRIVE_ROWS},
     "satisfaction_levels":{"light":.90,"medium":.70,"full":.45},
     "fatigue_links":{"possess":.15,"solitude":.10},
     "timezone":"Asia/Shanghai", "night_start":0, "night_end":6,
@@ -135,6 +136,10 @@ def validate_config(value):
                             stimulate=factors(v.get("stimulate",{}),allowed,-.20,.20))
     if not isinstance(c["cross"],dict) or set(c["cross"])-set(c["drives"]): raise ValueError("交叉联动无效")
     c["cross"]={k:factors(v,c["drives"],-1,1) for k,v in c["cross"].items()}
+    if not isinstance(c["thought_links"],dict) or set(c["thought_links"])-set(c["drives"]):
+        raise ValueError("念头联动无效")
+    c["thought_links"]={k:factors(v,c["drives"]) for k,v in c["thought_links"].items()}
+    for k in c["drives"]: c["thought_links"].setdefault(k,{k:1})
     c["fatigue_links"]=factors(c["fatigue_links"],c["drives"],-1,1)
     c["satisfaction_levels"]=factors(c["satisfaction_levels"], {"light","medium","full"})
     if set(c["satisfaction_levels"])!={"light","medium","full"} or not c["satisfaction_levels"]["full"] <= c["satisfaction_levels"]["medium"] <= c["satisfaction_levels"]["light"]:
@@ -154,7 +159,7 @@ def validate_config(value):
 
 def config_from_db(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='drive_registry'").fetchone()
-    return json.loads(row[0]) if row else copy.deepcopy(DEFAULTS)
+    return validate_config(json.loads(row[0])) if row else copy.deepcopy(DEFAULTS)
 
 def active_moods(config):
     return tuple(k for k,v in config["moods"].items() if v["enabled"])
@@ -200,7 +205,9 @@ def advance(db,c,now):
     if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='thoughts'").fetchone():
         for r in db.execute("SELECT drive,intensity FROM thoughts WHERE state='obsession'"):
             k=ALIASES.get(r["drive"],r["drive"])
-            obs[k]=max(obs.get(k,0),r["intensity"])
+            if k not in active_drives(c): continue
+            for target,factor in c.get("thought_links",{}).get(k,{k:1}).items():
+                obs[target]=max(obs.get(target,0),r["intensity"]*factor)
     thought_settings=db.execute("SELECT value FROM app_preferences WHERE key='thought_pool'").fetchone()
     thought_scale=json.loads(thought_settings[0]).get("drive_per_hour",.03)/.03 if thought_settings else 1
     while hours>1e-9:
@@ -210,7 +217,7 @@ def advance(db,c,now):
         for k,v in c["drives"].items():
             if not v["enabled"] or (night and v["freeze"]): continue
             x=s["values"][k]
-            retreat=s["retreating"].get(k,False) or x>=c["high"]
+            retreat=(s["retreating"].get(k,False) and x>c["low"]) or x>=c["high"]
             if retreat:
                 x=max(c["low"],x-step*v["retreat"])
                 retreat=x>c["low"]+1e-9
@@ -381,7 +388,8 @@ class DriveEngine:
         c=self.config()
         return ("情绪联动：feel 可附 drive_effects 对象，键只能是已启用驱动力或 fatigue，值为正负变化。"
                 "按真实语境判断，不必联动；明确不联动写空对象，遗漏则轻度兜底。"
-                "普通技术交流无需记录；不要因持续同一感受重复写入。"
+                "普通技术交流无需记录；不要因持续同一感受重复写入。每轮最多三个感受参与联动，单维度默认最多0.20，总绝对变化默认不超过0.30。"
+                '示例 <feel>{"mood":"flutter","intensity":8,"body":"这一刻让我想靠近她。","drive_effects":{"intimacy":0.12,"possess":0.05}}</feel>。'
                 "参考关系（不是强制映射）："+json.dumps({k:{"label":v["label"],"links":v["links"]} for k,v in c["moods"].items() if v["enabled"]},ensure_ascii=False)
                 +"；驱动力："+json.dumps({k:v["label"] for k,v in c["drives"].items() if v["enabled"]},ensure_ascii=False)
                 +"。例：尴尬想解释可增加 social，尴尬于亲昵可增加 intimacy；愉快交流可降低 anger。"

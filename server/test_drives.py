@@ -50,6 +50,10 @@ class DriveTests(unittest.TestCase):
             save_state(db,s)
             s=advance(db,DEFAULTS,t+timedelta(hours=1))
             self.assertAlmostEqual(s["values"]["explore"],.80,places=5)
+            s["values"]["explore"]=.30
+            save_state(db,s)
+            s=advance(db,DEFAULTS,t+timedelta(hours=2))
+            self.assertAlmostEqual(s["values"]["explore"],.34,places=5)
             pick_intent(s,DEFAULTS,t)
             intent=s["intent"]
             pick_intent(s,DEFAULTS,t+timedelta(minutes=1))
