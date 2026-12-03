@@ -124,6 +124,40 @@ class SpaceContinuity:
         self.recall_token_budget = recall_token_budget
 
     @staticmethod
+    def _memory_content(content: str) -> str:
+        if not isinstance(content, str) or not 1 <= len(content.strip()) <= 2000:
+            raise ValueError("长期记忆须包含 1 到 2000 个字符")
+        return content.strip()
+
+    @staticmethod
+    def _memory_id(memory_id: int) -> int:
+        if type(memory_id) is not int or not 1 <= memory_id <= 2**63 - 1:
+            raise ValueError("无效的长期记忆 ID")
+        return memory_id
+
+    def create_memory(self, content: str) -> dict:
+        """保存用户确认值得长期保留的一条信息，返回新记忆及 ID。"""
+        return self.storage.create_memory(self._memory_content(content))
+
+    def read_memory(self, memory_id: int) -> dict | None:
+        """按 ID 读取小家长期记忆。记录不存在时返回空值。"""
+        return self.storage.read_memory(self._memory_id(memory_id))
+
+    def search_memories(self, query: str) -> list[dict]:
+        """按关键词搜索小家长期记忆，返回最近更新的至多四条记录。"""
+        if not isinstance(query, str) or not 1 <= len(query.strip()) <= 200:
+            raise ValueError("搜索词须包含 1 到 200 个字符")
+        return self.storage.search_memories(query.strip(), 4)
+
+    def update_memory(self, memory_id: int, content: str) -> dict | None:
+        """按用户要求更正指定 ID 的长期记忆。记录不存在时返回空值。"""
+        return self.storage.update_memory(self._memory_id(memory_id), self._memory_content(content))
+
+    def delete_memory(self, memory_id: int) -> bool:
+        """按用户要求删除指定 ID 的长期记忆。仅实际删除时返回 true。"""
+        return self.storage.delete_memory(self._memory_id(memory_id))
+
+    @staticmethod
     def _reading_action(text: str) -> dict[str, object] | None:
         raw = text.strip()
         if raw.startswith("```"):

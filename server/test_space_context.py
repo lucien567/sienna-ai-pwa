@@ -19,6 +19,22 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         self.reading = ReadingLibrary(path)
         self.continuity = SpaceContinuity(self.storage, self.reading)
 
+    def test_native_memory_crud_is_shared_and_independent_of_conversations(self):
+        first = self.continuity.create_memory("  北岸琥珀灯塔  ")
+        other = SpaceContinuity(ChatStorage(self.storage.path), self.reading)
+        self.assertEqual(other.read_memory(first["id"])["content"], "北岸琥珀灯塔")
+        self.assertEqual(other.search_memories("琥珀灯塔"), [first])
+        self.assertEqual(other.search_memories("%"), [])
+        edited = other.update_memory(first["id"], "南岸石塔")
+        self.assertEqual(edited["created_at"], first["created_at"])
+        self.assertEqual(self.continuity.search_memories("琥珀"), [])
+        self.assertTrue(other.delete_memory(first["id"]))
+        self.assertFalse(other.delete_memory(first["id"]))
+        self.assertIsNone(self.continuity.read_memory(first["id"]))
+        self.assertIsNone(other.update_memory(first["id"], "不能复活"))
+        with self.assertRaises(ValueError):
+            other.create_memory(" ")
+
     def test_room_switch_uses_real_messages_without_copying_them_into_target_history(self):
         book = self.reading.add("窄门.txt", ("爱与自由之间的选择。" * 80).encode())
         self.storage.save_message(

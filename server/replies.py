@@ -833,6 +833,7 @@ class ReplyCoordinator:
                 "_provider_diagnostic_observer": provider_diagnostic,
                 "_reply_delta_observer": reply_delta,
                 "_auto_draft": independent_auto,
+                "_allow_local_memory": user_arrival and not independent_auto,
                 "_chat_settings_snapshot": chat_settings_snapshot or {},
             }
 
@@ -875,6 +876,7 @@ class ReplyCoordinator:
                     {
                         "conversation_id": conversation_id,
                         "current_message_id": message_id,
+                        "_allow_local_memory": external["_allow_local_memory"],
                         "agent_id": agent_id,
                         "provider_id": provider_id,
                         "text": text,

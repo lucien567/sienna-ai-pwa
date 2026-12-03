@@ -12,9 +12,39 @@ from PIL import Image
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
 from server.model_input import ModelInput, XinchaoContext
 from server.storage import ChatStorage
+from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_api_chat_can_write_native_memory_without_an_upstream(self):
+        with tempfile.TemporaryDirectory() as directory:
+            storage = ChatStorage(Path(directory) / "home.db")
+            continuity = SpaceContinuity(storage, None)
+            requests = []
+
+            async def request(_url, method, body, headers, timeout):
+                requests.append(body)
+                names = {tool["function"]["name"] for tool in body["tools"]}
+                self.assertIn("home_create_memory", names)
+                if len(requests) == 1:
+                    return {"choices": [{"message": {"tool_calls": [{
+                        "id": "call-1", "type": "function",
+                        "function": {"name": "home_create_memory", "arguments": '{"content":"北岸灯塔"}'},
+                    }]}}]}
+                receipt = json.loads(body["messages"][-1]["content"])
+                self.assertEqual(continuity.read_memory(receipt["id"]), receipt)
+                return {"choices": [{"message": {"content": "已记录"}}]}
+
+            executor = LocalExecutor(storage, Path(directory) / "providers.json", {},
+                                     request=request, space_continuity=continuity)
+            body = {"messages": [{"role": "system", "content": "Home"}]}
+            self.assertIsNone(await executor._api_native_roundtrips(
+                "https://unused.example", {}, body, False, allow_local_memory=False,
+            ))
+            result = await executor._api_native_roundtrips("https://unused.example", {}, body, False)
+            self.assertEqual(result["choices"][0]["message"]["content"], "已记录")
+            self.assertEqual(len(continuity.search_memories("灯塔")), 1)
+
     async def test_internal_json_request_is_ascii_safe_across_chunk_boundaries(self):
         seen = []
 

@@ -44,6 +44,46 @@ class ChatStorage:
         finally:
             connection.close()
 
+    def create_memory(self, content: str) -> dict:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            row = db.execute(
+                "INSERT INTO long_term_memories (content, created_at, updated_at) VALUES (?, ?, ?) RETURNING *",
+                (content, now, now),
+            ).fetchone()
+            return dict(row)
+
+    def read_memory(self, memory_id: int) -> dict | None:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute("SELECT * FROM long_term_memories WHERE id = ?", (memory_id,)).fetchone()
+            return dict(row) if row else None
+
+    def search_memories(self, query: str, limit: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                "SELECT * FROM long_term_memories WHERE instr(lower(content), lower(?)) > 0 "
+                "ORDER BY updated_at DESC, id DESC LIMIT ?", (query, limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def update_memory(self, memory_id: int, content: str) -> dict | None:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            row = db.execute(
+                "UPDATE long_term_memories SET content = ?, updated_at = ? WHERE id = ? RETURNING *",
+                (content, now, memory_id),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def delete_memory(self, memory_id: int) -> bool:
+        self.initialize()
+        with self._database() as db:
+            return db.execute("DELETE FROM long_term_memories WHERE id = ?", (memory_id,)).rowcount == 1
+
     def initialize(self) -> None:
         if self._initialized:
             return
@@ -54,6 +94,12 @@ class ChatStorage:
             with self._database() as db:
                 db.executescript(
                     """
+                    CREATE TABLE IF NOT EXISTS long_term_memories (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      content TEXT NOT NULL,
+                      created_at TEXT NOT NULL,
+                      updated_at TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS messages (
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
                       conversation_id TEXT NOT NULL,

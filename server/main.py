@@ -180,6 +180,7 @@ local_executor = LocalExecutor(
     push_private_key=os.environ.get("VAPID_PRIVATE_KEY", ""),
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
     memory_service=memory_service,
+    space_continuity=space_continuity,
 )
 
 _WORKROOM_PROJECTS_ROOT = os.environ.get("WORKROOM_PROJECTS_ROOT", "").strip()
@@ -480,15 +481,12 @@ async def collect_codex_reply(
             path = Path(directory) / f"{len(image_paths)}{'.gif' if mime == 'image/gif' else '.jpg'}"
             path.write_bytes(data)
             image_paths.append(str(path))
-        events = (
-            stream_chat_events(
-                prompt, image_paths, selected_model, selected_effort,
-                personalization=personalization,
-            )
-            if personalization else stream_chat_events(
-                prompt, image_paths, selected_model, selected_effort,
-            )
-        )
+        options = {}
+        if personalization:
+            options["personalization"] = personalization
+        if external.get("_allow_local_memory", not external.get("_auto_draft")):
+            options["memory_db"] = storage.path
+        events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         async for event in events:
             if event.get("type") == "chunk" and isinstance(event.get("content"), str):
                 delta = str(event["content"])

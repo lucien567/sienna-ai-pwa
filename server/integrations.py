@@ -20,6 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from server.processes import probe_local_cli
+from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, mcp_command, tool_catalog
 from server.image_input import prepare_image
 
 from server.model_input import (
@@ -748,8 +749,10 @@ class LocalExecutor:
         run_process=None,
         send_push=None,
         memory_service: MemoryService | None = None,
+        space_continuity=None,
     ) -> None:
         self.memory_service = memory_service
+        self.space_continuity = space_continuity
         self.storage = storage
         self.settings_path = settings_path
         self.configs = configs
@@ -1371,19 +1374,32 @@ class LocalExecutor:
             "usage": usage,
         }
 
+    async def _call_chat_tool(self, name, arguments, local_tools):
+        if name in local_tools:
+            result = await asyncio.to_thread(getattr(self.space_continuity, OPERATIONS[name]), **arguments)
+            return json.dumps(result, ensure_ascii=False)
+        if self.memory_service is None or name in OPERATIONS:
+            raise ValueError("tool unavailable")
+        return await self.memory_service.call_native_tool(name, arguments)
+
     async def _api_native_roundtrips(
         self, endpoint: str, headers: dict[str, str],
         body: dict[str, object], anthropic: bool,
-        on_delta=None,
+        on_delta=None, *, allow_local_memory: bool = True,
     ) -> dict[str, object] | None:
-        """Use the live Xinchao MCP catalog through provider-native function calling."""
-        if self.memory_service is None:
-            return None
-        try:
-            catalog = await self.memory_service.available_tools()
-        except Exception:
-            _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
-            return None
+        """Offer local memory and the live Xinchao MCP tools through function calling."""
+        local_catalog = (
+            tool_catalog(self.space_continuity)
+            if self.space_continuity is not None and allow_local_memory else []
+        )
+        local_tools = {entry["name"] for entry in local_catalog}
+        upstream = []
+        if self.memory_service is not None:
+            try:
+                upstream = await self.memory_service.available_tools()
+            except Exception:
+                _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
+        catalog = local_catalog + [entry for entry in upstream if entry["name"] not in OPERATIONS]
         if not catalog:
             _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
             return None
@@ -1412,19 +1428,22 @@ class LocalExecutor:
                 for tool in tools
             ),
         )
-        request_body = {**body, "tools": tools}
-        if anthropic:
-            request_body["system"] = (
-                str(request_body.get("system") or "")
-                + "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
+        request_body = {**body, "tools": tools, "messages": list(body["messages"])}
+        instructions = []
+        if upstream:
+            instructions.append(
+                "可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；"
+                "重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
             )
-        if not anthropic:
-            request_body["messages"] = list(request_body["messages"])
-            system_message = dict(request_body["messages"][0])
-            system_message["content"] += "\n可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
-            request_body["messages"][0] = system_message
+        if local_tools:
+            instructions.append(INSTRUCTIONS)
+        note = "\n" + "\n".join(instructions)
+        if anthropic:
+            request_body["system"] = str(body.get("system") or "") + note
         else:
-            request_body["messages"] = list(request_body["messages"])
+            system_message = dict(request_body["messages"][0])
+            system_message["content"] += note
+            request_body["messages"][0] = system_message
 
         prefix: list[str] = []
         for step in range(5):
@@ -1498,12 +1517,12 @@ class LocalExecutor:
                     arguments = call.get("input")
                     arguments = arguments if isinstance(arguments, dict) else {}
                     try:
-                        answer = await self.memory_service.call_native_tool(name, arguments)
+                        answer = await self._call_chat_tool(name, arguments, local_tools)
                     except Exception as error:
                         answer = f"工具调用失败：{type(error).__name__}"
                     results.append({
                         "type": "tool_result", "tool_use_id": str(call.get("id") or ""),
-                        "content": answer[:10000],
+                        "content": answer if name in local_tools else answer[:10000],
                     })
                 request_body["messages"].append({"role": "user", "content": results})
             else:
@@ -1519,12 +1538,12 @@ class LocalExecutor:
                         arguments = json.loads(str(fn.get("arguments") or "{}"))
                         if not isinstance(arguments, dict):
                             raise ValueError("invalid tool arguments")
-                        answer = await self.memory_service.call_native_tool(name, arguments)
+                        answer = await self._call_chat_tool(name, arguments, local_tools)
                     except Exception as error:
                         answer = f"工具调用失败：{type(error).__name__}"
                     request_body["messages"].append({
                         "role": "tool", "tool_call_id": str(call.get("id") or ""),
-                        "content": answer[:10000],
+                        "content": answer if name in local_tools else answer[:10000],
                     })
         raise ProviderError("native tool turn budget exceeded")
 
@@ -1596,6 +1615,7 @@ class LocalExecutor:
         try:
             native_result = None if job.get("_summary_only") is True else await self._api_native_roundtrips(
                 endpoint, headers, body, anthropic, on_delta=on_delta,
+                allow_local_memory=job.get("_allow_local_memory", True),
             )
         except HTTPError as error:
             raise _http_error(error, provider) from error
@@ -1696,25 +1716,31 @@ class LocalExecutor:
             # to the distinct history-compression task.
             args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
         native_catalog: list[dict[str, object]] = []
+        mcp_servers = {}
+        allowed_tools = []
         if job.get("_summary_only") is not True and self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
             try:
                 native_catalog = await self.memory_service.available_tools()
             except Exception:
                 _LOG.warning("Claude MCP catalog unavailable", exc_info=True)
-                native_catalog = []
             if native_catalog:
-                xinchao_url = self.memory_service.base_url + "/mcp"
-                # Claude resolves this environment placeholder itself; no token
-                # enters command arguments or a committed MCP settings file.
-                config_json = json.dumps({"mcpServers": {"home_xinchao": {
-                    "type": "http", "url": xinchao_url,
+                mcp_servers["home_xinchao"] = {
+                    "type": "http", "url": self.memory_service.base_url + "/mcp",
                     "headers": {"Authorization": "Bearer ${DYNAMIC_MIND_TOKEN}"},
-                }}}, ensure_ascii=False)
-                args.extend(("--mcp-config", config_json, "--strict-mcp-config"))
-                args.extend(("--allowedTools", *[
-                    f"mcp__home_xinchao__{str(item['name'])}" for item in native_catalog
-                ]))
-                args[args.index("--max-turns") + 1] = "5"
+                }
+                allowed_tools.extend(f"mcp__home_xinchao__{item['name']}" for item in native_catalog)
+        local_command = (
+            mcp_command(self.storage.path)
+            if self.space_continuity is not None and not job.get("_summary_only") and job.get("_allow_local_memory", True)
+            else []
+        )
+        if local_command:
+            mcp_servers["home_long_term_memory"] = {"type": "stdio", "command": local_command[0], "args": local_command[1:]}
+            allowed_tools.extend(f"mcp__home_long_term_memory__{name}" for name in OPERATIONS)
+        if mcp_servers:
+            args.extend(("--mcp-config", json.dumps({"mcpServers": mcp_servers}), "--strict-mcp-config"))
+            args.extend(("--allowedTools", *allowed_tools))
+            args[args.index("--max-turns") + 1] = "5"
         if config.get("model"):
             args.extend(("--model", config["model"]))
         if thread_id:
@@ -1723,6 +1749,8 @@ class LocalExecutor:
             "\nHome 已自动提交真实对话的心潮事件和 OB grow，不必每轮重复记录。"
             "重要瞬间可自主 hold；不得对外发布私密信息或凭据。"
         ) if native_catalog else ""
+        if local_command:
+            native_note += "\n" + INSTRUCTIONS
         args.extend(("--append-system-prompt", _system_prompt(job) + native_note))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):

@@ -21,6 +21,7 @@ from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 from server.processes import probe_local_cli
+from server.native_memory_tools import INSTRUCTIONS, mcp_command
 
 
 _LOG = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ def _native_memory_mcp_overrides() -> list[str]:
     ]
 
 
-def build_codex_command(personalization: str = "") -> list[str]:
+def build_codex_command(personalization: str = "", *, memory_db: Path | None = None) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -67,6 +68,16 @@ def build_codex_command(personalization: str = "") -> list[str]:
     instructions = build_companion_instructions(personalization)
     if memory_tools:
         instructions += "\n\n" + _NATIVE_MEMORY_NOTE
+    local_command = mcp_command(memory_db) if memory_db is not None else []
+    has_xinchao_tools = bool(memory_tools)
+    if local_command:
+        instructions += "\n\n" + INSTRUCTIONS
+        name = "mcp_servers.home_long_term_memory"
+        memory_tools.extend((
+            f"{name}.command={json.dumps(local_command[0])}",
+            f"{name}.args={json.dumps(local_command[1:])}",
+            f'{name}.default_tools_approval_mode="approve"',
+        ))
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(instructions, ensure_ascii=False)}",
@@ -83,7 +94,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
         "include_environment_context=false",
     ]
     overrides.extend(memory_tools)
-    _LOG.warning("codex_mcp_board_post configured=%s", bool(memory_tools))
+    _LOG.warning("codex_mcp_board_post configured=%s", has_xinchao_tools)
     return build_codex_app_server_command(executable, None, overrides)
 
 
@@ -364,18 +375,17 @@ async def stream_chat_events(
     model: str = "",
     reasoning_effort: str = "",
     personalization: str = "",
+    *,
+    memory_db: Path | None = None,
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        events = (
-            _codex_events(
-                message, image_paths, model=model,
-                reasoning_effort=reasoning_effort, personalization=personalization,
-            )
-            if personalization else _codex_events(
-                message, image_paths, model=model, reasoning_effort=reasoning_effort,
-            )
-        )
+        options = {"model": model, "reasoning_effort": reasoning_effort}
+        if memory_db is not None:
+            options["command"] = build_codex_command(personalization, memory_db=memory_db)
+        elif personalization:
+            options["personalization"] = personalization
+        events = _codex_events(message, image_paths, **options)
         async for event in events:
             if event.kind == "text_delta" and event.text:
                 collected += event.text
