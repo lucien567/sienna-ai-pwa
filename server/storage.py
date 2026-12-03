@@ -19,6 +19,7 @@ from typing import Iterator
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.memory_tags import near_duplicate
 from server.drives import config_from_db, apply_feels, active_moods
+from server.dreams import decay_dreams
 
 
 _LOG = logging.getLogger(__name__)
@@ -216,6 +217,8 @@ class ChatStorage:
             row = db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory_id,)).fetchone()
             if row is None:
                 return None
+            if row["memory_type"] == "dream":
+                decay_dreams(db, memory_id=memory_id)
             db.execute("UPDATE long_term_memories SET pinned=?, archived=? WHERE id=?",
                        (row["pinned"] if pinned is None else int(pinned),
                         row["archived"] if archived is None else int(archived), memory_id))
@@ -231,6 +234,7 @@ class ChatStorage:
             for memory_id in set(ids):
                 receipt = db.execute("INSERT OR IGNORE INTO memory_surface_receipts SELECT ?,id FROM long_term_memories WHERE id=?", (assistant_id, memory_id))
                 if receipt.rowcount:
+                    decay_dreams(db, datetime.fromisoformat(now), memory_id=memory_id)
                     db.execute("UPDATE long_term_memories SET surface_count=surface_count+1, last_surfaced_at=?, weight=MIN(1.0,COALESCE(weight,0.5)+0.05) WHERE id=?", (now,memory_id))
 
     @staticmethod

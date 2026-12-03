@@ -92,6 +92,7 @@ def _memory_item(row: dict, text: str) -> str:
         "memory_type": row.get("memory_type", "memory"),
         "mood": row.get("mood"),
         "content": text,
+        **({"fictional": True, "note": "梦境是想象，不是实际发生的共同经历"} if row.get("memory_type") == "dream" else {}),
     }, ensure_ascii=False, separators=(",", ":")), quote=False)
 
 
@@ -145,6 +146,8 @@ def _eligible(row, query, terms, semantic, now, explicit, hot=HOT):
     if RELATION.search(content) and not RELATION.search(query) and not explicit:
         return False
     hits = sum(term in content.casefold() for term in terms)
+    if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit and (row.get("weight") or 0) < .25 and hits < 3 and semantic < .85:
+        return False
     if row.get("mood") in hot and not EMOTION.search(query) and hits < 3 and semantic < .85:
         return False
     last = _date(row.get("last_surfaced_at"))
@@ -294,8 +297,11 @@ class MemoryRecall:
         rows = [row for row in rows if not ({str(row["source_message_id"]), *(str(value) for value in json.loads(row["linked_source_ids"]))} & excluded_sources)]
         def hits(row):
             return sum(term in row["content"].casefold() for term in terms)
+        def dream_factor(row):
+            return max(.15, row.get("weight") or 0) if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit else 1
         def rank(row):
-            return (hits(row), lexical.get(row["id"], 0), bool(row.get("pinned")), row.get("weight") or 0)
+            f = dream_factor(row)
+            return (hits(row)*f, lexical.get(row["id"], 0)*f, bool(row.get("pinned")), row.get("weight") or 0)
         ranked = sorted(rows, key=rank, reverse=True)
         candidates = []
         def add(row, semantic=0):
@@ -320,7 +326,7 @@ class MemoryRecall:
                         similarity = _cosine(qvector, vector)
                         if similarity >= .75:
                             scored.append((similarity, row))
-                for similarity, row in sorted(scored, key=lambda item: (item[0], bool(item[1].get("pinned")), item[1].get("weight") or 0), reverse=True):
+                for similarity, row in sorted(scored, key=lambda item: (item[0]*dream_factor(item[1]), bool(item[1].get("pinned")), item[1].get("weight") or 0), reverse=True):
                     add(row, similarity)
                     if len(candidates) >= 5:
                         break

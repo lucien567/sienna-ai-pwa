@@ -54,13 +54,14 @@ def organizer_settings(storage) -> dict:
 
 
 class MemoryOrganizer:
-    def __init__(self, storage, continuity, generate, *, busy=None, refresh_index=None, core_notify=None):
+    def __init__(self, storage, continuity, generate, *, busy=None, refresh_index=None, core_notify=None, dream_service=None):
         self.storage = storage
         self.continuity = continuity
         self.generate = generate
         self.busy = busy or (lambda _conversation: False)
         self.refresh_index = refresh_index
         self.core_notify = core_notify
+        self.dream_service = dream_service
         self._task = None
         self._loop = None
         self._event = None
@@ -100,6 +101,9 @@ class MemoryOrganizer:
                     await asyncio.to_thread(DriveEngine(self.storage).snapshot)
                     await asyncio.to_thread(ThoughtPool(self.storage).tick)
                     last_thought_tick = monotonic()
+                    if self.dream_service:
+                        await asyncio.to_thread(self.dream_service.decay)
+                        await self.dream_service.tick()
                 if monotonic() >= self._retry_index_at and self.refresh_index:
                     retry_request = self._index_retry_request
                     try:
