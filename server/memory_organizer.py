@@ -13,6 +13,8 @@ from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
 from server.memory_tags import EMIT_INSTRUCTIONS, parse_memory_tags, strip_memory_tags
 from server.thoughts import ThoughtPool
+from server.drives import DriveEngine, active_moods
+from server.memory_tags import emit_instructions
 
 
 _LOG = logging.getLogger(__name__)
@@ -95,6 +97,7 @@ class MemoryOrganizer:
             self._event.clear()
             try:
                 if monotonic() - last_thought_tick >= 60:
+                    await asyncio.to_thread(DriveEngine(self.storage).snapshot)
                     await asyncio.to_thread(ThoughtPool(self.storage).tick)
                     last_thought_tick = monotonic()
                 if monotonic() >= self._retry_index_at and self.refresh_index:
@@ -270,11 +273,14 @@ class MemoryOrganizer:
             "同期已写记忆与相关旧记忆": [{key: row.get(key) for key in ("id", "content", "memory_type", "mood", "intensity", "occurred_at", "linked_source_ids")}
                           for row in related],
         }
+        engine = DriveEngine(self.storage)
+        drive_config = await asyncio.to_thread(engine.config)
+        drive_instructions = await asyncio.to_thread(engine.instructions)
         async with asyncio.timeout(90):
-            answer = await self.generate(EMIT_INSTRUCTIONS + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
-        records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids)
+        records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
         core_json = strip_memory_tags(answer).strip()
         actions = self._validate(core_json or '{"actions":[]}', evidence, related, core)
         if any(action["action"] != "core_write" for action in actions):

@@ -29,6 +29,10 @@ EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
     "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false），不自动衰减。"
 )
 
+def emit_instructions(moods=MOODS):
+    return EMIT_INSTRUCTIONS.replace(', '.join(MOODS), ', '.join(moods))
+
+
 def _decode_tag(raw):
     try:
         return json.loads(raw)
@@ -36,7 +40,7 @@ def _decode_tag(raw):
         # Recover only recognizable JSON values, never guess a missing field.
         result = {}
         decoder = json.JSONDecoder()
-        for match in re.finditer(r'"(body|mood|weight|pinned|intensity|title|source_ids)"\s*:\s*', raw):
+        for match in re.finditer(r'"(body|mood|weight|pinned|intensity|title|source_ids|drive_effects)"\s*:\s*', raw):
             key = match.group(1)
             if key in result:
                 continue
@@ -47,7 +51,7 @@ def _decode_tag(raw):
             result[key] = value
         return result
 
-def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
+def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS):
     """Return valid records and error count; malformed records never enter storage."""
     records = []
     for match in _PATTERN.finditer(text):
@@ -64,8 +68,10 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
                       "knowledge": {"title", "body"}}[category]
             fields = fields | {"weight", "pinned"}
             required = fields - {"weight", "pinned"}
-            if set(data) - fields - {"source_ids"} or not required <= set(data):
+            if not required <= set(data):
                 raise ValueError("incorrect fields")
+            effects = data.pop("drive_effects", None) if category == "feel" else None
+            data = {k: v for k, v in data.items() if k in fields or k == "source_ids"}
             body = data.pop("body")
             if not isinstance(body, str) or not 1 <= len(body.strip()) <= 2000:
                 raise ValueError("invalid body")
@@ -79,15 +85,15 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
                 data.setdefault("pinned", False)
                 if type(data["pinned"]) is not bool or data["weight"] is None:
                     raise ValueError("invalid memory fields")
-            metadata = validate_memory_metadata(dict(data, memory_type=category))
+            metadata = validate_memory_metadata(dict(data, memory_type=category), moods=moods)
             records.append({"content": body.strip(), "metadata": metadata,
-                            "source_ids": list(dict.fromkeys(ids))})
+                            "source_ids": list(dict.fromkeys(ids)), **({"drive_effects": effects} if category == "feel" else {})})
         except (ValueError, TypeError, KeyError, RecursionError):
             records.append(None)
     return records
 
-def parse_memory_tags(text, *, source_ids=None, allowed_ids=None):
-    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids)
+def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS):
+    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods)
     return [record for record in slots if record is not None], slots.count(None)
 
 def near_duplicate(left, right):

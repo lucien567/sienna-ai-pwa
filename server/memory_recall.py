@@ -11,6 +11,7 @@ from math import isfinite, sqrt
 from time import monotonic
 import re
 from server.memory_tags import near_duplicate
+from server.drives import DriveEngine
 
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
@@ -135,7 +136,7 @@ def cooldown_seconds(row):
     base = 7200 if row.get("memory_type") == "dream" else 1800
     return base * min(3, 1 + .1 * max(0, row.get("surface_count") or 0))
 
-def _eligible(row, query, terms, semantic, now, explicit):
+def _eligible(row, query, terms, semantic, now, explicit, hot=HOT):
     content = row["content"]
     if row.get("archived"):
         return False
@@ -144,7 +145,7 @@ def _eligible(row, query, terms, semantic, now, explicit):
     if RELATION.search(content) and not RELATION.search(query) and not explicit:
         return False
     hits = sum(term in content.casefold() for term in terms)
-    if row.get("mood") in HOT and not EMOTION.search(query) and hits < 3 and semantic < .85:
+    if row.get("mood") in hot and not EMOTION.search(query) and hits < 3 and semantic < .85:
         return False
     last = _date(row.get("last_surfaced_at"))
     if not explicit and last and (now - last).total_seconds() < cooldown_seconds(row):
@@ -277,6 +278,11 @@ class MemoryRecall:
             return [recall_diagnostic("timeout" if isinstance(error, TimeoutError) else "failed",
                                 round((monotonic() - started) * 1000), ["读取索引：" + type(error).__name__])]
 
+        try:
+            registry = await self._by(deadline, asyncio.to_thread, DriveEngine(self.storage).config)
+            hot = {k for k,v in registry['moods'].items() if v['hot']}
+        except Exception:
+            hot = HOT
         terms = breath_terms(query if follow_up else request)
         explicit = bool(EXPLICIT.search(request))
         now = datetime.now(timezone.utc)
@@ -295,7 +301,7 @@ class MemoryRecall:
         def add(row, semantic=0):
             if any(other["id"] == row["id"] or other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
                 return
-            if _eligible(row, query, terms, semantic, now, explicit):
+            if _eligible(row, query, terms, semantic, now, explicit, hot):
                 candidates.append(row)
         for row in ranked:
             if hits(row) or lexical.get(row["id"], 0):

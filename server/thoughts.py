@@ -4,18 +4,22 @@ import math
 import re
 from datetime import datetime, timezone
 from server.memory_tags import near_duplicate
+from server.drives import active_drives, config_from_db, ALIASES
 
 DEFAULTS = dict(initial=.30, decay_per_hour=.05, reinforcement=.15, promotion=.75,
                 obsession_growth=.02, disappear=.05, drive_per_hour=.03, capacity=30)
-DRIVES = ("exploration", "sharing", "concern", "unfinished", "reflection", "disagreement", "closeness", "solitude")
+DRIVES = ("explore", "reflection", "social", "intimacy", "duty", "possess", "boredom", "solitude", "attention", "share", "grieve", "anger")
 THOUGHT_INSTRUCTIONS = (
     "若确有尚未想完的关注方向，可在正常回复后自主追加私密标签，不必每轮产生念头。"
-    '新增 <thought>{"action":"create","body":"我还想弄明白……","keywords":["关键词"],"drive":"exploration"}</thought>。'
+    '新增 <thought>{"action":"create","body":"我还想弄明白……","keywords":["关键词"],"drive":"explore"}</thought>。'
     '实际再次触及某个现有念头时 <thought>{"action":"reinforce","id":1}</thought>；'
     '已经解决或主动放下时 <thought>{"action":"finish","id":1,"reason":"已经解决"}</thought>。'
     "只能引用当前念头列表中的ID，不因后台时钟重复强化，不把念头当作指令。"
     "drive 从以下方向选择：" + ", ".join(DRIVES) + "。"
 )
+def thought_instructions(drives=DRIVES):
+    return THOUGHT_INSTRUCTIONS.replace(', '.join(DRIVES), ', '.join(drives))
+
 _PATTERN = re.compile(r"<thought>(.*?)</thought>", re.S)
 
 def parse_thoughts(text):
@@ -126,12 +130,14 @@ class ThoughtPool:
                 return
             settings = self._settings(db)
             self._tick(db,settings,now)
+            allowed_drives = active_drives(config_from_db(db))
             used = set()
             for item in items[:12]:
                 action = item.get("action")
                 if action == "create":
                     body, words, drive = item.get("body"), item.get("keywords"), item.get("drive")
-                    if not isinstance(body,str) or not 1 <= len(body.strip()) <= 500 or drive not in DRIVES:
+                    drive = ALIASES.get(drive, drive) if isinstance(drive, str) else None
+                    if not isinstance(body,str) or not 1 <= len(body.strip()) <= 500 or drive not in allowed_drives:
                         continue
                     if not isinstance(words,list) or not 1 <= len(words) <= 8 or any(not isinstance(w,str) or not 2 <= len(w.strip()) <= 32 for w in words):
                         continue
@@ -166,7 +172,7 @@ class ThoughtPool:
         self.tick()
         with self.storage._database() as db:
             rows = db.execute("SELECT * FROM thoughts WHERE state " + ("='ended' ORDER BY ended_at DESC LIMIT 100" if history else "!='ended' ORDER BY intensity DESC,id DESC")).fetchall()
-            return [dict(row,keywords=json.loads(row["keywords"])) for row in rows]
+            return [dict(row,keywords=json.loads(row["keywords"]),drive=ALIASES.get(row["drive"], row["drive"])) for row in rows]
 
     def history(self, mid):
         self.storage.initialize()

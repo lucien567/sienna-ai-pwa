@@ -1045,6 +1045,25 @@ class LibraryMemoryEdit(BaseModel):
     edit_version: str = Field(min_length=1, max_length=100)
 
 
+@app.get("/relay/app/memory-center/drives")
+def read_drive_state():
+    from server.drives import DriveEngine
+    engine = DriveEngine(storage)
+    return {"state": engine.snapshot(), "events": engine.events()}
+
+@app.get("/relay/app/settings/drives")
+def read_drive_registry():
+    from server.drives import DriveEngine, DEFAULTS
+    return {"settings": DriveEngine(storage).config(), "defaults": DEFAULTS}
+
+@app.put("/relay/app/settings/drives")
+def update_drive_registry(body: dict):
+    from server.drives import DriveEngine
+    try:
+        return {"settings": DriveEngine(storage).save_config(body)}
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
 @app.get("/relay/app/memory-center/thoughts")
 def list_thought_pool(history: bool = False):
     from server.thoughts import ThoughtPool

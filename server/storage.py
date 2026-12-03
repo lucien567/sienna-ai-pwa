@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Iterator
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.memory_tags import near_duplicate
+from server.drives import config_from_db, apply_feels, active_moods
 
 
 _LOG = logging.getLogger(__name__)
@@ -60,7 +61,7 @@ class ChatStorage:
 
     def _create_memory(self, db, content: str, source_message_id: int | None,
                        ids: list[int], kind: str, now: str, metadata: dict | None = None) -> tuple[dict, bool]:
-        fields = validate_memory_metadata(metadata or {}, legacy=metadata is None)
+        fields = validate_memory_metadata(metadata or {}, legacy=metadata is None, moods=tuple(config_from_db(db)['moods']))
         existing = db.execute(
             "SELECT * FROM long_term_memories WHERE lower(trim(content))=lower(?) AND kind=? AND memory_type=? ORDER BY id LIMIT 1",
             (content, kind, fields["memory_type"]),
@@ -124,7 +125,14 @@ class ChatStorage:
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            return [self._write_rock_record(db, record, now)[0] for record in records]
+            rows, feels = [], []
+            for record in records:
+                row, created = self._write_rock_record(db, record, now)
+                rows.append(row)
+                if created and record['metadata']['memory_type'] == 'feel':
+                    feels.append(record)
+            apply_feels(db, feels, datetime.fromisoformat(now))
+            return rows
 
     def memory_sources(self, memory_id: int) -> list[dict]:
         self.initialize()
@@ -2269,12 +2277,15 @@ class ChatStorage:
                 ).fetchone()
                 if current is None or current["completed_at"] != reply["organizer_completed_at"]:
                     raise ValueError("原始回复已变更")
+            feels = []
             for action in actions:
                 kind, content, ids = action["action"], action["content"], action["source_ids"]
                 if kind == "rock_write":
                     row, created = self._write_rock_record(db, action, now)
                     if created:
                         changed.add(row["id"])
+                        if action['metadata']['memory_type'] == 'feel':
+                            feels.append(action)
                     continue
                 if kind == "core_write":
                     self._write_core_memory(db, content, action["reason"], ids, **action["core_options"])
@@ -2302,6 +2313,7 @@ class ChatStorage:
                 self._update_memory(db, target, content, now, "organizer")
                 if content != target["content"]:
                     changed.add(target["id"])
+            apply_feels(db, feels, datetime.fromisoformat(now), distill=True)
             db.executemany(
                 "INSERT INTO memory_organized_interactions VALUES (?, ?)",
                 [(reply["id"], run["id"]) for reply in replies],
