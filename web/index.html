@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=132">
+  <link rel="stylesheet" href="app.css?v=133">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -388,6 +388,7 @@
       <div class="memory-content">
         <div data-memory-page="overview">
           <nav class="memory-sections" aria-label="记忆功能">
+            <button type="button" data-memory-target="library"><span><strong>长期记忆</strong><small>浏览正文、原话与历史版本</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-memory-target="recent"><span><strong>近期记忆</strong><small>查看聊天与共读原话</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-memory-target="organizer"><span><strong>自动整理</strong><small>整理规则、手动运行与记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-memory-target="recall"><span><strong>检索与注入</strong><small>召回参数与实际注入内容</small></span><span aria-hidden="true">›</span></button>
@@ -396,6 +397,16 @@
           </nav>
         <button id="openConversationSummary" class="memory-summary-entry secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog"><span><strong>会话摘要</strong><small>查看、编辑与全家摘要设置</small></span><span aria-hidden="true">›</span></button>
         </div>
+        <section class="memory-panel hidden" data-memory-page="library">
+          <form id="memoryLibrarySearch" class="memory-panel-actions" role="search">
+            <label>搜索记忆 <input name="query" type="search" maxlength="200"></label>
+            <button class="secondary-button" type="submit">搜索</button>
+            <button id="newLibraryMemory" class="secondary-button" type="button">新增记忆</button>
+          </form>
+          <p id="memoryLibraryStatus" class="muted" role="status"></p>
+          <div id="memoryLibraryList" class="memory-list"></div>
+          <button id="moreLibraryMemories" class="secondary-button hidden" type="button">继续加载</button>
+        </section>
         <section class="memory-panel hidden" data-memory-page="recent">
           <div class="memory-panel-actions">
             <label>空间 <select id="recentMemorySpace"><option value="all">全部空间</option><option value="chat">普通聊天</option><option value="reading">共读</option></select></label>
@@ -795,6 +806,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=152"></script>
+  <script type="module" src="app.js?v=153"></script>
 </body>
 </html>

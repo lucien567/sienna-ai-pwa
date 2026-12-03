@@ -400,7 +400,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('height: 0; min-height: 0; display: grid;', styles)
         self.assertIn('memory-detail-dialog > .dialog-head { position: relative;', styles)
         self.assertIn('let memoryTab = "injections"', script)
-        for page in ("recent", "organizer", "recall", "index", "transfer"):
+        for page in ("library", "recent", "organizer", "recall", "index", "transfer"):
             self.assertIn(f'data-memory-page="{page}"', html)
         self.assertIn('memoryTab === "injections" ? ["injections"]', script)
         self.assertIn('memoryTechnicalSection(facts)', script)
@@ -1205,6 +1205,42 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+
+    async def test_memory_library_browses_edits_and_deletes_without_touching_sources(self):
+        from server.main import (
+            LibraryMemoryCreate, LibraryMemoryEdit, browse_memory_library, create_library_memory,
+            delete_library_memory, edit_library_memory, read_library_memory,
+        )
+        from server.memory_transfer import MemoryTransfer
+
+        source = self.storage.save_message("main", "sienna", "codex", "user", "原始对话", [])
+        record = self.storage.create_memory("本地长期记忆", source["id"])
+        transfer = MemoryTransfer(self.storage)
+        original = "旧日记\n" + "正文" * 1200 + "\n"
+        preview = transfer.preview(json.dumps([{"content": original, "sources": [{"text": "旧系统原话"}],
+                                               "revisions": [{"content": "旧版正文"}]}]).encode())
+        transfer.advance(preview["id"])
+        first = browse_memory_library("", 2**63 - 1, 1)
+        imported_id = first["items"][0]["id"]
+        self.assertEqual(browse_memory_library("", first["next_cursor"], 1)["items"][0]["id"], record["id"])
+        self.assertEqual(browse_memory_library("本地", 2**63 - 1, 24)["items"][0]["id"], record["id"])
+        detail = read_library_memory(imported_id)
+        self.assertEqual(detail["content"], original)
+        self.assertEqual(detail["sources"][0]["text"], "旧系统原话")
+        self.assertEqual(read_library_memory(record["id"])["sources"][0]["text"], "原始对话")
+        with patch("server.main.memory_organizer.wake") as wake:
+            created = await create_library_memory(LibraryMemoryCreate(content="新记忆", kind="state"))
+            await edit_library_memory(LibraryMemoryEdit(content=original + "后记", edit_version=detail["edit_version"]), imported_id)
+            self.assertEqual(wake.call_count, 2)
+        updated = read_library_memory(imported_id)
+        self.assertEqual(updated["content"], original + "后记")
+        self.assertEqual([item["content"] for item in updated["revisions"]], ["旧版正文", original])
+        with self.assertRaises(HTTPException) as conflict:
+            delete_library_memory(detail["edit_version"], imported_id)
+        self.assertEqual(conflict.exception.status_code, 409)
+        self.assertTrue(delete_library_memory(updated["edit_version"], imported_id)["deleted"])
+        self.assertEqual(read_library_memory(created["id"])["kind"], "state")
+        self.assertEqual(self.storage.message_by_id(source["id"])["text"], "原始对话")
 
     async def test_recent_memory_shows_genuine_chat_and_reading_sources(self):
         from server.main import recent_memory_interactions

@@ -48,7 +48,7 @@ class MemoryTransfer:
     def __init__(self, storage):
         self.storage = storage
 
-    def _record(self, db, row):
+    def _record(self, db, row, source_text=None):
         memory_id = row["id"]
         if row["record"] is not None:
             record = json.loads(row["record"])
@@ -68,7 +68,9 @@ class MemoryTransfer:
             ORDER BY s.occurred_at, s.message_id
         """, (memory_id, memory_id)):
             item = dict(source)
-            if item["sender_id"] == "co-reading":
+            if source_text is not None and item["sender_id"] is not None:
+                item["text"] = source_text(item)
+            elif item["sender_id"] == "co-reading":
                 item["text"] = (item["turn_context"] or "").partition("【共读真实 Sienna 事件】")[2].strip()
             item.pop("turn_context")
             if item not in record["sources"]:
@@ -89,6 +91,18 @@ class MemoryTransfer:
             WHERE ? IS NULL OR m.content=? ORDER BY m.id
         """, (content, content))
         return [self._record(db, row) for row in rows]
+
+    def read(self, memory_id: int, *, source_text=None):
+        self.storage.initialize()
+        with self.storage._database() as db:
+            db.execute("BEGIN")
+            row = db.execute("""
+                SELECT m.*, p.record, p.imported_at FROM long_term_memories m
+                LEFT JOIN memory_import_provenance p ON p.memory_id=m.id WHERE m.id=?
+            """, (memory_id,)).fetchone()
+            if row is None:
+                return None
+            return {**self._record(db, row, source_text), "id": memory_id, "edit_version": row["updated_at"]}
 
     def _snapshot(self, db):
         return {"format": FORMAT, "version": 1, "exported_at": _now(), "memories": self._records(db)}

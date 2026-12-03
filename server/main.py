@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request, Response
 from fastapi.exception_handlers import (
     http_exception_handler,
     request_validation_exception_handler,
@@ -1002,6 +1002,68 @@ def rollback_memory_import(job_id: int):
         return MemoryTransfer(storage).rollback(job_id)
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+class LibraryMemoryCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+    kind: Literal["experience", "state"] = "experience"
+
+
+class LibraryMemoryEdit(BaseModel):
+    content: str = Field(min_length=1, max_length=MEMORY_IMPORT_LIMIT)
+    edit_version: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/relay/app/memory-center/library")
+def browse_memory_library(
+    query: str = Query(default="", max_length=200),
+    before_id: int = Query(default=2**63 - 1, ge=1, le=2**63 - 1),
+    limit: int = Query(default=24, ge=1, le=50),
+):
+    rows = storage.browse_memories(query.strip(), before_id, limit + 1)
+    return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+@app.get("/relay/app/memory-center/library/{memory_id}")
+def read_library_memory(memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
+    record = MemoryTransfer(storage).read(memory_id, source_text=space_continuity.original_message_text)
+    if record is None:
+        raise HTTPException(status_code=404, detail="长期记忆不存在")
+    return record
+
+
+@app.post("/relay/app/memory-center/library", status_code=201)
+async def create_library_memory(body: LibraryMemoryCreate):
+    try:
+        content = SpaceContinuity._memory_content(body.content)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    record = await asyncio.to_thread(storage.create_memory, content, kind=body.kind)
+    memory_organizer.wake()
+    return {"id": record["id"]}
+
+
+@app.put("/relay/app/memory-center/library/{memory_id}")
+async def edit_library_memory(body: LibraryMemoryEdit, memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
+    if not body.content.strip():
+        raise HTTPException(status_code=422, detail="请输入记忆正文")
+    try:
+        record = await asyncio.to_thread(storage.update_memory, memory_id, body.content,
+                                         expected_updated_at=body.edit_version)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    if record is None:
+        raise HTTPException(status_code=404, detail="长期记忆不存在")
+    memory_organizer.wake()
+    return {"id": memory_id}
+
+
+@app.delete("/relay/app/memory-center/library/{memory_id}")
+def delete_library_memory(edit_version: str = Query(min_length=1, max_length=100),
+                          memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
+    if not storage.delete_memory(memory_id, expected_updated_at=edit_version):
+        raise HTTPException(status_code=409, detail="记忆已更新或删除，请刷新列表")
+    return {"deleted": True}
 
 
 @app.get("/relay/app/memory-center/recent")

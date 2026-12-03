@@ -2883,3 +2883,9 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 #memoryView .memory-panel-actions select { margin-inline-start: 6px; }
 #memoryView #memoryIndexProgress { width: 100%; height: 12px; accent-color: #61879a; }
 #memoryView .memory-panel h2 { font-size: 1.05rem; }
+
+.memory-library-detail, .memory-library-editor, .memory-library-editor label { display: grid; gap: 12px; min-width: 0; }
+.memory-library-editor textarea { width: 100%; resize: vertical; }
+#memoryLibrarySearch label { flex: 1 1 12rem; min-width: 0; }
+#memoryLibrarySearch input { width: 100%; }
+#memoryLibraryList .memory-source-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }

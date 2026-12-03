@@ -142,6 +142,17 @@ class ChatStorage:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def browse_memories(self, query: str, before_id: int, limit: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute("""
+                SELECT id, kind, created_at, occurred_at, substr(content, 1, 220) AS excerpt
+                FROM long_term_memories
+                WHERE id < ? AND (?='' OR instr(lower(content), lower(?)) > 0)
+                ORDER BY id DESC LIMIT ?
+            """, (before_id, query, query, limit)).fetchall()
+        return [dict(row) for row in rows]
+
     def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str) -> list[dict]:
         self.initialize()
         filters = {
@@ -256,18 +267,22 @@ class ChatStorage:
         db.execute("DELETE FROM memory_vectors WHERE memory_id=?", (memory_id,))
         return dict(row)
 
-    def update_memory(self, memory_id: int, content: str) -> dict | None:
+    def update_memory(self, memory_id: int, content: str, *, expected_updated_at: str | None = None) -> dict | None:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory_id,)).fetchone()
+            if previous and expected_updated_at is not None and previous["updated_at"] != expected_updated_at:
+                raise ValueError("记忆已更新，请重新打开后编辑")
             return self._update_memory(db, previous, content, now, "active") if previous else None
 
-    def delete_memory(self, memory_id: int) -> bool:
+    def delete_memory(self, memory_id: int, *, expected_updated_at: str | None = None) -> bool:
         self.initialize()
         with self._database() as db:
-            return db.execute("DELETE FROM long_term_memories WHERE id = ?", (memory_id,)).rowcount == 1
+            return db.execute("""
+                DELETE FROM long_term_memories WHERE id=? AND (? IS NULL OR updated_at=?)
+            """, (memory_id, expected_updated_at, expected_updated_at)).rowcount == 1
 
     def initialize(self) -> None:
         if self._initialized:

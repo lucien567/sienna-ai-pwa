@@ -968,7 +968,7 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "记忆中心", recent: "近期记忆", organizer: "自动整理",
+  overview: "记忆中心", library: "长期记忆", recent: "近期记忆", organizer: "自动整理",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
 };
 let memoryPage = "overview";
@@ -986,6 +986,7 @@ function showMemoryPage(page) {
   view.scrollTop = 0;
   document.querySelector("#memoryTitle").textContent = MEMORY_PAGES[page];
   document.querySelector("#memoryBack").setAttribute("aria-label", page === "overview" ? "返回上一级" : "返回记忆中心");
+  if (page === "library") loadMemoryLibrary();
   if (page === "recent") loadRecentMemory();
   if (page === "organizer") loadMemoryOrganizerSettings();
   if (page === "recall") {
@@ -996,8 +997,12 @@ function showMemoryPage(page) {
   if (page === "transfer") runMemoryTransfer(async status => { status.textContent = ""; });
 }
 
-async function memoryCenterRequest(path, method = "GET") {
-  const response = await fetch(API + "/app/memory-center/" + path, { method, cache: "no-store" });
+async function memoryCenterRequest(path, method = "GET", payload) {
+  const response = await fetch(API + "/app/memory-center/" + path, {
+    method, cache: "no-store", ...(payload === undefined ? {} : {
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    }),
+  });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || "读取记忆中心失败");
   return data;
@@ -1096,3 +1101,174 @@ document.querySelector("#recentMemorySpace")?.addEventListener("change", loadRec
 document.querySelector("#refreshRecentMemory")?.addEventListener("click", loadRecentMemory);
 document.querySelector("#retryMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("retry"));
 document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("rebuild"));
+
+const librarySearch = document.querySelector("#memoryLibrarySearch");
+const libraryMore = document.querySelector("#moreLibraryMemories");
+let libraryCursor = null;
+let libraryRequest = 0;
+let libraryQuery = "";
+
+async function loadMemoryLibrary(append = false) {
+  if (append && !libraryCursor) return;
+  const request = ++libraryRequest;
+  const list = document.querySelector("#memoryLibraryList");
+  const status = document.querySelector("#memoryLibraryStatus");
+  libraryMore.disabled = true;
+  if (!append) {
+    libraryQuery = librarySearch.elements.query.value.trim();
+    libraryCursor = null;
+    list.replaceChildren();
+  }
+  const params = new URLSearchParams({ query: libraryQuery });
+  if (libraryCursor) params.set("before_id", libraryCursor);
+  status.textContent = "正在读取长期记忆…";
+  try {
+    const { items, next_cursor: next } = await memoryCenterRequest("library?" + params);
+    if (request !== libraryRequest) return;
+    for (const item of items) {
+      const card = memoryElement("button", "memory-record");
+      card.type = "button";
+      card.append(memoryElement("span", "memory-record-meta",
+        (item.kind === "state" ? "当前状态" : "经历") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
+      memoryElement("span", "memory-source-text", item.excerpt));
+      card.addEventListener("click", () => openLibraryMemory(item.id, card));
+      list.append(card);
+    }
+    libraryCursor = next;
+    status.textContent = list.children.length ? "" : "没有找到长期记忆";
+  } catch (error) {
+    if (request === libraryRequest) status.textContent = error.message;
+  } finally {
+    if (request === libraryRequest) {
+      libraryMore.disabled = !libraryCursor;
+      libraryMore.classList.toggle("hidden", !libraryCursor);
+    }
+  }
+}
+
+async function openLibraryMemory(id, opener) {
+  beginMemoryDetail("长期记忆", opener);
+  const stage = memoryElement("div", "memory-library-detail");
+  stage.append(memoryElement("p", "muted", "正在读取完整正文…"));
+  memoryDetailBody.replaceChildren(stage);
+  await showLibraryRecord(stage, id);
+}
+
+async function showLibraryRecord(stage, id) {
+  try {
+    const record = await memoryCenterRequest("library/" + id);
+    if (!stage.isConnected) return;
+    renderLibraryRecord(stage, record);
+  } catch (error) {
+    if (stage.isConnected) stage.replaceChildren(memoryElement("p", "memory-error", error.message));
+  }
+}
+
+function renderLibraryRecord(stage, record) {
+  const actions = memoryElement("div", "memory-panel-actions");
+  const edit = memoryElement("button", "secondary-button", "编辑");
+  const remove = memoryElement("button", "secondary-button", "删除");
+  const status = memoryElement("p", "memory-error");
+  status.setAttribute("role", "status");
+  edit.type = remove.type = "button";
+  edit.addEventListener("click", () => renderLibraryEditor(stage, record));
+  remove.addEventListener("click", async () => {
+    if (!window.confirm("删除这条长期记忆及其关联的记忆版本？聊天和共读原文会保留。")) return;
+    edit.disabled = remove.disabled = true;
+    try {
+      await memoryCenterRequest("library/" + record.id + "?" + new URLSearchParams({ edit_version: record.edit_version }), "DELETE");
+      if (stage.isConnected) memoryDetailDialog.close();
+      loadMemoryLibrary();
+    } catch (error) {
+      status.textContent = error.message;
+      edit.disabled = remove.disabled = false;
+    }
+  });
+  actions.append(edit, remove);
+  stage.replaceChildren(memoryFacts([
+    ["类型", record.kind === "state" ? "当前状态" : "经历"],
+    ["原始日期", record.occurred_at || record.created_at],
+    ["来源系统", record.source || ""],
+  ]), memoryTextBlock("完整正文", record.content), actions, status);
+  for (const [key, label] of [["sources", "原话证据"], ["revisions", "历史版本"]]) {
+    const group = memoryElement("details", "memory-item");
+    group.append(memoryElement("summary", "", label + " · " + record[key].length));
+    if (!record[key].length) group.append(memoryElement("p", "muted", "暂无记录"));
+    for (const entry of record[key]) {
+      const item = entry && typeof entry === "object" ? entry : {};
+      const text = item.text ?? item.content ?? item.body_md ?? item.source?.content ?? (typeof entry === "string" ? entry : "");
+      const sourceId = item.message_id ?? item.ref ?? item.source?.id ?? item.id;
+      const title = [item.role === "user" ? "Sienna" : item.role === "assistant" ? "Lucien" : "",
+        sourceId == null ? "" : "#" + sourceId, item.conversation_id, item.changed_at ?? item.occurred_at].filter(Boolean).join(" · ");
+      if (text) group.append(memoryTextBlock(title || label, text));
+      const original = memoryElement("details", "memory-readable-raw");
+      original.append(memoryElement("summary", "", "来源与记录字段"),
+        memoryTextBlock("原始记录", JSON.stringify(entry, null, 2)));
+      group.append(original);
+    }
+    stage.append(group);
+  }
+}
+
+function renderLibraryEditor(stage, record) {
+  const editor = memoryElement("form", "memory-library-editor");
+  const label = memoryElement("label", "", "记忆正文");
+  const text = document.createElement("textarea");
+  text.rows = 8;
+  text.required = true;
+  text.value = record?.content || "";
+  const original = text.value;
+  if (!record) text.maxLength = 2000;
+  label.append(text);
+  editor.append(label);
+  const kind = document.createElement("select");
+  if (!record) {
+    const kindLabel = memoryElement("label", "", "记忆类型");
+    kind.append(new Option("经历", "experience"), new Option("当前状态", "state"));
+    kindLabel.append(kind);
+    editor.append(kindLabel);
+  }
+  const actions = memoryElement("div", "memory-panel-actions");
+  const save = memoryElement("button", "secondary-button", "保存");
+  const cancel = memoryElement("button", "secondary-button", "取消");
+  cancel.type = "button";
+  cancel.addEventListener("click", () => {
+    if (record) renderLibraryRecord(stage, record);
+    else memoryDetailDialog.close();
+  });
+  actions.append(save, cancel);
+  const status = memoryElement("p", "memory-error");
+  status.setAttribute("role", "status");
+  editor.append(actions, status);
+  editor.addEventListener("submit", async event => {
+    event.preventDefault();
+    if (!text.value.trim()) { status.textContent = "请输入记忆正文"; return; }
+    save.disabled = cancel.disabled = true;
+    try {
+      const result = record
+        ? await memoryCenterRequest("library/" + record.id, "PUT", {
+          content: original === text.value ? record.content : text.value, edit_version: record.edit_version,
+        })
+        : await memoryCenterRequest("library", "POST", { content: text.value, kind: kind.value });
+      if (stage.isConnected) await showLibraryRecord(stage, result.id);
+      loadMemoryLibrary();
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      save.disabled = cancel.disabled = false;
+    }
+  });
+  stage.replaceChildren(editor);
+}
+
+librarySearch?.addEventListener("submit", event => {
+  event.preventDefault();
+  loadMemoryLibrary();
+});
+libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
+document.querySelector("#newLibraryMemory")?.addEventListener("click", event => {
+  beginMemoryDetail("新增长期记忆", event.currentTarget);
+  const stage = memoryElement("div", "memory-library-detail");
+  memoryDetailBody.replaceChildren(stage);
+  renderLibraryEditor(stage, null);
+});
