@@ -51,6 +51,10 @@ def tool_catalog(continuity):
         "source_message_ids": {"type": "array", "items": {"type": "integer", "minimum": 1}, "minItems": 1, "maxItems": 24},
         "memory_id": {"type": "integer", "minimum": 1},
         "expected_version": {"type": "integer", "minimum": 1},
+        "operation": {"type": "string", "enum": ["write", "promote", "demote", "merge"]},
+        "ordinary_id": {"type": "integer", "minimum": 1},
+        "merge_id": {"type": "integer", "minimum": 1},
+        "merge_version": {"type": "integer", "minimum": 1},
     }
     return [
         {

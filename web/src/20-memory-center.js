@@ -496,6 +496,7 @@ function renderMemoryInjectionDetail(record) {
   const dream = items.find(item => item.classification === "xinchao_section" && item.source_id === "dream_residue");
   const crossSpace = items.find(item => item.classification === "space_context");
   const nativeRecall = items.find(item => item.classification === "native_memory_recall");
+  const coreSelected = items.filter(item => item.classification === "core_memory" && item.selection_status === "selected");
   const nativeSelected = items.filter(item => item.classification === "native_long_term_memory" && item.selection_status === "selected");
   const longTermItems = items.filter(item => item.classification === "long_term_memory" && item.selection_status === "selected");
   const handled = new Set([envelope, now, dynamic, continuity, dream, crossSpace, ...longTermItems].filter(Boolean));
@@ -524,6 +525,10 @@ function renderMemoryInjectionDetail(record) {
   if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
   memoryDetailBody.append(conclusion);
+  const coreSection = memoryElement("details", "memory-detail-section memory-module-card");
+  coreSection.append(memoryCardSummary("核心记忆", `${coreSelected.filter(item => item.injection_attempted_at).length} 条已尝试带入 / ${coreSelected.length} 条选中`));
+  for (const item of coreSelected) coreSection.append(memoryModuleDrawer(item.title || "核心记忆", item, record));
+  memoryDetailBody.append(coreSection);
 
   const heart = memoryElement("details", "memory-detail-section memory-module-card");
   heart.append(
@@ -1108,6 +1113,51 @@ let libraryCursor = null;
 let libraryRequest = 0;
 let libraryQuery = "";
 
+async function loadCoreLibrary(list) {
+  const section = memoryElement("details", "memory-detail-section");
+  section.append(memoryElement("summary", "", "核心记忆（基岩）"));
+  list.append(section);
+  try {
+    const {items} = await memoryCenterRequest("core");
+    for (const item of items) {
+      const card = memoryElement("details", "memory-item");
+      card.append(memoryElement("summary", "", `#${item.id} · v${item.version} · ${item.active ? "有效" : "已归档"}`),
+        memoryTextBlock("正文", item.content, ""), memoryTextBlock("修改原因", item.reason, ""),
+        memoryTextBlock("来源消息 ID", item.source_ids, ""));
+      const history = memoryElement("button", "", "查看历史与恢复");
+      history.type = "button";
+      history.addEventListener("click", async () => {
+        try {
+          const result = await memoryCenterRequest("core/" + item.id + "/history");
+          const panel = memoryElement("div", "");
+          for (const version of result.items) {
+            const entry = memoryElement("details", "memory-item");
+            entry.append(memoryElement("summary", "", "版本 " + version.version + " · " + version.changed_at),
+              memoryTextBlock("正文", version.content, ""), memoryTextBlock("原因", version.reason, ""),
+              memoryTextBlock("来源", version.source_ids, ""));
+            if (version.version !== item.version) {
+              const restore = memoryElement("button", "", "恢复此版本");
+              restore.type = "button";
+              restore.addEventListener("click", async () => {
+                try {
+                  await memoryCenterRequest("core/" + item.id + "/restore/" + version.version + "?expected_version=" + item.version, "POST");
+                  await loadMemoryLibrary();
+                } catch (error) { entry.append(memoryElement("p", "memory-error", error.message)); }
+              });
+              entry.append(restore);
+            }
+            panel.append(entry);
+          }
+          history.replaceWith(panel);
+        } catch (error) { card.append(memoryElement("p", "memory-error", error.message)); }
+      });
+      card.append(history);
+      section.append(card);
+    }
+    if (!items.length) section.append(memoryElement("p", "muted", "暂无核心记忆"));
+  } catch (error) { section.append(memoryElement("p", "memory-error", error.message)); }
+}
+
 async function loadMemoryLibrary(append = false) {
   if (append && !libraryCursor) return;
   const request = ++libraryRequest;
@@ -1118,6 +1168,9 @@ async function loadMemoryLibrary(append = false) {
     libraryQuery = librarySearch.elements.query.value.trim();
     libraryCursor = null;
     list.replaceChildren();
+    await loadCoreLibrary(list);
+    if (request !== libraryRequest) return;
+    list.append(memoryElement("h4", "", "普通长期记忆（岩层）"));
   }
   const params = new URLSearchParams({ query: libraryQuery });
   if (libraryCursor) params.set("before_id", libraryCursor);

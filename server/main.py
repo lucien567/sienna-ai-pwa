@@ -704,9 +704,16 @@ async def _generate_memory_plan(prompt: str, conversation_id: str, options: dict
     return await _generate_isolated_text(prompt, conversation_id, options, organizer=True)
 
 
+async def _notify_core_change(event):
+    if mobile_notifications is None or not mobile_notifications.preferences()["enabled"]:
+        return False
+    error = await mobile_notifications.send(content=f"核心记忆更新 · {event['operation']} · {event['created_at']}\n{event['content']}\n原因：{event['reason']}")
+    return not error
+
+
 memory_organizer = MemoryOrganizer(
     storage, space_continuity, _generate_memory_plan,
-    busy=reply_coordinator.is_busy, refresh_index=memory_recall.refresh_index,
+    busy=reply_coordinator.is_busy, refresh_index=memory_recall.refresh_index, core_notify=_notify_core_change,
 )
 space_continuity.on_memory_change = memory_organizer.wake
 app.router.add_event_handler("startup", memory_organizer.start)
@@ -1036,6 +1043,27 @@ class LibraryMemoryCreate(BaseModel):
 class LibraryMemoryEdit(BaseModel):
     content: str = Field(min_length=1, max_length=MEMORY_IMPORT_LIMIT)
     edit_version: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/relay/app/memory-center/core")
+def list_core_library():
+    return {"items": storage.core_memories(include_inactive=True)}
+
+
+@app.get("/relay/app/memory-center/core/{memory_id}/history")
+def core_library_history(memory_id: int):
+    return {"items": storage.core_memory_history(memory_id)}
+
+
+@app.post("/relay/app/memory-center/core/{memory_id}/restore/{version}")
+def restore_core_library(memory_id: int, version: int, expected_version: int):
+    try:
+        row = storage.write_core_memory("", "用户恢复历史版本", [], memory_id=memory_id,
+            expected_version=expected_version, operation="restore", restore_version=version)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    memory_organizer.wake()
+    return row
 
 
 @app.get("/relay/app/memory-center/library")

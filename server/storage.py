@@ -314,6 +314,11 @@ class ChatStorage:
                       version INTEGER NOT NULL,
                       source_ids TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS core_memory_notifications (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT, memory_id INTEGER NOT NULL,
+                      version INTEGER NOT NULL, content TEXT NOT NULL, reason TEXT NOT NULL,
+                      created_at TEXT NOT NULL, operation TEXT NOT NULL, delivered INTEGER NOT NULL DEFAULT 0
+                    );
                     CREATE TABLE IF NOT EXISTS core_memory_versions (
                       memory_id INTEGER NOT NULL REFERENCES core_memories(id),
                       version INTEGER NOT NULL,
@@ -617,6 +622,10 @@ class ChatStorage:
                     (now,),
                 )
                 self._add_missing_columns(db)
+                if "active" not in {row[1] for row in db.execute("PRAGMA table_info(core_memories)")}:
+                    db.execute("ALTER TABLE core_memories ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
+                if "active" not in {row[1] for row in db.execute("PRAGMA table_info(core_memory_versions)")}:
+                    db.execute("ALTER TABLE core_memory_versions ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
                 db.execute("DROP INDEX IF EXISTS memory_injection_events_assistant_message_id")
                 db.execute(
                     "CREATE INDEX memory_injection_events_assistant_message_id "
@@ -638,10 +647,10 @@ class ChatStorage:
                 )
             self._initialized = True
 
-    def core_memories(self) -> list[dict]:
+    def core_memories(self, include_inactive: bool = False) -> list[dict]:
         self.initialize()
         with self._database() as db:
-            return [dict(row) for row in db.execute("SELECT * FROM core_memories ORDER BY id")]
+            return [dict(row) for row in db.execute("SELECT * FROM core_memories WHERE active=1 OR ? ORDER BY id", (include_inactive,))]
 
     def core_memory_history(self, memory_id: int) -> list[dict]:
         self.initialize()
@@ -650,32 +659,102 @@ class ChatStorage:
                 "SELECT * FROM core_memory_versions WHERE memory_id=? ORDER BY version DESC", (memory_id,))]
 
     def write_core_memory(self, content: str, reason: str, source_message_ids: list[int], *,
-                          memory_id: int | None = None, expected_version: int | None = None) -> dict:
-        if not content.strip() or not reason.strip() or not source_message_ids:
-            raise ValueError("核心记忆需要正文、原因和真实消息来源")
+                          memory_id: int | None = None, expected_version: int | None = None,
+                          operation: str = "write", ordinary_id: int | None = None,
+                          merge_id: int | None = None, merge_version: int | None = None,
+                          restore_version: int | None = None) -> dict:
         self.initialize()
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            sources = list(dict.fromkeys(source_message_ids))
-            for source in sources:
-                if db.execute("SELECT 1 FROM messages WHERE id=?", (source,)).fetchone() is None:
-                    raise ValueError("原始消息不存在")
-            if memory_id is None:
-                existing = db.execute("SELECT * FROM core_memories WHERE content=?", (content,)).fetchone()
-                if existing:
-                    return dict(existing)
-                row = db.execute("INSERT INTO core_memories(content, reason, created_at, updated_at, version, source_ids) VALUES (?,?,?,?,1,?) RETURNING *", (content, reason, now, now, json.dumps(sources))).fetchone()
-            else:
-                previous = db.execute("SELECT * FROM core_memories WHERE id=?", (memory_id,)).fetchone()
-                if previous is None or previous['version'] != expected_version:
-                    raise ValueError("核心记忆已变更或不存在，请重新读取")
-                if previous['content'] == content:
-                    return dict(previous)
-                sources = list(dict.fromkeys(json.loads(previous['source_ids']) + sources))
-                row = db.execute("UPDATE core_memories SET content=?, reason=?, updated_at=?, version=version+1, source_ids=? WHERE id=? RETURNING *", (content, reason, now, json.dumps(sources), memory_id)).fetchone()
-            db.execute("INSERT INTO core_memory_versions(memory_id, version, content, reason, changed_at, source_ids) VALUES (?,?,?,?,?,?)", (row['id'], row['version'], row['content'], row['reason'], now, row['source_ids']))
-            return dict(row)
+            return self._write_core_memory(db, content, reason, source_message_ids,
+                memory_id=memory_id, expected_version=expected_version, operation=operation,
+                ordinary_id=ordinary_id, merge_id=merge_id, merge_version=merge_version,
+                restore_version=restore_version)
+
+    def _write_core_memory(self, db, content, reason, source_message_ids, *,
+                           memory_id=None, expected_version=None, operation="write",
+                           ordinary_id=None, merge_id=None, merge_version=None, restore_version=None):
+        if operation not in {"write", "promote", "demote", "merge", "restore"} or not reason.strip():
+            raise ValueError("核心记忆操作或原因无效")
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        sources = list(dict.fromkeys(source_message_ids))
+        for source in sources:
+            if db.execute("SELECT 1 FROM messages WHERE id=?", (source,)).fetchone() is None:
+                raise ValueError("原始消息不存在")
+        def checked(key, version):
+            row = db.execute("SELECT * FROM core_memories WHERE id=?", (key,)).fetchone()
+            if row is None or row["version"] != version:
+                raise ValueError("核心记忆版本已变更或不存在")
+            return row
+        def snapshot(row):
+            db.execute("INSERT INTO core_memory_versions(memory_id, version, content, reason, changed_at, source_ids, active) VALUES (?,?,?,?,?,?,?)",
+                (row["id"], row["version"], row["content"], row["reason"], now, row["source_ids"], row["active"]))
+            db.execute("INSERT INTO core_memory_notifications(memory_id, version, content, reason, created_at, operation) VALUES (?,?,?,?,?,?)",
+                (row["id"], row["version"], row["content"], row["reason"], now, operation))
+        def revise(previous, body, active, ids):
+            row = db.execute("UPDATE core_memories SET content=?, reason=?, updated_at=?, version=version+1, source_ids=?, active=? WHERE id=? RETURNING *",
+                (body, reason, now, json.dumps(list(dict.fromkeys(ids))), active, previous["id"])).fetchone()
+            snapshot(row)
+            return row
+        previous = checked(memory_id, expected_version) if memory_id is not None else None
+        if previous:
+            sources = list(dict.fromkeys(json.loads(previous["source_ids"]) + sources))
+        if operation == "promote":
+            if previous is not None:
+                raise ValueError("晋升需要普通记忆 ID")
+            ordinary = db.execute("SELECT * FROM long_term_memories WHERE id=?", (ordinary_id,)).fetchone()
+            if ordinary is None:
+                raise ValueError("普通记忆不存在")
+            sources += [r[0] for r in db.execute("SELECT message_id FROM memory_sources WHERE memory_id=?", (ordinary_id,))]
+            if ordinary["source_message_id"] is not None:
+                sources.append(ordinary["source_message_id"])
+        elif operation == "restore":
+            if previous is None:
+                raise ValueError("恢复需要当前版本")
+            old = db.execute("SELECT * FROM core_memory_versions WHERE memory_id=? AND version=?", (memory_id, restore_version)).fetchone()
+            if old is None:
+                raise ValueError("历史版本不存在")
+            return dict(revise(previous, old["content"], old["active"], sources + json.loads(old["source_ids"])))
+        elif operation == "demote":
+            if previous is None or not previous["active"]:
+                raise ValueError("降级需要有效核心记忆")
+            self._create_memory(db, previous["content"], sources[0] if sources else None, sources, "experience", now)
+            return dict(revise(previous, previous["content"], 0, sources))
+        elif operation == "merge":
+            if previous is None or not previous["active"] or merge_id == memory_id:
+                raise ValueError("合并需要两条不同的有效核心记忆")
+            other = checked(merge_id, merge_version)
+            if not other["active"]:
+                raise ValueError("合并来源已失效")
+            sources += json.loads(other["source_ids"])
+        if not content.strip() or len(content) > 2000 or not sources:
+            raise ValueError("核心记忆需要正文和真实来源")
+        if previous is None:
+            existing = db.execute("SELECT * FROM core_memories WHERE content=? AND active=1", (content,)).fetchone()
+            if existing:
+                return dict(existing)
+            row = db.execute("INSERT INTO core_memories(content, reason, created_at, updated_at, version, source_ids) VALUES (?,?,?,?,1,?) RETURNING *",
+                (content, reason, now, now, json.dumps(list(dict.fromkeys(sources))))).fetchone()
+            snapshot(row)
+        else:
+            if not previous["active"]:
+                raise ValueError("请先恢复失效核心记忆")
+            if operation == "merge":
+                revise(other, other["content"], 0, json.loads(other["source_ids"]))
+            if previous["content"] == content and operation == "write":
+                return dict(previous)
+            row = revise(previous, content, 1, sources)
+        return dict(row)
+
+    def pending_core_notifications(self):
+        self.initialize()
+        with self._database() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM core_memory_notifications WHERE delivered=0 ORDER BY id LIMIT 20")]
+
+    def mark_core_notification_delivered(self, notification_id):
+        self.initialize()
+        with self._database() as db:
+            db.execute("UPDATE core_memory_notifications SET delivered=1 WHERE id=?", (notification_id,))
 
     def save_push_subscription(
         self,
@@ -2107,6 +2186,9 @@ class ChatStorage:
                     raise ValueError("原始回复已变更")
             for action in actions:
                 kind, content, ids = action["action"], action["content"], action["source_ids"]
+                if kind == "core_write":
+                    self._write_core_memory(db, content, action["reason"], ids, **action["core_options"])
+                    continue
                 if kind in {"create_experience", "create_state"}:
                     row, created = self._create_memory(db, content, ids[0], ids, kind.removeprefix("create_"), now)
                     if created:

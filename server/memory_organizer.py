@@ -50,12 +50,13 @@ def organizer_settings(storage) -> dict:
 
 
 class MemoryOrganizer:
-    def __init__(self, storage, continuity, generate, *, busy=None, refresh_index=None):
+    def __init__(self, storage, continuity, generate, *, busy=None, refresh_index=None, core_notify=None):
         self.storage = storage
         self.continuity = continuity
         self.generate = generate
         self.busy = busy or (lambda _conversation: False)
         self.refresh_index = refresh_index
+        self.core_notify = core_notify
         self._task = None
         self._loop = None
         self._event = None
@@ -99,6 +100,12 @@ class MemoryOrganizer:
                         if retry_request == self._index_retry_request:
                             self._retry_index_at = monotonic() + 60
                         _LOG.warning("Memory index refresh failed: %s", type(error).__name__)
+                if self.core_notify:
+                    for event in await asyncio.to_thread(self.storage.pending_core_notifications):
+                        if await self.core_notify(event):
+                            await asyncio.to_thread(self.storage.mark_core_notification_delivered, event["id"])
+                        else:
+                            break
                 ran = await self.run_next()
                 if ran:
                     continue
@@ -155,7 +162,7 @@ class MemoryOrganizer:
         return [row for _, _, row in ranked[:12]]
 
     @staticmethod
-    def _validate(text: str, evidence: list[list[dict]], related: list[dict]) -> list[dict]:
+    def _validate(text: str, evidence: list[list[dict]], related: list[dict], core: list[dict] | None = None) -> list[dict]:
         text = text.strip()
         if text.startswith("```json\n") and text.endswith("```"):
             text = text.removeprefix("```json\n").removesuffix("```").strip()
@@ -168,11 +175,13 @@ class MemoryOrganizer:
             raise OrganizerPlanError("整理操作列表无效")
         messages = {item["id"]: item for exchange in evidence for item in exchange if item["text"]}
         allowed = {item["id"]: item for item in related}
+        core_allowed = {row["id"]: row for row in (core or [])}
+        used_core = set()
         used_targets = set()
         validated = []
         for action in actions:
             if not isinstance(action, dict) or action.get("action") not in (
-                "create_experience", "create_state", "supplement", "update_state",
+                "create_experience", "create_state", "supplement", "update_state", "core_write",
             ):
                 raise OrganizerPlanError("模型请求了不允许的整理操作")
             kind, content, sources = action["action"], action.get("content"), action.get("source_ids")
@@ -198,6 +207,30 @@ class MemoryOrganizer:
             pairs = [item["id"] for exchange in evidence if any(item["id"] in sources for item in exchange)
                      for item in exchange if item["text"]]
             item = {"action": kind, "content": content, "source_ids": list(dict.fromkeys(sources + pairs))}
+            if kind == "core_write":
+                reason = action.get("reason")
+                operation = action.get("operation", "write")
+                if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 2000 or operation not in {"write", "promote", "demote", "merge"}:
+                    raise OrganizerPlanError("核心记忆操作无效")
+                options = {"operation": operation}
+                target_id = action.get("memory_id")
+                if target_id is not None:
+                    if type(target_id) is not int or target_id not in core_allowed or target_id in used_core:
+                        raise OrganizerPlanError("核心记忆目标无效")
+                    used_core.add(target_id)
+                    options.update(memory_id=target_id, expected_version=core_allowed[target_id]["version"])
+                if operation == "promote":
+                    ordinary_id = action.get("ordinary_id")
+                    if type(ordinary_id) is not int or ordinary_id not in allowed:
+                        raise OrganizerPlanError("晋升来源无效")
+                    options["ordinary_id"] = ordinary_id
+                if operation == "merge":
+                    merge_id = action.get("merge_id")
+                    if type(merge_id) is not int or merge_id not in core_allowed or merge_id in used_core:
+                        raise OrganizerPlanError("合并来源无效")
+                    used_core.add(merge_id)
+                    options.update(merge_id=merge_id, merge_version=core_allowed[merge_id]["version"])
+                item.update(reason=reason.strip(), core_options=options)
             if kind in {"supplement", "update_state"}:
                 target_id = action.get("memory_id")
                 if type(target_id) is not int or target_id not in allowed or target_id in used_targets:
@@ -218,7 +251,9 @@ class MemoryOrganizer:
             return
         related = await asyncio.to_thread(self._related, conversation_id, evidence)
         conversation = await asyncio.to_thread(self.storage.get_conversation, conversation_id) or {}
+        core = await asyncio.to_thread(self.storage.core_memories)
         inputs = {
+            "当前核心记忆": core,
             "全局书写规则": settings["rules"],
             "会话额外要求": conversation.get("memory_organizer_instructions", ""),
             "会话": conversation_id,
@@ -227,9 +262,9 @@ class MemoryOrganizer:
                           for row in related],
         }
         async with asyncio.timeout(90):
-            answer = await self.generate(_POLICY + "\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(_POLICY + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
-        actions = self._validate(answer, evidence, related)
+        actions = self._validate(answer, evidence, related, core)
         await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
 
     async def run_next(self) -> bool:

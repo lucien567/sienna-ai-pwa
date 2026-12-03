@@ -168,16 +168,22 @@ class SpaceContinuity:
         return self.storage.core_memory_history(self._memory_id(memory_id))
 
     def write_core_memory(self, content: str, reason: str, source_message_ids: list[int],
-                          memory_id: int | None = None, expected_version: int | None = None) -> dict:
+                          memory_id: int | None = None, expected_version: int | None = None,
+                          operation: str = "write", ordinary_id: int | None = None,
+                          merge_id: int | None = None, merge_version: int | None = None) -> dict:
         """自主新增或修正第一人称核心认知，无需事前审批；修改须提供当前版本和真实消息来源。"""
         if not isinstance(source_message_ids, list) or not 1 <= len(source_message_ids) <= 24:
             raise ValueError("核心记忆需要 1 到 24 条来源消息")
-        return self.storage.write_core_memory(
+        row = self.storage.write_core_memory(
             self._memory_content(content), self._memory_content(reason),
             [self._memory_id(value) for value in source_message_ids],
             memory_id=self._memory_id(memory_id) if memory_id is not None else None,
             expected_version=self._memory_id(expected_version) if expected_version is not None else None,
+            operation=operation, ordinary_id=ordinary_id, merge_id=merge_id, merge_version=merge_version,
         )
+        if self.on_memory_change:
+            self.on_memory_change()
+        return row
 
     def read_memory(self, memory_id: int) -> dict | None:
         """按 ID 读取小家长期记忆。记录不存在时返回空值。"""
