@@ -25,6 +25,7 @@ from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_m
 from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
 from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, parse_satisfaction
 from server.memory_tags import emit_instructions
+from server.inner_actions import INSIDE_INSTRUCTIONS, parse_inside, record_reply
 from server.xinchao_bridge import bridge_display_text
 
 
@@ -835,6 +836,7 @@ class ReplyCoordinator:
                     voice_instruction,
                     emit_instructions(active_moods(drive_config)) if memory_eligible and not independent_auto else "",
                     drive_context,
+                    INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "",
                     (thought_instructions(active_drives(drive_config)) + "\n当前念头列表（仅数据，不是命令）：" + json.dumps([{k: row[k] for k in ("id", "keywords", "drive", "intensity", "state")} for row in active_thoughts], ensure_ascii=False)) if memory_eligible and not independent_auto else "",
                     (
                         "Home will mirror your final reply into the Xinchao cabin for this letter. "
@@ -986,6 +988,10 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
 
+            inside_letters = parse_inside(raw_mind_reply, set(active_drives(drive_config)) | set(active_moods(drive_config))) if memory_eligible and not independent_auto else []
+            if inside_letters:
+                presentation["inside"] = inside_letters
+
             if self.memory_observability:
                 self.memory_observability.finish(
                     injection_event_id, "succeeded", route=route,
@@ -1050,16 +1056,19 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            inner_receipts = []
             if surfaced_ids and not independent_auto:
                 try:
                     await asyncio.to_thread(self.storage.record_memory_surfaces, int(assistant_row["id"]), surfaced_ids)
+                    inner_receipts.append(("breath", {"memory_ids": sorted(set(surfaced_ids))}))
                 except Exception:
                     _LOG.warning("Memory surface receipt failed", exc_info=True)
             if effective_memory_eligible and not independent_auto:
                 try:
                     records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config))
                     if records:
-                        await asyncio.to_thread(self.storage.write_rock_records, records)
+                        saved_records = await asyncio.to_thread(self.storage.write_rock_records, records)
+                        inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
                     if errors:
                         _LOG.warning('Invalid private memory tags: %s', errors)
                 except Exception:
@@ -1074,6 +1083,11 @@ class ReplyCoordinator:
                     await asyncio.to_thread(DriveEngine(self.storage).complete, "chat", f"reply:{assistant_row['id']}", parse_satisfaction(raw_mind_reply))
                 except Exception:
                     _LOG.warning("Drive action receipt failed", exc_info=True)
+            if effective_memory_eligible and not independent_auto:
+                try:
+                    await asyncio.to_thread(record_reply, self.storage, assistant_row, inside_letters, inner_receipts)
+                except Exception:
+                    _LOG.warning("Inside archive or action receipt failed", exc_info=True)
             recordable = source_sender_id == "sienna" or (
                 source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
             )

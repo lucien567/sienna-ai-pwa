@@ -68,6 +68,13 @@ def record_reply(storage,message,letters,receipts):
         for letter in letters:
             db.execute("INSERT OR IGNORE INTO inside_letters(message_id,conversation_id,mark,body,created_at) VALUES(?,?,?,?,?)",
                        (mid,message["conversation_id"],letter["mark"],letter["body"],message["created_at"]))
+        source=f"reply:{mid}"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone():
+            events=[dict(r) for r in db.execute("SELECT thought_id,event,intensity FROM thought_events WHERE source=?",(source,))]
+            if events: receipts=list(receipts)+[("thought",{"events":events})]
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='drive_events'").fetchone():
+            events=[json.loads(r[0]) for r in db.execute("SELECT effects FROM drive_events WHERE source=?",("chat:"+source,))]
+            if events: receipts=list(receipts)+[("drive",{"effects":events})]
         for action,payload in receipts:
             db.execute("INSERT OR IGNORE INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
                        (f"reply:{mid}:{action}",mid,action,json.dumps(payload,ensure_ascii=False),stamp(now())))
@@ -173,7 +180,7 @@ class ActionService:
             if action not in SUPPORTED: return None,None
             return k+":"+str(state.get("intent_until")),action
         if h["type"]=="time":
-            if (local.hour,local.minute)<(h["hour"],h["minute"]): return None,None
+            if (local.hour,local.minute)!=(h["hour"],h["minute"]): return None,None
             return local.date().isoformat(),h["action"]
         kind=h["event"]
         if kind=="reply": row=db.execute("SELECT max(id) FROM messages WHERE role='assistant' AND reply_status='succeeded'").fetchone()
@@ -246,6 +253,7 @@ class ActionService:
                 elif item["action"]=="recall":
                     rows=db.execute("SELECT id FROM long_term_memories WHERE archived=0 AND instr(content,?)>0 ORDER BY pinned DESC,weight DESC,id DESC LIMIT 5",(body,)).fetchall()
                     result=json.dumps({"memory_ids":[r[0] for r in rows],"query":body},ensure_ascii=False)
+                    if not rows: status="empty"
                 else: status,result="failed","未接入执行器"
                 if status=="succeeded":
                     db.execute("INSERT OR IGNORE INTO action_receipts(source,action,payload,created_at) VALUES(?,?,?,?)",(f"intent:{item['id']}",item["action"],json.dumps({"result":result},ensure_ascii=False),stamp(at)))

@@ -44,6 +44,7 @@ DEFAULTS = {
         "share": {"label":"分享", "satisfy":{"share":.70}, "inhibit":{}},
         "call": {"label":"实际通话", "satisfy":{"social":.70,"intimacy":.70,"possess":.45}, "inhibit":{}},
         "rest": {"label":"休息", "satisfy":{"solitude":.70}, "inhibit":{}},
+        "recall": {"label":"回顾记忆", "satisfy":{"duty":.90,"reflection":.90}, "inhibit":{}},
     },
     "cross": {},
     "thought_links": {k:{k:1} for k,_,_,_ in DRIVE_ROWS},
@@ -60,9 +61,9 @@ for action in DEFAULTS["actions"].values():
     action.setdefault("stimulate",{})
 
 for k,actions in {
-    "explore":["browse"],"reflection":["read","write"],"social":["chat","call"],
-    "intimacy":["chat","call"],"duty":["chat"],"possess":["chat","call"],
-    "boredom":["browse","read"],"solitude":["rest","read"],"attention":["chat"],
+    "explore":["browse"],"reflection":["read","write","recall"],"social":["chat","call"],
+    "intimacy":["chat","call"],"duty":["chat","recall"],"possess":["chat","call"],
+    "boredom":["browse","read"],"solitude":["rest","read"],"attention":["chat","recall"],
     "share":["share"],"grieve":["write","chat"],"anger":["write","chat"]
 }.items():
     DEFAULTS["drives"][k]["actions"]=actions
@@ -105,6 +106,9 @@ def validate_config(value):
         raise ValueError("未知状态配置")
     c=copy.deepcopy(DEFAULTS)
     c.update(copy.deepcopy(value))
+    # Upgrade saved stage-8 configurations without replacing custom links.
+    if isinstance(c["actions"],dict) and "recall" not in c["actions"]:
+        c["actions"]["recall"]=copy.deepcopy(DEFAULTS["actions"]["recall"])
     for key in ("drives","moods","actions"):
         if not isinstance(c[key],dict) or len(c[key])>100:
             raise ValueError("注册表无效")

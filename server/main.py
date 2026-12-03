@@ -47,6 +47,7 @@ from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
 from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
 from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
+from server.inner_actions import ActionService, archive as inside_archive, reply_receipts, DEFAULTS as ACTION_DEFAULTS
 from server.memory_transfer import MAX_UPLOAD as MEMORY_IMPORT_LIMIT, MemoryTransfer
 from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, recall_settings
 from server.reply_headers import daily_chat, dialogue_text
@@ -718,9 +719,10 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
 
 
 dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy)
+action_service = ActionService(storage, _generate_memory_plan, busy=reply_coordinator.is_busy)
 
 memory_organizer = MemoryOrganizer(
-    storage, space_continuity, _generate_memory_plan, dream_service=dream_service,
+    storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
     busy=reply_coordinator.is_busy, refresh_index=memory_recall.refresh_index, core_notify=_notify_core_change,
 )
 space_continuity.on_memory_change = memory_organizer.wake
@@ -1052,6 +1054,38 @@ class LibraryMemoryEdit(BaseModel):
     content: str = Field(min_length=1, max_length=MEMORY_IMPORT_LIMIT)
     edit_version: str = Field(min_length=1, max_length=100)
 
+
+@app.get("/relay/app/memory-center/inside")
+def get_inside_archive(before_id: int = 2**63-1, query: str = ""):
+    rows = inside_archive(storage, before_id, query[:200])
+    return {"items": rows[:50], "next_cursor": rows[49]["id"] if len(rows)>50 else None}
+
+@app.get("/relay/app/memory-center/actions/reply/{message_id}")
+def get_reply_actions(message_id: int):
+    return {"items": reply_receipts(storage, message_id)}
+
+@app.get("/relay/app/memory-center/actions")
+def get_inner_actions():
+    return action_service.list()
+
+@app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
+def cancel_inner_intent(intent_id: int):
+    if not action_service.cancel(intent_id):
+        raise HTTPException(status_code=409, detail="意图已结束或正在执行")
+    return {"cancelled": True}
+
+@app.get("/relay/app/settings/inner-actions")
+def get_inner_action_settings():
+    return {"settings": action_service.settings(), "defaults": ACTION_DEFAULTS}
+
+@app.put("/relay/app/settings/inner-actions")
+def update_inner_action_settings(body: dict):
+    try:
+        result = action_service.save_settings(body)
+        memory_organizer.wake()
+        return {"settings": result}
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 @app.get("/relay/app/settings/dreams")
 async def get_dream_settings():
