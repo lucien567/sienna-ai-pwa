@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=133">
+  <link rel="stylesheet" href="app.css?v=134">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -397,11 +397,17 @@
     <section id="memoryView" class="view memory-view hidden" aria-labelledby="memoryTitle">
       <div class="page-header">
         <button id="memoryBack" class="plain-button" type="button" aria-label="返回上一级">‹</button>
-        <h1 id="memoryTitle">记忆中心</h1>
+        <h1 id="memoryTitle">内心地层</h1>
         <span aria-hidden="true"></span>
       </div>
       <div class="memory-content">
         <div data-memory-page="overview">
+          <div id="mindOverview" class="mind-overview"></div>
+          <nav class="mind-tabs" aria-label="内心地层">
+            <button type="button" data-memory-target="library" data-mind-type="">地层</button><button type="button" data-memory-target="library" data-mind-type="feel">感受</button><button type="button" data-memory-target="library" data-mind-type="memory">记忆</button><button type="button" data-memory-target="library" data-mind-type="knowledge">知识</button><button type="button" data-memory-target="library" data-mind-type="dream">梦</button>
+            <button type="button" data-memory-target="thoughts">念头</button><button type="button" data-memory-target="inside">信笺</button><button type="button" data-memory-target="actions">行动</button><button type="button" data-memory-target="mind-settings">调节器</button>
+          </nav>
+          <details class="mind-technical"><summary>技术设置与运行详情</summary>
           <nav class="memory-sections" aria-label="记忆功能">
             <button type="button" data-memory-target="library"><span><strong>长期记忆</strong><small>浏览正文、原话与历史版本</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-memory-target="recent"><span><strong>近期记忆</strong><small>查看聊天与共读原话</small></span><span aria-hidden="true">›</span></button>
@@ -411,8 +417,14 @@
             <button type="button" data-memory-target="transfer"><span><strong>导入与导出</strong><small>预览迁移、备份与回退</small></span><span aria-hidden="true">›</span></button>
           </nav>
         <button id="openConversationSummary" class="memory-summary-entry secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog"><span><strong>会话摘要</strong><small>查看、编辑与全家摘要设置</small></span><span aria-hidden="true">›</span></button>
+        </details>
         </div>
+        <section class="memory-panel hidden" data-memory-page="thoughts"><div id="mindThoughts"></div></section>
+        <section class="memory-panel hidden" data-memory-page="inside"><div id="mindInside"></div></section>
+        <section class="memory-panel hidden" data-memory-page="actions"><div id="mindActions"></div></section>
+        <section class="memory-panel hidden" data-memory-page="mind-settings"><div id="mindSettings"></div></section>
         <section class="memory-panel hidden" data-memory-page="library">
+          <div class="mind-tabs" id="mindLibraryTypes"></div><div class="mind-tabs mind-layers" id="mindLibraryLayers"></div>
           <form id="memoryLibrarySearch" class="memory-panel-actions" role="search">
             <label>搜索记忆 <input name="query" type="search" maxlength="200"></label>
             <button class="secondary-button" type="submit">搜索</button>
@@ -815,6 +827,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=158"></script>
+  <script type="module" src="app.js?v=159"></script>
 </body>
 </html>

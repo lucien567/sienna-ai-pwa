@@ -177,15 +177,19 @@ class ChatStorage:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def browse_memories(self, query: str, before_id: int, limit: int) -> list[dict]:
+    def browse_memories(self, query: str, before_id: int, limit: int, category: str = '', layer: str = '') -> list[dict]:
         self.initialize()
         with self._database() as db:
             rows = db.execute("""
                 SELECT id, kind, memory_type, mood, intensity, COALESCE(weight,0.5) AS weight, pinned, title, created_at, occurred_at, archived, surface_count, last_surfaced_at, substr(content, 1, 220) AS excerpt
                 FROM long_term_memories
-                WHERE id < ? AND (?='' OR instr(lower(content), lower(?)) > 0)
+                WHERE id < ? AND (?='' OR instr(lower(content), lower(?)) > 0 OR instr(lower(COALESCE(title,'')),lower(?)) > 0)
+                AND (?='' OR memory_type=?)
+                AND (?='' OR (CASE WHEN archived=1 THEN 'archived' WHEN pinned=1 THEN 'pinned'
+                   WHEN julianday('now')-julianday(COALESCE(last_surfaced_at,created_at))<7 THEN 'active'
+                   WHEN julianday('now')-julianday(COALESCE(last_surfaced_at,created_at))<30 THEN 'faded' ELSE 'sleeping' END)=?)
                 ORDER BY id DESC LIMIT ?
-            """, (before_id, query, query, limit)).fetchall()
+            """, (before_id, query, query, query, category, category, layer, layer, limit)).fetchall()
         return [dict(row, layer=memory_layer(dict(row))) for row in rows]
 
     def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str) -> list[dict]:

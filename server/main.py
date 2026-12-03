@@ -1191,8 +1191,11 @@ def browse_memory_library(
     query: str = Query(default="", max_length=200),
     before_id: int = Query(default=2**63 - 1, ge=1, le=2**63 - 1),
     limit: int = Query(default=24, ge=1, le=50),
+    category: str = "", layer: str = "",
 ):
-    rows = storage.browse_memories(query.strip(), before_id, limit + 1)
+    if category not in {"", "memory", "feel", "dream", "knowledge"} or layer not in {"", "active", "faded", "sleeping", "pinned", "archived"}:
+        raise HTTPException(status_code=422, detail="无效地层筛选")
+    rows = storage.browse_memories(query.strip(), before_id, limit + 1, category, layer)
     return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
 
 
