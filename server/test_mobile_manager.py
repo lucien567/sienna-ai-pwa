@@ -18,6 +18,25 @@ from server.mobile_manager import (
 
 
 class MobileManagerSafetyTest(unittest.TestCase):
+    def test_formal_start_preserves_android_runtime_without_widening_preview_environment(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = MobileManager.__new__(MobileManager)
+            manager.root = root
+            manager.state_dir = root
+            manager._env = Mock(return_value={"PATH": "/usr/bin"})
+            with (
+                patch.dict(os.environ, {"ANDROID_ART_ROOT": "/apex/com.android.art", "BOOTCLASSPATH": "platform.jar"}),
+                patch("server.mobile_manager.subprocess.Popen") as spawn,
+            ):
+                manager._start_service()
+            env = spawn.call_args.kwargs["env"]
+            self.assertEqual(env["ANDROID_ART_ROOT"], "/apex/com.android.art")
+            self.assertEqual(env["BOOTCLASSPATH"], "platform.jar")
+
     def test_importing_router_does_not_open_manager_state(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -211,6 +230,62 @@ class MobileCheckoutTest(unittest.TestCase):
 
 
 class PreviewRefreshTest(unittest.TestCase):
+    def test_startup_progress_is_scoped_and_git_timeout_names_the_stage(self):
+        from threading import RLock
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.lock = RLock()
+        request_id = "a" * 32
+
+        def fail(target, source):
+            manager._preview_phase("fetch")
+            self.assertEqual(manager.preview_progress(request_id)["phase"], "fetch")
+            self.assertEqual(manager.preview_progress("b" * 32), {})
+            raise RuntimeError("运行环境不可用或操作超时") from subprocess.TimeoutExpired("git", 120)
+
+        manager._start_preview = Mock(side_effect=fail)
+        with self.assertRaisesRegex(RuntimeError, "Git.*超时"):
+            manager.start_preview({"kind": "pr", "number": 99}, request_id=request_id)
+        self.assertEqual(manager.preview_progress(request_id), {})
+
+    def test_startup_health_distinguishes_process_exit_and_timeout(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        url = "http://127.0.0.1:19001"
+        with patch("server.mobile_manager._health_probe", return_value=True) as health:
+            self.assertIn("退出码 1", MobileManager._wait_preview_health(url, 60, Mock(poll=Mock(return_value=1))))
+            health.assert_not_called()
+            process = Mock(poll=Mock(return_value=None))
+            self.assertEqual(MobileManager._wait_preview_health(url, 60, process), "")
+            self.assertIn("健康检查超时", MobileManager._wait_preview_health(url, 0, process))
+
+    def test_repeat_pr_preview_checks_remote_head_before_skipping_fetch(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        target = {"kind": "pr", "number": 99}
+        cached = "a" * 40
+        manager.preview = {"target": target, "commit": cached}
+        manager._github_repo = Mock(return_value="owner/repo")
+        manager._run = Mock(return_value=Mock(stdout=cached.encode() + b"\n"))
+        manager._git = Mock(return_value=Mock(returncode=0))
+        manager._resolve_target = Mock(return_value="b" * 40)
+
+        self.assertEqual(manager._resolve_preview_target(target, None), cached)
+        manager._resolve_target.assert_not_called()
+
+        manager._run.return_value.stdout = b"b" * 40
+        self.assertEqual(manager._resolve_preview_target(target, None), "b" * 40)
+        manager._resolve_target.assert_called_once_with(target, None)
+
+        manager._run.side_effect = RuntimeError("GitHub API unavailable")
+        self.assertEqual(manager._resolve_preview_target(target, None), "b" * 40)
+        self.assertEqual(manager._resolve_target.call_count, 2)
+
     def test_running_preview_resolves_latest_source_before_reusing_lease(self):
         from threading import RLock
         from unittest.mock import Mock, patch

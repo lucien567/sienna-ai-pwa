@@ -406,18 +406,132 @@ function urlBase64ToUint8Array(value) {
   return Uint8Array.from(data, char => char.charCodeAt(0));
 }
 
+const localNotificationTest = document.querySelector("#localNotificationTest");
+const localNotificationStatus = document.querySelector("#localNotificationStatus");
+const localNotificationCategories = document.querySelector("#localNotificationCategories");
+const notificationSourceSwitches = [...localNotificationCategories.querySelectorAll("[data-notification-source]")];
+let savingNotificationSettings = false;
+let localNotificationSettings;
+let notificationPresenceClient;
+let notificationPresenceSequence = 0;
+let lastReportedNotificationConversation = "";
+
+async function localNotificationRequest(path = "", method = "GET", data) {
+  const response = await fetch(`${API}/app/local-notifications${path}`, {
+    method,
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "无法连接通知服务");
+  return result;
+}
+
+function showLocalNotificationSettings(settings) {
+  localNotificationSettings = settings;
+  pushButton.setAttribute("aria-checked", String(settings.enabled));
+  pushButton.disabled = Boolean(settings.error && !settings.enabled);
+  localNotificationCategories.hidden = false;
+  for (const button of notificationSourceSwitches) {
+    button.setAttribute("aria-checked", String(Boolean(settings.categories?.[button.dataset.notificationSource])));
+    button.disabled = Boolean(settings.error);
+  }
+  localNotificationTest.hidden = false;
+  localNotificationTest.disabled = Boolean(settings.error);
+  localNotificationStatus.textContent = settings.error || "";
+}
+
+function reportNotificationPresence(leaving = false) {
+  if (!notificationPresenceClient) return;
+  let conversation = "";
+  if (!leaving && document.visibilityState === "visible") {
+    const view = currentView();
+    if (view === "chat") conversation = conversationId;
+    if (view === "reading") conversation = readingRoom.activeConversationId() || "";
+  }
+  const url = `${API}/app/local-notifications/presence`;
+  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
+  const leftConversation = lastReportedNotificationConversation && lastReportedNotificationConversation !== conversation;
+  lastReportedNotificationConversation = conversation;
+  if ((!conversation || leftConversation) && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
+  fetch(url, {
+    method: "POST",
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body,
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function startNotificationPresence() {
+  if (notificationPresenceClient) return;
+  notificationPresenceClient = crypto.randomUUID();
+  document.addEventListener("visibilitychange", () => reportNotificationPresence());
+  window.addEventListener("pagehide", () => reportNotificationPresence(true));
+  window.addEventListener("pageshow", () => reportNotificationPresence());
+  window.setInterval(() => {
+    if (document.visibilityState === "visible" && ["chat", "reading"].includes(currentView())) reportNotificationPresence();
+  }, 3000);
+  reportNotificationPresence();
+}
+
+localNotificationTest.addEventListener("click", async () => {
+  localNotificationTest.disabled = true;
+  try {
+    await localNotificationRequest("/test", "POST");
+    localNotificationStatus.textContent = "已向安卓提交通知。若未收到，请检查 Termux:API 的通知及锁屏显示权限。";
+  } catch (error) {
+    localNotificationStatus.textContent = error.message;
+  } finally {
+    localNotificationTest.disabled = false;
+  }
+});
+
 async function refreshPushButton() {
+  const settings = await localNotificationRequest();
+  if (settings.mode === "android") {
+    showLocalNotificationSettings(settings);
+    if (!settings.error) startNotificationPresence();
+    return;
+  }
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     pushButton.disabled = true;
-    pushButton.title = "这台设备不支持网页通知";
+    localNotificationStatus.textContent = "这台设备不支持网页通知";
     return;
   }
   const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
-  pushButton.textContent = subscription ? "通知✓" : "通知";
-  pushButton.title = subscription ? "关闭锁屏通知" : "开启锁屏通知";
+  pushButton.setAttribute("aria-checked", String(Boolean(subscription)));
+  pushButton.disabled = false;
+}
+
+async function saveLocalNotificationSetting(enabled, source = undefined) {
+  if (savingNotificationSettings) return;
+  savingNotificationSettings = true;
+  pushButton.disabled = true;
+  for (const button of notificationSourceSwitches) button.disabled = true;
+  let errorMessage;
+  try {
+    localNotificationSettings = await localNotificationRequest("", "PUT", { enabled, source });
+  } catch (error) {
+    errorMessage = error.message;
+  } finally {
+    savingNotificationSettings = false;
+    showLocalNotificationSettings(localNotificationSettings);
+    if (errorMessage) localNotificationStatus.textContent = errorMessage;
+  }
+}
+
+for (const button of notificationSourceSwitches) {
+  button.addEventListener("click", () => {
+    const source = button.dataset.notificationSource;
+    void saveLocalNotificationSetting(button.getAttribute("aria-checked") !== "true", source);
+  });
 }
 
 async function togglePush() {
+  if (localNotificationSettings) {
+    await saveLocalNotificationSetting(!localNotificationSettings.enabled);
+    return;
+  }
   pushButton.disabled = true;
   try {
     const registration = await navigator.serviceWorker.ready;
@@ -461,7 +575,7 @@ async function togglePush() {
     await refreshPushButton();
   } catch (error) {
     const message = String(error.message || "");
-    status.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知开启失败，请在手机 PWA 中重试";
+    localNotificationStatus.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知设置失败，请重试";
   } finally {
     pushButton.disabled = false;
   }

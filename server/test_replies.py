@@ -1282,6 +1282,28 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(auto_responses), 1)
         self.assertEqual(len([row for row in rows if row["role"] == "assistant"]), 2)
 
+    async def test_mobile_notifications_use_published_chat_and_settled_reading_text(self):
+        from unittest.mock import AsyncMock
+
+        notify = AsyncMock()
+        self.coordinator.mobile_notify = notify
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "日常对话", [])
+        await self.coordinator.wait_idle("main")
+        notify.assert_awaited_once_with("chat", "main", "CODEX:ok")
+        notify.reset_mock()
+
+        room = "reading-book"
+        await self.coordinator.submit(room, "sienna", "codex", "codex", "共读问题", [])
+        await self.coordinator.wait_idle(room)
+        notify.assert_awaited_once_with("reading_reply", room, "CODEX:ok")
+        notify.reset_mock()
+
+        self.coordinator.settle_reading_action = lambda *_: {"text": "保存后的批注"}
+        await self.coordinator.submit(room, "co-reading", "codex", "codex", "自主检查", [])
+        await self.coordinator.wait_idle(room)
+        notify.assert_awaited_once_with("reading_annotation", room, "保存后的批注")
+        self.assertEqual(self.executor.notifications, [])
+
     async def test_manual_and_auto_reading_turns_keep_xinchao_settlement_rules(self):
         conv = "reading-memory"
         await self.coordinator.submit(

@@ -147,6 +147,7 @@ function currentView() {
 
 function showView() {
   const active = currentView();
+  reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {

@@ -1,7 +1,7 @@
 import { createSummaryUi } from "./summary-ui.js?v=6";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=71";
+import { createReadingRoom } from "./reading.js?v=73";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=11";
 import { installSelectSheet } from "./select-sheet.js?v=2";
@@ -110,7 +110,9 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
-const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+const readingRoom = createReadingRoom({
+  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence,
+});
 
 const summaryUi = createSummaryUi({
   api: API,
@@ -281,6 +283,7 @@ function currentView() {
 
 function showView() {
   const active = currentView();
+  reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
   if (active === "chat") {
@@ -2149,7 +2152,11 @@ async function mobileManagerRequest(path, method = "GET", body) {
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const result = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(result.error || result.detail || `版本管理请求失败（${response.status}）`);
+  if (!response.ok) {
+    const error = new Error(result.error || result.detail || `版本管理请求失败（${response.status}）`);
+    error.status = response.status;
+    throw error;
+  }
   return result;
 }
 
@@ -2160,6 +2167,8 @@ let targetsRequest = 0;
 let runningVersion;
 let latestTargets;
 let versionOperation = false;
+const DEPLOYMENT_JOB_KEY = "sienna-deployment-job";
+let deploymentPoll;
 
 function selectedMobileTarget() {
   const raw = updateBranch?.value || updatePull?.value;
@@ -2172,8 +2181,9 @@ function selectedPullInfo() {
 }
 
 function syncVersionActions() {
-  const disabled = versionOperation || !selectedMobileTarget();
-  const ready = !versionOperation && Boolean(latestTargets?.main_commit) && !latestTargets?.preview;
+  const busy = versionOperation || Boolean(deploymentPoll);
+  const disabled = busy || !selectedMobileTarget();
+  const ready = !busy && Boolean(latestTargets?.main_commit) && !latestTargets?.preview;
   const pr = selectedPullInfo();
   const valid = ready && pr?.baseRefName === "main" && /^[0-9a-f]{40,64}$/.test(pr?.headRefOid || "");
   document.querySelector("#deployUpdate").disabled = disabled;
@@ -2288,11 +2298,24 @@ function renderDeploymentHistory(version) {
   }
 }
 
-async function loadMobileUpdates() {
+function showDeploymentResult(status, job) {
+  if (job.status === "completed") {
+    const commit = job.deployed_commit?.slice(0, 12);
+    status.textContent = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
+  } else if (job.status === "running") {
+    status.textContent = job.message || "部署任务正在运行…";
+  } else {
+    status.textContent = `部署失败。${job.message || "请查看部署记录。"}`;
+  }
+}
+
+async function loadMobileUpdates({ refreshTargets = true } = {}) {
   if (!updateBranch || !updatePull) return;
   const request = ++updateRequest;
   const status = document.querySelector("#updateStatus");
-  void refreshMobileTargets();
+  const pending = sessionStorage.getItem(DEPLOYMENT_JOB_KEY);
+  if (pending) void pollMobileDeployment(pending);
+  if (refreshTargets) void refreshMobileTargets();
   try {
     const version = await mobileManagerRequest("/status");
     if (request !== updateRequest) return;
@@ -2300,28 +2323,59 @@ async function loadMobileUpdates() {
     document.querySelector("#runningVersion").textContent = version.version.slice(0, 12);
     if (latestTargets) document.querySelector("#githubSyncStatus").textContent = displayGitHubSync(latestTargets);
     document.querySelector("#runningBranch").textContent = version.preview ? "隔离预览" : version.branch;
-    status.textContent = version.job?.status === "running" ? version.job.message : "";
     renderDeploymentHistory(version);
-    if (version.job?.status === "running") pollMobileDeployment(version.job.id);
+    if (refreshTargets && !deploymentPoll && version.job) {
+      showDeploymentResult(status, version.job);
+      if (version.job.status === "running") void pollMobileDeployment(version.job.id);
+    }
   } catch (error) {
-    if (request !== updateRequest) return;
+    if (!refreshTargets || request !== updateRequest || deploymentPoll) return;
     runningVersion = undefined;
     document.querySelector("#runningVersion").textContent = "版本不可用";
     status.textContent = error.message;
   }
 }
 
-async function pollMobileDeployment(id) {
+function pollMobileDeployment(id) {
+  if (deploymentPoll?.id === id) return deploymentPoll.promise;
+  const poll = { id };
+  deploymentPoll = poll;
+  sessionStorage.setItem(DEPLOYMENT_JOB_KEY, id);
+  syncVersionActions();
   const status = document.querySelector("#updateStatus");
-  for (let attempt = 0; attempt < 180; attempt += 1) {
-    await new Promise(resolve => setTimeout(resolve, 2000));
-    try {
-      const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
-      status.textContent = job.message || job.phase || job.status;
-      if (job.status !== "running") { await loadMobileUpdates(); return; }
-    } catch (error) { status.textContent = error.message; return; }
-  }
-  status.textContent = "任务仍在后台运行，可稍后重新打开此页面查看。";
+
+  poll.promise = (async () => {
+    let delay = 0;
+    while (deploymentPoll === poll) {
+      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+      if (deploymentPoll !== poll) return;
+      try {
+        const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
+        if (deploymentPoll !== poll) return;
+        showDeploymentResult(status, job);
+        if (job.status !== "running") {
+          sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
+          deploymentPoll = undefined;
+          syncVersionActions();
+          await loadMobileUpdates({ refreshTargets: false });
+          return;
+        }
+        delay = 2000;
+      } catch (error) {
+        if (deploymentPoll !== poll) return;
+        if (error.status === 404 || error.status === 422) {
+          sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
+          deploymentPoll = undefined;
+          syncVersionActions();
+          status.textContent = "找不到该部署任务，请查看版本与更新中的部署记录。";
+          return;
+        }
+        status.textContent = "暂时无法读取部署状态，正在自动重连…";
+        delay = 3000;
+      }
+    }
+  })();
+  return poll.promise;
 }
 
 async function runVersionOperation(path, body, message) {
@@ -2369,27 +2423,53 @@ document.querySelector("#cleanupUpdate")?.addEventListener("click", () => {
 });
 
 document.querySelector("#checkUpdates")?.addEventListener("click", refreshMobileTargets);
-document.querySelector("#deployUpdate")?.addEventListener("click", async () => {
-  const status = document.querySelector("#updateStatus");
+document.querySelector("#deployUpdate")?.addEventListener("click", () => {
   const target = selectedMobileTarget();
-  if (!target) return;
+  if (!target || deploymentPoll) return;
   const label = target.kind === "pr" ? `PR #${target.number}` : `分支 ${target.name}`;
-  if (!window.confirm(`确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`)) return;
-  try {
-    const job = await mobileManagerRequest("/deploy", "POST", target);
-    status.textContent = job.message;
-    pollMobileDeployment(job.id);
-  } catch (error) { status.textContent = error.message; }
+  void runVersionOperation("/deploy", target, `确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`);
 });
-document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
+let startingSelectedPreview = false;
+document.querySelector("#previewUpdate")?.addEventListener("click", async event => {
   const status = document.querySelector("#updateStatus");
   const target = selectedMobileTarget();
-  if (!target) return;
-  status.textContent = "正在启动隔离预览…";
+  if (!target || startingSelectedPreview) return;
+  const button = event.currentTarget;
+  const requestId = crypto.randomUUID().replaceAll("-", "");
+  let lastStage = "正在等待版本管理进程接收预览请求…";
+  let pollTimer;
+  let active = true;
+  startingSelectedPreview = true;
+  button.disabled = true;
+  status.textContent = lastStage;
+
+  async function pollProgress() {
+    try {
+      const progress = await mobileManagerRequest(`/preview/progress/${requestId}`);
+      if (active && progress.message) {
+        lastStage = progress.message;
+        status.textContent = lastStage;
+      }
+    } catch {
+      // The startup request still returns its own result when polling is unavailable.
+    }
+    if (active) pollTimer = window.setTimeout(pollProgress, 500);
+  }
+
   try {
-    const preview = await mobileManagerRequest("/preview/start", "POST", target);
+    pollTimer = window.setTimeout(pollProgress, 300);
+    const preview = await mobileManagerRequest("/preview/start", "POST", { ...target, request_id: requestId });
     location.href = `/workroom/preview.html?preview=${encodeURIComponent(preview.id)}&target=${encodeURIComponent(JSON.stringify(target))}&return=settings&back=${encodeURIComponent(location.search)}`;
-  } catch (error) { status.textContent = error.message; }
+  } catch (error) {
+    status.textContent = error.message.startsWith("等待预览启动响应超时")
+      ? `等待预览启动响应超时。最后阶段为「${lastStage.replace(/…$/, "")}」。`
+      : error.message;
+  } finally {
+    active = false;
+    startingSelectedPreview = false;
+    window.clearTimeout(pollTimer);
+    button.disabled = false;
+  }
 });
 
 document.querySelectorAll("[data-settings-target]").forEach(button => {
@@ -3969,7 +4049,37 @@ function connectStream() {
 }
 
 async function enter(forceHome = false) {
-  await loadConversation();
+  const link = new URL(location.href);
+  const target = link.searchParams.get("notification_conversation");
+  const bookId = link.searchParams.get("notification_book") || "";
+  if (/^[0-9a-f]{32}$/.test(bookId)) {
+    await loadConversation();
+    forceHome = false;
+    link.searchParams.delete("notification_book");
+    link.hash = "#/reading";
+    window.history.replaceState(null, "", link);
+    readingRoom.openFrom({ bookId, returnView: "home" });
+  } else if (target && target.length <= 100) {
+    const previous = conversationId;
+    conversationId = target;
+    try {
+      if (await loadConversation()) {
+        localStorage.setItem(CONVERSATION_KEY, target);
+      } else {
+        conversationId = previous;
+        await loadConversation();
+      }
+    } catch (error) {
+      conversationId = previous;
+      throw error;
+    }
+    forceHome = false;
+    link.searchParams.delete("notification_conversation");
+    link.hash = "#/chat";
+    window.history.replaceState(null, "", link);
+  } else {
+    await loadConversation();
+  }
   startup.classList.add("hidden");
   login.classList.add("hidden");
   app.classList.remove("hidden");
@@ -3979,12 +4089,13 @@ async function enter(forceHome = false) {
   showView();
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
-    pushButton.title = "通知状态读取失败";
+    localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";
   });
 }
 
 async function loadConversation() {
   const requestedId = conversationId;
+  reportNotificationPresence();
   send.disabled = true;
   stream?.close();
   resetLiveReplyPaint();
@@ -4009,6 +4120,7 @@ async function loadConversation() {
       updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
     }
     connectStream();
+    return conversation;
   } finally {
     if (requestedId === conversationId) {
       send.disabled = false;
@@ -4436,18 +4548,132 @@ function urlBase64ToUint8Array(value) {
   return Uint8Array.from(data, char => char.charCodeAt(0));
 }
 
+const localNotificationTest = document.querySelector("#localNotificationTest");
+const localNotificationStatus = document.querySelector("#localNotificationStatus");
+const localNotificationCategories = document.querySelector("#localNotificationCategories");
+const notificationSourceSwitches = [...localNotificationCategories.querySelectorAll("[data-notification-source]")];
+let savingNotificationSettings = false;
+let localNotificationSettings;
+let notificationPresenceClient;
+let notificationPresenceSequence = 0;
+let lastReportedNotificationConversation = "";
+
+async function localNotificationRequest(path = "", method = "GET", data) {
+  const response = await fetch(`${API}/app/local-notifications${path}`, {
+    method,
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "无法连接通知服务");
+  return result;
+}
+
+function showLocalNotificationSettings(settings) {
+  localNotificationSettings = settings;
+  pushButton.setAttribute("aria-checked", String(settings.enabled));
+  pushButton.disabled = Boolean(settings.error && !settings.enabled);
+  localNotificationCategories.hidden = false;
+  for (const button of notificationSourceSwitches) {
+    button.setAttribute("aria-checked", String(Boolean(settings.categories?.[button.dataset.notificationSource])));
+    button.disabled = Boolean(settings.error);
+  }
+  localNotificationTest.hidden = false;
+  localNotificationTest.disabled = Boolean(settings.error);
+  localNotificationStatus.textContent = settings.error || "";
+}
+
+function reportNotificationPresence(leaving = false) {
+  if (!notificationPresenceClient) return;
+  let conversation = "";
+  if (!leaving && document.visibilityState === "visible") {
+    const view = currentView();
+    if (view === "chat") conversation = conversationId;
+    if (view === "reading") conversation = readingRoom.activeConversationId() || "";
+  }
+  const url = `${API}/app/local-notifications/presence`;
+  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
+  const leftConversation = lastReportedNotificationConversation && lastReportedNotificationConversation !== conversation;
+  lastReportedNotificationConversation = conversation;
+  if ((!conversation || leftConversation) && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
+  fetch(url, {
+    method: "POST",
+    headers: { ...auth(), "Content-Type": "application/json" },
+    body,
+    keepalive: true,
+  }).catch(() => {});
+}
+
+function startNotificationPresence() {
+  if (notificationPresenceClient) return;
+  notificationPresenceClient = crypto.randomUUID();
+  document.addEventListener("visibilitychange", () => reportNotificationPresence());
+  window.addEventListener("pagehide", () => reportNotificationPresence(true));
+  window.addEventListener("pageshow", () => reportNotificationPresence());
+  window.setInterval(() => {
+    if (document.visibilityState === "visible" && ["chat", "reading"].includes(currentView())) reportNotificationPresence();
+  }, 3000);
+  reportNotificationPresence();
+}
+
+localNotificationTest.addEventListener("click", async () => {
+  localNotificationTest.disabled = true;
+  try {
+    await localNotificationRequest("/test", "POST");
+    localNotificationStatus.textContent = "已向安卓提交通知。若未收到，请检查 Termux:API 的通知及锁屏显示权限。";
+  } catch (error) {
+    localNotificationStatus.textContent = error.message;
+  } finally {
+    localNotificationTest.disabled = false;
+  }
+});
+
 async function refreshPushButton() {
+  const settings = await localNotificationRequest();
+  if (settings.mode === "android") {
+    showLocalNotificationSettings(settings);
+    if (!settings.error) startNotificationPresence();
+    return;
+  }
   if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
     pushButton.disabled = true;
-    pushButton.title = "这台设备不支持网页通知";
+    localNotificationStatus.textContent = "这台设备不支持网页通知";
     return;
   }
   const subscription = await (await navigator.serviceWorker.ready).pushManager.getSubscription();
-  pushButton.textContent = subscription ? "通知✓" : "通知";
-  pushButton.title = subscription ? "关闭锁屏通知" : "开启锁屏通知";
+  pushButton.setAttribute("aria-checked", String(Boolean(subscription)));
+  pushButton.disabled = false;
+}
+
+async function saveLocalNotificationSetting(enabled, source = undefined) {
+  if (savingNotificationSettings) return;
+  savingNotificationSettings = true;
+  pushButton.disabled = true;
+  for (const button of notificationSourceSwitches) button.disabled = true;
+  let errorMessage;
+  try {
+    localNotificationSettings = await localNotificationRequest("", "PUT", { enabled, source });
+  } catch (error) {
+    errorMessage = error.message;
+  } finally {
+    savingNotificationSettings = false;
+    showLocalNotificationSettings(localNotificationSettings);
+    if (errorMessage) localNotificationStatus.textContent = errorMessage;
+  }
+}
+
+for (const button of notificationSourceSwitches) {
+  button.addEventListener("click", () => {
+    const source = button.dataset.notificationSource;
+    void saveLocalNotificationSetting(button.getAttribute("aria-checked") !== "true", source);
+  });
 }
 
 async function togglePush() {
+  if (localNotificationSettings) {
+    await saveLocalNotificationSetting(!localNotificationSettings.enabled);
+    return;
+  }
   pushButton.disabled = true;
   try {
     const registration = await navigator.serviceWorker.ready;
@@ -4491,7 +4717,7 @@ async function togglePush() {
     await refreshPushButton();
   } catch (error) {
     const message = String(error.message || "");
-    status.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知开启失败，请在手机 PWA 中重试";
+    localNotificationStatus.textContent = /[\u3400-\u9fff]/.test(message) ? message : "通知设置失败，请重试";
   } finally {
     pushButton.disabled = false;
   }

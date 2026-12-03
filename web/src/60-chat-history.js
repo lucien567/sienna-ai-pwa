@@ -161,7 +161,37 @@ function connectStream() {
 }
 
 async function enter(forceHome = false) {
-  await loadConversation();
+  const link = new URL(location.href);
+  const target = link.searchParams.get("notification_conversation");
+  const bookId = link.searchParams.get("notification_book") || "";
+  if (/^[0-9a-f]{32}$/.test(bookId)) {
+    await loadConversation();
+    forceHome = false;
+    link.searchParams.delete("notification_book");
+    link.hash = "#/reading";
+    window.history.replaceState(null, "", link);
+    readingRoom.openFrom({ bookId, returnView: "home" });
+  } else if (target && target.length <= 100) {
+    const previous = conversationId;
+    conversationId = target;
+    try {
+      if (await loadConversation()) {
+        localStorage.setItem(CONVERSATION_KEY, target);
+      } else {
+        conversationId = previous;
+        await loadConversation();
+      }
+    } catch (error) {
+      conversationId = previous;
+      throw error;
+    }
+    forceHome = false;
+    link.searchParams.delete("notification_conversation");
+    link.hash = "#/chat";
+    window.history.replaceState(null, "", link);
+  } else {
+    await loadConversation();
+  }
   startup.classList.add("hidden");
   login.classList.add("hidden");
   app.classList.remove("hidden");
@@ -171,12 +201,13 @@ async function enter(forceHome = false) {
   showView();
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
-    pushButton.title = "通知状态读取失败";
+    localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";
   });
 }
 
 async function loadConversation() {
   const requestedId = conversationId;
+  reportNotificationPresence();
   send.disabled = true;
   stream?.close();
   resetLiveReplyPaint();
@@ -201,6 +232,7 @@ async function loadConversation() {
       updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
     }
     connectStream();
+    return conversation;
   } finally {
     if (requestedId === conversationId) {
       send.disabled = false;

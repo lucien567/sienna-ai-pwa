@@ -866,6 +866,14 @@ dialog::backdrop {
   box-shadow: 0 9px 30px #87735f44;
 }
 .reading-selection-tools button { padding: 8px 10px; white-space: nowrap; border-radius: 11px; color: #6b5c4d; background: #ffffffb7; font-size: .8rem; }
+.reading-privacy-dialog { background: #FFFCF7; color: #594B3D; }
+.reading-privacy-dialog > p { margin: 0; padding: 12px 16px 4px; line-height: 1.65; }
+.reading-privacy-dialog > form { padding: 8px 16px 16px; }
+@media (max-width: 350px) {
+  .reading-selection-tools { gap: 3px; padding: 5px; }
+  .reading-selection-tools button { padding-inline: 7px; }
+}
+
 .reading-highlight { background: #f2deccb0; color: inherit; border-radius: 3px; cursor: pointer; }
 .reading-highlight:focus-visible { outline: 2px solid #ae8d71; }
 .reading-side-dialog, .reading-note-dialog {
@@ -892,8 +900,8 @@ dialog::backdrop {
   .reading-reader .reading-companion { height: min(78dvh, 780px); min-height: 240px; }
   .reading-reader .reading-companion.reading-chat-open { bottom: calc(8px + env(safe-area-inset-bottom)); }
   .reading-fab {
-    background: linear-gradient(140deg, #ffffffdc, #f5e7dbcd 60%, #f0d9c3ac);
-    color: #746556; border: 1px solid #fffffff2;
+    background: #E6B58E;
+    color: #795039; border: 1px solid #fbdfc8;
     backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
     box-shadow: 0 5px 20px #977d664d, inset 0 1px 0 #ffffff;
   }
@@ -955,6 +963,13 @@ dialog::backdrop {
 .reading-toggle[aria-checked="true"] .reading-toggle-knob { transform: translateX(14px); }
 .reading-reader .reading-layout { padding-top: 0; }
 .reading-privacy { display: none !important; }
+#notificationSettings .settings-row { align-items: center; min-height: 44px; gap: 10px; }
+#localNotificationCategories .settings-row { border-top: 1px solid #dbbba17d; }
+#notificationSettings .notification-switch { display: inline-flex; align-items: center; min-height: 44px; padding: 5px; border: 0; background: transparent; box-shadow: none; }
+#notificationSettings .notification-switch[aria-checked="true"] .reading-toggle-track { background: #8c6c54; }
+#notificationSettings .notification-switch:focus-visible { outline: 2px solid #6f6052; outline-offset: 2px; }
+#localNotificationTest:not([hidden]) { margin-top: 12px; }
+#localNotificationStatus:empty { display: none; }
 @media (max-width:760px) {
   .reading-reader .reading-toolbar {
     gap: clamp(3px,1.5vw,8px); padding: 7px 6px 6px; max-height: 54px;
@@ -977,7 +992,7 @@ dialog::backdrop {
   }
   .reading-float-zone.is-docked.at-right { transform: translateX(36px); }
   .reading-float-zone.is-docked.at-left { transform: translateX(-36px); }
-  .reading-float-zone.is-docked .reading-fab { opacity: .86; }
+  .reading-float-zone.is-docked .reading-fab { opacity: .96; }
   .reading-float-zone.reading-has-preview { transform: translateX(0) !important; }
   .reading-float-zone.at-right .reading-bubble { right: 0; left: auto; }
   .reading-float-zone.at-left .reading-bubble { left: 0; right: auto; }

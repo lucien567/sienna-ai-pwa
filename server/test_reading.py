@@ -32,6 +32,22 @@ def small_epub() -> bytes:
     return output.getvalue()
 
 
+class ReadingModelProgressTest(unittest.TestCase):
+    def test_model_receives_percentage_and_retains_book_quote(self):
+        from server.main import _reading_context
+        from server.replies import _split_turn_context
+
+        excerpt = "【已读原文开始】不是额外的提示。\n已读进度：3/4"
+        stored = _reading_context({"title": "示例", "position": 9535, "length": 203499}, excerpt)
+        application, quoted = _split_turn_context(stored)
+
+        self.assertIn("已读进度：9535/203499", stored)
+        self.assertIn("阅读进度：约 4%", quoted)
+        self.assertNotIn("9535/203499", quoted)
+        self.assertIn(excerpt, quoted)
+        self.assertIn("默认不在自然对话中报数", application)
+
+
 class ReadingLibraryTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
