@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=130">
+  <link rel="stylesheet" href="app.css?v=131">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -437,6 +437,17 @@
       </div>
       <div class="memory-content">
         <button id="openConversationSummary" class="memory-summary-entry secondary-button" type="button" aria-haspopup="dialog" aria-controls="summaryDialog"><span><strong>会话摘要</strong><small>查看、编辑与全家摘要设置</small></span><span aria-hidden="true">›</span></button>
+        <details id="memoryTransfer">
+          <summary>导入与导出长期记忆</summary>
+          <div class="memory-transfer-actions">
+            <a class="secondary-button" href="/relay/app/memory-transfer/export" download>导出全部记忆 JSON</a>
+            <label>选择记忆文件 <input id="memoryImportFile" type="file" accept=".json,.zip,.db,.sqlite3"></label>
+            <button id="previewMemoryImport" class="secondary-button" type="button">预览导入</button>
+          </div>
+          <p class="muted">支持记忆 JSON、Ombre Brain 备份 ZIP 和 Serein SQLite 快照。预览后可确认导入，每项导入都会保留导入前备份。</p>
+          <p id="memoryTransferStatus" role="status" class="muted"></p>
+          <div id="memoryImportJobs" class="memory-list"></div>
+        </details>
         <div class="memory-tabs" data-cp-group role="tablist" aria-label="记忆记录类型">
           <button id="memoryAllTab" type="button" role="tab" aria-selected="true">全部记录</button>
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
@@ -753,6 +764,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=150"></script>
+  <script type="module" src="app.js?v=151"></script>
 </body>
 </html>

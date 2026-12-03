@@ -46,6 +46,7 @@ from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
 from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
+from server.memory_transfer import MAX_UPLOAD as MEMORY_IMPORT_LIMIT, MemoryTransfer
 from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, recall_settings
 from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
@@ -943,6 +944,64 @@ async def queue_conversation_memory_organizer(conversation_id: str):
     run_id = await asyncio.to_thread(storage.queue_memory_organizer_run, conversation_id, "manual")
     memory_organizer.wake()
     return {"run_id": run_id}
+
+
+def _memory_json_download(snapshot: dict, filename: str) -> Response:
+    return Response(
+        json.dumps(snapshot, ensure_ascii=False), media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+@app.get("/relay/app/memory-transfer/export")
+def export_memory_library():
+    return _memory_json_download(MemoryTransfer(storage).export(), "sienna-memories.json")
+
+
+@app.get("/relay/app/memory-transfer/imports")
+def list_memory_imports():
+    return {"imports": MemoryTransfer(storage).jobs()}
+
+
+@app.post("/relay/app/memory-transfer/imports", status_code=201)
+async def preview_memory_import(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MEMORY_IMPORT_LIMIT:
+            raise HTTPException(status_code=413, detail="导入文件大小上限为 64 MiB")
+        data.extend(chunk)
+    try:
+        return await asyncio.to_thread(MemoryTransfer(storage).preview, data)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/relay/app/memory-transfer/imports/{job_id}/advance")
+async def advance_memory_import(job_id: int):
+    try:
+        job = await asyncio.to_thread(MemoryTransfer(storage).advance, job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    if job["inserted"]:
+        memory_organizer.wake()
+    return job
+
+
+@app.get("/relay/app/memory-transfer/imports/{job_id}/backup")
+def download_memory_import_backup(job_id: int):
+    try:
+        snapshot = MemoryTransfer(storage).backup(job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _memory_json_download(snapshot, f"sienna-memories-before-{job_id}.json")
+
+
+@app.post("/relay/app/memory-transfer/imports/{job_id}/rollback")
+def rollback_memory_import(job_id: int):
+    try:
+        return MemoryTransfer(storage).rollback(job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
 
 
 @app.get("/relay/app/settings/memory-recall")

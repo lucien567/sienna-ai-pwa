@@ -65,7 +65,7 @@ function fixture(data, { waitForInjections } = {}) {
     currentView: () => "memory",
     document: {
       getElementById: id => buttons[id],
-      querySelector: () => ({ textContent: "" }),
+      querySelector: () => ({ textContent: "", addEventListener() {} }),
     },
     URLSearchParams, Date, Number,
     fetch: async url => {

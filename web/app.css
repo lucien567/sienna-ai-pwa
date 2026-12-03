@@ -2836,3 +2836,10 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 #mobileUpdates .version-actions button,#mobileUpdates #checkUpdates,#mobileUpdates .version-entry button { background:#fbdcc5; color:#604b3e; border-color:#efd0b9; }
 #mobileUpdates .version-actions button:disabled { background:#f7ece2; color:#a49183; border-color:#f0dfd1; }
 #mobileUpdates button:not(:disabled):active { background:#f3c8a9; }
+
+#memoryTransfer { margin: 12px 0; }
+#memoryTransfer summary { cursor: pointer; }
+.memory-transfer-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-block: 12px; }
+.memory-transfer-actions label { min-width: 0; }
+.memory-transfer-actions input { max-width: 100%; }
+.memory-transfer-job { padding: 12px; border: 1px solid #e6cab2; border-radius: 10px; overflow-wrap: anywhere; }

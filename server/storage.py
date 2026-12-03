@@ -274,6 +274,35 @@ class ChatStorage:
                       version_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS memory_revisions_memory ON memory_revisions(memory_id, id);
+                    CREATE TABLE IF NOT EXISTS memory_import_jobs (
+                      id INTEGER PRIMARY KEY,
+                      created_at TEXT NOT NULL,
+                      format TEXT NOT NULL,
+                      status TEXT NOT NULL DEFAULT 'preview',
+                      total INTEGER NOT NULL,
+                      valid INTEGER NOT NULL,
+                      duplicates INTEGER NOT NULL,
+                      invalid INTEGER NOT NULL,
+                      issues TEXT NOT NULL,
+                      processed INTEGER NOT NULL DEFAULT 0,
+                      inserted INTEGER NOT NULL DEFAULT 0,
+                      skipped INTEGER NOT NULL DEFAULT 0,
+                      rolled_back INTEGER NOT NULL DEFAULT 0,
+                      error TEXT,
+                      backup TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_import_items (
+                      job_id INTEGER NOT NULL REFERENCES memory_import_jobs(id),
+                      position INTEGER NOT NULL,
+                      record TEXT,
+                      memory_id INTEGER REFERENCES long_term_memories(id) ON DELETE SET NULL,
+                      PRIMARY KEY (job_id, position)
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_import_provenance (
+                      memory_id INTEGER PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                      record TEXT NOT NULL,
+                      imported_at TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS memory_vectors (
                       memory_id INTEGER PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
                       index_key TEXT NOT NULL,

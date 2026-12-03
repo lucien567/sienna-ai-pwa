@@ -40,6 +40,11 @@ def _unit_vector(value) -> list[float]:
     return [number / norm for number in vector]
 
 
+def _embedding_text(content: str) -> str:
+    # Imported diaries stay whole in storage. Keep embedding requests bounded.
+    return content if len(content) <= 6000 else content[:3000] + "\n…\n" + content[-3000:]
+
+
 def _response_vectors(raw, size: int) -> dict[int, list[float]]:
     data = raw["data"]
     vectors = {int(item["index"]): _unit_vector(item["embedding"]) for item in data}
@@ -138,7 +143,7 @@ class MemoryRecall:
         cached = {}
         missing = [row for row in rows if not row["vector"]][:min(24, limit)]
         queries = [request, query] if request != query else [request]
-        payload = {"input": [*queries, *(row["content"] for row in missing)]}
+        payload = {"input": [*queries, *(_embedding_text(row["content"]) for row in missing)]}
         raw = await self._by(deadline, self.model, route, "embeddings", payload,
                              max(.01, deadline - asyncio.get_running_loop().time()))
         vectors = _response_vectors(raw, len(payload["input"]))
@@ -160,7 +165,7 @@ class MemoryRecall:
         pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
         if not pending:
             return 0
-        raw = await self.model(route, "embeddings", {"input": [row["content"] for row in pending]}, 20)
+        raw = await self.model(route, "embeddings", {"input": [_embedding_text(row["content"]) for row in pending]}, 20)
         vectors = _response_vectors(raw, len(pending))
         await asyncio.to_thread(self.storage.save_memory_vectors, key, [
             (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)

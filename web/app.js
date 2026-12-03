@@ -1216,6 +1216,110 @@ async function openMemoryWriteDetail(recordId, source = null) {
   }
 }
 
+
+const memoryTransferPanel = document.querySelector("#memoryTransfer");
+const memoryTransferPath = "/app/memory-transfer";
+let memoryTransferBusy = false;
+
+async function memoryTransferRequest(path, options) {
+  const response = await fetch(API + memoryTransferPath + path, options);
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "记忆迁移操作失败");
+  return result;
+}
+
+async function refreshMemoryImports() {
+  const { imports } = await memoryTransferRequest("/imports");
+  const list = document.querySelector("#memoryImportJobs");
+  const labels = { preview: "待确认", in_progress: "待继续", failed: "失败", complete: "已完成", rolled_back: "已回退" };
+  const formats = { json: "JSON", "ombre-brain": "Ombre Brain", serein: "Serein" };
+  list.replaceChildren();
+  for (const job of imports) {
+    const path = "/imports/" + job.id;
+    const item = memoryElement("article", "memory-transfer-job");
+    item.append(memoryElement("strong", "", formats[job.format] + " · " + labels[job.status]));
+    item.append(memoryElement("p", "muted", new Date(job.created_at).toLocaleString()));
+    item.append(memoryElement("p", "", "总数 " + job.total + " · 有效 " + job.valid + " · 重复 " + job.duplicates + " · 异常 " + job.invalid));
+    item.append(memoryElement("p", "", "已处理 " + job.processed + "/" + job.valid + " · 已导入 " + job.inserted + " · 写入时跳过 " + job.skipped));
+    if (job.issues.length) {
+      const issues = document.createElement("details");
+      issues.append(memoryElement("summary", "", "查看异常（最多显示 50 条）"));
+      const rows = document.createElement("ul");
+      for (const issue of job.issues) rows.append(memoryElement("li", "", "第 " + issue.position + " 项 · " + issue.error));
+      issues.append(rows);
+      item.append(issues);
+    }
+    if (job.error) item.append(memoryElement("p", "muted", job.error));
+    const actions = memoryElement("div", "memory-transfer-actions");
+    if (job.valid && ["preview", "in_progress", "failed"].includes(job.status)) {
+      const run = memoryElement("button", "secondary-button", job.status === "preview" ? "确认导入" : "继续或重试");
+      run.type = "button";
+      run.addEventListener("click", () => runMemoryTransfer(async status => {
+        let progress;
+        do {
+          progress = await memoryTransferRequest(path + "/advance", { method: "POST" });
+          status.textContent = "已处理 " + progress.processed + "/" + progress.valid;
+        } while (progress.status === "in_progress");
+        if (progress.error) throw new Error(progress.error);
+        status.textContent = "导入完成";
+      }));
+      actions.append(run);
+    }
+    if (job.has_backup) {
+      const backup = memoryElement("a", "secondary-button", "下载导入前备份");
+      backup.href = API + memoryTransferPath + path + "/backup";
+      backup.download = "";
+      actions.append(backup);
+    }
+    if (job.inserted && job.status !== "rolled_back") {
+      const rollback = memoryElement("button", "secondary-button", "回退本次导入");
+      rollback.type = "button";
+      rollback.addEventListener("click", () => {
+        if (!window.confirm("移除本批导入且之后没有修改的记忆？已有记忆和后来修改过的记忆会保留。")) return;
+        runMemoryTransfer(async status => {
+          const result = await memoryTransferRequest(path + "/rollback", { method: "POST" });
+          status.textContent = "已回退 " + result.rolled_back + " 条";
+        });
+      });
+      actions.append(rollback);
+    }
+    if (job.status === "rolled_back") item.append(memoryElement("p", "", "已回退 " + job.rolled_back + " 条"));
+    item.append(actions);
+    list.append(item);
+  }
+}
+
+async function runMemoryTransfer(operation) {
+  if (memoryTransferBusy) return;
+  memoryTransferBusy = true;
+  const status = document.querySelector("#memoryTransferStatus");
+  status.textContent = "处理中…";
+  try {
+    await operation(status);
+    await refreshMemoryImports();
+  } catch (error) {
+    status.textContent = error.message;
+    try { await refreshMemoryImports(); } catch { /* Keep the original error visible. */ }
+  } finally {
+    memoryTransferBusy = false;
+  }
+}
+
+memoryTransferPanel?.addEventListener("toggle", () => {
+  if (!memoryTransferPanel.open || memoryTransferBusy) return;
+  runMemoryTransfer(async status => { status.textContent = ""; });
+});
+document.querySelector("#previewMemoryImport")?.addEventListener("click", () => {
+  const file = document.querySelector("#memoryImportFile").files[0];
+  if (!file) {
+    document.querySelector("#memoryTransferStatus").textContent = "请先选择记忆文件";
+    return;
+  }
+  runMemoryTransfer(async status => {
+    await memoryTransferRequest("/imports", { method: "POST", body: file });
+    status.textContent = "预览已生成，请查看结果并确认导入";
+  });
+});
 function updateHomeTime() {
   const now = new Date();
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });

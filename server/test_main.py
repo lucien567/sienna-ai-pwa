@@ -1205,6 +1205,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
+    async def test_memory_transfer_routes_preview_before_writes_and_return_private_backup(self):
+        base = "/relay/app/memory-transfer"
+        body = json.dumps([{"content": "历史日记" * 1000, "occurred_at": "2021-01-01"}]).encode()
+        auth = patch("server.main.relay_auth._secret", PUBLIC_SECRET)
+        auth.start()
+        self.addCleanup(auth.stop)
+
+        async def request(method, path, data=b""):
+            return await asgi_request(app, method, path, {"Authorization": f"Bearer {PUBLIC_SECRET}"}, data)
+
+        unauthenticated = await asgi_request(app, "GET", base + "/export")
+        self.assertEqual(unauthenticated.status_code, 401)
+        with patch("server.main.memory_organizer.wake") as wake:
+            preview = await request("POST", base + "/imports", body)
+            self.assertEqual(preview.status_code, 201)
+            self.assertEqual(self.storage.search_memories("历史日记", 5), [])
+            path = f"{base}/imports/{preview.json()['id']}"
+            result = await request("POST", path + "/advance")
+            self.assertEqual(result.json()["inserted"], 1)
+            wake.assert_called_once()
+        snapshot = await request("GET", base + "/export")
+        self.assertEqual(snapshot.headers["cache-control"], "no-store")
+        self.assertEqual(snapshot.json()["memories"][0]["content"], "历史日记" * 1000)
+        backup = await request("GET", path + "/backup")
+        self.assertEqual(backup.json()["memories"], [])
+        rollback = await request("POST", path + "/rollback")
+        self.assertEqual(rollback.json()["rolled_back"], 1)
+
     async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
         from server.main import (
             MemoryOrganizerSettings, OrganizerConversationSettings,
