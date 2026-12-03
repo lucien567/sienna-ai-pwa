@@ -115,9 +115,9 @@ def validate_config(value,registry):
         if not re.fullmatch(r"[a-zA-Z0-9_-]+",key) or key in ids: raise ValueError("Hook ID 无效或重复")
         ids.add(key)
         kind=h.get("type")
-        if kind not in {"state","time","event"} or type(h.get("enabled",True)) is not bool: raise ValueError("Hook 类型无效")
+        if kind not in {"state","time","event","after_silence"} or type(h.get("enabled",True)) is not bool: raise ValueError("Hook 类型无效")
         action=h.get("action")
-        if action not in SUPPORTED|{"auto"}: raise ValueError("行动未接入")
+        if not isinstance(action,str) or action not in SUPPORTED|{"auto"} or (kind!="state" and action=="auto"): raise ValueError("行动未接入")
         out=dict(id=key,type=kind,enabled=h.get("enabled",True),action=action,
                  delay_minutes=checked_int(h.get("delay_minutes",0),0,1440),
                  expires_minutes=checked_int(h.get("expires_minutes",60),1,10080),
@@ -129,6 +129,8 @@ def validate_config(value,registry):
             out.update(drive=drive,threshold=threshold)
         elif kind=="time":
             out.update(hour=checked_int(h.get("hour",12),0,23),minute=checked_int(h.get("minute",0),0,59))
+        elif kind=="after_silence":
+            out["silence_minutes"]=checked_int(h.get("silence_minutes",180),1,10080)
         else:
             if h.get("event") not in {"reply","dream","thought"}: raise ValueError("事件尚未接入")
             out["event"]=h["event"]
@@ -138,7 +140,9 @@ def validate_config(value,registry):
 
 def enqueue(db,*,source,conversation_id,action,reason,topic="",tone="",trigger=None,earliest_at,expires_at,at):
     schema(db)
-    if dt(expires_at)<=dt(earliest_at) or dt(expires_at)<=at: return None
+    earliest,expires=dt(earliest_at),dt(expires_at)
+    if expires<=earliest or expires<=at: return None
+    earliest_at,expires_at=stamp(earliest.astimezone(timezone.utc)),stamp(expires.astimezone(timezone.utc))
     db.execute("""INSERT OR IGNORE INTO action_intents(source,conversation_id,action,reason,topic,tone,trigger,earliest_at,expires_at,created_at,status,updated_at)
         VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?)""",
         (source,conversation_id,action,reason,topic,tone,json.dumps(trigger or {},ensure_ascii=False),earliest_at,expires_at,stamp(at),stamp(at)))
@@ -180,8 +184,13 @@ class ActionService:
             if action not in SUPPORTED: return None,None
             return k+":"+str(state.get("intent_until")),action
         if h["type"]=="time":
-            if (local.hour,local.minute)!=(h["hour"],h["minute"]): return None,None
+            minute=local.hour*60+local.minute; target=h["hour"]*60+h["minute"]
+            if not 0<=minute-target<5: return None,None
             return local.date().isoformat(),h["action"]
+        if h["type"]=="after_silence":
+            row=db.execute("SELECT id,created_at FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
+            if not row or (at-dt(row["created_at"])).total_seconds()<h["silence_minutes"]*60: return None,None
+            return str(row["id"]),h["action"]
         kind=h["event"]
         if kind=="reply": row=db.execute("SELECT max(id) FROM messages WHERE role='assistant' AND reply_status='succeeded'").fetchone()
         elif kind=="dream":
@@ -198,6 +207,11 @@ class ActionService:
             c=config(db); registry=config_from_db(db)
             db.execute("UPDATE action_intents SET status='expired',updated_at=? WHERE status='pending' AND expires_at<=?",(stamp(at),stamp(at)))
             db.execute("UPDATE action_intents SET status='failed',result='运行中断',updated_at=? WHERE status='running' AND updated_at<?",(stamp(at),stamp(at-timedelta(minutes=5))))
+            latest_user=db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna'").fetchone()[0]
+            for pending in db.execute("SELECT id,trigger FROM action_intents WHERE status='pending'").fetchall():
+                trigger=json.loads(pending["trigger"])
+                if trigger.get("type")=="after_silence" and trigger.get("user_message_id")!=latest_user:
+                    db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result='用户已重新交流' WHERE id=?",(stamp(at),pending["id"]))
             if not c["enabled"] or not c["daily_limit"]: return None
             local=at.astimezone(ZoneInfo(c["timezone"]))
             a,b=c["night_start"],c["night_end"]
@@ -216,7 +230,7 @@ class ActionService:
                 if previous and (previous["marker"]==marker or (at-dt(previous["fired_at"])).total_seconds()<h["cooldown_minutes"]*60): continue
                 if db.execute("SELECT 1 FROM action_intents WHERE action=? AND status IN ('pending','running')",(action,)).fetchone(): continue
                 enqueue(db,source=f"hook:{h['id']}:{marker}",conversation_id=conv,action=action,
-                        reason="Hook "+h["id"]+" 检测到行动机会",trigger={"type":h["type"],"hook_id":h["id"]},
+                        reason="Hook "+h["id"]+" 检测到行动机会",trigger={"type":h["type"],"hook_id":h["id"],**({"user_message_id":int(marker),"silence_minutes":h["silence_minutes"]} if h["type"]=="after_silence" else {})},
                         earliest_at=stamp(at+timedelta(minutes=h["delay_minutes"])),
                         expires_at=stamp(at+timedelta(minutes=h["expires_minutes"])),at=at)
                 db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),marker))
