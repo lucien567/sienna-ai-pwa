@@ -93,7 +93,9 @@ trap 'exit 0' HUP INT TERM
 printf '%s\n' "$$" >"$STATE/supervisor.pid"
 # The supervisor owns the lifecycle lock; launched services must not inherit it.
 "$PYTHON" -c 'import os; from server.reading import ReadingLibrary; from server.reading_mcp import create_app; p=os.environ["SIENNA_DB_PATH"]; create_app(p, os.environ["READING_MCP_TOKEN"]); ReadingLibrary(p).initialize()' 9>&-
-"$PYTHON" -m uvicorn server.main:app --host 127.0.0.1 --port "$SIENNA_MOBILE_LOCAL_PORT" --no-proxy-headers >"$STATE/web.log" 2>&1 9>&- &
+# Allow active requests to drain while leaving time for cleanup within the stop script's 10-second lock wait.
+"$PYTHON" -m uvicorn server.main:app --host 127.0.0.1 --port "$SIENNA_MOBILE_LOCAL_PORT" \
+    --no-proxy-headers --timeout-graceful-shutdown 5 >"$STATE/web.log" 2>&1 9>&- &
 web_pid=$!
 "$PYTHON" -m server.reading_mcp >"$STATE/mcp.log" 2>&1 9>&- &
 mcp_pid=$!
