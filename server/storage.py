@@ -16,6 +16,7 @@ from datetime import datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Iterator
+from server.memory_types import TYPE_FIELDS, validate_memory_metadata
 
 
 _LOG = logging.getLogger(__name__)
@@ -57,10 +58,11 @@ class ChatStorage:
             )
 
     def _create_memory(self, db, content: str, source_message_id: int | None,
-                       ids: list[int], kind: str, now: str) -> tuple[dict, bool]:
+                       ids: list[int], kind: str, now: str, metadata: dict | None = None) -> tuple[dict, bool]:
+        fields = validate_memory_metadata(metadata or {}, legacy=metadata is None)
         existing = db.execute(
-            "SELECT * FROM long_term_memories WHERE lower(trim(content))=lower(?) AND kind=? ORDER BY id LIMIT 1",
-            (content, kind),
+            "SELECT * FROM long_term_memories WHERE lower(trim(content))=lower(?) AND kind=? AND memory_type=? ORDER BY id LIMIT 1",
+            (content, kind, fields["memory_type"]),
         ).fetchone()
         if existing is not None:
             self._attach_memory_sources(db, existing["id"], ids)
@@ -86,18 +88,21 @@ class ChatStorage:
             ).fetchone()
             if row is None:
                 raise ValueError("原始消息不存在")
+        db.execute("UPDATE long_term_memories SET " + ", ".join(key + "=?" for key in TYPE_FIELDS) + " WHERE id=?",
+                   (*[fields[key] for key in TYPE_FIELDS], row["id"]))
         self._attach_memory_sources(db, row["id"], ids)
-        return dict(row), True
+        return dict(db.execute("SELECT * FROM long_term_memories WHERE id=?", (row["id"],)).fetchone()), True
 
     def create_memory(self, content: str, source_message_id: int | None = None, *,
-                      source_message_ids: list[int] | None = None, kind: str = "experience") -> dict:
+                      source_message_ids: list[int] | None = None, kind: str = "experience",
+                      metadata: dict | None = None) -> dict:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         ids = ([source_message_id] if source_message_id is not None else []) + (source_message_ids or [])
         primary = ids[0] if ids else None
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            row, _ = self._create_memory(db, content, primary, ids, kind, now)
+            row, _ = self._create_memory(db, content, primary, ids, kind, now, metadata)
             return row
 
     def memory_sources(self, memory_id: int) -> list[dict]:
@@ -146,7 +151,7 @@ class ChatStorage:
         self.initialize()
         with self._database() as db:
             rows = db.execute("""
-                SELECT id, kind, created_at, occurred_at, substr(content, 1, 220) AS excerpt
+                SELECT id, kind, memory_type, mood, intensity, weight, pinned, title, created_at, occurred_at, substr(content, 1, 220) AS excerpt
                 FROM long_term_memories
                 WHERE id < ? AND (?='' OR instr(lower(content), lower(?)) > 0)
                 ORDER BY id DESC LIMIT ?
@@ -1323,6 +1328,14 @@ class ChatStorage:
         memory_columns = {row[1] for row in db.execute("PRAGMA table_info(long_term_memories)")}
         for name, definition in {
             "kind": "TEXT NOT NULL DEFAULT 'experience'",
+            "memory_type": "TEXT NOT NULL DEFAULT 'memory'",
+            "mood": "TEXT",
+            "intensity": "REAL",
+            "weight": "REAL",
+            "pinned": "INTEGER",
+            "title": "TEXT",
+            "surface_count": "INTEGER NOT NULL DEFAULT 0",
+            "last_surfaced_at": "TEXT",
             "source_message_id": "INTEGER",
             "source_conversation_id": "TEXT",
             "source_space": "TEXT",

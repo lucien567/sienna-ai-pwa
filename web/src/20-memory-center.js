@@ -1113,6 +1113,10 @@ let libraryCursor = null;
 let libraryRequest = 0;
 let libraryQuery = "";
 
+const ROCK_TYPE_LABELS = { memory: "经历", feel: "感受", dream: "梦境", knowledge: "知识" };
+const ROCK_MOOD_LABELS = { warm:"温柔", sweet:"甜", calm:"平静", flutter:"心动", fire:"燃", hope:"期待", joy:"快乐", yearn:"想她", fresh:"清新", rain:"低落", night:"夜深", weary:"累", stuffy:"闷", grit:"咬牙", jolt:"惊", ache:"委屈", awkward:"尴尬", sour:"酸", anger:"气", grieve:"难受" };
+function rockTypeLabel(item) { return ROCK_TYPE_LABELS[item.memory_type] || "经历"; }
+
 async function loadCoreLibrary(list) {
   const section = memoryElement("details", "memory-detail-section");
   section.append(memoryElement("summary", "", "核心记忆（基岩）"));
@@ -1182,7 +1186,7 @@ async function loadMemoryLibrary(append = false) {
       const card = memoryElement("button", "memory-record");
       card.type = "button";
       card.append(memoryElement("span", "memory-record-meta",
-        (item.kind === "state" ? "当前状态" : "经历") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
+        rockTypeLabel(item) + (item.mood ? " · " + ROCK_MOOD_LABELS[item.mood] : "") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
       memoryElement("span", "memory-source-text", item.excerpt));
       card.addEventListener("click", () => openLibraryMemory(item.id, card));
       list.append(card);
@@ -1239,7 +1243,12 @@ function renderLibraryRecord(stage, record) {
   });
   actions.append(edit, remove);
   stage.replaceChildren(memoryFacts([
-    ["类型", record.kind === "state" ? "当前状态" : "经历"],
+    ["类型", rockTypeLabel(record)],
+    ["情绪", record.mood ? ROCK_MOOD_LABELS[record.mood] : "未记录"],
+    ...(record.intensity == null ? [] : [["情绪强度", record.intensity]]),
+    ...(record.weight == null ? [] : [["重要度", record.weight]]),
+    ...(record.pinned == null ? [] : [["置顶", record.pinned ? "是" : "否"]]),
+    ...(record.title ? [["标题", record.title]] : []),
     ["原始日期", record.occurred_at || record.created_at],
     ["来源系统", record.source || ""],
   ]), memoryTextBlock("完整正文", record.content), actions, status);

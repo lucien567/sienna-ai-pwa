@@ -6,6 +6,7 @@ import json
 import sqlite3
 
 from server.memory_transfer_formats import read_import
+from server.memory_types import TYPE_FIELDS, validate_memory_metadata
 
 FORMAT = "sienna-memory-library"
 MAX_UPLOAD = 64 * 1024 * 1024
@@ -40,6 +41,8 @@ def _validate(value):
         if key in record and not isinstance(record[key], list):
             raise ValueError("来源及版本历史必须为列表")
         record.setdefault(key, [])
+    if any(key in record for key in TYPE_FIELDS):
+        record.update(validate_memory_metadata(record, legacy=True))
     _fingerprint(record)
     return record
 
@@ -57,6 +60,10 @@ class MemoryTransfer:
         else:
             record = {key: row[key] for key in _FIELDS}
             record.update(sources=[], revisions=[])
+        if row["memory_type"] != "memory" or any(row[key] is not None for key in ("mood", "intensity", "weight", "pinned", "title", "last_surfaced_at")) or row["surface_count"]:
+            record.update({key: row[key] for key in TYPE_FIELDS})
+            if record["pinned"] is not None:
+                record["pinned"] = bool(record["pinned"])
         for source in db.execute("""
             SELECT s.*, m.role, m.sender_id, m.text, m.turn_context
             FROM (
@@ -193,7 +200,11 @@ class MemoryTransfer:
                             INSERT INTO long_term_memories (content, kind, created_at, updated_at, occurred_at)
                             VALUES (?, ?, ?, ?, ?) RETURNING id
                         """, (record["content"], record["kind"], record.get("created_at") or now,
-                              now, record.get("occurred_at") or record.get("created_at"))).fetchone()["id"]
+                              now, record.get("occurred_at") or record.get("created_at"))).fetchone()
+                        if any(key in record for key in TYPE_FIELDS):
+                            fields = validate_memory_metadata(record, legacy=True)
+                            db.execute("UPDATE long_term_memories SET " + ", ".join(key + "=?" for key in TYPE_FIELDS) + " WHERE id=?",
+                                       (*[fields[key] for key in TYPE_FIELDS], memory_id["id"]))["id"]
                         db.execute("INSERT INTO memory_import_provenance VALUES (?, ?, ?)",
                                    (memory_id, item["record"], now))
                         inserted += 1
