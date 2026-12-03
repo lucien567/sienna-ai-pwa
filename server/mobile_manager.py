@@ -237,12 +237,22 @@ def _health_probe(url):
     cookies = CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(cookies))
     headers = {"Origin": url, "Sec-Fetch-Site": "same-origin"}
+    health = urllib.request.Request(url + "/relay/healthz", headers=headers)
+    try:
+        with opener.open(health, timeout=3) as response:
+            return response.status == 200
+    except urllib.error.HTTPError as error:
+        if error.code != 401:
+            return False
+    except (OSError, urllib.error.URLError, TimeoutError):
+        return False
+
+    # Rollback and preview can still target releases that mint a local cookie.
     try:
         create = urllib.request.Request(url + "/relay/app/session", data=b"", method="POST", headers=headers)
         with opener.open(create, timeout=3) as response:
             if response.status != 200:
                 return False
-        health = urllib.request.Request(url + "/relay/healthz", headers=headers)
         with opener.open(health, timeout=3) as response:
             return response.status == 200
     except (OSError, urllib.error.URLError, TimeoutError):

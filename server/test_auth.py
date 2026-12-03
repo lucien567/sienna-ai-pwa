@@ -133,34 +133,30 @@ class RelayAuthBehaviorTest(unittest.TestCase):
     ) -> AsgiResponse:
         return asyncio.run(asgi_request(self.app, method, path, headers, body))
 
-    def test_mobile_session_requires_same_origin_loopback_and_keeps_other_routes_authenticated(self):
+    def test_mobile_browser_without_password_preserves_other_route_boundaries(self):
         app, _calls = make_app(mobile_port="8787")
         local = {"Host": "127.0.0.1:8787", "Origin": "http://127.0.0.1:8787",
                  "Sec-Fetch-Site": "same-origin"}
-        path = "/relay/app/session"
         for headers, client in (
             ({**local, "Host": "foreign.test:8787"}, "127.0.0.1"),
             ({**local, "Origin": "http://127.0.0.1:9999"}, "127.0.0.1"),
+            ({**local, "Sec-Fetch-Site": "same-site"}, "127.0.0.1"),
             (local, "192.0.2.2"),
         ):
-            response = asyncio.run(asgi_request(app, "POST", path, headers, client_host=client))
+            response = asyncio.run(asgi_request(app, "GET", "/relay/healthz", headers, client_host=client))
             self.assertEqual(response.status_code, 403)
 
-        anonymous = asyncio.run(asgi_request(app, "GET", "/relay/healthz", local))
-        self.assertEqual(anonymous.status_code, 401)
-        no_origin = {"Host": local["Host"]}
-        unauthenticated = asyncio.run(asgi_request(app, "POST", path, no_origin))
-        self.assertEqual(unauthenticated.status_code, 401)
-
-        session = asyncio.run(asgi_request(app, "POST", path, local))
-        self.assertEqual(session.status_code, 200)
-        cookie = session.headers["set-cookie"].split(";", 1)[0]
-        authenticated = asyncio.run(asgi_request(app, "GET", "/relay/healthz", {**local, "Cookie": cookie}))
-        self.assertEqual(authenticated.status_code, 200)
-        cross_site = asyncio.run(asgi_request(app, "GET", "/relay/healthz", {
-            **local, "Cookie": cookie, "Sec-Fetch-Site": "same-site",
+        same_origin_get = {key: value for key, value in local.items() if key != "Origin"}
+        browser = asyncio.run(asgi_request(app, "GET", "/relay/healthz", same_origin_get))
+        self.assertEqual(browser.status_code, 200)
+        self.assertNotIn("set-cookie", browser.headers)
+        self.assertEqual(asyncio.run(asgi_request(app, "GET", "/relay/healthz", {"Host": local["Host"]})).status_code, 401)
+        self.assertEqual(asyncio.run(asgi_request(app, "POST", "/relay/app/session", same_origin_get)).status_code, 401)
+        self.assertEqual(asyncio.run(asgi_request(app, "POST", "/relay/action", local)).status_code, 401)
+        internal = asyncio.run(asgi_request(app, "POST", "/relay/action", {
+            **local, "Authorization": f"Bearer {RELAY_SECRET}",
         }))
-        self.assertEqual(cross_site.status_code, 403)
+        self.assertEqual(internal.status_code, 200)
 
     def test_relay_paths_reject_missing_and_wrong_credentials(self):
         for headers in ({}, {"Authorization": "Bearer wrong"}):

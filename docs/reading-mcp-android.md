@@ -35,7 +35,7 @@ proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-mobil
 proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh
 ```
 
-在同一台手机浏览器打开 **http://127.0.0.1:18788/**。网页在同源请求中自动建立会话，无需输入家门密码。首次使用时，在「设置 → 连接与服务 → 对话模型」里配置 OpenAI Compatible 或 Anthropic Compatible 连接，选择或手填模型 ID，保存后切换到这个模型。可选的 Codex 渠道会在 Debian 找到原生 Termux Codex 时复用 Termux 已登录的配置。非标准安装可在下述配置文件中设置 `CODEX_BIN` 和 `CODEX_HOME`。Claude Code CLI 采用当前 Debian 服务环境中的 `PATH` 或 `CLAUDE_BIN`，并检查自身登录状态。
+在同一台手机浏览器打开 **http://127.0.0.1:18788/**。手机本地网页通过回环和同源请求校验直接进入聊天，无需密码或登录 Cookie。首次使用时，在「设置 → 连接与服务 → 对话模型」里配置 OpenAI Compatible 或 Anthropic Compatible 连接，选择或手填模型 ID，保存后切换到这个模型。可选的 Codex 渠道会在 Debian 找到原生 Termux Codex 时复用 Termux 已登录的配置。非标准安装可在下述配置文件中设置 `CODEX_BIN` 和 `CODEX_HOME`。Claude Code CLI 采用当前 Debian 服务环境中的 `PATH` 或 `CLAUDE_BIN`，并检查自身登录状态。
 
 安装 PWA 时，请从这个新地址添加到主屏幕。端口独立，Manifest 有固定应用 ID，离线缓存也使用自己的命名空间。旧地址上的应用或浏览器数据无需清理。
 

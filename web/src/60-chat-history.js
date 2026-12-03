@@ -160,7 +160,7 @@ function connectStream() {
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
-async function enter(forceHome = false) {
+async function enter(forceHome = false, initialView = "home") {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
   const bookId = link.searchParams.get("notification_book") || "";
@@ -193,10 +193,12 @@ async function enter(forceHome = false) {
     await loadConversation();
   }
   startup.classList.add("hidden");
-  login.classList.add("hidden");
+  login?.classList.add("hidden");
   app.classList.remove("hidden");
   loadAvatars().catch(() => {});
-  if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
+  if (forceHome || !/^#\/(home|chat|settings|memory|reading|stats)$/.test(location.hash)) {
+    window.history.replaceState(null, "", "#/" + initialView);
+  }
   updateHomeTime();
   showView();
   refreshPushButton().catch(() => {

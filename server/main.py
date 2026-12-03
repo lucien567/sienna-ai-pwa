@@ -227,9 +227,17 @@ async def relay_health() -> dict[str, object]:
     }
 
 
+@app.get("/relay/app/access-mode")
+async def relay_access_mode(response: Response) -> dict[str, str]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"mode": "mobile" if _MOBILE_PORT else "external"}
+
+
 @app.post("/relay/app/session")
 async def create_session(request: Request, response: Response) -> dict[str, bool]:
-    relay_auth.set_session_cookie(response, request)
+    # Older manager processes still probe this endpoint before checking health.
+    if not request.scope.get("sienna.mobile_browser"):
+        relay_auth.set_session_cookie(response, request)
     return {"ok": True}
 
 

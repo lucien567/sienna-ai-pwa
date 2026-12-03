@@ -24,7 +24,7 @@ const ROUTES = [
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
 ];
-const login = document.querySelector("#login");
+let login;
 const startup = document.querySelector("#startup");
 const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
@@ -4634,7 +4634,7 @@ function connectStream() {
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
-async function enter(forceHome = false) {
+async function enter(forceHome = false, initialView = "home") {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
   const bookId = link.searchParams.get("notification_book") || "";
@@ -4667,10 +4667,12 @@ async function enter(forceHome = false) {
     await loadConversation();
   }
   startup.classList.add("hidden");
-  login.classList.add("hidden");
+  login?.classList.add("hidden");
   app.classList.remove("hidden");
   loadAvatars().catch(() => {});
-  if (forceHome || !/^#\/(home|chat|settings|memory|reading)$/.test(location.hash)) window.history.replaceState(null, "", "#/home");
+  if (forceHome || !/^#\/(home|chat|settings|memory|reading|stats)$/.test(location.hash)) {
+    window.history.replaceState(null, "", "#/" + initialView);
+  }
   updateHomeTime();
   showView();
   refreshPushButton().catch(() => {
@@ -5309,20 +5311,6 @@ async function togglePush() {
   }
 }
 
-document.querySelector("#loginForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  try {
-    const response = await fetch(`${API}/app/session`, {
-      method: "POST", headers: { Authorization: `Bearer ${document.querySelector("#secret").value.trim()}` },
-    });
-    document.querySelector("#secret").value = "";
-    if (!response.ok) throw new Error("login failed");
-        await enter(true);
-  } catch {
-    document.querySelector("#loginError").textContent = "家门密码不对，或电脑后台尚未启动。";
-  }
-});
-
 document.querySelector("#composer").addEventListener("submit", async event => {
   event.preventDefault();
   if (send.disabled) return;
@@ -5744,28 +5732,81 @@ document.addEventListener("visibilitychange", () => {
 });
 
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
-// One-time migration from the old browser-stored relay password.
 const oldSecret = localStorage.getItem(SECRET_KEY);
 localStorage.removeItem(SECRET_KEY);
 localStorage.removeItem("sienna_speak_replies");
-function showLogin() {
+
+function showExternalLogin() {
+  if (!login) {
+    const template = document.querySelector("#externalLoginTemplate");
+    login = template.content.firstElementChild.cloneNode(true);
+    template.after(login);
+    login.querySelector("form").addEventListener("submit", async event => {
+      event.preventDefault();
+      const secret = login.querySelector("#secret");
+      const button = login.querySelector("button");
+      const password = secret.value.trim();
+      secret.value = "";
+      button.disabled = true;
+      try {
+        await enterExternalSession(password);
+      } catch {
+        login.querySelector("#loginError").textContent = "家门密码不对，或电脑后台尚未启动。";
+      } finally {
+        button.disabled = false;
+      }
+    });
+  }
   startup.classList.add("hidden");
   login.classList.remove("hidden");
 }
-async function enterWithLocalSession() {
-  const response = await fetch(`${API}/app/session`, { method: "POST" });
-  if (!response.ok) throw new Error("local session unavailable");
-  await enter();
-}
-if (oldSecret) {
-  fetch(`${API}/app/session`, { method: "POST", headers: { Authorization: `Bearer ${oldSecret}` } })
-    .then(response => { if (!response.ok) throw new Error("login failed"); return enter(true); })
-    .catch(enterWithLocalSession).catch(showLogin);
-} else enter().catch(error => {
-  if (error.message !== "401") throw error;
-  return enterWithLocalSession();
-}).catch(showLogin);
 
+async function enterExternalSession(secret) {
+  const response = await fetch(`${API}/app/session`, {
+    method: "POST", headers: { Authorization: `Bearer ${secret}` },
+  });
+  if (!response.ok) throw new Error(String(response.status));
+  await enter(true);
+}
+
+let startupTimer;
+let startupPending = false;
+async function startHome() {
+  if (startupPending) return;
+  startupPending = true;
+  clearTimeout(startupTimer);
+  const retry = document.querySelector("#startupRetry");
+  const message = document.querySelector("#startupStatus");
+  retry.classList.add("hidden");
+  message.textContent = "正在回家…";
+  try {
+    const response = await fetch(`${API}/app/access-mode`, { cache: "no-store" });
+    if (!response.ok) throw new Error(String(response.status));
+    const { mode } = await response.json();
+    if (mode === "mobile") {
+      await enter(false, "chat");
+    } else if (mode === "external") {
+      try {
+        if (oldSecret) await enterExternalSession(oldSecret);
+        else await enter();
+      } catch (error) {
+        if (error.message !== "401") throw error;
+        showExternalLogin();
+      }
+    } else {
+      throw new Error("unknown access mode");
+    }
+  } catch {
+    message.textContent = "暂时连不上小家，正在自动重连…";
+    retry.classList.remove("hidden");
+    startupTimer = setTimeout(startHome, 3000);
+  } finally {
+    startupPending = false;
+  }
+}
+
+document.querySelector("#startupRetry").addEventListener("click", startHome);
+void startHome();
 
 updateHomeTime();
 setInterval(updateHomeTime, 60_000);

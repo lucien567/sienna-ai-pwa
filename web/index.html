@@ -17,9 +17,11 @@
     <div class="startup-brand">
       <img src="icon-192.png" width="64" height="64" alt="">
       <p>Sienna × Lucien Home</p>
-      <p>正在回家…</p>
+      <p id="startupStatus">正在回家…</p>
+      <button id="startupRetry" type="button" class="secondary-button hidden">重新连接</button>
     </div>
   </section>
+  <template id="externalLoginTemplate">
   <section id="login" class="login hidden">
     <div class="card">
       <h1>Sienna AI</h1>
@@ -32,6 +34,7 @@
       <p id="loginError" class="error" role="alert"></p>
     </div>
   </section>
+  </template>
 
   <main id="app" class="shell hidden">
     <section id="homeView" class="view home-view hidden" aria-labelledby="homeGreeting">
@@ -806,6 +809,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=153"></script>
+  <script type="module" src="app.js?v=154"></script>
 </body>
 </html>

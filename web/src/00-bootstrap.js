@@ -24,7 +24,7 @@ const ROUTES = [
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
 ];
-const login = document.querySelector("#login");
+let login;
 const startup = document.querySelector("#startup");
 const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
