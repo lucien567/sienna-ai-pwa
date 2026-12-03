@@ -200,11 +200,11 @@ class MemoryTransfer:
                             INSERT INTO long_term_memories (content, kind, created_at, updated_at, occurred_at)
                             VALUES (?, ?, ?, ?, ?) RETURNING id
                         """, (record["content"], record["kind"], record.get("created_at") or now,
-                              now, record.get("occurred_at") or record.get("created_at"))).fetchone()
+                              now, record.get("occurred_at") or record.get("created_at"))).fetchone()["id"]
                         if any(key in record for key in TYPE_FIELDS):
                             fields = validate_memory_metadata(record, legacy=True)
                             db.execute("UPDATE long_term_memories SET " + ", ".join(key + "=?" for key in TYPE_FIELDS) + " WHERE id=?",
-                                       (*[fields[key] for key in TYPE_FIELDS], memory_id["id"]))["id"]
+                                       (*[fields[key] for key in TYPE_FIELDS], memory_id))
                         db.execute("INSERT INTO memory_import_provenance VALUES (?, ?, ?)",
                                    (memory_id, item["record"], now))
                         inserted += 1
