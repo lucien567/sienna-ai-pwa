@@ -414,6 +414,7 @@ test("connection and model saves send independent fields for an existing profile
       },
     },
     settingsProvider: { value: "openai_compatible" }, sourceModelProfileId: "",
+    isExternalProvider: provider => provider === "openai_compatible",
     settingsData: [], settingsMessage: status, apiKey, apiModelId: fields.get("#apiModelId"), modelSwitchPending: false,
     modelConnectionLabel: () => "Work",
     renderModelConnectionOverview() {}, renderSummaryModelSettings() {}, updateModelPill() {},
@@ -437,4 +438,27 @@ test("connection and model saves send independent fields for an existing profile
     base_url: "https://gateway.test/v1", api_key: "new-key",
   });
   assert.equal(status.textContent, "连接设置已保存。");
+});
+
+test("switching a model sends only the existing selection identity", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const switchCode = settings.slice(settings.indexOf("async function switchChatProvider"),
+    settings.indexOf("let modelSwitchPending"));
+  const requests = [];
+  const context = {
+    API: "/relay", chatModelSettings: {}, settingsData: [], conversationBound: false,
+    ROUTES: [["codex", "Codex", "codex"], ["openai_compatible", "OpenAI", "claude"]],
+    setRoute() {},
+    async fetch(url, request) {
+      requests.push([url, request.method, request.body]);
+      return { ok: true, json: async () => ({ chat_model: {}, claude: [] }) };
+    },
+  };
+  vm.runInNewContext(switchCode, context);
+  await context.switchChatProvider({ provider_id: "openai_compatible", profile_id: "saved-model", model: "draft" });
+  await context.switchChatProvider({ provider_id: "codex", model: "codex-model" });
+  assert.deepEqual(requests, [
+    ["/relay/app/settings/claude/openai_compatible/profiles/saved-model/use", "POST", undefined],
+    ["/relay/app/settings/chat-model", "PUT", '{"model":"codex-model"}'],
+  ]);
 });

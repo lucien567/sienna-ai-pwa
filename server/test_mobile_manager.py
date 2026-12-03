@@ -37,6 +37,27 @@ class MobileManagerSafetyTest(unittest.TestCase):
             self.assertEqual(env["ANDROID_ART_ROOT"], "/apex/com.android.art")
             self.assertEqual(env["BOOTCLASSPATH"], "platform.jar")
 
+    def test_formal_service_restarts_against_same_model_library_after_code_switch(self):
+        from unittest.mock import patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "home" / "data"
+            data.mkdir(parents=True)
+            settings = data / "provider-settings.json"
+            original = b'{"openai_compatible":{"profiles":[{"id":"saved-model"}],"active_profile_id":""}}'
+            settings.write_bytes(original)
+            with patch("server.mobile_manager.subprocess.Popen") as spawn:
+                for version in ("old-code", "new-code"):
+                    checkout = root / version
+                    checkout.mkdir()
+                    manager = MobileManager(checkout, data, data / "relay.db", data.parent)
+                    manager._start_service()
+                    env = spawn.call_args.kwargs["env"]
+                    self.assertEqual(spawn.call_args.kwargs["cwd"], checkout)
+                    self.assertEqual((Path(env["SIENNA_DATA_DIR"]) / settings.name).read_bytes(), original)
+
     def test_importing_router_does_not_open_manager_state(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

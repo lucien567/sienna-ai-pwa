@@ -874,7 +874,7 @@ class LocalExecutor:
         settings: dict[str, object],
         default_codex_model: str,
     ) -> dict[str, object]:
-        model = str(settings.get("model") or "").strip()
+        model = str(settings.get("model", self.chat.get("model")) or "").strip()
         if len(model) > 200 or "\r" in model or "\n" in model:
             raise ProviderError("invalid model")
         stream_enabled = settings.get("stream_enabled", self.chat.get("stream_enabled", False))
@@ -1133,14 +1133,14 @@ class LocalExecutor:
         ]
         profiles.append(updated)
         active_id = str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else ""
-        # Saving another profile must not switch the one currently in use.
-        self.saved[provider] = {"profiles": profiles, "active_profile_id": active_id or profile_id}
+        self.saved[provider] = {"profiles": profiles, "active_profile_id": active_id}
         self._save_settings()
         return await self.settings()
 
     async def use_profile(self, provider: str, profile_id: str) -> list[dict[str, object]]:
-        if provider not in _API_PROVIDERS or not self._profile(provider, profile_id):
+        if provider not in _API_PROVIDERS or not profile_id:
             raise ProviderError("saved configuration not found")
+        self._config(provider, profile_id, require=True)
         self.saved[provider]["active_profile_id"] = profile_id
         self._save_settings()
         return await self.settings()

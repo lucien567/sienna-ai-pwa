@@ -1612,6 +1612,8 @@ async def update_chat_model_settings(body: ChatModelSettingsUpdate):
         default_model = codex_route()["model"]
         capabilities = list_codex_model_capabilities()
         selected_model = body.model or default_model
+        if "model" not in body.model_fields_set:
+            selected_model = local_executor.chat_settings(default_model)["resolved_model"]
         selected = next((item for item in capabilities if item["id"] == selected_model), None)
         supported = selected.get("supported_reasoning_efforts", []) if selected else []
         if body.reasoning_effort and body.reasoning_effort not in supported:

@@ -331,10 +331,12 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                                              "api_key": "key", "model": "model-b"},
                 }, request=request, memory_service=memory,
             )
-            await executor.update_settings("openai_compatible", {
+            saved = await executor.update_settings("openai_compatible", {
                 "profile_id": "", "base_url": "https://openai.test/v1",
                 "api_key": "key", "model": "model-a", "stream_enabled": True,
             })
+            config = next(item for item in saved if item["provider_id"] == "openai_compatible")
+            await executor.use_profile("openai_compatible", config["profiles"][0]["id"])
             with patch("server.integrations.urlopen", side_effect=fake_open):
                 for provider in ("openai_compatible", "anthropic_compatible"):
                     executor.chat["claude_stream_enabled"] = provider == "anthropic_compatible"
@@ -901,9 +903,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 })
 
         configured = next(item for item in settings if item["provider_id"] == "openai_compatible")
-        self.assertTrue(configured["ready"])
-        self.assertTrue(configured["api_key_configured"])
-        self.assertTrue(configured["vision_enabled"])
+        self.assertFalse(configured["ready"])
+        self.assertFalse(configured["active_profile_id"])
+        self.assertTrue(configured["profiles"][0]["api_key_configured"])
         self.assertTrue(configured["profiles"][0]["vision_enabled"])
         self.assertNotIn("api_key", configured)
         self.assertIn("secret", saved)
@@ -935,6 +937,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 reloaded.chat_settings("default-model")["reasoning_efforts"],
                 {"chat-model": "high"},
             )
+            configured = reloaded.update_chat_settings({"stream_enabled": True}, "default-model")
+            self.assertEqual(configured["model"], "chat-model")
+            self.assertEqual(configured["reasoning_efforts"], {"chat-model": "high"})
+            reloaded.update_chat_settings({"model": "other-model"}, "default-model")
+            self.assertEqual(reloaded.chat_settings("default-model")["reasoning_efforts"], {"chat-model": "high"})
             cleared = reloaded.update_chat_settings({"model": ""}, "default-model")
 
         self.assertTrue(cleared["legacy_default"])
@@ -964,6 +971,31 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][2]["Authorization"], "Bearer secret")
         self.assertEqual(calls[0][2]["User-Agent"], "Sienna-Home/1.0")
 
+    async def test_first_saved_profile_never_replaces_an_active_route_until_selected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "provider-settings.json"
+            storage = ChatStorage(root / "relay.db")
+            provider = "openai_compatible"
+            defaults = {provider: {
+                "base_url": "https://default.test/v1", "api_key": "default-key", "model": "default-model",
+            }}
+            executor = LocalExecutor(storage, path, defaults)
+            created = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://new.test/v1", "api_key": "new-key", "model": "new-model",
+            })
+            saved = next(item for item in created if item["provider_id"] == provider)
+            profile_id = saved["profiles"][0]["id"]
+            self.assertEqual(saved["active_profile_id"], "")
+            reloaded = LocalExecutor(storage, path, defaults)
+            self.assertEqual(reloaded.resolve_route(provider).model, "default-model")
+            before = json.loads(path.read_text())[provider]["profiles"]
+
+            await reloaded.use_profile(provider, profile_id)
+            restarted = LocalExecutor(storage, path, defaults)
+            self.assertEqual(restarted.resolve_route(provider).model, "new-model")
+            self.assertEqual(json.loads(path.read_text())[provider]["profiles"], before)
+
     async def test_multiple_saved_profiles_can_be_selected_without_reentering_keys(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -976,7 +1008,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "profile_id": "", "base_url": "https://one.test/v1",
                 "api_key": "key-one", "model": "model-one",
             })
-            first_id = next(item for item in first if item["provider_id"] == "openai_compatible")["active_profile_id"]
+            first_config = next(item for item in first if item["provider_id"] == "openai_compatible")
+            first_id = first_config["profiles"][0]["id"]
+            await executor.use_profile("openai_compatible", first_id)
             second = await executor.update_settings("openai_compatible", {
                 "profile_id": "", "base_url": "https://two.test/v1",
                 "api_key": "key-two", "model": "model-two",
@@ -1064,6 +1098,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 model="chat", display_name="Personal chat", purpose="Conversation",
             )
             self.assertNotIn("api_key", first)
+            await executor.use_profile(provider, first["id"])
             await save(profile_id=first["id"], display_name="Daily chat", vision_enabled=True)
             await save(profile_id=second["id"], connection_name="Work", base_url="https://two.test/v1", api_key="new-key")
 
@@ -1091,7 +1126,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             connection = {"base_url": "https://gateway.test/v1", "api_key": "first"}
             settings = await executor.update_settings(provider, {**connection, "model": "one"})
             original = next(item for item in settings if item["provider_id"] == provider)
-            first_id = original["active_profile_id"]
+            first_id = original["profiles"][0]["id"]
+            await executor.use_profile(provider, first_id)
             settings = await executor.update_settings(provider, {
                 "source_profile_id": first_id, "base_url": connection["base_url"],
                 "api_key": "", "model": "two",

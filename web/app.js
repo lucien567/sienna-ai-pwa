@@ -1936,6 +1936,16 @@ function renderModelSheet(filter = "") {
 }
 
 async function switchChatProvider(item) {
+  if (item.provider_id === "codex") {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: item.model }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "模型切换失败");
+    chatModelSettings = result.chat_model;
+  }
   if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
     const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
     if (!response.ok) throw new Error("模型配置切换失败。");
@@ -1961,17 +1971,6 @@ async function selectChatModel(item, button) {
   button.disabled = true;
   try {
     await switchChatProvider(item);
-    if (item.provider_id === "codex") {
-      const response = await fetch(`${API}/app/settings/chat-model`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: item.model, reasoning_effort: reasoningForModel(item.model) }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "模型切换失败");
-      chatModelSettings = result.chat_model;
-    }
-    updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
@@ -1988,7 +1987,7 @@ async function saveReasoningEffort(effort, button) {
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: chatModelSettings.model || "", reasoning_effort: effort }),
+      body: JSON.stringify({ reasoning_effort: effort }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "思考强度保存失败");
@@ -2355,7 +2354,6 @@ function isExternalProvider(provider) {
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
-  document.querySelector("#saveChatModel").disabled = true;
   settingsProvider.disabled = true;
   settingsMessage.textContent = "加载中…";
   loadAvatars().catch(error => {
@@ -2381,7 +2379,6 @@ async function loadSettings() {
     renderSummaryModelSettings();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
-    document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
     renderModelConnectionOverview();
   } catch (error) { settingsMessage.textContent = error.message; }
@@ -3090,9 +3087,7 @@ document.querySelector("#codexStreamEnabled").addEventListener("change", async e
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: chatModelSettings.model || "",
         stream_enabled: checkbox.checked,
-        claude_stream_enabled: chatModelSettings.claude_stream_enabled === true,
       }),
     });
     const result = await response.json();
@@ -3113,8 +3108,6 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: chatModelSettings.model || "",
-        stream_enabled: chatModelSettings.stream_enabled === true,
         claude_stream_enabled: checkbox.checked,
       }),
     });
@@ -3275,34 +3268,12 @@ document.querySelector("#settingsForm").addEventListener("submit", event => {
 document.querySelector("#saveApiConnection").addEventListener("click", () => saveModelSettings(true));
 
 async function saveModelSettings(connectionOnly = false) {
-  if (settingsProvider.disabled || modelSwitchPending || settingsProvider.value === "claude_code_cli") return;
+  if (settingsProvider.disabled || modelSwitchPending || !isExternalProvider(settingsProvider.value)) return;
   const save = document.querySelector("#saveSettings");
-  const saveChatModel = document.querySelector("#saveChatModel");
   save.disabled = true;
-  saveChatModel.disabled = true;
   settingsProvider.disabled = true;
   document.querySelector("#useProvider").disabled = true;
   try {
-    if (settingsProvider.value === "codex") {
-      const response = await fetch(`${API}/app/settings/chat-model`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: currentChatModel(),
-          reasoning_effort: reasoningForModel(currentChatModel() || chatModelSettings.default_model),
-          stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true,
-          claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true,
-        }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
-      chatModelSettings = result.chat_model;
-      showChatModelSettings();
-      updateModelPill();
-      renderModelConnectionOverview();
-      settingsMessage.textContent = "模型设置已保存。";
-      return;
-    }
     const profileId = document.querySelector("#settingsProfile").value;
     const newConnection = !profileId && !sourceModelProfileId;
     const body = { profile_id: profileId, source_profile_id: sourceModelProfileId };
@@ -3348,7 +3319,6 @@ async function saveModelSettings(connectionOnly = false) {
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
     save.disabled = false;
-    saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
     renderModelConnectionOverview();
@@ -3364,7 +3334,10 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
     const unavailable = localCliHint(nextProvider);
     if (unavailable) throw new Error(unavailable);
     if (isExternalProvider(nextProvider) && !profileId) throw new Error("请先保存新配置。");
-    await switchChatProvider({ provider_id: nextProvider, profile_id: profileId });
+    await switchChatProvider({
+      provider_id: nextProvider, profile_id: profileId,
+      model: nextProvider === "codex" ? currentChatModel() : undefined,
+    });
     settingsMessage.textContent = "已切换对话模型，下一条回复生效。";
   } catch (error) {
     settingsMessage.textContent = error.message;
