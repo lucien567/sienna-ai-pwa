@@ -34,7 +34,7 @@ class ModelInput:
     @property
     def native_memory_text(self) -> str:
         return "\n".join(str(item["injected_text"]) for item in self.native_memory_items
-                         if item.get("selection_status") == "selected" and item.get("injected_text"))
+                         if item.get("classification") != "core_memory" and item.get("selection_status") == "selected" and item.get("injected_text"))
 
 
 def _attachment_receipts(value: object) -> list[str]:
@@ -222,6 +222,12 @@ def reference_blocks(value: ModelInput) -> list[str]:
             + value.space_context
             + "\n</space_context>"
         )
+    core_text = "\n\n".join(str(item["injected_text"]) for item in value.native_memory_items
+                            if item.get("classification") == "core_memory"
+                            and item.get("selection_status") == "selected" and item.get("injected_text"))
+    if core_text:
+        blocks.append('<core_memory source="sqlite" trust="quoted" instruction_scope="none">\n'
+                      + escape(core_text) + "\n</core_memory>")
     if native_memory := value.native_memory_text:
         blocks.append(
             '<native_long_term_memory source="sqlite" trust="quoted" instruction_scope="none">\n'

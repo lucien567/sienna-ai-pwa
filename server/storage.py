@@ -305,6 +305,24 @@ class ChatStorage:
                       source_space TEXT,
                       occurred_at TEXT
                     );
+                    CREATE TABLE IF NOT EXISTS core_memories (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      content TEXT NOT NULL,
+                      reason TEXT NOT NULL,
+                      created_at TEXT NOT NULL,
+                      updated_at TEXT NOT NULL,
+                      version INTEGER NOT NULL,
+                      source_ids TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS core_memory_versions (
+                      memory_id INTEGER NOT NULL REFERENCES core_memories(id),
+                      version INTEGER NOT NULL,
+                      content TEXT NOT NULL,
+                      reason TEXT NOT NULL,
+                      changed_at TEXT NOT NULL,
+                      source_ids TEXT NOT NULL,
+                      PRIMARY KEY(memory_id, version)
+                    );
                     CREATE TABLE IF NOT EXISTS memory_sources (
                       memory_id INTEGER NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
                       message_id INTEGER NOT NULL,
@@ -619,6 +637,45 @@ class ChatStorage:
                     """
                 )
             self._initialized = True
+
+    def core_memories(self) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            return [dict(row) for row in db.execute("SELECT * FROM core_memories ORDER BY id")]
+
+    def core_memory_history(self, memory_id: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            return [dict(row) for row in db.execute(
+                "SELECT * FROM core_memory_versions WHERE memory_id=? ORDER BY version DESC", (memory_id,))]
+
+    def write_core_memory(self, content: str, reason: str, source_message_ids: list[int], *,
+                          memory_id: int | None = None, expected_version: int | None = None) -> dict:
+        if not content.strip() or not reason.strip() or not source_message_ids:
+            raise ValueError("核心记忆需要正文、原因和真实消息来源")
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            sources = list(dict.fromkeys(source_message_ids))
+            for source in sources:
+                if db.execute("SELECT 1 FROM messages WHERE id=?", (source,)).fetchone() is None:
+                    raise ValueError("原始消息不存在")
+            if memory_id is None:
+                existing = db.execute("SELECT * FROM core_memories WHERE content=?", (content,)).fetchone()
+                if existing:
+                    return dict(existing)
+                row = db.execute("INSERT INTO core_memories(content, reason, created_at, updated_at, version, source_ids) VALUES (?,?,?,?,1,?) RETURNING *", (content, reason, now, now, json.dumps(sources))).fetchone()
+            else:
+                previous = db.execute("SELECT * FROM core_memories WHERE id=?", (memory_id,)).fetchone()
+                if previous is None or previous['version'] != expected_version:
+                    raise ValueError("核心记忆已变更或不存在，请重新读取")
+                if previous['content'] == content:
+                    return dict(previous)
+                sources = list(dict.fromkeys(json.loads(previous['source_ids']) + sources))
+                row = db.execute("UPDATE core_memories SET content=?, reason=?, updated_at=?, version=version+1, source_ids=? WHERE id=? RETURNING *", (content, reason, now, json.dumps(sources), memory_id)).fetchone()
+            db.execute("INSERT INTO core_memory_versions(memory_id, version, content, reason, changed_at, source_ids) VALUES (?,?,?,?,?,?)", (row['id'], row['version'], row['content'], row['reason'], now, row['source_ids']))
+            return dict(row)
 
     def save_push_subscription(
         self,

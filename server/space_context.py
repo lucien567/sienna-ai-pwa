@@ -159,6 +159,26 @@ class SpaceContinuity:
             self.on_memory_change()
         return row
 
+    def list_core_memories(self) -> list[dict]:
+        """读取全家共享的当前核心记忆及版本号。"""
+        return self.storage.core_memories()
+
+    def read_core_memory_history(self, memory_id: int) -> list[dict]:
+        """读取指定核心记忆的完整版本历史。"""
+        return self.storage.core_memory_history(self._memory_id(memory_id))
+
+    def write_core_memory(self, content: str, reason: str, source_message_ids: list[int],
+                          memory_id: int | None = None, expected_version: int | None = None) -> dict:
+        """自主新增或修正第一人称核心认知，无需事前审批；修改须提供当前版本和真实消息来源。"""
+        if not isinstance(source_message_ids, list) or not 1 <= len(source_message_ids) <= 24:
+            raise ValueError("核心记忆需要 1 到 24 条来源消息")
+        return self.storage.write_core_memory(
+            self._memory_content(content), self._memory_content(reason),
+            [self._memory_id(value) for value in source_message_ids],
+            memory_id=self._memory_id(memory_id) if memory_id is not None else None,
+            expected_version=self._memory_id(expected_version) if expected_version is not None else None,
+        )
+
     def read_memory(self, memory_id: int) -> dict | None:
         """按 ID 读取小家长期记忆。记录不存在时返回空值。"""
         return self.storage.read_memory(self._memory_id(memory_id))
@@ -357,6 +377,16 @@ class SpaceContinuity:
                 recalled = [recall_diagnostic("failed", round((monotonic() - started) * 1000),
                                               [type(error).__name__])]
 
+        core_items = [
+            {
+                "classification": "core_memory", "source_type": "sqlite_core_memory",
+                "source_id": str(row["id"]), "title": f"核心记忆 #{row['id']}",
+                "retrieval_status": "succeeded", "selection_status": "selected",
+                "original_text": row["content"], "injected_text": row["content"],
+            }
+            for row in self.storage.core_memories()
+        ]
+        recalled = core_items + recalled
         application = str(external.get("application_context") or "").strip()
         if cross_space or any(item.get("injected_text") for item in recalled):
             application = "\n\n".join(filter(None, (
