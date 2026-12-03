@@ -331,9 +331,13 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                                              "api_key": "key", "model": "model-b"},
                 }, request=request, memory_service=memory,
             )
-            executor.chat["claude_stream_enabled"] = True
+            await executor.update_settings("openai_compatible", {
+                "profile_id": "", "base_url": "https://openai.test/v1",
+                "api_key": "key", "model": "model-a", "stream_enabled": True,
+            })
             with patch("server.integrations.urlopen", side_effect=fake_open):
                 for provider in ("openai_compatible", "anthropic_compatible"):
+                    executor.chat["claude_stream_enabled"] = provider == "anthropic_compatible"
                     deltas = []
                     result = await executor.execute({
                         "provider_id": provider, "conversation_id": "main",
@@ -1034,6 +1038,50 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(requests[-1], (url + "/models", "Bearer " + key))
                     saved = await reloaded.settings()
                     self.assertEqual(sum(len(item["profiles"]) for item in saved), len(profiles))
+
+    async def test_connection_and_model_metadata_are_saved_and_edited_independently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            path = root / "settings.json"
+            executor = LocalExecutor(storage, path, {})
+            provider = "openai_compatible"
+
+            async def save(**body):
+                settings = await executor.update_settings(provider, body)
+                return next(item for item in settings if item["provider_id"] == provider)["profiles"][-1]
+
+            first = await save(
+                profile_id="", connection_name="Team", base_url="https://one.test/v1", api_key="team-key",
+                model="chat", display_name="Team chat", purpose="Conversation", stream_enabled=True,
+            )
+            second = await save(
+                profile_id="", source_profile_id=first["id"], model="embedding",
+                display_name="Team embedding", purpose="Recall",
+            )
+            other = await save(
+                profile_id="", connection_name="Personal", base_url="https://one.test/v1", api_key="personal-key",
+                model="chat", display_name="Personal chat", purpose="Conversation",
+            )
+            self.assertNotIn("api_key", first)
+            await save(profile_id=first["id"], display_name="Daily chat", vision_enabled=True)
+            await save(profile_id=second["id"], connection_name="Work", base_url="https://two.test/v1", api_key="new-key")
+
+            executor = LocalExecutor(storage, path, {})
+            chat, embedding, personal = (executor._config(provider, item["id"]) for item in (first, second, other))
+            self.assertEqual((chat["model"], chat["display_name"], chat["purpose"]), ("chat", "Daily chat", "Conversation"))
+            self.assertTrue(chat["vision_enabled"])
+            self.assertTrue(chat["stream_enabled"])
+            self.assertEqual((embedding["model"], embedding["display_name"], embedding["purpose"]),
+                             ("embedding", "Team embedding", "Recall"))
+            self.assertFalse(embedding["vision_enabled"])
+            self.assertFalse(embedding["stream_enabled"])
+            for item in (chat, embedding):
+                self.assertEqual((item["connection_name"], item["base_url"], item["api_key"]),
+                                 ("Work", "https://two.test/v1", "new-key"))
+            self.assertEqual((personal["connection_name"], personal["base_url"], personal["api_key"]),
+                             ("Personal", "https://one.test/v1", "personal-key"))
+            self.assertEqual(executor._config(provider)["id"], first["id"])
 
     async def test_models_share_connection_without_changing_active_model(self):
         with tempfile.TemporaryDirectory() as directory:

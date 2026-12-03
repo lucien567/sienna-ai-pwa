@@ -336,9 +336,12 @@ class XinchaoCabinTargetUpdate(BaseModel):
 class ProviderSettingsUpdate(BaseModel):
     source_profile_id: str = Field(default="", max_length=64)
     profile_id: str = Field(default="", max_length=64)
-    base_url: str = Field(max_length=2_048)
-    api_key: str = Field(max_length=8_192)
-    model: str = Field(max_length=200)
+    base_url: str = Field(default="", max_length=2_048)
+    api_key: str = Field(default="", max_length=8_192)
+    model: str = Field(default="", max_length=200)
+    connection_name: str = Field(default="", max_length=120)
+    display_name: str = Field(default="", max_length=120)
+    purpose: str = Field(default="", max_length=200)
     vision_enabled: bool = False
     stream_enabled: bool = False
 
@@ -896,7 +899,9 @@ async def _memory_model_connections() -> list[dict]:
         profiles = provider["profiles"] or [{**provider, "id": ""}]
         connections.extend(
             {"provider": provider["provider_id"], "profile_id": profile["id"],
-             "base_url": profile["base_url"], "model": profile["model"]}
+             "base_url": profile["base_url"], "model": profile["model"],
+             "connection_name": profile.get("connection_name", ""),
+             "display_name": profile.get("display_name", "")}
             for profile in profiles if profile["base_url"] and profile["api_key_configured"]
         )
     return connections

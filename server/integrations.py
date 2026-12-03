@@ -1002,9 +1002,8 @@ class LocalExecutor:
             if provider == "claude_code_cli":
                 result = await self._execute_cli(job, {**config, "stream_enabled": self.chat.get("claude_stream_enabled") is True})
             else:
-                result = await self._execute_api(job, {
-                    **config, "stream_enabled": self.chat.get("claude_stream_enabled") is True,
-                }, provider)
+                config.setdefault("stream_enabled", self.chat.get("claude_stream_enabled") is True)
+                result = await self._execute_api(job, config, provider)
             resolved_model = str(result.pop("resolved_model", "") or model)
             route = RouteSnapshot(
                 provider,
@@ -1040,6 +1039,9 @@ class LocalExecutor:
                         "connection_id": str(item.get("connection_id") or item["id"]),
                         "base_url": str(item.get("base_url") or ""),
                         "model": str(item.get("model") or ""),
+                        "connection_name": str(item.get("connection_name") or ""),
+                        "display_name": str(item.get("display_name") or ""),
+                        "purpose": str(item.get("purpose") or ""),
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
@@ -1056,7 +1058,10 @@ class LocalExecutor:
     ) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        allowed = {"profile_id", "source_profile_id", "base_url", "api_key", "model", "vision_enabled", "stream_enabled"}
+        allowed = {
+            "profile_id", "source_profile_id", "base_url", "api_key", "connection_name",
+            "model", "display_name", "purpose", "vision_enabled", "stream_enabled",
+        }
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -1069,9 +1074,12 @@ class LocalExecutor:
         previous = selected
         if "profile_id" not in settings and not source_id:
             previous = {**self.configs.get(provider, {}), **self._profile(provider)}
-        updated: dict[str, str] = {}
-        for field, limit in (("base_url", 2048), ("api_key", 8192), ("model", 200)):
-            value = settings.get(field)
+        model_previous = {} if source_id else previous
+        updated: dict[str, object] = {}
+        for field, limit, fallback in (
+            ("base_url", 2048, previous), ("api_key", 8192, previous), ("model", 200, model_previous),
+        ):
+            value = settings.get(field, fallback.get(field))
             if field == "api_key" and isinstance(value, str) and not value.strip():
                 value = previous.get(field, "")
             if not isinstance(value, str) or not value.strip():
@@ -1080,11 +1088,18 @@ class LocalExecutor:
             if len(value) > limit or "\r" in value or "\n" in value:
                 raise ProviderError(f"invalid {field}")
             updated[field] = value
-        vision_enabled = settings.get("vision_enabled", previous.get("vision_enabled", False))
+        for field, limit, fallback in (
+            ("connection_name", 120, previous), ("display_name", 120, model_previous), ("purpose", 200, model_previous),
+        ):
+            value = settings.get(field, fallback.get(field, ""))
+            if not isinstance(value, str) or len(value) > limit or "\r" in value or "\n" in value:
+                raise ProviderError(f"invalid {field}")
+            updated[field] = value.strip()
+        vision_enabled = settings.get("vision_enabled", model_previous.get("vision_enabled", False))
         if not isinstance(vision_enabled, bool):
             raise ProviderError("vision_enabled must be true or false")
         updated["vision_enabled"] = vision_enabled
-        stream_enabled = settings.get("stream_enabled", previous.get("stream_enabled", False))
+        stream_enabled = settings.get("stream_enabled", model_previous.get("stream_enabled", False))
         if not isinstance(stream_enabled, bool):
             raise ProviderError("stream_enabled must be true or false")
         updated["stream_enabled"] = stream_enabled
@@ -1101,8 +1116,9 @@ class LocalExecutor:
         updated["id"] = profile_id
         connection_id = str(selected.get("connection_id") or selected.get("id") or profile_id)
         updated["connection_id"] = connection_id
-        if source_id and any(updated[field] != selected.get(field) for field in ("base_url", "api_key")):
-            raise ProviderError("添加模型时请沿用现有连接；Base URL 和 Key 可在编辑连接时修改")
+        connection_fields = ("base_url", "api_key", "connection_name")
+        if source_id and any(updated[field] != selected.get(field, "") for field in connection_fields):
+            raise ProviderError("添加模型时请沿用现有连接；可在连接设置中修改凭据与名称")
         saved = self.saved.get(provider, {})
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
         siblings = [item for item in profiles if isinstance(item, dict)
@@ -1111,7 +1127,7 @@ class LocalExecutor:
                and item.get("model") == updated["model"] for item in siblings):
             raise ProviderError("此连接已保存该模型")
         profiles = [
-            {**item, "base_url": updated["base_url"], "api_key": updated["api_key"]}
+            {**item, **{field: updated[field] for field in connection_fields}}
             if (item.get("connection_id") or item["id"]) == connection_id else item
             for item in siblings
         ]

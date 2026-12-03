@@ -387,3 +387,54 @@ test("model management returns to the memory configuration it opened from", () =
     assert.equal(context.memoryPage, page);
   }
 });
+
+test("connection and model saves send independent fields for an existing profile", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const save = settings.slice(settings.indexOf("async function saveModelSettings"),
+    settings.indexOf('document.querySelector("#useProvider").addEventListener'));
+  const fields = new Map(Object.entries({
+    "#settingsProfile": { value: "model-1" },
+    "#apiConnectionName": { value: "Work" },
+    "#baseUrl": { value: "https://gateway.test/v1" },
+    "#apiModelId": { value: "chat" },
+    "#apiModelName": { value: "Daily chat" },
+    "#apiModelPurpose": { value: "Conversation" },
+    "#visionEnabled": { checked: true },
+    "#apiStreamEnabled": { checked: false },
+  }));
+  const requests = [];
+  const status = {};
+  const apiKey = { value: "new-key" };
+  const context = {
+    API: "/relay",
+    document: {
+      querySelector(selector) {
+        if (!fields.has(selector)) fields.set(selector, {});
+        return fields.get(selector);
+      },
+    },
+    settingsProvider: { value: "openai_compatible" }, sourceModelProfileId: "",
+    settingsData: [], settingsMessage: status, apiKey, apiModelId: fields.get("#apiModelId"), modelSwitchPending: false,
+    modelConnectionLabel: () => "Work",
+    renderModelConnectionOverview() {}, renderSummaryModelSettings() {}, updateModelPill() {},
+    async fetch(_url, request) {
+      requests.push(JSON.parse(request.body));
+      return { ok: true, json: async () => ({
+        claude: [{ provider_id: "openai_compatible", profiles: [{ id: "model-1", model: "chat" }] }],
+      }) };
+    },
+  };
+  vm.runInNewContext(save, context);
+  await context.saveModelSettings();
+  assert.deepEqual(requests[0], {
+    profile_id: "model-1", source_profile_id: "", model: "chat",
+    display_name: "Daily chat", purpose: "Conversation", vision_enabled: true, stream_enabled: false,
+  });
+  assert.equal(status.textContent, "模型配置已保存。");
+  await context.saveModelSettings(true);
+  assert.deepEqual(requests[1], {
+    profile_id: "model-1", source_profile_id: "", connection_name: "Work",
+    base_url: "https://gateway.test/v1", api_key: "new-key",
+  });
+  assert.equal(status.textContent, "连接设置已保存。");
+});
