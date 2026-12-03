@@ -16,6 +16,7 @@ from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
 from server.space_context import ActionStreamFilter
+from server.reading import reading_model_context
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -115,7 +116,7 @@ def _split_turn_context(turn_context: str) -> tuple[str, str]:
         return "", value
     if value.startswith("【共读室应用上下文】") and "\n书名：" in value:
         application, quoted = value.split("\n书名：", 1)
-        return application.strip(), ("书名：" + quoted).strip()
+        return application.strip(), reading_model_context("书名：" + quoted).strip()
     return value, ""
 
 
@@ -172,12 +173,14 @@ class ReplyCoordinator:
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
+        mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
         self.memory = memory
         self.executor = executor
+        self.mobile_notify = mobile_notify
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
@@ -1079,11 +1082,19 @@ class ReplyCoordinator:
                 diagnostic["estimated_input_tokens"], diagnostic["input_tokens"],
                 diagnostic["cached_input_tokens"], diagnostic["cache_hit_percent"],
             )
-            if not publication["active_subscribers"] and not conversation_id.startswith("reading-"):
-                try:
+            try:
+                reading = conversation_id.startswith("reading-")
+                if self.mobile_notify:
+                    if not reading or source_sender_id != "co-reading":
+                        source = "reading_reply" if reading else "chat"
+                        await self.mobile_notify(source, conversation_id, str(assistant["text"] or ""))
+                    elif visible_text := reading_outcome.get("text"):
+                        source = "reading_reply" if reading_event_text else "reading_annotation"
+                        await self.mobile_notify(source, conversation_id, str(visible_text))
+                elif not reading and not publication["active_subscribers"]:
                     await self.executor.notify_reply(int(assistant["id"]))
-                except Exception:
-                    _LOG.warning("Web Push notification failed", exc_info=True)
+            except Exception:
+                _LOG.warning("Reply notification failed", exc_info=True)
             try:
                 xinchao_settlement: dict[str, object] | None = None
                 if source_sender_id == "co-reading" and effective_memory_eligible:

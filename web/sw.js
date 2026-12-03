@@ -1,6 +1,6 @@
-const CACHE = "sienna-lucien-home-shell-v14";
+const CACHE = "sienna-lucien-home-shell-v21";
 const CACHE_PREFIX = "sienna-lucien-home-shell-";
-const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=1.0.0", "/caramel-home.js?v=1", "/app.css?v=126", "/app.js?v=141", "/voice-player.js?v=6", "/select-sheet.js?v=2", "/voice-settings.js?v=11", "/voice-tags.js?v=3", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=71", "/summary-ui.js?v=6", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=68", "/icon-192.png", "/icon-512.png"];
+const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=1.0.0", "/caramel-home.js?v=1", "/app.css?v=128", "/app.js?v=148", "/voice-player.js?v=6", "/select-sheet.js?v=2", "/voice-settings.js?v=11", "/voice-tags.js?v=3", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=73", "/summary-ui.js?v=6", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=68", "/icon-192.png", "/icon-512.png"];
 
 self.addEventListener("install", event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));

@@ -53,10 +53,11 @@ from server.model_input import (
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
-from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary
+from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, reading_model_context
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 from server.voice import VoiceService, voice_router
+from server.mobile_notifications import MobileNotifications
 from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
 from server.xinchao_bridge import parse_bridge_envelope
@@ -65,6 +66,14 @@ from server.xinchao_bridge import parse_bridge_envelope
 _ROOT = Path(__file__).resolve().parents[1]
 _DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
 _MOBILE_PORT = os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "")
+mobile_notifications = (
+    MobileNotifications(
+        _DATA_ROOT / "mobile-notifications.enabled",
+        _MOBILE_PORT,
+        preview=bool(os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE")),
+    )
+    if _MOBILE_PORT else None
+)
 
 
 class PwaStaticFiles(StaticFiles):
@@ -333,6 +342,9 @@ def _reading_projection_messages(
     projected = []
     for item in messages:
         if int(item["id"]) == current_message_id:
+            text = str(item.get("text") or "")
+            if text.startswith("书名：") and "【已读原文开始】" in text:
+                item = {**item, "text": reading_model_context(text)}
             projected.append(item)
             continue
         text = str(item.get("text") or "")
@@ -354,7 +366,7 @@ def _reading_projection_messages(
             progress = _READING_PROGRESS.search(str(item.get("turn_context") or text))
             text = "【共读室先前自动评论触发，不是 Sienna 发言】"
             if progress:
-                text += "\n" + progress.group(0)
+                text += "\n" + reading_model_context(progress.group(0))
         else:
             text = _READING_EXCERPT.sub("", text).strip()
         projected.append({**item, "text": text})
@@ -627,6 +639,7 @@ reply_coordinator = ReplyCoordinator(
     present_reply=space_continuity.present_reply,
     settle_reading_action=lambda *args: settle_reading_action(*args),
     voice_service=voice_service,
+    mobile_notify=mobile_notifications.notify if mobile_notifications else None,
 )
 
 
@@ -1322,6 +1335,57 @@ async def use_provider_profile(provider: str, profile_id: str):
         return JSONResponse({"error": str(error)}, status_code=400)
 
 
+class MobileNotificationSetting(BaseModel):
+    enabled: bool
+    source: Literal["chat", "reading_reply", "reading_annotation"] | None = None
+
+
+class MobileNotificationPresence(BaseModel):
+    client: str = Field(min_length=1, max_length=64)
+    conversation: str = Field(max_length=100)
+    sequence: int = Field(default=0, ge=0)
+
+
+@app.get("/relay/app/local-notifications")
+async def local_notification_status():
+    if not mobile_notifications:
+        return {"mode": "web_push"}
+    try:
+        preferences = mobile_notifications.preferences()
+    except (OSError, ValueError):
+        raise HTTPException(503, "无法读取手机通知设置，请检查小家的本地数据目录") from None
+    return {"mode": "android", **preferences, "error": mobile_notifications.unavailable_reason()}
+
+
+@app.put("/relay/app/local-notifications")
+async def update_local_notifications(body: MobileNotificationSetting):
+    if not mobile_notifications:
+        raise HTTPException(404, "当前服务不支持安卓通知")
+    if body.source is None and body.enabled and (reason := mobile_notifications.unavailable_reason()):
+        raise HTTPException(503, reason)
+    try:
+        mobile_notifications.set_enabled(body.enabled, body.source)
+    except (OSError, ValueError):
+        raise HTTPException(503, "无法保存通知设置，请检查小家的本地数据目录") from None
+    return await local_notification_status()
+
+
+@app.post("/relay/app/local-notifications/test")
+async def test_local_notifications():
+    if not mobile_notifications:
+        raise HTTPException(404, "当前服务不支持安卓通知")
+    if reason := await mobile_notifications.send(test=True):
+        raise HTTPException(503, reason)
+    return {"ok": True}
+
+
+@app.post("/relay/app/local-notifications/presence", status_code=204)
+async def update_local_notification_presence(body: MobileNotificationPresence):
+    if mobile_notifications and not mobile_notifications.preview:
+        mobile_notifications.mark_presence(body.client, body.conversation, body.sequence)
+    return Response(status_code=204)
+
+
 @app.get("/relay/app/vapid_public")
 async def get_vapid_public():
     try:
@@ -1723,6 +1787,8 @@ def _reading_context(
         "也不需要为了留下批注刻意寻找观点。"
         "共读只以当前已读内容和真实可用上下文为基础。"
         "可以自然猜测后续，但不要把推测或未读剧情说成已知事实。"
+        "阅读进度仅用于理解当前已读范围，默认不在自然对话中报数。"
+        "如果 Sienna 主动询问进度，可以说大致百分比，但不要复述内部字符偏移量。"
         "回答自然长短均可；只有确实适合连续分条时，可以使用单独一行【分条】"
         "分隔最多三条短消息；不要为了分条硬拆句子。"
     )

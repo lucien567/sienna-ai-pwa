@@ -898,6 +898,35 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.storage.history("sse-chat", 0, 10)), 2)
         await stream.aclose()
 
+    async def test_local_notification_switch_and_test_are_authenticated_and_independent(self):
+        from server.mobile_notifications import MobileNotifications
+
+        path = "/relay/app/local-notifications"
+        headers = await self.login_headers()
+        notifier = MobileNotifications(Path(self.temporary_directory.name) / "enabled", "18788")
+        with (
+            patch("server.main.mobile_notifications", notifier),
+            patch.object(notifier, "unavailable_reason", return_value=""),
+            patch.object(notifier, "send", return_value=""),
+        ):
+            denied = await self.request("PUT", path, {"enabled": True})
+            self.assertEqual(denied.status_code, 401)
+            self.assertFalse((await self.request("GET", path, headers=headers)).json()["enabled"])
+            self.assertTrue((await self.request("PUT", path, {"enabled": True}, headers)).json()["enabled"])
+            self.assertFalse((await self.request("PUT", path, {"enabled": False}, headers)).json()["enabled"])
+            category = await self.request("PUT", path, {"enabled": True, "source": "reading_annotation"}, headers)
+            self.assertFalse(category.json()["enabled"])
+            self.assertTrue(category.json()["categories"]["reading_annotation"])
+            pending = await self.request("PUT", path, {"enabled": True, "source": "agent_task"}, headers)
+            self.assertEqual(pending.status_code, 422)
+            self.assertEqual((await self.request("POST", path + "/test", {}, headers)).status_code, 200)
+            notifier.send.assert_awaited_once_with(test=True)
+            self.assertFalse(notifier.enabled())
+            notifier.send.return_value = "请检查系统通知权限"
+            problem = await self.request("POST", path + "/test", {}, headers)
+            self.assertEqual(problem.status_code, 503)
+            self.assertIn("权限", problem.json()["error"])
+
     async def test_settings_and_push_call_only_explicit_service_actions(self):
         headers = await self.login_headers()
         capabilities = [{
@@ -1301,6 +1330,9 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         stored = self.storage.history(conversation_id, 0, 100)
         self.assertEqual(sum("【已读原文开始】" in row["text"] for row in stored), 13)
         self.assertEqual(prompt.count("【已读原文开始】"), 1)
+        self.assertIn("阅读进度：约 13%", prompt)
+        self.assertNotIn("已读进度：13/99", prompt)
+        self.assertIn("已读进度：13/99", stored[-1]["text"])
         self.assertIn("真实发言-0", prompt)
         self.assertIn("真实发言-11", prompt)
         self.assertIn("历史回答-0", prompt)

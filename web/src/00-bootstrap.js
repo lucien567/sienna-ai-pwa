@@ -1,7 +1,7 @@
 import { createSummaryUi } from "./summary-ui.js?v=6";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=71";
+import { createReadingRoom } from "./reading.js?v=73";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=11";
 import { installSelectSheet } from "./select-sheet.js?v=2";
@@ -110,7 +110,9 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
-const readingRoom = createReadingRoom({ api: API, getRoute: () => ({ agentId, providerId }) });
+const readingRoom = createReadingRoom({
+  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence,
+});
 
 const summaryUi = createSummaryUi({
   api: API,
