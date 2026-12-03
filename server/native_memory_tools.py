@@ -27,29 +27,42 @@ def tool_catalog(continuity):
         "delete_memory": {"memory_id": {"type": "integer", "minimum": 1}},
     }
     fields["update_memory"] = {**fields["read_memory"], **fields["create_memory"]}
+    fields["create_memory"]["source_message_id"] = {
+        "type": "integer", "minimum": 1,
+        "description": "已核实的原始消息 ID。省略时关联当前消息。",
+    }
     return [
         {
             "name": name,
             "description": getattr(continuity, method).__doc__,
             "inputSchema": {"type": "object", "properties": fields[method],
-                            "required": list(fields[method]), "additionalProperties": False},
+                            "required": [key for key in fields[method] if key != "source_message_id"], "additionalProperties": False},
         }
         for name, method in OPERATIONS.items()
     ]
 
 
-def mcp_command(path):
+def mcp_command(path, current_message_id: int | None = None):
     if find_spec("mcp") is None:
         return []
-    return [sys.executable, str(Path(__file__).resolve()), str(Path(path).resolve())]
+    command = [sys.executable, str(Path(__file__).resolve()), str(Path(path).resolve())]
+    if current_message_id is not None:
+        command.append(str(current_message_id))
+    return command
 
 
-def create_mcp(continuity):
+def create_mcp(continuity, current_message_id: int | None = None):
     from mcp.server.fastmcp import FastMCP
 
     mcp = FastMCP("小家长期记忆", instructions=INSTRUCTIONS)
+    def create_memory(content: str, source_message_id: int | None = None) -> dict:
+        source = current_message_id if source_message_id is None else source_message_id
+        return continuity.create_memory(content, source_message_id=source)
+
     for name, method in OPERATIONS.items():
-        mcp.add_tool(getattr(continuity, method), name=name)
+        handler = getattr(continuity, method)
+        mcp.add_tool(create_memory if method == "create_memory" else handler,
+                     name=name, description=handler.__doc__)
     return mcp
 
 
@@ -59,4 +72,5 @@ if __name__ == "__main__":
     from server.space_context import SpaceContinuity
     from server.storage import ChatStorage
 
-    create_mcp(SpaceContinuity(ChatStorage(sys.argv[1]), None)).run()
+    message_id = int(sys.argv[2]) if len(sys.argv) > 2 else None
+    create_mcp(SpaceContinuity(ChatStorage(sys.argv[1]), None), message_id).run()

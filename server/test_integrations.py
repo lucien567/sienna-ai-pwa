@@ -20,6 +20,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as directory:
             storage = ChatStorage(Path(directory) / "home.db")
             continuity = SpaceContinuity(storage, None)
+            message = storage.save_message("main", "sienna", "codex", "user", "记住北岸灯塔", [])
             requests = []
 
             async def request(_url, method, body, headers, timeout):
@@ -33,6 +34,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     }]}}]}
                 receipt = json.loads(body["messages"][-1]["content"])
                 self.assertEqual(continuity.read_memory(receipt["id"]), receipt)
+                self.assertEqual(receipt["source_message_id"], message["id"])
+                self.assertEqual(receipt["occurred_at"], message["created_at"])
+                self.assertEqual(receipt["source_space"], "chat")
                 return {"choices": [{"message": {"content": "已记录"}}]}
 
             executor = LocalExecutor(storage, Path(directory) / "providers.json", {},
@@ -41,7 +45,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await executor._api_native_roundtrips(
                 "https://unused.example", {}, body, False, allow_local_memory=False,
             ))
-            result = await executor._api_native_roundtrips("https://unused.example", {}, body, False)
+            result = await executor._api_native_roundtrips(
+                "https://unused.example", {}, body, False, current_message_id=message["id"],
+            )
             self.assertEqual(result["choices"][0]["message"]["content"], "已记录")
             self.assertEqual(len(continuity.search_memories("灯塔")), 1)
 

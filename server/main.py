@@ -486,6 +486,7 @@ async def collect_codex_reply(
             options["personalization"] = personalization
         if external.get("_allow_local_memory", not external.get("_auto_draft")):
             options["memory_db"] = storage.path
+            options["current_message_id"] = message_id
         events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         async for event in events:
             if event.get("type") == "chunk" and isinstance(event.get("content"), str):

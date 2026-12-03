@@ -127,7 +127,7 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
     async def test_codex_collection_forwards_latest_preferences(self):
         from server.main import collect_codex_reply
         calls = []
-        async def fake_stream(message, image_paths, model="", reasoning_effort="", personalization="", *, memory_db=None):
+        async def fake_stream(message, image_paths, model="", reasoning_effort="", personalization="", *, memory_db=None, current_message_id=None):
             calls.append((message, model, reasoning_effort, personalization))
             yield {"type": "chunk", "content": "好的"}
             yield {"type": "done", "ok": True}

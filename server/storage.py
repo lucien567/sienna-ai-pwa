@@ -44,14 +44,31 @@ class ChatStorage:
         finally:
             connection.close()
 
-    def create_memory(self, content: str) -> dict:
+    def create_memory(self, content: str, source_message_id: int | None = None) -> dict:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
-            row = db.execute(
-                "INSERT INTO long_term_memories (content, created_at, updated_at) VALUES (?, ?, ?) RETURNING *",
-                (content, now, now),
-            ).fetchone()
+            if source_message_id is None:
+                row = db.execute(
+                    "INSERT INTO long_term_memories (content, created_at, updated_at) VALUES (?, ?, ?) RETURNING *",
+                    (content, now, now),
+                ).fetchone()
+            else:
+                row = db.execute(
+                    """
+                    INSERT INTO long_term_memories
+                      (content, created_at, updated_at, source_message_id,
+                       source_conversation_id, source_space, occurred_at)
+                    SELECT ?, ?, ?, id, conversation_id,
+                           CASE WHEN conversation_id LIKE 'reading-%' THEN 'reading' ELSE 'chat' END,
+                           created_at
+                    FROM messages WHERE id = ?
+                    RETURNING *
+                    """,
+                    (content, now, now, source_message_id),
+                ).fetchone()
+                if row is None:
+                    raise ValueError("原始消息不存在")
             return dict(row)
 
     def read_memory(self, memory_id: int) -> dict | None:
@@ -98,7 +115,11 @@ class ChatStorage:
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
                       content TEXT NOT NULL,
                       created_at TEXT NOT NULL,
-                      updated_at TEXT NOT NULL
+                      updated_at TEXT NOT NULL,
+                      source_message_id INTEGER,
+                      source_conversation_id TEXT,
+                      source_space TEXT,
+                      occurred_at TEXT
                     );
                     CREATE TABLE IF NOT EXISTS messages (
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -901,6 +922,15 @@ class ChatStorage:
         injection_columns = {
             row[1] for row in db.execute("PRAGMA table_info(memory_injection_events)")
         }
+        memory_columns = {row[1] for row in db.execute("PRAGMA table_info(long_term_memories)")}
+        for name, definition in {
+            "source_message_id": "INTEGER",
+            "source_conversation_id": "TEXT",
+            "source_space": "TEXT",
+            "occurred_at": "TEXT",
+        }.items():
+            if name not in memory_columns:
+                db.execute(f"ALTER TABLE long_term_memories ADD COLUMN {name} {definition}")
         added_reply_status = "reply_status" not in message_columns
         for name, definition in {
             "attachments": "TEXT NOT NULL DEFAULT '[]'",

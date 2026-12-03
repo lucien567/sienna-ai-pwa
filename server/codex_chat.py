@@ -59,7 +59,9 @@ def _native_memory_mcp_overrides() -> list[str]:
     ]
 
 
-def build_codex_command(personalization: str = "", *, memory_db: Path | None = None) -> list[str]:
+def build_codex_command(
+    personalization: str = "", *, memory_db: Path | None = None, current_message_id: int | None = None,
+) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -68,7 +70,7 @@ def build_codex_command(personalization: str = "", *, memory_db: Path | None = N
     instructions = build_companion_instructions(personalization)
     if memory_tools:
         instructions += "\n\n" + _NATIVE_MEMORY_NOTE
-    local_command = mcp_command(memory_db) if memory_db is not None else []
+    local_command = mcp_command(memory_db, current_message_id) if memory_db is not None else []
     has_xinchao_tools = bool(memory_tools)
     if local_command:
         instructions += "\n\n" + INSTRUCTIONS
@@ -377,12 +379,15 @@ async def stream_chat_events(
     personalization: str = "",
     *,
     memory_db: Path | None = None,
+    current_message_id: int | None = None,
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
         options = {"model": model, "reasoning_effort": reasoning_effort}
         if memory_db is not None:
-            options["command"] = build_codex_command(personalization, memory_db=memory_db)
+            options["command"] = build_codex_command(
+                personalization, memory_db=memory_db, current_message_id=current_message_id,
+            )
         elif personalization:
             options["personalization"] = personalization
         events = _codex_events(message, image_paths, **options)

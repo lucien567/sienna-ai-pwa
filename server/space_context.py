@@ -135,9 +135,11 @@ class SpaceContinuity:
             raise ValueError("无效的长期记忆 ID")
         return memory_id
 
-    def create_memory(self, content: str) -> dict:
-        """保存用户确认值得长期保留的一条信息，返回新记忆及 ID。"""
-        return self.storage.create_memory(self._memory_content(content))
+    def create_memory(self, content: str, source_message_id: int | None = None) -> dict:
+        """保存用户确认的长期记忆。关联更早的原话时，可指定原始消息 ID。"""
+        if source_message_id is not None:
+            source_message_id = self._memory_id(source_message_id)
+        return self.storage.create_memory(self._memory_content(content), source_message_id)
 
     def read_memory(self, memory_id: int) -> dict | None:
         """按 ID 读取小家长期记忆。记录不存在时返回空值。"""

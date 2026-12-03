@@ -1,7 +1,9 @@
 import asyncio
 import json
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
@@ -34,6 +36,27 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(other.update_memory(first["id"], "不能复活"))
         with self.assertRaises(ValueError):
             other.create_memory(" ")
+
+    def test_native_memory_keeps_source_and_upgrades_existing_rows(self):
+        with closing(sqlite3.connect(self.storage.path)) as db, db:
+            db.execute("CREATE TABLE long_term_memories (id INTEGER PRIMARY KEY AUTOINCREMENT, "
+                       "content TEXT NOT NULL, created_at TEXT NOT NULL, updated_at TEXT NOT NULL)")
+            db.execute("INSERT INTO long_term_memories VALUES (1, '旧记忆', 'old', 'old')")
+        old = self.continuity.read_memory(1)
+        self.assertEqual(old["content"], "旧记忆")
+        self.assertIsNone(old["source_message_id"])
+        book_id = self.reading.add("book.txt", b"chapter")["id"]
+        conversation_id = "reading-" + book_id
+        source = self.storage.save_message(conversation_id, "sienna", "codex", "user", "北岸灯塔", [])
+        record = self.continuity.create_memory("海边有一座灯塔", source_message_id=source["id"])
+        edited = self.continuity.update_memory(record["id"], "海边有一座石塔")
+        for row in (record, edited, self.continuity.search_memories("石塔")[0]):
+            self.assertEqual(row["source_message_id"], source["id"])
+            self.assertEqual(row["source_conversation_id"], conversation_id)
+            self.assertEqual(row["source_space"], "reading")
+            self.assertEqual(row["occurred_at"], source["created_at"])
+        with self.assertRaises(ValueError):
+            self.continuity.create_memory("无来源记录", source_message_id=source["id"] + 100)
 
     def test_room_switch_uses_real_messages_without_copying_them_into_target_history(self):
         book = self.reading.add("窄门.txt", ("爱与自由之间的选择。" * 80).encode())

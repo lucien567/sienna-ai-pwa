@@ -1374,8 +1374,10 @@ class LocalExecutor:
             "usage": usage,
         }
 
-    async def _call_chat_tool(self, name, arguments, local_tools):
+    async def _call_chat_tool(self, name, arguments, local_tools, current_message_id):
         if name in local_tools:
+            if name == "home_create_memory" and arguments.get("source_message_id") is None:
+                arguments = {**arguments, "source_message_id": current_message_id}
             result = await asyncio.to_thread(getattr(self.space_continuity, OPERATIONS[name]), **arguments)
             return json.dumps(result, ensure_ascii=False)
         if self.memory_service is None or name in OPERATIONS:
@@ -1385,7 +1387,7 @@ class LocalExecutor:
     async def _api_native_roundtrips(
         self, endpoint: str, headers: dict[str, str],
         body: dict[str, object], anthropic: bool,
-        on_delta=None, *, allow_local_memory: bool = True,
+        on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
     ) -> dict[str, object] | None:
         """Offer local memory and the live Xinchao MCP tools through function calling."""
         local_catalog = (
@@ -1517,7 +1519,7 @@ class LocalExecutor:
                     arguments = call.get("input")
                     arguments = arguments if isinstance(arguments, dict) else {}
                     try:
-                        answer = await self._call_chat_tool(name, arguments, local_tools)
+                        answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
                     except Exception as error:
                         answer = f"工具调用失败：{type(error).__name__}"
                     results.append({
@@ -1538,7 +1540,7 @@ class LocalExecutor:
                         arguments = json.loads(str(fn.get("arguments") or "{}"))
                         if not isinstance(arguments, dict):
                             raise ValueError("invalid tool arguments")
-                        answer = await self._call_chat_tool(name, arguments, local_tools)
+                        answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
                     except Exception as error:
                         answer = f"工具调用失败：{type(error).__name__}"
                     request_body["messages"].append({
@@ -1616,6 +1618,7 @@ class LocalExecutor:
             native_result = None if job.get("_summary_only") is True else await self._api_native_roundtrips(
                 endpoint, headers, body, anthropic, on_delta=on_delta,
                 allow_local_memory=job.get("_allow_local_memory", True),
+                current_message_id=job.get("current_message_id"),
             )
         except HTTPError as error:
             raise _http_error(error, provider) from error
@@ -1730,7 +1733,7 @@ class LocalExecutor:
                 }
                 allowed_tools.extend(f"mcp__home_xinchao__{item['name']}" for item in native_catalog)
         local_command = (
-            mcp_command(self.storage.path)
+            mcp_command(self.storage.path, job.get("current_message_id"))
             if self.space_continuity is not None and not job.get("_summary_only") and job.get("_allow_local_memory", True)
             else []
         )
