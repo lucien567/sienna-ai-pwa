@@ -306,7 +306,7 @@ document.querySelector("#settingsHome").addEventListener("click", () => {
   if (activeSettingsCategory === "updates") {
     if (versionEntry) location.href = workroomBackUrl();
     else { location.href = "/workroom/?tools=1&return=home"; }
-  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  } else if (["model", "voice", "recall"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
   else returnFromDrawerFunction(settingsReturnView);
 });

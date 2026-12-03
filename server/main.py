@@ -45,6 +45,7 @@ from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError
 from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
+from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, recall_settings
 from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
     ModelInput,
@@ -204,6 +205,10 @@ if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
     app.router.add_event_handler("shutdown", workroom.shutdown)
 
 
+memory_recall = MemoryRecall(
+    storage, model=local_executor.request_recall_model, index_key=local_executor.recall_index_key,
+)
+space_continuity.memory_recall = memory_recall
 memory_observability = MemoryObservability(storage)
 
 
@@ -224,6 +229,24 @@ async def relay_health() -> dict[str, object]:
 async def create_session(request: Request, response: Response) -> dict[str, bool]:
     relay_auth.set_session_cookie(response, request)
     return {"ok": True}
+
+
+class RecallModelRoute(BaseModel):
+    provider: Literal["openai_compatible", "anthropic_compatible"]
+    profile_id: str = Field(default="", max_length=100)
+    model: str = Field(default="", max_length=200)
+
+
+class MemoryRecallSettings(BaseModel):
+    enabled: bool = DEFAULT_RECALL_SETTINGS["enabled"]
+    scope: Literal["global", "space", "conversation"] = DEFAULT_RECALL_SETTINGS["scope"]
+    candidate_count: int = Field(default=DEFAULT_RECALL_SETTINGS["candidate_count"], ge=1, le=50)
+    min_relevance: float = Field(default=DEFAULT_RECALL_SETTINGS["min_relevance"], ge=.1, le=1)
+    token_budget: int = Field(default=DEFAULT_RECALL_SETTINGS["token_budget"], ge=96, le=2400)
+    timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=5000)
+    cooldown_seconds: int = Field(default=DEFAULT_RECALL_SETTINGS["cooldown_seconds"], ge=0, le=1800)
+    embedding: RecallModelRoute | None = None
+    reranker: RecallModelRoute | None = None
 
 
 class ChatRequest(BaseModel):
@@ -424,6 +447,7 @@ async def prepare_chat_prompt(
     diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     *,
     persist_state: bool = True,
+    automatic_memory_recall: bool = True,
 ) -> ModelInput:
     def normalize(conversation_id, message_id, messages):
         messages = _reading_projection_messages(conversation_id, message_id, messages)
@@ -432,8 +456,11 @@ async def prepare_chat_prompt(
         return messages
 
     try:
-        continuity = SpaceContinuity(storage, reading_library)
+        continuity = space_continuity
+        if continuity.storage is not storage or continuity.reading is not reading_library:
+            continuity = SpaceContinuity(storage, reading_library)
         fields = body.model_dump(exclude={"conversation_id", "current_message_id"})
+        fields["_automatic_memory_recall"] = automatic_memory_recall
         return await continuity.prepare_context(
             body.conversation_id, body.current_message_id, fields,
             normalize_messages=normalize, summarize=_summarize_for_conversation,
@@ -542,6 +569,7 @@ async def prepare_provider_prompt(
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
+        automatic_memory_recall=bool(external.get("_allow_local_memory", not external.get("_auto_draft"))),
     )
 
 _READING_RECONCILE_POLICY = (
@@ -799,6 +827,34 @@ def _summary_public(conversation_id: str) -> dict[str, object]:
         "manually_edited": bool(state.get("manually_edited")) if state else False,
         "additional_prompt": str(conversation.get("summary_additional_prompt") or ""),
     }
+
+
+@app.get("/relay/app/settings/memory-recall")
+async def get_memory_recall_settings():
+    connections = []
+    for provider in await local_executor.settings():
+        if provider["provider_id"] not in {"anthropic_compatible", "openai_compatible"}:
+            continue
+        profiles = provider["profiles"] or [{**provider, "id": ""}]
+        connections.extend(
+            {"provider": provider["provider_id"], "profile_id": profile["id"],
+             "base_url": profile["base_url"], "model": profile["model"]}
+            for profile in profiles if profile["base_url"] and profile["api_key_configured"]
+        )
+    return {"memory_recall": await asyncio.to_thread(recall_settings, storage), "connections": connections}
+
+
+@app.put("/relay/app/settings/memory-recall")
+async def update_memory_recall_settings(body: MemoryRecallSettings):
+    settings = body.model_dump()
+    try:
+        for field, task in (("embedding", "embeddings"), ("reranker", "rerank")):
+            if settings[field]:
+                local_executor._recall_model_route(settings[field], task)
+    except ProviderError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    await asyncio.to_thread(storage.set_memory_recall_settings, settings)
+    return {"memory_recall": settings}
 
 
 @app.get("/relay/app/settings/summary")

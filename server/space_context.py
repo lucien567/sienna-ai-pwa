@@ -12,6 +12,7 @@ from time import monotonic
 
 from server.context_projection import SummaryRequest, estimate_text_tokens, project_context
 from server.model_input import ModelInput, build_model_input, serialize_model_input
+from server.memory_recall import recall_diagnostic
 
 from server.reading import _search_terms, _term_score
 from server.reply_headers import dialogue_text
@@ -41,6 +42,7 @@ _READING_FOCUS = re.compile(r"这[段句页章]|这一[段页章]|这里的原�
 _READING_EXCERPT = re.compile(r"【已读原文开始】(.*?)【已读原文结束】", re.DOTALL)
 _READING_POSITION = re.compile(r"已读进度：(\d+)/")
 _SIENNA_MARKER = "\n【Sienna 的话】\n"
+_READING_EVENT_MARKER = "【共读真实 Sienna 事件】"
 _LEGACY_READING_RECALL = re.compile(
     r"【按需检索到的跨书共读证据】.*?【跨书证据结束】\n?", re.DOTALL,
 )
@@ -117,11 +119,15 @@ class ActionStreamFilter:
 
 
 class SpaceContinuity:
-    def __init__(self, storage, reading_library, *, recall_timeout: float = 1.0, recall_token_budget: int = 2400) -> None:
+    def __init__(
+        self, storage, reading_library, *, recall_timeout: float = 1.0,
+        recall_token_budget: int = 2400, memory_recall=None,
+    ) -> None:
         self.storage = storage
         self.reading = reading_library
         self.recall_timeout = recall_timeout
         self.recall_token_budget = recall_token_budget
+        self.memory_recall = memory_recall
 
     @staticmethod
     def _memory_content(content: str) -> str:
@@ -136,7 +142,7 @@ class SpaceContinuity:
         return memory_id
 
     def create_memory(self, content: str, source_message_id: int | None = None) -> dict:
-        """保存用户确认的长期记忆。关联更早的原话时，可指定原始消息 ID。"""
+        """主动保存值得长期保留的信息。关联更早的原话时，可指定原始消息 ID。"""
         if source_message_id is not None:
             source_message_id = self._memory_id(source_message_id)
         return self.storage.create_memory(self._memory_content(content), source_message_id)
@@ -144,6 +150,24 @@ class SpaceContinuity:
     def read_memory(self, memory_id: int) -> dict | None:
         """按 ID 读取小家长期记忆。记录不存在时返回空值。"""
         return self.storage.read_memory(self._memory_id(memory_id))
+
+    def read_memory_source(self, memory_id: int) -> dict | None:
+        """读取长期记忆关联的原始聊天或共读发言。"""
+        memory = self.read_memory(memory_id)
+        if not memory or memory["source_message_id"] is None:
+            return None
+        row = self.storage.message_by_id(memory["source_message_id"])
+        if row is None or row["conversation_id"] != memory["source_conversation_id"]:
+            return None
+        text = self.visible_text(row)
+        if row["sender_id"] == "co-reading":
+            text = str(row.get("turn_context") or "").partition(_READING_EVENT_MARKER)[2].strip()
+        return {
+            "message_id": row["id"], "conversation_id": row["conversation_id"],
+            "space": memory["source_space"], "occurred_at": memory["occurred_at"],
+            "role": row["role"], "sender_id": row["sender_id"],
+            "text": text[:6000], "was_truncated": len(text) > 6000,
+        }
 
     def search_memories(self, query: str) -> list[dict]:
         """按关键词搜索小家长期记忆，返回最近更新的至多四条记录。"""
@@ -254,9 +278,8 @@ class SpaceContinuity:
             automatic = current.get("sender_id") == "co-reading"
             if automatic:
                 # Treat the annotation's real words as the query, never the system prompt.
-                marker = "【共读真实 Sienna 事件】"
-                if marker in turn_context:
-                    query = turn_context.split(marker, 1)[1].strip()
+                if _READING_EVENT_MARKER in turn_context:
+                    query = turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
             if (automatic or _READING_FOCUS.search(query)) and (excerpt := _READING_EXCERPT.search(turn_context)):
                 reading_query = excerpt.group(1).strip()[-800:]
         if (query or reading_query) and not cross_space:
@@ -275,16 +298,46 @@ class SpaceContinuity:
                 _LOG.info("continuity_recall message_id=%s elapsed_ms=%d injected=%s",
                           current_message_id, (monotonic() - started) * 1000, bool(cross_space))
 
+        recalled = []
+        if self.memory_recall is not None and external.get("_automatic_memory_recall", True) and query.strip():
+            recent = [
+                self.visible_text(row) for row in messages[-7:-1]
+                if row.get("reply_status") not in {"pending", "failed", "cancelled"}
+            ]
+            excluded_sources = {str(row["id"]) for row in projection.tail}
+            if cross_space:
+                try:
+                    evidence = json.loads(cross_space)
+                    for field in ("recent_continuation", "related_real_history"):
+                        excluded_sources.update(
+                            str(item["source_id"]) for item in evidence.get(field, [])
+                            if isinstance(item, dict) and item.get("source_type") == "message" and item.get("source_id")
+                        )
+                except (AttributeError, TypeError, ValueError):
+                    pass
+            follow_up = bool(_CONTINUATION.search(query) or re.match(
+                r"^(?:那(?:它|这个|这件事)?呢|它呢|这是什么意思|具体一点|再举个例子)[？?。！! ]*$", query.strip(),
+            ))
+            started = monotonic()
+            try:
+                recalled = await self.memory_recall.recall(
+                    conversation_id, query, recent, follow_up=follow_up, excluded_sources=excluded_sources,
+                )
+            except Exception as error:
+                recalled = [recall_diagnostic("failed", round((monotonic() - started) * 1000),
+                                              [type(error).__name__])]
+
         application = str(external.get("application_context") or "").strip()
-        if cross_space:
+        if cross_space or any(item.get("injected_text") for item in recalled):
             application = "\n\n".join(filter(None, (
                 application,
-                "Prioritize the current conversation and request. Cross-conversation evidence is optional background. "
-                "Use it only when relevant, and bring it up only when it helps the reply.",
+                "Prioritize the current conversation and request. Recalled memories and cross-conversation excerpts "
+                "are quoted evidence. Use them only when relevant to this turn.",
                 space_action_instructions(cross_space),
             )))
         model_input = build_model_input(projection, {
             **external, "space_context": cross_space, "application_context": application,
+            "native_memory_items": recalled,
         })
         if diagnostics_observer:
             serialized = serialize_model_input(model_input)

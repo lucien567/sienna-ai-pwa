@@ -28,6 +28,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   model: "对话模型",
+  recall: "记忆检索",
   memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
@@ -382,6 +383,7 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
+  if (category === "recall") loadMemoryRecallSettings();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
@@ -396,7 +398,7 @@ function showSettingsCategory(category = "") {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice", "recall"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
   };
   if (currentView() === "settings") transitionSurface(update);
   else update();
@@ -404,6 +406,65 @@ function showSettingsCategory(category = "") {
     document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
   });
 }
+
+const memoryRecallForm = document.querySelector("#memoryRecallForm");
+const recallModelFields = ["embedding", "reranker"];
+const recallNumberFields = ["candidate_count", "min_relevance", "token_budget", "timeout_ms", "cooldown_seconds"];
+
+async function loadMemoryRecallSettings() {
+  const fieldset = memoryRecallForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryRecallStatus");
+  fieldset.disabled = true;
+  status.textContent = "加载中…";
+  try {
+    const response = await fetch(`${API}/app/settings/memory-recall`);
+    if (!response.ok) throw new Error("读取记忆检索设置失败");
+    const { memory_recall: saved, connections } = await response.json();
+    const fields = memoryRecallForm.elements;
+    fields.enabled.checked = saved.enabled;
+    fields.scope.value = saved.scope;
+    recallNumberFields.forEach(key => { fields[key].value = saved[key]; });
+    const connectionKey = route => `${route.provider}:${route.profile_id}`;
+    for (const key of recallModelFields) {
+      const stored = saved[key];
+      fields[key].replaceChildren(new Option(key === "embedding" ? "仅关键词检索" : "使用本地排序", ""));
+      for (const connection of connections) {
+        fields[key].append(new Option(`${connection.model} · ${connection.base_url}`, connectionKey(connection)));
+      }
+      if (stored && !connections.some(connection => connectionKey(connection) === connectionKey(stored))) {
+        fields[key].append(new Option("原连接不可用", connectionKey(stored)));
+      }
+      fields[key].value = stored ? connectionKey(stored) : "";
+      fields[`${key}_model`].value = stored?.model || "";
+    }
+    fieldset.disabled = false;
+    status.textContent = "";
+  } catch (error) { status.textContent = error.message; }
+}
+
+memoryRecallForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = memoryRecallForm.elements;
+  const fieldset = memoryRecallForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryRecallStatus");
+  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value };
+  for (const key of recallNumberFields) settings[key] = fields[key].valueAsNumber;
+  for (const key of recallModelFields) {
+    const [provider, profile_id] = fields[key].value.split(":");
+    settings[key] = provider ? { provider, profile_id, model: fields[`${key}_model`].value.trim() } : null;
+  }
+  fieldset.disabled = true;
+  status.textContent = "正在保存…";
+  try {
+    const response = await fetch(`${API}/app/settings/memory-recall`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "保存失败，请检查设置");
+    status.textContent = "已保存";
+  } catch (error) { status.textContent = error.message; }
+  finally { fieldset.disabled = false; }
+});
 
 function renderModelConnectionOverview() {
   const summary = document.querySelector("#modelCurrentSummary");

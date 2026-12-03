@@ -51,6 +51,32 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["choices"][0]["message"]["content"], "已记录")
             self.assertEqual(len(continuity.search_memories("灯塔")), 1)
 
+    async def test_recall_models_reuse_saved_local_and_cloud_profile_routes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory)
+            calls = []
+
+            async def request(url, **kwargs):
+                calls.append((url, kwargs))
+                return {}
+
+            executor = LocalExecutor(ChatStorage(path / "home.db"), path / "providers.json", {}, request=request)
+            executor.saved["openai_compatible"] = {"profiles": [
+                {"id": "local", "base_url": "http://127.0.0.1:8123/v1",
+                 "api_key": "local-fixture", "model": "embedding-default"},
+                {"id": "cloud", "base_url": "https://models.example/rerank",
+                 "api_key": "cloud-fixture", "model": "rank-default"},
+            ], "active_profile_id": "local"}
+            local = {"provider": "openai_compatible", "profile_id": "local", "model": ""}
+            cloud = {"provider": "openai_compatible", "profile_id": "cloud", "model": "custom-rank"}
+            await executor.request_recall_model(local, "embeddings", {"input": ["text"]}, .4)
+            await executor.request_recall_model(cloud, "rerank", {"query": "text", "documents": ["text"]}, .5)
+            self.assertEqual([url for url, _ in calls],
+                             ["http://127.0.0.1:8123/v1/embeddings", "https://models.example/rerank"])
+            self.assertEqual([request["body"]["model"] for _, request in calls],
+                             ["embedding-default", "custom-rank"])
+            self.assertNotEqual(executor.recall_index_key(local), executor.recall_index_key({**local, "model": "different"}))
+
     async def test_internal_json_request_is_ascii_safe_across_chunk_boundaries(self):
         seen = []
 

@@ -2164,6 +2164,20 @@ body { background:linear-gradient(145deg,#fbf4ed,#f6eade); color:var(--home-ink)
 .model-settings #settingsForm fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
 .model-settings #codexModelFields:not(.hidden), .model-settings #apiFields:not(.hidden) { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
 .model-settings #settingsForm input:not([type="checkbox"]), .model-settings #settingsForm select { border: 1px solid #e6cab2; background: #fff; color: #504336; border-radius: 10px; min-width: 0; }
+#memoryRecallForm { display: grid; gap: 0; }
+#memoryRecallForm fieldset {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+#memoryRecallForm label { display: grid; gap: 5px; min-width: 0; }
+#memoryRecallForm label:first-child { display: flex; align-items: center; }
+#memoryRecallForm input:not([type="checkbox"]), #memoryRecallForm select { width: 100%; min-width: 0; }
+#memoryRecallForm .muted { margin: 0; }
+#memoryRecallStatus:not(:empty) { margin-top: 8px; }
 .model-form-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .model-form-actions > button { flex: 1 1 150px; }
 .model-settings #useProvider { width: 100%; }

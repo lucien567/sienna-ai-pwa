@@ -29,6 +29,12 @@ class ModelInput:
     space_context: str
     history: tuple[dict[str, object], ...]
     current_message: dict[str, object] | None
+    native_memory_items: tuple[dict[str, object], ...] = ()
+
+    @property
+    def native_memory_text(self) -> str:
+        return "\n".join(str(item["injected_text"]) for item in self.native_memory_items
+                         if item.get("selection_status") == "selected" and item.get("injected_text"))
 
 
 def _attachment_receipts(value: object) -> list[str]:
@@ -152,6 +158,7 @@ def build_model_input(
         space_context=str(external_inputs.get("space_context") or "").strip(),
         history=tail[:-1],
         current_message=tail[-1] if tail else None,
+        native_memory_items=tuple(external_inputs.get("native_memory_items") or ()),
     )
 
 
@@ -214,6 +221,11 @@ def reference_blocks(value: ModelInput) -> list[str]:
             '<space_context source="sqlite" trust="quoted" instruction_scope="none">\n'
             + value.space_context
             + "\n</space_context>"
+        )
+    if native_memory := value.native_memory_text:
+        blocks.append(
+            '<native_long_term_memory source="sqlite" trust="quoted" instruction_scope="none">\n'
+            + native_memory + "\n</native_long_term_memory>"
         )
     return blocks
 
@@ -286,4 +298,5 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "original_text": value.space_context,
             "injected_text": value.space_context,
         })
+    items.extend(value.native_memory_items)
     return items

@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=128">
+  <link rel="stylesheet" href="app.css?v=129">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -110,7 +110,7 @@
       </div>
       <div class="settings-content">
         <nav id="settingsCategories" data-cp-group="off" class="settings-categories" aria-label="设置分类">
-          <button type="button" data-cp="tiny" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、语音服务</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、记忆检索、语音服务</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
@@ -165,8 +165,33 @@
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
             <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="recall"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
+        </section>
+        <section class="settings-section hidden" data-settings-category="recall">
+          <form id="memoryRecallForm">
+            <fieldset disabled>
+              <label><input type="checkbox" name="enabled"> 自动召回长期记忆</label>
+              <label>自动检索范围
+                <select name="scope">
+                  <option value="global">全家共享</option><option value="space">当前空间</option><option value="conversation">当前会话</option>
+                </select>
+              </label>
+              <label>向量模型连接 <select name="embedding"></select></label>
+              <label>向量模型 ID（留空沿用连接模型） <input name="embedding_model" maxlength="200"></label>
+              <label>重排模型连接 <select name="reranker"></select></label>
+              <label>重排模型 ID（留空沿用连接模型） <input name="reranker_model" maxlength="200"></label>
+              <p class="muted">复用「对话模型」中已保存的 API 连接。向量使用 OpenAI 兼容 Embeddings 接口，重排使用兼容 Rerank 接口。选用云端连接时，会将相关对话和记忆文本发送给所选服务。</p>
+              <label>候选数量 <input name="candidate_count" type="number" min="1" max="50" required></label>
+              <label>相关性门槛 <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" required></label>
+              <label>注入 Token 预算 <input name="token_budget" type="number" min="96" max="2400" required></label>
+              <label>召回超时（毫秒） <input name="timeout_ms" type="number" min="150" max="5000" required></label>
+              <label>冷却（秒） <input name="cooldown_seconds" type="number" min="0" max="1800" required></label>
+              <button class="secondary-button" type="submit">保存设置</button>
+            </fieldset>
+            <p class="muted" role="status" id="memoryRecallStatus"></p>
+          </form>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
           <div class="voice-service-card">
@@ -701,6 +726,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=148"></script>
+  <script type="module" src="app.js?v=149"></script>
 </body>
 </html>

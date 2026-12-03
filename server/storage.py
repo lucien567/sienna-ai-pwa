@@ -86,6 +86,67 @@ class ChatStorage:
             ).fetchall()
             return [dict(row) for row in rows]
 
+    def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str) -> list[dict]:
+        self.initialize()
+        filters = {
+            "global": ("", ()),
+            "space": ("WHERE m.source_space = ?", ("reading" if conversation_id.startswith("reading-") else "chat",)),
+            "conversation": ("WHERE m.source_conversation_id = ?", (conversation_id,)),
+        }
+        condition, args = filters[scope]
+        with self._database() as db:
+            rows = db.execute(
+                f"""
+                SELECT m.*, v.vector FROM long_term_memories AS m
+                LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.index_key = ?
+                {condition} ORDER BY m.updated_at DESC, m.id DESC
+                """,
+                (index_key, *args),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def save_memory_vectors(self, index_key: str, entries: list[tuple[int, str, str, list[float]]]) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.executemany(
+                """
+                INSERT INTO memory_vectors (memory_id, index_key, vector)
+                SELECT id, ?, ? FROM long_term_memories WHERE id = ? AND updated_at = ? AND content = ?
+                ON CONFLICT(memory_id) DO UPDATE SET index_key = excluded.index_key, vector = excluded.vector
+                """,
+                [(index_key, json.dumps(vector), memory_id, updated_at, content)
+                 for memory_id, updated_at, content, vector in entries],
+            )
+
+    def current_memory_versions(self, ids: list[int]) -> dict[int, str]:
+        self.initialize()
+        if not ids:
+            return {}
+        placeholders = ",".join("?" for _ in ids)
+        with self._database() as db:
+            return dict(db.execute(
+                f"SELECT id, updated_at FROM long_term_memories WHERE id IN ({placeholders})", ids,
+            ).fetchall())
+
+    def get_memory_recall_settings(self) -> dict:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute("SELECT value FROM app_preferences WHERE key = 'memory_recall'").fetchone()
+        try:
+            value = json.loads(row["value"]) if row else {}
+        except (TypeError, ValueError):
+            return {}
+        return value if isinstance(value, dict) else {}
+
+    def set_memory_recall_settings(self, settings: dict) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO app_preferences (key, value) VALUES ('memory_recall', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (json.dumps(settings),),
+            )
+
     def update_memory(self, memory_id: int, content: str) -> dict | None:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -94,6 +155,8 @@ class ChatStorage:
                 "UPDATE long_term_memories SET content = ?, updated_at = ? WHERE id = ? RETURNING *",
                 (content, now, memory_id),
             ).fetchone()
+            if row is not None:
+                db.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,))
             return dict(row) if row else None
 
     def delete_memory(self, memory_id: int) -> bool:
@@ -120,6 +183,11 @@ class ChatStorage:
                       source_conversation_id TEXT,
                       source_space TEXT,
                       occurred_at TEXT
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_vectors (
+                      memory_id INTEGER PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                      index_key TEXT NOT NULL,
+                      vector TEXT NOT NULL
                     );
                     CREATE TABLE IF NOT EXISTS messages (
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -317,6 +385,7 @@ class ChatStorage:
                       injected_snapshot_hash TEXT,
                       was_truncated INTEGER NOT NULL DEFAULT 0,
                       last_error TEXT,
+                      retrieval_ms INTEGER,
                       FOREIGN KEY (event_id) REFERENCES memory_injection_events(id) ON DELETE CASCADE,
                       FOREIGN KEY (original_snapshot_hash) REFERENCES memory_snapshots(snapshot_hash),
                       FOREIGN KEY (injected_snapshot_hash) REFERENCES memory_snapshots(snapshot_hash)
@@ -641,8 +710,8 @@ class ChatStorage:
                 INSERT INTO memory_injection_items
                   (event_id, position, classification, source_type, source_id, title,
                    source_version, retrieval_status, selection_status,
-                   original_snapshot_hash, injected_snapshot_hash, was_truncated, last_error)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                   original_snapshot_hash, injected_snapshot_hash, was_truncated, last_error, retrieval_ms)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     event_id,
@@ -658,6 +727,7 @@ class ChatStorage:
                     snapshot_hashes["injected_text"],
                     int(bool(item.get("was_truncated"))),
                     str(item.get("last_error") or "")[:2_000] or None,
+                    item.get("retrieval_ms"),
                 ),
             )
 
@@ -922,6 +992,9 @@ class ChatStorage:
         injection_columns = {
             row[1] for row in db.execute("PRAGMA table_info(memory_injection_events)")
         }
+        injection_item_columns = {row[1] for row in db.execute("PRAGMA table_info(memory_injection_items)")}
+        if "retrieval_ms" not in injection_item_columns:
+            db.execute("ALTER TABLE memory_injection_items ADD COLUMN retrieval_ms INTEGER")
         memory_columns = {row[1] for row in db.execute("PRAGMA table_info(long_term_memories)")}
         for name, definition in {
             "source_message_id": "INTEGER",

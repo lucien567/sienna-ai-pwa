@@ -57,6 +57,8 @@ const SOURCE_LABELS = {
   xinchao_context_section: "心潮 context section",
   sqlite_context_capsule: "SQLite · Context capsule",
   sqlite_cross_space: "SQLite · 跨空间上下文",
+  sqlite_memory_recall: "SQLite · 长期记忆检索",
+  sqlite_long_term_memory: "SQLite · 小家长期记忆",
 };
 
 function memoryLabel(value) {
@@ -71,6 +73,8 @@ function memoryClassification(value) {
     xinchao_now: "心潮此刻状态",
     context_capsule: "Context capsule",
     space_context: "跨空间上下文",
+    native_memory_recall: "自动召回",
+    native_long_term_memory: "小家长期记忆",
   }[value] || value || "未记录";
 }
 
@@ -491,9 +495,11 @@ function renderMemoryInjectionDetail(record) {
   const continuity = items.find(item => item.classification === "xinchao_section" && item.source_id === "recent_continuity");
   const dream = items.find(item => item.classification === "xinchao_section" && item.source_id === "dream_residue");
   const crossSpace = items.find(item => item.classification === "space_context");
+  const nativeRecall = items.find(item => item.classification === "native_memory_recall");
+  const nativeSelected = items.filter(item => item.classification === "native_long_term_memory" && item.selection_status === "selected");
   const longTermItems = items.filter(item => item.classification === "long_term_memory" && item.selection_status === "selected");
   const handled = new Set([envelope, now, dynamic, continuity, dream, crossSpace, ...longTermItems].filter(Boolean));
-  const excludedItems = items.filter(item => item.selection_status === "not_selected" && !handled.has(item));
+  const excludedItems = items.filter(item => item.selection_status === "not_selected" && item !== nativeRecall && !handled.has(item));
   const heartPrimary = envelope || dynamic || now || continuity || dream;
   const conclusion = memoryElement("details", "memory-detail-section memory-conclusion");
   const count = record.actual_injected_count;
@@ -504,12 +510,14 @@ function renderMemoryInjectionDetail(record) {
       ["近期连续性（OB）", continuity, envelope],
       ["梦境残留", dream, envelope],
       ["跨空间", crossSpace, crossSpace],
+      ...(nativeRecall ? [["小家长期记忆", nativeSelected[0] || nativeRecall, nativeRecall]] : []),
     ]),
     memoryOverviewMeta([
       ["独立长期记忆检索", memoryLabel(record.retrieval_status)],
       ["请求提交", memoryLabel(record.request_status)],
       ["模型返回", memoryLabel(record.provider_status)],
       ["长期记忆加入请求", count === null ? "无法确认" : String(count) + " 条"],
+      ...(nativeRecall ? [["小家长期记忆加入请求", String(nativeSelected.filter(item => item.injection_attempted_at).length) + " 条"]] : []),
     ]),
 
   );
@@ -645,6 +653,7 @@ function renderMemoryInjectionDetail(record) {
       ["来源 ID", item.source_id || "来源未提供唯一 ID"],
       ["来源版本 / 指纹", item.source_version],
       ["检索状态", memoryLabel(item.retrieval_status)],
+      ["召回耗时", item.retrieval_ms == null ? "" : `${item.retrieval_ms} ms`],
       ["选择状态", memoryLabel(item.selection_status)],
       ["注入状态", memoryLabel(item.injection_status)],
       ["注入尝试时间", formatMemoryTime(item.injection_attempted_at)],

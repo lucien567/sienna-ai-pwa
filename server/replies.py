@@ -864,7 +864,10 @@ class ReplyCoordinator:
                 reset_claude = bool(
                     projected_input is not None
                     and provider_id == "claude_code_cli"
-                    and (not thread_id or projected_input.space_context or projection_mode in {"incremental", "rebuild"})
+                    and (
+                        not thread_id or projected_input.space_context or projected_input.native_memory_text
+                        or projection_mode in {"incremental", "rebuild"}
+                    )
                 )
                 use_projection = bool(
                     projected_input is not None
@@ -872,6 +875,8 @@ class ReplyCoordinator:
                 )
                 if use_projection and projected_input is not None:
                     context_prepared(model_input_context_items(projected_input))
+                elif projected_input is not None and projected_input.native_memory_items:
+                    context_prepared(list(projected_input.native_memory_items))
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
@@ -915,7 +920,10 @@ class ReplyCoordinator:
                     "model": "",
                 })
                 next_thread_id = str(result.get("thread_id") or "")
-                if provider_id == "claude_code_cli" and projected_input and projected_input.space_context:
+                if (
+                    provider_id == "claude_code_cli" and projected_input
+                    and (projected_input.space_context or projected_input.native_memory_text)
+                ):
                     # A resumed provider session must not retain transient cross-space evidence.
                     next_thread_id = ""
 

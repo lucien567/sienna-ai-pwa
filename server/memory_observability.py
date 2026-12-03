@@ -275,6 +275,7 @@ class MemoryObservability:
             "source_version": row["source_version"],
             "retrieval_status": row["retrieval_status"],
             "selection_status": row["selection_status"],
+            "retrieval_ms": row.get("retrieval_ms"),
             "injection_status": injection_status,
             "injection_attempted_at": event["submission_attempted_at"],
             "original_text": row["original_text"],

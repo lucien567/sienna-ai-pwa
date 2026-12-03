@@ -921,6 +921,37 @@ class LocalExecutor:
             return None
         return config
 
+    def _recall_model_route(self, route: dict, task: str) -> tuple[str, str, dict]:
+        provider = route["provider"]
+        if provider not in _API_PROVIDERS:
+            raise ProviderError("unsupported recall provider")
+        config = self._config(provider, route.get("profile_id", ""), require=True)
+        model = route.get("model") or config["model"]
+        base = config["base_url"].rstrip("/")
+        endpoint = base if base.endswith(f"/{task}") else ""
+        if not endpoint:
+            for suffix in ("/chat/completions", "/messages", "/embeddings", "/rerank"):
+                if base.endswith(suffix):
+                    base = base.removesuffix(suffix)
+                    break
+            if not re.search(r"/v[0-9]+$", base):
+                base += "/v2" if task == "rerank" else "/v1"
+            endpoint = f"{base}/{task}"
+        headers = {"Authorization": f"Bearer {config['api_key']}", "User-Agent": _PROVIDER_USER_AGENT}
+        if provider == "anthropic_compatible":
+            headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
+        return endpoint, model, headers
+
+    def recall_index_key(self, route: dict) -> str:
+        endpoint, model, _ = self._recall_model_route(route, "embeddings")
+        identity = [route["provider"], route.get("profile_id", ""), endpoint, model]
+        return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    async def request_recall_model(self, route: dict, task: str, payload: dict, timeout: float) -> dict:
+        endpoint, model, headers = self._recall_model_route(route, task)
+        return await self.request(endpoint, method="POST", body={**payload, "model": model},
+                                  headers=headers, timeout=timeout)
+
     async def claude_cli_status(self) -> str:
         def logged_out(output: bytes) -> bool:
             try:
