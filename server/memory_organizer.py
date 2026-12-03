@@ -11,6 +11,7 @@ from time import monotonic
 
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
+from server.memory_tags import EMIT_INSTRUCTIONS, parse_memory_tags, strip_memory_tags
 
 
 _LOG = logging.getLogger(__name__)
@@ -262,9 +263,17 @@ class MemoryOrganizer:
                           for row in related],
         }
         async with asyncio.timeout(90):
-            answer = await self.generate(_POLICY + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(EMIT_INSTRUCTIONS + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。避免重复已有记忆。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
-        actions = self._validate(answer, evidence, related, core)
+        allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
+        records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids)
+        core_json = strip_memory_tags(answer).strip()
+        actions = self._validate(core_json or '{"actions":[]}', evidence, related, core)
+        if any(action["action"] != "core_write" for action in actions):
+            raise OrganizerPlanError("普通记忆应使用统一标签")
+        if errors:
+            raise OrganizerPlanError("蒸馏标签格式无效")
+        actions.extend(dict(record, action="rock_write") for record in records)
         await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
 
     async def run_next(self) -> bool:

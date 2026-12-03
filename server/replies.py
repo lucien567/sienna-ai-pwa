@@ -21,6 +21,7 @@ from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_head
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.storage import ChatStorage
+from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
 from server.xinchao_bridge import bridge_display_text
 
 
@@ -773,6 +774,7 @@ class ReplyCoordinator:
             )
             delta_sequence = 0
             action_filter = ActionStreamFilter()
+            mind_filter = MemoryTagStreamFilter()
             header_filter = ReplyHeaderFilter() if daily_chat(conversation_id) else None
 
             def publish_visible_delta(delta: str) -> None:
@@ -793,7 +795,7 @@ class ReplyCoordinator:
             def reply_delta(delta: str) -> None:
                 if not stream_enabled or independent_auto or not delta:
                     return
-                visible_prose(action_filter.feed(delta))
+                visible_prose(action_filter.feed(mind_filter.feed(delta)))
 
             voice_instruction = ""
             if self.voice_service and not independent_auto:
@@ -811,6 +813,7 @@ class ReplyCoordinator:
                         if header_filter else ""
                     ),
                     voice_instruction,
+                    EMIT_INSTRUCTIONS if memory_eligible and not independent_auto else "",
                     (
                         "Home will mirror your final reply into the Xinchao cabin for this letter. "
                         "Do not call xinchao_cabin_note in this turn."
@@ -932,9 +935,14 @@ class ReplyCoordinator:
             usage = result.get("usage") if isinstance(result, dict) else None
             usage = usage if isinstance(usage, dict) else {}
             if stream_enabled and not independent_auto:
+                visible_prose(action_filter.feed(mind_filter.finish()))
                 visible_prose(action_filter.finish())
                 if header_filter:
                     publish_visible_delta(header_filter.finish())
+            raw_mind_reply = reply_text
+            reply_text = strip_memory_tags(reply_text)
+            if reply_text != raw_mind_reply:
+                next_thread_id = ""
             if header_filter:
                 clean_reply = strip_reply_headers(reply_text)
                 if clean_reply != reply_text:
@@ -1020,6 +1028,15 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            if effective_memory_eligible and not independent_auto:
+                try:
+                    records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])])
+                    if records:
+                        await asyncio.to_thread(self.storage.write_rock_records, records)
+                    if errors:
+                        _LOG.warning('Invalid private memory tags: %s', errors)
+                except Exception:
+                    _LOG.warning('Private memory write failed; reply remains saved', exc_info=True)
             recordable = source_sender_id == "sienna" or (
                 source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
             )
@@ -1107,64 +1124,6 @@ class ReplyCoordinator:
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
 
-            # One provider-neutral OB intake after the real reply is saved.
-            # Keep the original words in SQLite; OB grow performs its own merge.
-            if effective_memory_eligible:
-                remember = getattr(self.memory, "remember_exchange", None)
-                if callable(remember):
-                    remembered_text = (
-                        str(reading_outcome.get("text") or "").strip()
-                        if source_sender_id == "co-reading" else reply_text
-                    )
-                    source_text = (
-                        reading_event_text or "[Lucien 自主共读行动]"
-                        if source_sender_id == "co-reading" else text
-                    )
-                    if remembered_text and remembered_text != "[SKIP]":
-                        # A single best-effort task, not a writer queue or a
-                        # second summarization model. Never delay the chat queue.
-                        async def save_native_growth() -> None:
-                            source = "reading" if conversation_id.startswith("reading-") else "chat"
-                            record_key = (
-                                self.memory_observability.begin_native_grow(
-                                    conversation_id,
-                                    message_id,
-                                    int(assistant_row["id"]),
-                                    source,
-                                )
-                                if self.memory_observability else None
-                            )
-                            try:
-                                result = await asyncio.wait_for(remember(
-                                    conversation_id=conversation_id,
-                                    message_id=message_id,
-                                    user_text=source_text,
-                                    assistant_text=remembered_text,
-                                    source=source,
-                                ), timeout=90)
-                                receipt = native_grow_receipt(result)
-                                if not receipt:
-                                    raise RuntimeError("native grow receipt was not recognized")
-                                if self.memory_observability:
-                                    self.memory_observability.finish_native_grow(
-                                        record_key, "written", receipt,
-                                    )
-                            except Exception as error:
-                                if self.memory_observability:
-                                    self.memory_observability.finish_native_grow(
-                                        record_key,
-                                        "result_uncertain",
-                                        error="native grow result could not be confirmed",
-                                    )
-                                _LOG.warning(
-                                    "OB native grow result uncertain; SQLite conversation remains available "
-                                    "error_type=%s",
-                                    type(error).__name__,
-                                )
-
-                        task = asyncio.create_task(save_native_growth())
-                        self._native_growth_tasks.add(task)
-                        task.add_done_callback(self._native_growth_tasks.discard)
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(

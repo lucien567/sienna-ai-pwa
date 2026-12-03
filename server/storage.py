@@ -105,6 +105,17 @@ class ChatStorage:
             row, _ = self._create_memory(db, content, primary, ids, kind, now, metadata)
             return row
 
+    def _write_rock_record(self, db, record, now):
+        content, metadata, ids = record["content"], record["metadata"], record["source_ids"]
+        return self._create_memory(db, content, ids[0], ids, "experience", now, metadata)
+
+    def write_rock_records(self, records):
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            return [self._write_rock_record(db, record, now)[0] for record in records]
+
     def memory_sources(self, memory_id: int) -> list[dict]:
         self.initialize()
         with self._database() as db:
@@ -2199,6 +2210,11 @@ class ChatStorage:
                     raise ValueError("原始回复已变更")
             for action in actions:
                 kind, content, ids = action["action"], action["content"], action["source_ids"]
+                if kind == "rock_write":
+                    row, created = self._write_rock_record(db, action, now)
+                    if created:
+                        changed.add(row["id"])
+                    continue
                 if kind == "core_write":
                     self._write_core_memory(db, content, action["reason"], ids, **action["core_options"])
                     continue
