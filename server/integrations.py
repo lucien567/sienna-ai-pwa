@@ -20,7 +20,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
 from server.processes import probe_local_cli
-from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, mcp_command, tool_catalog
+from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 from server.image_input import prepare_image
 
 from server.model_input import (
@@ -1376,10 +1376,7 @@ class LocalExecutor:
 
     async def _call_chat_tool(self, name, arguments, local_tools, current_message_id):
         if name in local_tools:
-            if name == "home_create_memory" and arguments.get("source_message_id") is None:
-                arguments = {**arguments, "source_message_id": current_message_id}
-            result = await asyncio.to_thread(getattr(self.space_continuity, OPERATIONS[name]), **arguments)
-            return json.dumps(result, ensure_ascii=False)
+            return await call_memory_tool(self.space_continuity, name, arguments, current_message_id)
         if self.memory_service is None or name in OPERATIONS:
             raise ValueError("tool unavailable")
         return await self.memory_service.call_native_tool(name, arguments)
@@ -1719,31 +1716,25 @@ class LocalExecutor:
             # to the distinct history-compression task.
             args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
         native_catalog: list[dict[str, object]] = []
-        mcp_servers = {}
-        allowed_tools = []
         if job.get("_summary_only") is not True and self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
             try:
                 native_catalog = await self.memory_service.available_tools()
             except Exception:
                 _LOG.warning("Claude MCP catalog unavailable", exc_info=True)
+                native_catalog = []
             if native_catalog:
-                mcp_servers["home_xinchao"] = {
-                    "type": "http", "url": self.memory_service.base_url + "/mcp",
+                xinchao_url = self.memory_service.base_url + "/mcp"
+                # Claude resolves this environment placeholder itself; no token
+                # enters command arguments or a committed MCP settings file.
+                config_json = json.dumps({"mcpServers": {"home_xinchao": {
+                    "type": "http", "url": xinchao_url,
                     "headers": {"Authorization": "Bearer ${DYNAMIC_MIND_TOKEN}"},
-                }
-                allowed_tools.extend(f"mcp__home_xinchao__{item['name']}" for item in native_catalog)
-        local_command = (
-            mcp_command(self.storage.path, job.get("current_message_id"))
-            if self.space_continuity is not None and not job.get("_summary_only") and job.get("_allow_local_memory", True)
-            else []
-        )
-        if local_command:
-            mcp_servers["home_long_term_memory"] = {"type": "stdio", "command": local_command[0], "args": local_command[1:]}
-            allowed_tools.extend(f"mcp__home_long_term_memory__{name}" for name in OPERATIONS)
-        if mcp_servers:
-            args.extend(("--mcp-config", json.dumps({"mcpServers": mcp_servers}), "--strict-mcp-config"))
-            args.extend(("--allowedTools", *allowed_tools))
-            args[args.index("--max-turns") + 1] = "5"
+                }}}, ensure_ascii=False)
+                args.extend(("--mcp-config", config_json, "--strict-mcp-config"))
+                args.extend(("--allowedTools", *[
+                    f"mcp__home_xinchao__{str(item['name'])}" for item in native_catalog
+                ]))
+                args[args.index("--max-turns") + 1] = "5"
         if config.get("model"):
             args.extend(("--model", config["model"]))
         if thread_id:
@@ -1752,8 +1743,6 @@ class LocalExecutor:
             "\nHome 已自动提交真实对话的心潮事件和 OB grow，不必每轮重复记录。"
             "重要瞬间可自主 hold；不得对外发布私密信息或凭据。"
         ) if native_catalog else ""
-        if local_command:
-            native_note += "\n" + INSTRUCTIONS
         args.extend(("--append-system-prompt", _system_prompt(job) + native_note))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):

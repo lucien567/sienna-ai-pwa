@@ -1,8 +1,7 @@
 """Expose the shared long-term memory operations to chat providers."""
 
-from importlib.util import find_spec
-import sys
-from pathlib import Path
+import asyncio
+import json
 
 
 OPERATIONS = {
@@ -42,35 +41,10 @@ def tool_catalog(continuity):
     ]
 
 
-def mcp_command(path, current_message_id: int | None = None):
-    if find_spec("mcp") is None:
-        return []
-    command = [sys.executable, str(Path(__file__).resolve()), str(Path(path).resolve())]
-    if current_message_id is not None:
-        command.append(str(current_message_id))
-    return command
-
-
-def create_mcp(continuity, current_message_id: int | None = None):
-    from mcp.server.fastmcp import FastMCP
-
-    mcp = FastMCP("小家长期记忆", instructions=INSTRUCTIONS)
-    def create_memory(content: str, source_message_id: int | None = None) -> dict:
-        source = current_message_id if source_message_id is None else source_message_id
-        return continuity.create_memory(content, source_message_id=source)
-
-    for name, method in OPERATIONS.items():
-        handler = getattr(continuity, method)
-        mcp.add_tool(create_memory if method == "create_memory" else handler,
-                     name=name, description=handler.__doc__)
-    return mcp
-
-
-if __name__ == "__main__":
-    # The provider CLI may launch its stdio servers from a different directory.
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-    from server.space_context import SpaceContinuity
-    from server.storage import ChatStorage
-
-    message_id = int(sys.argv[2]) if len(sys.argv) > 2 else None
-    create_mcp(SpaceContinuity(ChatStorage(sys.argv[1]), None), message_id).run()
+async def call_memory_tool(continuity, name, arguments, current_message_id):
+    if name not in OPERATIONS or not isinstance(arguments, dict):
+        raise ValueError("无效的长期记忆工具调用")
+    if name == "home_create_memory" and arguments.get("source_message_id") is None:
+        arguments = {**arguments, "source_message_id": current_message_id}
+    result = await asyncio.to_thread(getattr(continuity, OPERATIONS[name]), **arguments)
+    return json.dumps(result, ensure_ascii=False)

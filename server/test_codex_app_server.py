@@ -1,6 +1,8 @@
 import asyncio
 import json
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from server.codex_app_server import (
     CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
@@ -10,6 +12,10 @@ from server.codex_app_server import (
     build_codex_app_server_command,
     stream_codex_app_server,
 )
+
+from server.native_memory_tools import call_memory_tool, tool_catalog
+from server.space_context import SpaceContinuity
+from server.storage import ChatStorage
 
 
 class _FakeStdin:
@@ -161,6 +167,44 @@ class CodexAppServerCommandTests(unittest.TestCase):
 
 
 class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
+    async def test_dispatches_native_tools_without_mcp(self):
+        messages = _happy_messages()
+        messages.insert(2, {
+            "id": 3, "method": "item/tool/call",
+            "params": {"threadId": "thr_1", "turnId": "turn_1", "tool": "home_create_memory",
+                       "arguments": {"content": "北岸灯塔"}},
+        })
+        process = _FakeProcess(messages)
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        with TemporaryDirectory() as directory:
+            storage = ChatStorage(Path(directory) / "home.db")
+            source = storage.save_message("main", "sienna", "codex", "user", "记住北岸灯塔", [])
+            continuity = SpaceContinuity(storage, None)
+
+            async def call(name, arguments):
+                return await call_memory_tool(continuity, name, arguments, source["id"])
+
+            tools = tool_catalog(continuity)
+            events = [event async for event in stream_codex_app_server(
+                ["codex", "app-server", "--stdio"], env={}, cwd="workspace", model="",
+                prompt="记住北岸灯塔", image_paths=[], reasoning_summary="auto", spawn=spawn,
+                dynamic_tools=tools, call_dynamic_tool=call,
+            )]
+            self.assertTrue(process.stdin.messages[0]["params"]["capabilities"]["experimentalApi"])
+            thread = next(item for item in process.stdin.messages if item.get("method") == "thread/start")
+            self.assertEqual(thread["params"]["dynamicTools"], tools)
+            reply = next(item["result"] for item in process.stdin.messages if "result" in item)
+            self.assertTrue(reply["success"])
+            receipt = json.loads(reply["contentItems"][0]["text"])
+            self.assertEqual(receipt["source_message_id"], source["id"])
+            other = SpaceContinuity(ChatStorage(storage.path), None)
+            self.assertEqual(other.search_memories("灯塔"), [receipt])
+            self.assertEqual(storage.history("reading-other", 0, 10), [])
+            self.assertEqual(events[-1].kind, "completed")
+
     async def test_streams_text_reasoning_usage_and_sends_safe_params(self):
         process = _FakeProcess(_happy_messages())
 
