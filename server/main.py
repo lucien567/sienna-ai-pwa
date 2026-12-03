@@ -1045,6 +1045,29 @@ class LibraryMemoryEdit(BaseModel):
     edit_version: str = Field(min_length=1, max_length=100)
 
 
+@app.get("/relay/app/memory-center/thoughts")
+def list_thought_pool(history: bool = False):
+    from server.thoughts import ThoughtPool
+    return {"items": ThoughtPool(storage).list(history)}
+
+@app.get("/relay/app/memory-center/thoughts/{thought_id}/history")
+def thought_pool_history(thought_id: int):
+    from server.thoughts import ThoughtPool
+    return {"items": ThoughtPool(storage).history(thought_id)}
+
+@app.get("/relay/app/settings/thoughts")
+def read_thought_settings():
+    from server.thoughts import ThoughtPool, DEFAULTS
+    return {"settings": ThoughtPool(storage).settings(), "defaults": DEFAULTS}
+
+@app.put("/relay/app/settings/thoughts")
+def update_thought_settings(body: dict):
+    from server.thoughts import ThoughtPool
+    try:
+        return {"settings": ThoughtPool(storage).save_settings(body)}
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
 @app.get("/relay/app/memory-center/core")
 def list_core_library():
     return {"items": storage.core_memories(include_inactive=True)}

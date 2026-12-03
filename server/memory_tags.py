@@ -4,7 +4,7 @@ import re
 from server.memory_types import validate_memory_metadata, MOODS
 
 TAGS = ("memory", "feel", "dream", "knowledge")
-OPENERS = tuple("<" + tag + ">" for tag in TAGS)
+OPENERS = tuple("<" + tag + ">" for tag in (*TAGS, "thought"))
 _PATTERN = re.compile(r"<(memory|feel|dream|knowledge)>(.*?)</\1>", re.S)
 MEMORY_WRITING_RULES = (
     "所有内心记忆统一采用四条书写法则："

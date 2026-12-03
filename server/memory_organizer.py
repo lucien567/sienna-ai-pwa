@@ -12,6 +12,7 @@ from time import monotonic
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
 from server.memory_tags import EMIT_INSTRUCTIONS, parse_memory_tags, strip_memory_tags
+from server.thoughts import ThoughtPool
 
 
 _LOG = logging.getLogger(__name__)
@@ -89,9 +90,13 @@ class MemoryOrganizer:
         self._task = self._event = self._loop = None
 
     async def _worker(self) -> None:
+        last_thought_tick = -60.0
         while True:
             self._event.clear()
             try:
+                if monotonic() - last_thought_tick >= 60:
+                    await asyncio.to_thread(ThoughtPool(self.storage).tick)
+                    last_thought_tick = monotonic()
                 if monotonic() >= self._retry_index_at and self.refresh_index:
                     retry_request = self._index_retry_request
                     try:
