@@ -1223,27 +1223,25 @@ async function showLibraryRecord(stage, id) {
 
 function renderLibraryRecord(stage, record) {
   const actions = memoryElement("div", "memory-panel-actions");
-  const edit = memoryElement("button", "secondary-button", "编辑");
-  const remove = memoryElement("button", "secondary-button", "删除");
   const status = memoryElement("p", "memory-error");
   status.setAttribute("role", "status");
-  edit.type = remove.type = "button";
-  edit.addEventListener("click", () => renderLibraryEditor(stage, record));
-  remove.addEventListener("click", async () => {
-    if (!window.confirm("删除这条长期记忆及其关联的记忆版本？聊天和共读原文会保留。")) return;
-    edit.disabled = remove.disabled = true;
-    try {
-      await memoryCenterRequest("library/" + record.id + "?" + new URLSearchParams({ edit_version: record.edit_version }), "DELETE");
-      if (stage.isConnected) memoryDetailDialog.close();
-      loadMemoryLibrary();
-    } catch (error) {
-      status.textContent = error.message;
-      edit.disabled = remove.disabled = false;
-    }
-  });
-  actions.append(edit, remove);
+  for (const [key, label] of [["pinned", record.pinned ? "取消钉选" : "钉选"], ["archived", record.archived ? "恢复" : "归档"]]) {
+    const button = memoryElement("button", "secondary-button", label);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await memoryCenterRequest("library/" + record.id + "/management?" + new URLSearchParams({[key]: !record[key]}), "PATCH");
+        await showLibraryRecord(stage, record.id);
+        loadMemoryLibrary();
+      } catch (error) { status.textContent = error.message; button.disabled = false; }
+    });
+    actions.append(button);
+  }
   stage.replaceChildren(memoryFacts([
     ["类型", rockTypeLabel(record)],
+    ["地层", ({pinned:"钉选",active:"活跃",faded:"淡了",sleeping:"沉睡",archived:"归档"})[record.layer] || ""],
+    ["浮现次数", record.surface_count || 0],
     ["情绪", record.mood ? ROCK_MOOD_LABELS[record.mood] : "未记录"],
     ...(record.intensity == null ? [] : [["情绪强度", record.intensity]]),
     ...(record.weight == null ? [] : [["重要度", record.weight]]),
@@ -1272,65 +1270,9 @@ function renderLibraryRecord(stage, record) {
   }
 }
 
-function renderLibraryEditor(stage, record) {
-  const editor = memoryElement("form", "memory-library-editor");
-  const label = memoryElement("label", "", "记忆正文");
-  const text = document.createElement("textarea");
-  text.rows = 8;
-  text.required = true;
-  text.value = record?.content || "";
-  const original = text.value;
-  if (!record) text.maxLength = 2000;
-  label.append(text);
-  editor.append(label);
-  const kind = document.createElement("select");
-  if (!record) {
-    const kindLabel = memoryElement("label", "", "记忆类型");
-    kind.append(new Option("经历", "experience"), new Option("当前状态", "state"));
-    kindLabel.append(kind);
-    editor.append(kindLabel);
-  }
-  const actions = memoryElement("div", "memory-panel-actions");
-  const save = memoryElement("button", "secondary-button", "保存");
-  const cancel = memoryElement("button", "secondary-button", "取消");
-  cancel.type = "button";
-  cancel.addEventListener("click", () => {
-    if (record) renderLibraryRecord(stage, record);
-    else memoryDetailDialog.close();
-  });
-  actions.append(save, cancel);
-  const status = memoryElement("p", "memory-error");
-  status.setAttribute("role", "status");
-  editor.append(actions, status);
-  editor.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!text.value.trim()) { status.textContent = "请输入记忆正文"; return; }
-    save.disabled = cancel.disabled = true;
-    try {
-      const result = record
-        ? await memoryCenterRequest("library/" + record.id, "PUT", {
-          content: original === text.value ? record.content : text.value, edit_version: record.edit_version,
-        })
-        : await memoryCenterRequest("library", "POST", { content: text.value, kind: kind.value });
-      if (stage.isConnected) await showLibraryRecord(stage, result.id);
-      loadMemoryLibrary();
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      save.disabled = cancel.disabled = false;
-    }
-  });
-  stage.replaceChildren(editor);
-}
-
 librarySearch?.addEventListener("submit", event => {
   event.preventDefault();
   loadMemoryLibrary();
 });
 libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
-document.querySelector("#newLibraryMemory")?.addEventListener("click", event => {
-  beginMemoryDetail("新增长期记忆", event.currentTarget);
-  const stage = memoryElement("div", "memory-library-detail");
-  memoryDetailBody.replaceChildren(stage);
-  renderLibraryEditor(stage, null);
-});
+document.querySelector("#newLibraryMemory")?.classList.add("hidden");

@@ -1084,38 +1084,14 @@ def read_library_memory(memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
     return record
 
 
-@app.post("/relay/app/memory-center/library", status_code=201)
-async def create_library_memory(body: LibraryMemoryCreate):
-    try:
-        content = SpaceContinuity._memory_content(body.content)
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from error
-    record = await asyncio.to_thread(storage.create_memory, content, kind=body.kind)
-    memory_organizer.wake()
-    return {"id": record["id"]}
-
-
-@app.put("/relay/app/memory-center/library/{memory_id}")
-async def edit_library_memory(body: LibraryMemoryEdit, memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
-    if not body.content.strip():
-        raise HTTPException(status_code=422, detail="请输入记忆正文")
-    try:
-        record = await asyncio.to_thread(storage.update_memory, memory_id, body.content,
-                                         expected_updated_at=body.edit_version)
-    except ValueError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from error
-    if record is None:
+@app.patch("/relay/app/memory-center/library/{memory_id}/management")
+def manage_library_memory(memory_id: int, pinned: bool | None = None, archived: bool | None = None):
+    if pinned is None and archived is None:
+        raise HTTPException(status_code=422, detail="请选择钉选或归档操作")
+    result = storage.set_memory_management(memory_id, pinned=pinned, archived=archived)
+    if result is None:
         raise HTTPException(status_code=404, detail="长期记忆不存在")
-    memory_organizer.wake()
-    return {"id": memory_id}
-
-
-@app.delete("/relay/app/memory-center/library/{memory_id}")
-def delete_library_memory(edit_version: str = Query(min_length=1, max_length=100),
-                          memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
-    if not storage.delete_memory(memory_id, expected_updated_at=edit_version):
-        raise HTTPException(status_code=409, detail="记忆已更新或删除，请刷新列表")
-    return {"deleted": True}
+    return result
 
 
 @app.get("/relay/app/memory-center/recent")

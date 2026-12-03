@@ -16,7 +16,7 @@ from datetime import datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Iterator
-from server.memory_types import TYPE_FIELDS, validate_memory_metadata
+from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.memory_tags import near_duplicate
 
 
@@ -172,12 +172,12 @@ class ChatStorage:
         self.initialize()
         with self._database() as db:
             rows = db.execute("""
-                SELECT id, kind, memory_type, mood, intensity, weight, pinned, title, created_at, occurred_at, substr(content, 1, 220) AS excerpt
+                SELECT id, kind, memory_type, mood, intensity, COALESCE(weight,0.5) AS weight, pinned, title, created_at, occurred_at, archived, surface_count, last_surfaced_at, substr(content, 1, 220) AS excerpt
                 FROM long_term_memories
                 WHERE id < ? AND (?='' OR instr(lower(content), lower(?)) > 0)
                 ORDER BY id DESC LIMIT ?
             """, (before_id, query, query, limit)).fetchall()
-        return [dict(row) for row in rows]
+        return [dict(row, layer=memory_layer(dict(row))) for row in rows]
 
     def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str) -> list[dict]:
         self.initialize()
@@ -187,6 +187,7 @@ class ChatStorage:
             "conversation": ("WHERE m.source_conversation_id = ?", (conversation_id,)),
         }
         condition, args = filters[scope]
+        condition += (" AND " if condition else "WHERE ") + "m.archived=0"
         with self._database() as db:
             rows = db.execute(
                 f"""
@@ -199,6 +200,30 @@ class ChatStorage:
                 (index_key, *args),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def set_memory_management(self, memory_id, *, pinned=None, archived=None):
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory_id,)).fetchone()
+            if row is None:
+                return None
+            db.execute("UPDATE long_term_memories SET pinned=?, archived=? WHERE id=?",
+                       (row["pinned"] if pinned is None else int(pinned),
+                        row["archived"] if archived is None else int(archived), memory_id))
+            result = dict(db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory_id,)).fetchone())
+            return dict(result, layer=memory_layer(result))
+
+    def record_memory_surfaces(self, assistant_id, ids):
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS memory_surface_receipts (assistant_id INTEGER NOT NULL, memory_id INTEGER NOT NULL, PRIMARY KEY(assistant_id,memory_id))")
+            for memory_id in set(ids):
+                receipt = db.execute("INSERT OR IGNORE INTO memory_surface_receipts SELECT ?,id FROM long_term_memories WHERE id=?", (assistant_id, memory_id))
+                if receipt.rowcount:
+                    db.execute("UPDATE long_term_memories SET surface_count=surface_count+1, last_surfaced_at=?, weight=MIN(1.0,COALESCE(weight,0.5)+0.05) WHERE id=?", (now,memory_id))
 
     @staticmethod
     def _memory_index_generation(db) -> int:
@@ -1357,6 +1382,7 @@ class ChatStorage:
             "title": "TEXT",
             "surface_count": "INTEGER NOT NULL DEFAULT 0",
             "last_surfaced_at": "TEXT",
+            "archived": "INTEGER NOT NULL DEFAULT 0",
             "source_message_id": "INTEGER",
             "source_conversation_id": "TEXT",
             "source_space": "TEXT",

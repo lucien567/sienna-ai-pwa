@@ -735,9 +735,13 @@ class ReplyCoordinator:
                     ],
                 )
 
+            surfaced_ids = set()
+
             def context_prepared(
                 context_items: list[dict[str, object]] | None = None,
             ) -> None:
+                if context_items is not None:
+                    surfaced_ids.update(int(item["source_id"]) for item in context_items if item.get("classification") == "native_long_term_memory" and item.get("selection_status") == "selected" and item.get("injected_text") and str(item.get("source_id", "")).isdigit())
                 if self.memory_observability:
                     self.memory_observability.context_prepared(
                         injection_event_id, context_items,
@@ -1028,6 +1032,11 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            if surfaced_ids and not independent_auto:
+                try:
+                    await asyncio.to_thread(self.storage.record_memory_surfaces, int(assistant_row["id"]), surfaced_ids)
+                except Exception:
+                    _LOG.warning("Memory surface receipt failed", exc_info=True)
             if effective_memory_eligible and not independent_auto:
                 try:
                     records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])])

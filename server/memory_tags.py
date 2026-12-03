@@ -26,7 +26,7 @@ EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
     "梦境 <dream>{\"title\":\"标题\",\"body\":\"正文\"}</dream>；"
     "知识 <knowledge>{\"title\":\"标题\",\"body\":\"正文\"}</knowledge>。"
     "mood 必须选一项：" + ", ".join(MOODS) + "。"
-    "正文采用第一人称叙述；权重0到1，不自动衰减。"
+    "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false），不自动衰减。"
 )
 
 def _decode_tag(raw):
@@ -62,6 +62,7 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
                       "feel": {"mood", "intensity", "body"},
                       "dream": {"title", "body"},
                       "knowledge": {"title", "body"}}[category]
+            fields = fields | {"weight", "pinned"}
             required = fields - {"weight", "pinned"}
             if set(data) - fields - {"source_ids"} or not required <= set(data):
                 raise ValueError("incorrect fields")
@@ -73,8 +74,8 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
                 raise ValueError("invalid sources")
             if allowed_ids is not None and not set(ids) <= allowed_ids:
                 raise ValueError("unverified sources")
-            if category == "memory":
-                data.setdefault("weight", 1.0)
+            if category in TAGS:
+                data.setdefault("weight", 0.5)
                 data.setdefault("pinned", False)
                 if type(data["pinned"]) is not bool or data["weight"] is None:
                     raise ValueError("invalid memory fields")

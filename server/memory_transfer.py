@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 from server.memory_transfer_formats import read_import
-from server.memory_types import TYPE_FIELDS, validate_memory_metadata
+from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 
 FORMAT = "sienna-memory-library"
 MAX_UPLOAD = 64 * 1024 * 1024
@@ -60,10 +60,12 @@ class MemoryTransfer:
         else:
             record = {key: row[key] for key in _FIELDS}
             record.update(sources=[], revisions=[])
-        if row["memory_type"] != "memory" or any(row[key] is not None for key in ("mood", "intensity", "weight", "pinned", "title", "last_surfaced_at")) or row["surface_count"]:
+        if True:
             record.update({key: row[key] for key in TYPE_FIELDS})
             if record["pinned"] is not None:
                 record["pinned"] = bool(record["pinned"])
+        record["layer"] = memory_layer(dict(row))
+        record["weight"] = 0.5 if row["weight"] is None else row["weight"]
         for source in db.execute("""
             SELECT s.*, m.role, m.sender_id, m.text, m.turn_context
             FROM (
