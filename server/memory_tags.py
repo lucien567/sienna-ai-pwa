@@ -6,7 +6,18 @@ from server.memory_types import validate_memory_metadata, MOODS
 TAGS = ("memory", "feel", "dream", "knowledge")
 OPENERS = tuple("<" + tag + ">" for tag in TAGS)
 _PATTERN = re.compile(r"<(memory|feel|dream|knowledge)>(.*?)</\1>", re.S)
-EMIT_INSTRUCTIONS = (
+MEMORY_WRITING_RULES = (
+    "所有内心记忆统一采用四条书写法则："
+    "一、用我自己的第一人称口吻，不写外部对我的描述。"
+    "二、从我和她的共同语境出发，不引入系统、协议或旁观者口吻；"
+    "知识中必要的人名、术语和事实可以保留。"
+    "三、写想法、动机和真实后果，不把记忆写成给自己的命令。"
+    "四、结合具体经历、原话或理解形成的过程，不写空泛准则。"
+    "知识仍须准确，不为叙事虚构事实；梦境明确是想象，不冒充现实；"
+    "主观感受是自己的表达，不代替她的感受，不虚构实际发生的身体体验。"
+    "不必刻意抒情。开口前可以想一想，这一刻是否值得留下；没有就不记。"
+)
+EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
     "你可以自主记录值得保留的内心内容，不必每轮记录。正常回复之外可追加以下私密标签，"
     "标签内必须是 JSON 对象，不要放在代码围栏中。系统隐藏并保存它们。"
     "只记录自己的真实经历与感受，不把猜测当事实；梦境是想象，知识应与现实区分。"
@@ -18,22 +29,41 @@ EMIT_INSTRUCTIONS = (
     "正文采用第一人称叙述；权重0到1，不自动衰减。"
 )
 
-def parse_memory_tags(text, *, source_ids=None, allowed_ids=None):
+def _decode_tag(raw):
+    try:
+        return json.loads(raw)
+    except ValueError:
+        # Recover only recognizable JSON values, never guess a missing field.
+        result = {}
+        decoder = json.JSONDecoder()
+        for match in re.finditer(r'"(body|mood|weight|pinned|intensity|title|source_ids)"\s*:\s*', raw):
+            key = match.group(1)
+            if key in result:
+                continue
+            try:
+                value, _ = decoder.raw_decode(raw[match.end():])
+            except ValueError:
+                continue
+            result[key] = value
+        return result
+
+def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None):
     """Return valid records and error count; malformed records never enter storage."""
-    records, errors = [], 0
+    records = []
     for match in _PATTERN.finditer(text):
         category, raw = match.groups()
         try:
             if len(raw) > 16000:
                 raise ValueError("oversize")
-            data = json.loads(raw)
+            data = _decode_tag(raw)
             if not isinstance(data, dict):
                 raise ValueError("object required")
             fields = {"memory": {"mood", "body", "weight", "pinned"},
                       "feel": {"mood", "intensity", "body"},
                       "dream": {"title", "body"},
                       "knowledge": {"title", "body"}}[category]
-            if set(data) - fields - {"source_ids"} or not fields <= set(data):
+            required = fields - {"weight", "pinned"}
+            if set(data) - fields - {"source_ids"} or not required <= set(data):
                 raise ValueError("incorrect fields")
             body = data.pop("body")
             if not isinstance(body, str) or not 1 <= len(body.strip()) <= 2000:
@@ -43,14 +73,28 @@ def parse_memory_tags(text, *, source_ids=None, allowed_ids=None):
                 raise ValueError("invalid sources")
             if allowed_ids is not None and not set(ids) <= allowed_ids:
                 raise ValueError("unverified sources")
-            if category == "memory" and (type(data["pinned"]) is not bool or data["weight"] is None):
-                raise ValueError("invalid memory fields")
+            if category == "memory":
+                data.setdefault("weight", 1.0)
+                data.setdefault("pinned", False)
+                if type(data["pinned"]) is not bool or data["weight"] is None:
+                    raise ValueError("invalid memory fields")
             metadata = validate_memory_metadata(dict(data, memory_type=category))
             records.append({"content": body.strip(), "metadata": metadata,
                             "source_ids": list(dict.fromkeys(ids))})
         except (ValueError, TypeError, KeyError, RecursionError):
-            errors += 1
-    return records, errors
+            records.append(None)
+    return records
+
+def parse_memory_tags(text, *, source_ids=None, allowed_ids=None):
+    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids)
+    return [record for record in slots if record is not None], slots.count(None)
+
+def near_duplicate(left, right):
+    def grams(text):
+        text = "".join(text.casefold().split())
+        return {text[i:i+6] for i in range(len(text)-5)}
+    a, b = grams(left), grams(right)
+    return bool(a and b and len(a & b) / len(a | b) > 0.60)
 
 class MemoryTagStreamFilter:
     """Suppress tags even when delimiters are split across chunks."""

@@ -17,6 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pathlib import Path
 from typing import Iterator
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata
+from server.memory_tags import near_duplicate
 
 
 _LOG = logging.getLogger(__name__)
@@ -107,6 +108,15 @@ class ChatStorage:
 
     def _write_rock_record(self, db, record, now):
         content, metadata, ids = record["content"], record["metadata"], record["source_ids"]
+        exact = db.execute("SELECT * FROM long_term_memories WHERE trim(content)=? AND memory_type=? ORDER BY id LIMIT 1", (content.strip(), metadata["memory_type"])).fetchone()
+        if exact is not None:
+            self._attach_memory_sources(db, exact["id"], ids)
+            return dict(exact), False
+        recent = db.execute("SELECT * FROM long_term_memories WHERE memory_type=? ORDER BY id DESC LIMIT 50", (metadata["memory_type"],)).fetchall()
+        for row in recent:
+            if near_duplicate(content, row["content"]):
+                self._attach_memory_sources(db, row["id"], ids)
+                return dict(row), False
         return self._create_memory(db, content, ids[0], ids, "experience", now, metadata)
 
     def write_rock_records(self, records):

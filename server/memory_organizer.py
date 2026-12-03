@@ -153,14 +153,17 @@ class MemoryOrganizer:
         source_ids = {item["id"] for item in evidence}
         terms = list(dict.fromkeys(term for item in evidence for term in _search_terms(item["text"])))[:48]
         ranked = []
+        contemporaneous = []
         for row in rows:
             references = set(json.loads(row["linked_source_ids"]))
             linked = bool((references | {row["source_message_id"]}) & source_ids)
             score = _term_score(row["content"], terms)
-            if linked or score:
+            if linked:
+                contemporaneous.append(row)
+            elif score:
                 ranked.append((linked, score, row))
         ranked.sort(key=lambda item: item[:2], reverse=True)
-        return [row for _, _, row in ranked[:12]]
+        return contemporaneous + [row for _, _, row in ranked[:12]]
 
     @staticmethod
     def _validate(text: str, evidence: list[list[dict]], related: list[dict], core: list[dict] | None = None) -> list[dict]:
@@ -259,11 +262,11 @@ class MemoryOrganizer:
             "会话额外要求": conversation.get("memory_organizer_instructions", ""),
             "会话": conversation_id,
             "真实互动": evidence,
-            "相关旧记忆": [{key: row[key] for key in ("id", "content", "kind", "occurred_at")}
+            "同期已写记忆与相关旧记忆": [{key: row.get(key) for key in ("id", "content", "memory_type", "mood", "intensity", "occurred_at", "linked_source_ids")}
                           for row in related],
         }
         async with asyncio.timeout(90):
-            answer = await self.generate(EMIT_INSTRUCTIONS + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。避免重复已有记忆。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(EMIT_INSTRUCTIONS + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
         records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids)
@@ -272,7 +275,9 @@ class MemoryOrganizer:
         if any(action["action"] != "core_write" for action in actions):
             raise OrganizerPlanError("普通记忆应使用统一标签")
         if errors:
-            raise OrganizerPlanError("蒸馏标签格式无效")
+            _LOG.warning("Distillation discarded %s invalid memory tags", errors)
+            if not records and not actions:
+                raise OrganizerPlanError("蒸馏标签全部无效")
         actions.extend(dict(record, action="rock_write") for record in records)
         await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
 
