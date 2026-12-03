@@ -399,6 +399,7 @@ test("connection and model saves send independent fields for an existing profile
     "#apiModelId": { value: "chat" },
     "#apiModelName": { value: "Daily chat" },
     "#apiModelPurpose": { value: "Conversation" },
+    "#apiModelKind": { value: "llm" },
     "#visionEnabled": { checked: true },
     "#apiStreamEnabled": { checked: false },
   }));
@@ -429,7 +430,7 @@ test("connection and model saves send independent fields for an existing profile
   await context.saveModelSettings();
   assert.deepEqual(requests[0], {
     profile_id: "model-1", source_profile_id: "", model: "chat",
-    display_name: "Daily chat", purpose: "Conversation", vision_enabled: true, stream_enabled: false,
+    display_name: "Daily chat", purpose: "Conversation", model_kind: "llm", vision_enabled: true, stream_enabled: false,
   });
   assert.equal(status.textContent, "模型配置已保存。");
   await context.saveModelSettings(true);
@@ -461,4 +462,48 @@ test("switching a model sends only the existing selection identity", async () =>
     ["/relay/app/settings/claude/openai_compatible/profiles/saved-model/use", "POST", undefined],
     ["/relay/app/settings/chat-model", "PUT", '{"model":"codex-model"}'],
   ]);
+});
+
+test("chat and memory model controls offer only the corresponding types", () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
+  const profiles = ["llm", "embedding", "reranker"].map(model_kind => ({
+    model_kind, id: model_kind, model: model_kind + "-model", api_key_configured: true,
+    base_url: "https://gateway.test/v1",
+  }));
+  const connections = profiles.map(profile => ({
+    ...profile, provider: "openai_compatible", profile_id: profile.id,
+  }));
+  const context = {
+    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined,
+    settingsData: [{ provider_id: "openai_compatible", profiles }],
+    ROUTES: [["openai_compatible", "OpenAI Compatible"]],
+    Option: function (text, value) { Object.assign(this, { text, value }); },
+  };
+  vm.runInNewContext(code("function modelConnectionLabel", "function renderSummaryModelSettings")
+    + code("function renderRecallModelSelect", "memoryRecallForm?.addEventListener")
+    + code("function memoryModelOptionLabel", "async function loadMemoryOrganizerSettings"), context);
+  function select() {
+    return {
+      options: [], value: "",
+      replaceChildren(...options) { this.options = options; this.value = options[0].value; },
+      append(option) { this.options.push(option); },
+    };
+  }
+  assert.equal(Array.from(context.availableChatModels(), item => item.model).join(","), "codex-model,llm-model");
+  const summary = select();
+  context.renderTextModelSelect(summary, {model_provider: "openai_compatible", profile_id: "llm"}, "跟随");
+  assert.deepEqual(JSON.parse(summary.value), {model_provider: "openai_compatible", model: "", profile_id: "llm"});
+  assert.equal(summary.options.length, 3);
+  for (const kind of ["embedding", "reranker"]) {
+    const field = select();
+    const stored = { provider: "openai_compatible", profile_id: kind, model: "" };
+    context.renderRecallModelSelect(field, kind, stored, connections);
+    assert.equal(field.options.length, 2);
+    assert.deepEqual(JSON.parse(field.value), stored);
+    const legacy = { ...stored, profile_id: "llm", model: "legacy-override" };
+    context.renderRecallModelSelect(field, kind, legacy, connections);
+    assert.equal(field.options.length, 3);
+    assert.deepEqual(JSON.parse(field.value), legacy);
+  }
 });

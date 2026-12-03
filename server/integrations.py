@@ -531,6 +531,25 @@ def build_companion_instructions(personalization: str = "") -> str:
 
 _PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible")
 _API_PROVIDERS = _PROVIDERS[1:]
+_MODEL_KINDS = {"llm": "对话", "embedding": "向量", "reranker": "重排"}
+
+
+def _model_kind(profile: dict, provider: str, recall: dict) -> str:
+    kind = profile.get("model_kind")
+    if isinstance(kind, str) and kind in _MODEL_KINDS:
+        return kind
+    legacy_description = " ".join(str(profile.get(field) or "") for field in ("purpose", "model")).lower()
+    if re.search(r"重排|\brerank(?:er|ing)?\b", legacy_description):
+        return "reranker"
+    if re.search(r"向量|嵌入|\bembeddings?\b", legacy_description):
+        return "embedding"
+    for kind in ("embedding", "reranker"):
+        route = recall.get(kind)
+        if (isinstance(route, dict) and route.get("provider") == provider
+                and route.get("profile_id", "") == profile.get("id", "")
+                and (not route.get("model") or route["model"] == profile.get("model"))):
+            return kind
+    return "llm"
 
 
 def _system_prompt(job: dict[str, object]) -> str:
@@ -923,6 +942,11 @@ class LocalExecutor:
             return None
         return config
 
+    def validate_model_kind(self, provider: str, profile_id: str, expected: str) -> None:
+        config = self._config(provider, profile_id, require=True) or {}
+        if _model_kind(config, provider, self.storage.get_memory_recall_settings()) != expected:
+            raise ProviderError(f"请选择模型库中用途为「{_MODEL_KINDS[expected]}」的模型")
+
     def _recall_model_route(self, route: dict, task: str) -> tuple[str, str, dict]:
         provider = route["provider"]
         if provider not in _API_PROVIDERS:
@@ -1018,6 +1042,7 @@ class LocalExecutor:
             raise ProviderError("provider unavailable") from error
 
     async def settings(self) -> list[dict[str, object]]:
+        recall = self.storage.get_memory_recall_settings()
         result = []
         for provider in _PROVIDERS:
             config = {**self.configs.get(provider, {}), **self._profile(provider)}
@@ -1027,6 +1052,7 @@ class LocalExecutor:
                 "provider_id": provider,
                 "base_url": config.get("base_url", ""),
                 "model": config.get("model", ""),
+                "model_kind": _model_kind(config, provider, recall),
                 "api_key_configured": bool(config.get("api_key")),
                 "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
@@ -1042,6 +1068,7 @@ class LocalExecutor:
                         "connection_name": str(item.get("connection_name") or ""),
                         "display_name": str(item.get("display_name") or ""),
                         "purpose": str(item.get("purpose") or ""),
+                        "model_kind": _model_kind(item, provider, recall),
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
@@ -1060,7 +1087,7 @@ class LocalExecutor:
             raise ProviderError("unsupported provider_id")
         allowed = {
             "profile_id", "source_profile_id", "base_url", "api_key", "connection_name",
-            "model", "display_name", "purpose", "vision_enabled", "stream_enabled",
+            "model", "display_name", "purpose", "model_kind", "vision_enabled", "stream_enabled",
         }
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
@@ -1095,6 +1122,11 @@ class LocalExecutor:
             if not isinstance(value, str) or len(value) > limit or "\r" in value or "\n" in value:
                 raise ProviderError(f"invalid {field}")
             updated[field] = value.strip()
+        model_kind = settings.get("model_kind", model_previous.get("model_kind", ""))
+        if not isinstance(model_kind, str) or (model_kind and model_kind not in _MODEL_KINDS):
+            raise ProviderError("unsupported model_kind")
+        if model_kind:
+            updated["model_kind"] = model_kind
         vision_enabled = settings.get("vision_enabled", model_previous.get("vision_enabled", False))
         if not isinstance(vision_enabled, bool):
             raise ProviderError("vision_enabled must be true or false")
@@ -1140,7 +1172,7 @@ class LocalExecutor:
     async def use_profile(self, provider: str, profile_id: str) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS or not profile_id:
             raise ProviderError("saved configuration not found")
-        self._config(provider, profile_id, require=True)
+        self.validate_model_kind(provider, profile_id, "llm")
         self.saved[provider]["active_profile_id"] = profile_id
         self._save_settings()
         return await self.settings()

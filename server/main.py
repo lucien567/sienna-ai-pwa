@@ -342,6 +342,7 @@ class ProviderSettingsUpdate(BaseModel):
     connection_name: str = Field(default="", max_length=120)
     display_name: str = Field(default="", max_length=120)
     purpose: str = Field(default="", max_length=200)
+    model_kind: Literal["llm", "embedding", "reranker"] = "llm"
     vision_enabled: bool = False
     stream_enabled: bool = False
 
@@ -901,10 +902,24 @@ async def _memory_model_connections() -> list[dict]:
             {"provider": provider["provider_id"], "profile_id": profile["id"],
              "base_url": profile["base_url"], "model": profile["model"],
              "connection_name": profile.get("connection_name", ""),
-             "display_name": profile.get("display_name", "")}
+             "display_name": profile.get("display_name", ""),
+             "model_kind": profile.get("model_kind", "llm")}
             for profile in profiles if profile["base_url"] and profile["api_key_configured"]
         )
     return connections
+
+
+def _validate_text_model_selection(settings: dict, previous: dict) -> None:
+    route_fields = ("model_provider", "profile_id", "model")
+    provider, profile_id, model = (settings[field] for field in route_fields)
+    if provider not in {"anthropic_compatible", "openai_compatible"}:
+        return
+    try:
+        if any(settings[field] != previous.get(field) for field in route_fields):
+            local_executor.validate_model_kind(provider, profile_id, "llm")
+        local_executor.resolve_route(provider, profile_id, model)
+    except ProviderError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/relay/app/settings/memory-organizer")
@@ -920,11 +935,7 @@ async def get_memory_organizer_settings():
 @app.put("/relay/app/settings/memory-organizer")
 async def update_memory_organizer_settings(body: MemoryOrganizerSettings):
     settings = body.model_dump()
-    if body.model_provider in {"anthropic_compatible", "openai_compatible"}:
-        try:
-            local_executor.resolve_route(body.model_provider, body.profile_id, body.model)
-        except ProviderError as error:
-            raise HTTPException(status_code=422, detail=str(error)) from error
+    _validate_text_model_selection(settings, await asyncio.to_thread(organizer_settings, storage))
     await asyncio.to_thread(storage.save_memory_organizer_settings, settings)
     memory_organizer.wake()
     return {"settings": settings}
@@ -1142,10 +1153,15 @@ async def get_memory_recall_settings():
 @app.put("/relay/app/settings/memory-recall")
 async def update_memory_recall_settings(body: MemoryRecallSettings):
     settings = body.model_dump()
+    previous = await asyncio.to_thread(recall_settings, storage)
     try:
         for field, task in (("embedding", "embeddings"), ("reranker", "rerank")):
-            if settings[field]:
-                local_executor._recall_model_route(settings[field], task)
+            route = settings[field]
+            if route:
+                old_route = previous[field]
+                if not old_route or any(value != old_route.get(key, "") for key, value in route.items()):
+                    local_executor.validate_model_kind(route["provider"], route["profile_id"], field)
+                local_executor._recall_model_route(route, task)
     except ProviderError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     await asyncio.to_thread(storage.set_memory_recall_settings, settings)
@@ -1164,17 +1180,9 @@ async def update_summary_settings(body: SummarySettingsUpdate):
         raise HTTPException(status_code=422, detail="触发阈值需要大于最近原文与摘要目标之和")
     if not body.base_rules.strip():
         raise HTTPException(status_code=422, detail="基础规则不能为空")
-    if body.model_provider not in {"follow", "codex"}:
-        if body.model_provider == "claude_code_cli":
-            pass
-        else:
-            try:
-                local_executor.resolve_route(
-                    body.model_provider, body.profile_id, body.model,
-                )
-            except ProviderError as error:
-                raise HTTPException(status_code=422, detail=str(error)) from error
-    return {"summary": storage.set_summary_settings(body.model_dump())}
+    settings = body.model_dump()
+    _validate_text_model_selection(settings, storage.get_summary_settings())
+    return {"summary": storage.set_summary_settings(settings)}
 
 
 @app.get("/relay/app/conversations/{conversation_id}/summary")

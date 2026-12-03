@@ -1118,6 +1118,42 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                              ("Personal", "https://one.test/v1", "personal-key"))
             self.assertEqual(executor._config(provider)["id"], first["id"])
 
+    async def test_library_distinguishes_model_kinds_and_only_activates_language_models(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            path = root / "settings.json"
+            provider = "openai_compatible"
+            executor = LocalExecutor(storage, path, {})
+            settings = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://gateway.test/v1", "api_key": "key", "model": "chat",
+                "model_kind": "llm",
+            })
+            chat = next(item for item in settings if item["provider_id"] == provider)["profiles"][0]
+            await executor.update_settings(provider, {
+                "source_profile_id": chat["id"], "model": "opaque-vector-id", "model_kind": "embedding",
+            })
+            await executor.update_settings(provider, {
+                "source_profile_id": chat["id"], "model": "legacy-model", "purpose": "重排",
+            })
+            settings = await executor.update_settings(provider, {
+                "source_profile_id": chat["id"], "model": "legacy-opaque-model",
+            })
+            profiles = next(item for item in settings if item["provider_id"] == provider)["profiles"]
+            storage.set_memory_recall_settings({"embedding": {
+                "provider": provider, "profile_id": profiles[-1]["id"], "model": "",
+            }})
+            executor = LocalExecutor(storage, path, {})
+            settings = await executor.settings()
+            profiles = next(item for item in settings if item["provider_id"] == provider)["profiles"]
+            self.assertEqual([item["model_kind"] for item in profiles], ["llm", "embedding", "reranker", "embedding"])
+            await executor.use_profile(provider, chat["id"])
+            for item in profiles[1:]:
+                with self.assertRaises(ProviderError):
+                    await executor.use_profile(provider, item["id"])
+                executor.validate_model_kind(provider, item["id"], item["model_kind"])
+            self.assertEqual(executor.resolve_route(provider).model, "chat")
+
     async def test_models_share_connection_without_changing_active_model(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

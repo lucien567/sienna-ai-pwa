@@ -1295,6 +1295,62 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         rollback = await request("POST", path + "/rollback")
         self.assertEqual(rollback.json()["rolled_back"], 1)
 
+    async def test_model_library_routes_are_independent_and_reject_wrong_types(self):
+        from server.integrations import LocalExecutor
+        from server.main import (
+            MemoryOrganizerSettings, MemoryRecallSettings, SummarySettingsUpdate,
+            get_memory_recall_settings, update_memory_organizer_settings,
+            update_memory_recall_settings, update_summary_settings,
+        )
+        from fastapi import HTTPException
+
+        provider = "openai_compatible"
+        executor = LocalExecutor(self.storage, Path(self.temporary_directory.name) / "models.json", {})
+        profiles = {}
+        for model, kind in (
+            ("chat", "llm"), ("summary", "llm"), ("organize", "llm"),
+            ("vector", "embedding"), ("rank", "reranker"),
+        ):
+            saved = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://models.test/v1", "api_key": "test-key",
+                "model": model, "model_kind": kind,
+            })
+            config = next(item for item in saved if item["provider_id"] == provider)
+            profiles[model] = config["profiles"][-1]["id"]
+        await executor.use_profile(provider, profiles["chat"])
+
+        with (
+            patch("server.main.local_executor", executor),
+            patch("server.main.memory_organizer.wake"),
+            patch("server.main.memory_organizer.retry_index"),
+        ):
+            invalid = [
+                (update_summary_settings, SummarySettingsUpdate(
+                    base_rules="摘要", model_provider=provider, profile_id=profiles["vector"])),
+                (update_memory_organizer_settings, MemoryOrganizerSettings(
+                    model_provider=provider, profile_id=profiles["rank"])),
+                (update_memory_recall_settings, MemoryRecallSettings(
+                    embedding={"provider": provider, "profile_id": profiles["rank"]})),
+            ]
+            for update, body in invalid:
+                with self.assertRaises(HTTPException) as error:
+                    await update(body)
+                self.assertEqual(error.exception.status_code, 422)
+            await update_summary_settings(SummarySettingsUpdate(
+                base_rules="摘要", model_provider=provider, profile_id=profiles["summary"]))
+            await update_memory_organizer_settings(MemoryOrganizerSettings(
+                model_provider=provider, profile_id=profiles["organize"]))
+            await update_memory_recall_settings(MemoryRecallSettings(
+                embedding={"provider": provider, "profile_id": profiles["vector"]},
+                reranker={"provider": provider, "profile_id": profiles["rank"]},
+            ))
+            recall = await get_memory_recall_settings()
+        self.assertEqual(recall["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
+        self.assertEqual(recall["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
+        self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
+        self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
+        self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
+
     async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
         from server.main import (
             MemoryOrganizerSettings, OrganizerConversationSettings,

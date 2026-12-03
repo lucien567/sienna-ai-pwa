@@ -142,6 +142,8 @@ function modelConnectionLabel(config, profile) {
   return [profile.connection_name, address].filter(Boolean).join(" · ");
 }
 
+const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
+
 function availableChatModels() {
   const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
@@ -164,7 +166,7 @@ function availableChatModels() {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured) continue;
+      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm")) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
@@ -179,40 +181,41 @@ function availableChatModels() {
   return items;
 }
 
-function summaryModelValue(item) {
-  return JSON.stringify({
+function textModelSelection(value) {
+  return value === "follow"
+    ? {model_provider: "follow", model: "", profile_id: ""}
+    : JSON.parse(value);
+}
+
+function renderTextModelSelect(field, settings, followLabel, items = availableChatModels()) {
+  const selection = item => JSON.stringify({
     model_provider: item.provider_id,
-    model: item.model || "",
+    model: item.profile_id ? "" : item.model || "",
     profile_id: item.profile_id || "",
   });
+  field.replaceChildren(new Option(followLabel, "follow"), ...items.map(item =>
+    new Option([item.provider_label, item.display_name, item.connection_label].filter(Boolean).join(" · "), selection(item)),
+  ));
+  const provider = settings.model_provider || "follow";
+  if (provider === "follow") {
+    field.value = "follow";
+    return;
+  }
+  const matched = items.find(item => item.provider_id === provider
+    && (item.profile_id || "") === (settings.profile_id || "")
+    && ((!settings.model && settings.profile_id) || (item.model || "") === (settings.model || "")));
+  const selected = matched ? selection(matched) : JSON.stringify({
+    model_provider: provider, model: settings.model || "", profile_id: settings.profile_id || "",
+  });
+  if (![...field.options].some(option => option.value === selected)) {
+    field.append(new Option(settings.model ? `先前选择 · ${settings.model}` : "先前选择的模型", selected));
+  }
+  field.value = selected;
 }
 
 function renderSummaryModelSettings() {
   const field = document.querySelector("#summaryModelSelect");
-  if (!field) return;
-  const follow = document.createElement("option");
-  follow.value = "follow";
-  follow.textContent = "跟随当前会话模型";
-  const choices = availableChatModels().map(item => {
-    const option = document.createElement("option");
-    option.value = summaryModelValue(item);
-    option.textContent = [item.provider_label, item.display_name, item.connection_label].filter(Boolean).join(" · ");
-    return option;
-  });
-  field.replaceChildren(follow, ...choices);
-  const configured = {
-    model_provider: summarySettingsData.model_provider || "follow",
-    model: summarySettingsData.model || "",
-    profile_id: summarySettingsData.profile_id || "",
-  };
-  const selected = configured.model_provider === "follow" ? "follow" : JSON.stringify(configured);
-  if (![...field.options].some(option => option.value === selected)) {
-    const missing = document.createElement("option");
-    missing.value = selected;
-    missing.textContent = "先前选择的模型（当前未在模型列表）";
-    field.append(missing);
-  }
-  field.value = selected;
+  if (field) renderTextModelSelect(field, summarySettingsData, "跟随当前会话模型");
 }
 
 document.querySelector("#saveSummaryModel").addEventListener("click", async () => {
@@ -222,9 +225,7 @@ document.querySelector("#saveSummaryModel").addEventListener("click", async () =
   button.disabled = true;
   notice.textContent = "正在保存摘要模型…";
   try {
-    const selection = field.value === "follow"
-      ? {model_provider: "follow", model: "", profile_id: ""}
-      : JSON.parse(field.value);
+    const selection = textModelSelection(field.value);
     // Read the latest settings so this selection never overwrites rules
     // saved from the separate memory-summary screen.
     const original = await fetch(`${API}/app/settings/summary`);
@@ -440,22 +441,29 @@ async function loadMemoryRecallSettings() {
     fields.enabled.checked = saved.enabled;
     fields.scope.value = saved.scope;
     recallNumberFields.forEach(key => { fields[key].value = saved[key]; });
-    const connectionKey = route => `${route.provider}:${route.profile_id}`;
     for (const key of recallModelFields) {
-      const stored = saved[key];
-      fields[key].replaceChildren(new Option(key === "embedding" ? "仅关键词检索" : "使用本地排序", ""));
-      for (const connection of connections) {
-        fields[key].append(new Option(memoryModelOptionLabel(connection), connectionKey(connection)));
-      }
-      if (stored && !connections.some(connection => connectionKey(connection) === connectionKey(stored))) {
-        fields[key].append(new Option("原连接不可用", connectionKey(stored)));
-      }
-      fields[key].value = stored ? connectionKey(stored) : "";
-      fields[`${key}_model`].value = stored?.model || "";
+      renderRecallModelSelect(fields[key], key, saved[key], connections);
     }
     fieldset.disabled = false;
     status.textContent = "";
   } catch (error) { status.textContent = error.message; }
+}
+
+function renderRecallModelSelect(field, kind, stored, connections) {
+  const routeValue = (item, model = "") => JSON.stringify({
+    provider: item.provider, profile_id: item.profile_id || "", model,
+  });
+  const choices = connections.filter(connection => connection.model_kind === kind);
+  field.replaceChildren(
+    new Option(kind === "embedding" ? "仅关键词检索" : "使用本地排序", ""),
+    ...choices.map(connection => new Option(memoryModelOptionLabel(connection), routeValue(connection))),
+  );
+  if (!stored) return;
+  const match = choices.find(connection => connection.provider === stored.provider
+    && connection.profile_id === (stored.profile_id || "") && (!stored.model || connection.model === stored.model));
+  const value = match ? routeValue(match) : routeValue(stored, stored.model || "");
+  if (!match) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
+  field.value = value;
 }
 
 memoryRecallForm?.addEventListener("submit", async event => {
@@ -466,8 +474,7 @@ memoryRecallForm?.addEventListener("submit", async event => {
   const settings = { enabled: fields.enabled.checked, scope: fields.scope.value };
   for (const key of recallNumberFields) settings[key] = fields[key].valueAsNumber;
   for (const key of recallModelFields) {
-    const [provider, profile_id] = fields[key].value.split(":");
-    settings[key] = provider ? { provider, profile_id, model: fields[`${key}_model`].value.trim() } : null;
+    settings[key] = fields[key].value ? JSON.parse(fields[key].value) : null;
   }
   fieldset.disabled = true;
   status.textContent = "正在保存…";
@@ -520,7 +527,7 @@ function renderModelConnectionOverview() {
         connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
           name: profile.display_name || profile.model || "未命名模型",
-          sub: [profile.display_name && profile.model, profile.purpose].filter(Boolean).join(" · "),
+          sub: [MODEL_KIND_LABELS[profile.model_kind || "llm"], profile.display_name && profile.model, profile.purpose].filter(Boolean).join(" · "),
           current: providerId === id && saved.active_profile_id === profile.id });
       }
     } else {
@@ -582,7 +589,11 @@ function renderModelConnectionOverview() {
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
-  document.querySelector("#useProvider").disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
+  const selected = settingsData.find(item => item.provider_id === selectedProvider)
+    ?.profiles?.find(profile => profile.id === selectedProfile);
+  const useButton = document.querySelector("#useProvider");
+  useButton.classList.toggle("hidden", Boolean(selected?.model_kind && selected.model_kind !== "llm"));
+  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
 }
 
 function showSettingsProviders() {
@@ -683,6 +694,7 @@ function showProfileFields() {
   document.querySelector("#apiConnectionName").value = profile?.connection_name || "";
   document.querySelector("#apiModelName").value = profile?.display_name || "";
   document.querySelector("#apiModelPurpose").value = profile?.purpose || "";
+  document.querySelector("#apiModelKind").value = profile?.model_kind || "llm";
   document.querySelector("#saveApiConnection").classList.toggle("hidden", !profile);
   document.querySelector("#saveSettings").textContent = profile ? "保存模型配置" : "保存连接和首个模型";
   baseUrl.readOnly = false;
@@ -1402,6 +1414,7 @@ addConnectionModel.addEventListener("click", () => {
   apiModelId.value = "";
   document.querySelector("#apiModelName").value = "";
   document.querySelector("#apiModelPurpose").value = "";
+  document.querySelector("#apiModelKind").value = "llm";
   document.querySelector("#visionEnabled").checked = false;
   document.querySelector("#apiStreamEnabled").checked = false;
   document.querySelector("#saveSettings").textContent = "保存新模型";
@@ -1665,6 +1678,7 @@ async function saveModelSettings(connectionOnly = false) {
         model: apiModelId.value.trim(),
         display_name: document.querySelector("#apiModelName").value.trim(),
         purpose: document.querySelector("#apiModelPurpose").value.trim(),
+        model_kind: document.querySelector("#apiModelKind").value,
         vision_enabled: document.querySelector("#visionEnabled").checked,
         stream_enabled: document.querySelector("#apiStreamEnabled").checked,
       });
@@ -1749,19 +1763,14 @@ async function loadMemoryOrganizerSettings() {
   conversationOrganizerForm.querySelector("fieldset").disabled = true;
   status.textContent = "加载中…";
   try {
-    const { settings, connections, conversations } = await organizerRequest(organizerPath);
+    const [{ settings, conversations }] = await Promise.all([
+      organizerRequest(organizerPath), refreshModelPickerSettings(),
+    ]);
     fields.enabled.checked = settings.enabled;
-    for (const key of ["trigger_tokens", "idle_seconds", "model", "rules"]) fields[key].value = settings[key];
-    const route = [settings.model_provider, settings.profile_id].join(":");
-    fields.route.replaceChildren(new Option("跟随会话模型", "follow:"),
-      new Option("Codex 本地", "codex:"), new Option("Claude Code CLI", "claude_code_cli:"));
-    for (const connection of connections) {
-      fields.route.add(new Option(memoryModelOptionLabel(connection), connection.provider + ":" + connection.profile_id));
-    }
-    if (![...fields.route.options].some(option => option.value === route)) {
-      fields.route.add(new Option("原连接不可用", route));
-    }
-    fields.route.value = route;
+    for (const key of ["trigger_tokens", "idle_seconds", "rules"]) fields[key].value = settings[key];
+    const items = availableChatModels();
+    if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
+    renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
     const selected = picker.value;
     picker.replaceChildren(...conversations.map(row => new Option(row.title, row.id)));
     if (conversations.some(row => row.id === selected)) picker.value = selected;
@@ -1776,14 +1785,14 @@ memoryOrganizerForm?.addEventListener("submit", async event => {
   const fields = memoryOrganizerForm.elements;
   const fieldset = memoryOrganizerForm.querySelector("fieldset");
   const status = document.querySelector("#memoryOrganizerStatus");
-  const [model_provider, profile_id] = fields.route.value.split(":");
+  const selection = textModelSelection(fields.route.value);
   fieldset.disabled = true;
   status.textContent = "正在保存…";
   try {
     await organizerRequest(organizerPath, "PUT", {
-      enabled: fields.enabled.checked, model_provider, profile_id,
+      enabled: fields.enabled.checked, ...selection,
       trigger_tokens: fields.trigger_tokens.valueAsNumber, idle_seconds: fields.idle_seconds.valueAsNumber,
-      model: fields.model.value.trim(), rules: fields.rules.value,
+      rules: fields.rules.value,
     });
     status.textContent = "已保存";
   } catch (error) { status.textContent = error.message; }
