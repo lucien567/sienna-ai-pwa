@@ -350,6 +350,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory");
 }
 
+import { createMindUI } from "./mind-ui.js?v=1";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -848,6 +849,7 @@ function renderMemoryInjectionDetail(record) {
   const dream = items.find(item => item.classification === "xinchao_section" && item.source_id === "dream_residue");
   const crossSpace = items.find(item => item.classification === "space_context");
   const nativeRecall = items.find(item => item.classification === "native_memory_recall");
+  const coreSelected = items.filter(item => item.classification === "core_memory" && item.selection_status === "selected");
   const nativeSelected = items.filter(item => item.classification === "native_long_term_memory" && item.selection_status === "selected");
   const longTermItems = items.filter(item => item.classification === "long_term_memory" && item.selection_status === "selected");
   const handled = new Set([envelope, now, dynamic, continuity, dream, crossSpace, ...longTermItems].filter(Boolean));
@@ -876,6 +878,10 @@ function renderMemoryInjectionDetail(record) {
   if (record.delivery_note) conclusion.append(memoryElement("p", "memory-note", record.delivery_note));
   if (record.error) conclusion.append(memoryElement("p", "memory-error", record.error));
   memoryDetailBody.append(conclusion);
+  const coreSection = memoryElement("details", "memory-detail-section memory-module-card");
+  coreSection.append(memoryCardSummary("核心记忆", `${coreSelected.filter(item => item.injection_attempted_at).length} 条已尝试带入 / ${coreSelected.length} 条选中`));
+  for (const item of coreSelected) coreSection.append(memoryModuleDrawer(item.title || "核心记忆", item, record));
+  memoryDetailBody.append(coreSection);
 
   const heart = memoryElement("details", "memory-detail-section memory-module-card");
   heart.append(
@@ -1320,7 +1326,8 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "记忆中心", library: "长期记忆", recent: "近期记忆", organizer: "自动整理",
+  overview: "内心地层", library: "地层档案", recent: "近期记忆", organizer: "自动整理",
+  thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
 };
 let memoryPage = "overview";
@@ -1338,7 +1345,12 @@ function showMemoryPage(page) {
   view.scrollTop = 0;
   document.querySelector("#memoryTitle").textContent = MEMORY_PAGES[page];
   document.querySelector("#memoryBack").setAttribute("aria-label", page === "overview" ? "返回上一级" : "返回记忆中心");
-  if (page === "library") loadMemoryLibrary();
+  if (page === "overview") void mind.overview();
+  if (page === "library") { mind.libraryTabs(); void loadMemoryLibrary(); }
+  if (page === "thoughts") void mind.thoughts();
+  if (page === "inside") void mind.inside();
+  if (page === "actions") void mind.actions();
+  if (page === "mind-settings") void mind.settingsPage();
   if (page === "recent") loadRecentMemory();
   if (page === "organizer") loadMemoryOrganizerSettings();
   if (page === "recall") {
@@ -1460,6 +1472,55 @@ let libraryCursor = null;
 let libraryRequest = 0;
 let libraryQuery = "";
 
+const ROCK_TYPE_LABELS = { memory: "经历", feel: "感受", dream: "梦境", knowledge: "知识" };
+const ROCK_MOOD_LABELS = { warm:"温柔", sweet:"甜", calm:"平静", flutter:"心动", fire:"燃", hope:"期待", joy:"快乐", yearn:"想她", fresh:"清新", rain:"低落", night:"夜深", weary:"累", stuffy:"闷", grit:"咬牙", jolt:"惊", ache:"委屈", awkward:"尴尬", sour:"酸", anger:"气", grieve:"难受" };
+function rockTypeLabel(item) { return ROCK_TYPE_LABELS[item.memory_type] || "经历"; }
+
+async function loadCoreLibrary(list) {
+  const section = memoryElement("details", "memory-detail-section");
+  section.append(memoryElement("summary", "", "核心记忆（基岩）"));
+  list.append(section);
+  try {
+    const {items} = await memoryCenterRequest("core");
+    for (const item of items) {
+      const card = memoryElement("details", "memory-item");
+      card.append(memoryElement("summary", "", `#${item.id} · v${item.version} · ${item.active ? "有效" : "已归档"}`),
+        memoryTextBlock("正文", item.content, ""), memoryTextBlock("修改原因", item.reason, ""),
+        memoryTextBlock("来源消息 ID", item.source_ids, ""));
+      const history = memoryElement("button", "", "查看历史与恢复");
+      history.type = "button";
+      history.addEventListener("click", async () => {
+        try {
+          const result = await memoryCenterRequest("core/" + item.id + "/history");
+          const panel = memoryElement("div", "");
+          for (const version of result.items) {
+            const entry = memoryElement("details", "memory-item");
+            entry.append(memoryElement("summary", "", "版本 " + version.version + " · " + version.changed_at),
+              memoryTextBlock("正文", version.content, ""), memoryTextBlock("原因", version.reason, ""),
+              memoryTextBlock("来源", version.source_ids, ""));
+            if (version.version !== item.version) {
+              const restore = memoryElement("button", "", "恢复此版本");
+              restore.type = "button";
+              restore.addEventListener("click", async () => {
+                try {
+                  await memoryCenterRequest("core/" + item.id + "/restore/" + version.version + "?expected_version=" + item.version, "POST");
+                  await loadMemoryLibrary();
+                } catch (error) { entry.append(memoryElement("p", "memory-error", error.message)); }
+              });
+              entry.append(restore);
+            }
+            panel.append(entry);
+          }
+          history.replaceWith(panel);
+        } catch (error) { card.append(memoryElement("p", "memory-error", error.message)); }
+      });
+      card.append(history);
+      section.append(card);
+    }
+    if (!items.length) section.append(memoryElement("p", "muted", "暂无核心记忆"));
+  } catch (error) { section.append(memoryElement("p", "memory-error", error.message)); }
+}
+
 async function loadMemoryLibrary(append = false) {
   if (append && !libraryCursor) return;
   const request = ++libraryRequest;
@@ -1470,19 +1531,27 @@ async function loadMemoryLibrary(append = false) {
     libraryQuery = librarySearch.elements.query.value.trim();
     libraryCursor = null;
     list.replaceChildren();
+    await mind.loadRegistry();
+    if (!mind.category && !mind.layer && !libraryQuery) await loadCoreLibrary(list);
+    if (request !== libraryRequest) return;
+    list.append(memoryElement("h4", "", mind.category ? ROCK_TYPE_LABELS[mind.category] : "普通长期记忆"));
   }
-  const params = new URLSearchParams({ query: libraryQuery });
+  const params = new URLSearchParams({ query: libraryQuery, category: mind.category, layer: mind.layer });
   if (libraryCursor) params.set("before_id", libraryCursor);
   status.textContent = "正在读取长期记忆…";
   try {
     const { items, next_cursor: next } = await memoryCenterRequest("library?" + params);
     if (request !== libraryRequest) return;
     for (const item of items) {
-      const card = memoryElement("button", "memory-record");
-      card.type = "button";
+      const card = memoryElement("button", "memory-record mind-card");
+      card.type = "button"; card.dataset.layer = item.layer || "";
+      const mood = mind.registry?.moods?.[item.mood];
+      if (mood?.color) card.style.borderLeft = "4px solid " + mood.color;
       card.append(memoryElement("span", "memory-record-meta",
-        (item.kind === "state" ? "当前状态" : "经历") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
-      memoryElement("span", "memory-source-text", item.excerpt));
+        rockTypeLabel(item) + (item.mood ? " · " + mind.label(item.mood) : "") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
+      ...(item.title ? [memoryElement("strong", "", item.title)] : []),
+      memoryElement("span", "memory-source-text", item.excerpt),
+      memoryElement("span", "mind-caption", `${item.pinned ? "钉选 · " : ""}权重 ${Number(item.weight ?? .5).toFixed(2)} · 浮现 ${item.surface_count || 0} 次`));
       card.addEventListener("click", () => openLibraryMemory(item.id, card));
       list.append(card);
     }
@@ -1518,27 +1587,30 @@ async function showLibraryRecord(stage, id) {
 
 function renderLibraryRecord(stage, record) {
   const actions = memoryElement("div", "memory-panel-actions");
-  const edit = memoryElement("button", "secondary-button", "编辑");
-  const remove = memoryElement("button", "secondary-button", "删除");
   const status = memoryElement("p", "memory-error");
   status.setAttribute("role", "status");
-  edit.type = remove.type = "button";
-  edit.addEventListener("click", () => renderLibraryEditor(stage, record));
-  remove.addEventListener("click", async () => {
-    if (!window.confirm("删除这条长期记忆及其关联的记忆版本？聊天和共读原文会保留。")) return;
-    edit.disabled = remove.disabled = true;
-    try {
-      await memoryCenterRequest("library/" + record.id + "?" + new URLSearchParams({ edit_version: record.edit_version }), "DELETE");
-      if (stage.isConnected) memoryDetailDialog.close();
-      loadMemoryLibrary();
-    } catch (error) {
-      status.textContent = error.message;
-      edit.disabled = remove.disabled = false;
-    }
-  });
-  actions.append(edit, remove);
+  for (const [key, label] of [["pinned", record.pinned ? "取消钉选" : "钉选"], ["archived", record.archived ? "恢复" : "归档"]]) {
+    const button = memoryElement("button", "secondary-button", label);
+    button.type = "button";
+    button.addEventListener("click", async () => {
+      button.disabled = true;
+      try {
+        await memoryCenterRequest("library/" + record.id + "/management?" + new URLSearchParams({[key]: !record[key]}), "PATCH");
+        await showLibraryRecord(stage, record.id);
+        loadMemoryLibrary();
+      } catch (error) { status.textContent = error.message; button.disabled = false; }
+    });
+    actions.append(button);
+  }
   stage.replaceChildren(memoryFacts([
-    ["类型", record.kind === "state" ? "当前状态" : "经历"],
+    ["类型", rockTypeLabel(record)],
+    ["地层", ({pinned:"钉选",active:"活跃",faded:"淡了",sleeping:"沉睡",archived:"归档"})[record.layer] || ""],
+    ["浮现次数", record.surface_count || 0],
+    ["情绪", record.mood ? mind.label(record.mood) : "未记录"],
+    ...(record.intensity == null ? [] : [["情绪强度", record.intensity]]),
+    ...(record.weight == null ? [] : [["重要度", record.weight]]),
+    ...(record.pinned == null ? [] : [["置顶", record.pinned ? "是" : "否"]]),
+    ...(record.title ? [["标题", record.title]] : []),
     ["原始日期", record.occurred_at || record.created_at],
     ["来源系统", record.source || ""],
   ]), memoryTextBlock("完整正文", record.content), actions, status);
@@ -1562,68 +1634,15 @@ function renderLibraryRecord(stage, record) {
   }
 }
 
-function renderLibraryEditor(stage, record) {
-  const editor = memoryElement("form", "memory-library-editor");
-  const label = memoryElement("label", "", "记忆正文");
-  const text = document.createElement("textarea");
-  text.rows = 8;
-  text.required = true;
-  text.value = record?.content || "";
-  const original = text.value;
-  if (!record) text.maxLength = 2000;
-  label.append(text);
-  editor.append(label);
-  const kind = document.createElement("select");
-  if (!record) {
-    const kindLabel = memoryElement("label", "", "记忆类型");
-    kind.append(new Option("经历", "experience"), new Option("当前状态", "state"));
-    kindLabel.append(kind);
-    editor.append(kindLabel);
-  }
-  const actions = memoryElement("div", "memory-panel-actions");
-  const save = memoryElement("button", "secondary-button", "保存");
-  const cancel = memoryElement("button", "secondary-button", "取消");
-  cancel.type = "button";
-  cancel.addEventListener("click", () => {
-    if (record) renderLibraryRecord(stage, record);
-    else memoryDetailDialog.close();
-  });
-  actions.append(save, cancel);
-  const status = memoryElement("p", "memory-error");
-  status.setAttribute("role", "status");
-  editor.append(actions, status);
-  editor.addEventListener("submit", async event => {
-    event.preventDefault();
-    if (!text.value.trim()) { status.textContent = "请输入记忆正文"; return; }
-    save.disabled = cancel.disabled = true;
-    try {
-      const result = record
-        ? await memoryCenterRequest("library/" + record.id, "PUT", {
-          content: original === text.value ? record.content : text.value, edit_version: record.edit_version,
-        })
-        : await memoryCenterRequest("library", "POST", { content: text.value, kind: kind.value });
-      if (stage.isConnected) await showLibraryRecord(stage, result.id);
-      loadMemoryLibrary();
-    } catch (error) {
-      status.textContent = error.message;
-    } finally {
-      save.disabled = cancel.disabled = false;
-    }
-  });
-  stage.replaceChildren(editor);
-}
-
 librarySearch?.addEventListener("submit", event => {
   event.preventDefault();
   loadMemoryLibrary();
 });
 libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
-document.querySelector("#newLibraryMemory")?.addEventListener("click", event => {
-  beginMemoryDetail("新增长期记忆", event.currentTarget);
-  const stage = memoryElement("div", "memory-library-detail");
-  memoryDetailBody.replaceChildren(stage);
-  renderLibraryEditor(stage, null);
-});
+document.querySelector("#newLibraryMemory")?.classList.add("hidden");
+
+const mind = createMindUI({api: API, headers: auth, formatTime: formatMemoryTime, openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary()});
+document.querySelectorAll("[data-mind-type]").forEach(b=>b.addEventListener("click",()=>mind.setCategory(b.dataset.mindType)));
 function updateHomeTime() {
   const now = new Date();
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
@@ -2051,8 +2070,8 @@ function showSettingsCategory(category = "") {
 }
 
 const memoryRecallForm = document.querySelector("#memoryRecallForm");
-const recallModelFields = ["embedding", "reranker"];
-const recallNumberFields = ["candidate_count", "min_relevance", "token_budget", "timeout_ms", "cooldown_seconds"];
+const recallModelFields = ["embedding"];
+const recallNumberFields = ["token_budget", "timeout_ms"];
 
 async function loadMemoryRecallSettings() {
   const fieldset = memoryRecallForm.querySelector("fieldset");
@@ -4492,7 +4511,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ].filter(Boolean);
     usageLine.textContent = summary.join(" · ");
   }
-  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...(usageLine ? [usageLine] : []), tools);
+  const inside = message.from === "ai" ? (message.meta?.presentation?.inside || []).map(mind.insideCard) : [];
+  const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
+  content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

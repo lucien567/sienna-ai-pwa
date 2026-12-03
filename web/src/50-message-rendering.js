@@ -520,7 +520,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ].filter(Boolean);
     usageLine.textContent = summary.join(" · ");
   }
-  content.replaceChildren(...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...(usageLine ? [usageLine] : []), tools);
+  const inside = message.from === "ai" ? (message.meta?.presentation?.inside || []).map(mind.insideCard) : [];
+  const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
+  content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

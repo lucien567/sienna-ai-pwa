@@ -1,3 +1,4 @@
+import { createMindUI } from "./mind-ui.js?v=1";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -973,7 +974,8 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "记忆中心", library: "长期记忆", recent: "近期记忆", organizer: "自动整理",
+  overview: "内心地层", library: "地层档案", recent: "近期记忆", organizer: "自动整理",
+  thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
 };
 let memoryPage = "overview";
@@ -991,7 +993,12 @@ function showMemoryPage(page) {
   view.scrollTop = 0;
   document.querySelector("#memoryTitle").textContent = MEMORY_PAGES[page];
   document.querySelector("#memoryBack").setAttribute("aria-label", page === "overview" ? "返回上一级" : "返回记忆中心");
-  if (page === "library") loadMemoryLibrary();
+  if (page === "overview") void mind.overview();
+  if (page === "library") { mind.libraryTabs(); void loadMemoryLibrary(); }
+  if (page === "thoughts") void mind.thoughts();
+  if (page === "inside") void mind.inside();
+  if (page === "actions") void mind.actions();
+  if (page === "mind-settings") void mind.settingsPage();
   if (page === "recent") loadRecentMemory();
   if (page === "organizer") loadMemoryOrganizerSettings();
   if (page === "recall") {
@@ -1172,22 +1179,27 @@ async function loadMemoryLibrary(append = false) {
     libraryQuery = librarySearch.elements.query.value.trim();
     libraryCursor = null;
     list.replaceChildren();
-    await loadCoreLibrary(list);
+    await mind.loadRegistry();
+    if (!mind.category && !mind.layer && !libraryQuery) await loadCoreLibrary(list);
     if (request !== libraryRequest) return;
-    list.append(memoryElement("h4", "", "普通长期记忆（岩层）"));
+    list.append(memoryElement("h4", "", mind.category ? ROCK_TYPE_LABELS[mind.category] : "普通长期记忆"));
   }
-  const params = new URLSearchParams({ query: libraryQuery });
+  const params = new URLSearchParams({ query: libraryQuery, category: mind.category, layer: mind.layer });
   if (libraryCursor) params.set("before_id", libraryCursor);
   status.textContent = "正在读取长期记忆…";
   try {
     const { items, next_cursor: next } = await memoryCenterRequest("library?" + params);
     if (request !== libraryRequest) return;
     for (const item of items) {
-      const card = memoryElement("button", "memory-record");
-      card.type = "button";
+      const card = memoryElement("button", "memory-record mind-card");
+      card.type = "button"; card.dataset.layer = item.layer || "";
+      const mood = mind.registry?.moods?.[item.mood];
+      if (mood?.color) card.style.borderLeft = "4px solid " + mood.color;
       card.append(memoryElement("span", "memory-record-meta",
-        rockTypeLabel(item) + (item.mood ? " · " + ROCK_MOOD_LABELS[item.mood] : "") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
-      memoryElement("span", "memory-source-text", item.excerpt));
+        rockTypeLabel(item) + (item.mood ? " · " + mind.label(item.mood) : "") + " · " + formatMemoryTime(item.occurred_at || item.created_at)),
+      ...(item.title ? [memoryElement("strong", "", item.title)] : []),
+      memoryElement("span", "memory-source-text", item.excerpt),
+      memoryElement("span", "mind-caption", `${item.pinned ? "钉选 · " : ""}权重 ${Number(item.weight ?? .5).toFixed(2)} · 浮现 ${item.surface_count || 0} 次`));
       card.addEventListener("click", () => openLibraryMemory(item.id, card));
       list.append(card);
     }
@@ -1242,7 +1254,7 @@ function renderLibraryRecord(stage, record) {
     ["类型", rockTypeLabel(record)],
     ["地层", ({pinned:"钉选",active:"活跃",faded:"淡了",sleeping:"沉睡",archived:"归档"})[record.layer] || ""],
     ["浮现次数", record.surface_count || 0],
-    ["情绪", record.mood ? ROCK_MOOD_LABELS[record.mood] : "未记录"],
+    ["情绪", record.mood ? mind.label(record.mood) : "未记录"],
     ...(record.intensity == null ? [] : [["情绪强度", record.intensity]]),
     ...(record.weight == null ? [] : [["重要度", record.weight]]),
     ...(record.pinned == null ? [] : [["置顶", record.pinned ? "是" : "否"]]),
@@ -1276,3 +1288,6 @@ librarySearch?.addEventListener("submit", event => {
 });
 libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
 document.querySelector("#newLibraryMemory")?.classList.add("hidden");
+
+const mind = createMindUI({api: API, headers: auth, formatTime: formatMemoryTime, openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary()});
+document.querySelectorAll("[data-mind-type]").forEach(b=>b.addEventListener("click",()=>mind.setCategory(b.dataset.mindType)));
