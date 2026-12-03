@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=129">
+  <link rel="stylesheet" href="app.css?v=130">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -166,6 +166,7 @@
           <nav class="connection-service-links" aria-label="连接与服务分类">
             <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>对话模型</strong><small>模型选择、已保存连接、API 配置</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="recall"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="organizer"><span class="connection-service-icon" aria-hidden="true">≡</span><span><strong>记忆整理</strong><small>整理规则与运行记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
         </section>
@@ -191,6 +192,32 @@
               <button class="secondary-button" type="submit">保存设置</button>
             </fieldset>
             <p class="muted" role="status" id="memoryRecallStatus"></p>
+          </form>
+        </section>
+        <section class="settings-section hidden" data-settings-category="organizer">
+          <form id="memoryOrganizerForm">
+            <fieldset disabled>
+              <label><input type="checkbox" name="enabled"> 自动整理长期记忆</label>
+              <label>待整理内容达到多少 Token 时运行 <input type="number" name="trigger_tokens" min="128" max="8000" required></label>
+              <label>会话空闲多少秒后运行 <input type="number" name="idle_seconds" min="30" max="86400" required></label>
+              <label>整理模型连接 <select name="route"></select></label>
+              <label>模型 ID（可留空） <input name="model" maxlength="200"></label>
+              <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
+              <button class="secondary-button" type="submit">保存设置</button>
+            </fieldset>
+            <p class="muted" role="status" id="memoryOrganizerStatus"></p>
+          </form>
+          <form id="conversationOrganizerForm">
+            <h2>会话整理</h2>
+            <label>会话 <select name="conversation" disabled></select></label>
+            <fieldset disabled>
+              <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
+              <button class="secondary-button" type="submit">保存要求</button>
+              <button class="secondary-button" type="button" name="run">立即整理</button>
+              <button class="secondary-button" type="button" name="refresh">刷新记录</button>
+            </fieldset>
+            <p class="muted" role="status" id="conversationOrganizerStatus"></p>
+            <ul id="memoryOrganizerRuns"></ul>
           </form>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
@@ -726,6 +753,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=149"></script>
+  <script type="module" src="app.js?v=150"></script>
 </body>
 </html>

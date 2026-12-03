@@ -40,6 +40,14 @@ def _unit_vector(value) -> list[float]:
     return [number / norm for number in vector]
 
 
+def _response_vectors(raw, size: int) -> dict[int, list[float]]:
+    data = raw["data"]
+    vectors = {int(item["index"]): _unit_vector(item["embedding"]) for item in data}
+    if len(data) != size or set(vectors) != set(range(size)) or len({len(v) for v in vectors.values()}) != 1:
+        raise ValueError("invalid embedding response")
+    return vectors
+
+
 def _cosine(left: list[float], right: list[float]) -> float:
     if len(left) != len(right):
         return 0.0
@@ -133,9 +141,7 @@ class MemoryRecall:
         payload = {"input": [*queries, *(row["content"] for row in missing)]}
         raw = await self._by(deadline, self.model, route, "embeddings", payload,
                              max(.01, deadline - asyncio.get_running_loop().time()))
-        vectors = {int(item["index"]): _unit_vector(item["embedding"]) for item in raw["data"]}
-        if set(vectors) != set(range(len(payload["input"]))) or len({len(v) for v in vectors.values()}) != 1:
-            raise ValueError("invalid embedding response")
+        vectors = _response_vectors(raw, len(payload["input"]))
         entries = []
         for index, row in enumerate(missing, start=len(queries)):
             vector = vectors[index]
@@ -144,6 +150,22 @@ class MemoryRecall:
         if entries:
             await self._by(deadline, asyncio.to_thread, self.storage.save_memory_vectors, key, entries)
         return vectors[0], vectors[len(queries) - 1], cached
+
+    async def refresh_index(self) -> int:
+        options = await asyncio.to_thread(recall_settings, self.storage)
+        route = options["embedding"]
+        if not route or self.index_key is None or self.model is None:
+            return 0
+        key = self.index_key(route)
+        pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
+        if not pending:
+            return 0
+        raw = await self.model(route, "embeddings", {"input": [row["content"] for row in pending]}, 20)
+        vectors = _response_vectors(raw, len(pending))
+        await asyncio.to_thread(self.storage.save_memory_vectors, key, [
+            (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
+        ])
+        return len(pending)
 
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
                      follow_up: bool = False, excluded_sources: set[str] | None = None) -> list[dict]:
@@ -221,8 +243,8 @@ class MemoryRecall:
         seen = set()
         for row in ranked:
             content_key = "".join(row["content"].casefold().split())
-            source = str(row["source_message_id"])
-            if content_key in seen or source in excluded_sources or row["id"] in recent_ids:
+            sources = {str(row["source_message_id"]), *(str(value) for value in json.loads(row["linked_source_ids"]))}
+            if content_key in seen or sources & excluded_sources or row["id"] in recent_ids:
                 continue
             seen.add(content_key)
             candidates.append(row)

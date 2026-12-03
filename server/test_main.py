@@ -1205,6 +1205,29 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
+    async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
+        from server.main import (
+            MemoryOrganizerSettings, OrganizerConversationSettings,
+            get_conversation_memory_organizer, queue_conversation_memory_organizer,
+            update_conversation_memory_organizer, update_memory_organizer_settings,
+        )
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.set_summary_additional_prompt("main", "摘要规则")
+        self.storage.save_context_state("main", {"summary": "保留现有摘要"})
+        with patch("server.main.memory_organizer.wake") as wake:
+            await update_memory_organizer_settings(MemoryOrganizerSettings(enabled=True))
+            await update_conversation_memory_organizer("main", OrganizerConversationSettings(instructions="整理规则"))
+            queued = await queue_conversation_memory_organizer("main")
+        wake.assert_called()
+        result = await get_conversation_memory_organizer("main")
+        self.assertEqual(result["instructions"], "整理规则")
+        self.assertEqual(result["runs"][0]["id"], queued["run_id"])
+        self.assertEqual(result["runs"][0]["trigger_kind"], "manual")
+        conversation = self.storage.get_conversation("main")
+        self.assertEqual(conversation["summary_additional_prompt"], "摘要规则")
+        self.assertEqual(json.loads(conversation["context_state"]), {"summary": "保留现有摘要"})
+
     async def test_manual_summary_saves_and_preserves_concurrent_edits(self):
         from server.main import SummaryContentEdit, compress_conversation_summary, edit_conversation_summary
 

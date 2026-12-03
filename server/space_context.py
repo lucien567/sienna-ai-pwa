@@ -121,13 +121,14 @@ class ActionStreamFilter:
 class SpaceContinuity:
     def __init__(
         self, storage, reading_library, *, recall_timeout: float = 1.0,
-        recall_token_budget: int = 2400, memory_recall=None,
+        recall_token_budget: int = 2400, memory_recall=None, on_memory_change=None,
     ) -> None:
         self.storage = storage
         self.reading = reading_library
         self.recall_timeout = recall_timeout
         self.recall_token_budget = recall_token_budget
         self.memory_recall = memory_recall
+        self.on_memory_change = on_memory_change
 
     @staticmethod
     def _memory_content(content: str) -> str:
@@ -141,33 +142,59 @@ class SpaceContinuity:
             raise ValueError("无效的长期记忆 ID")
         return memory_id
 
-    def create_memory(self, content: str, source_message_id: int | None = None) -> dict:
-        """主动保存值得长期保留的信息。关联更早的原话时，可指定原始消息 ID。"""
+    def create_memory(self, content: str, source_message_id: int | None = None, *,
+                      source_message_ids: list[int] | None = None, kind: str = "experience") -> dict:
+        """主动保存有价值的长期经历或当前状态，可关联多条原始消息 ID。"""
         if source_message_id is not None:
             source_message_id = self._memory_id(source_message_id)
-        return self.storage.create_memory(self._memory_content(content), source_message_id)
+        if source_message_ids is not None:
+            if not isinstance(source_message_ids, list) or len(source_message_ids) > 24:
+                raise ValueError("原始消息 ID 最多 24 条")
+            source_message_ids = [self._memory_id(value) for value in source_message_ids]
+        if kind not in {"experience", "state"}:
+            raise ValueError("无效的长期记忆类型")
+        row = self.storage.create_memory(self._memory_content(content), source_message_id,
+                                         source_message_ids=source_message_ids, kind=kind)
+        if self.on_memory_change:
+            self.on_memory_change()
+        return row
 
     def read_memory(self, memory_id: int) -> dict | None:
         """按 ID 读取小家长期记忆。记录不存在时返回空值。"""
         return self.storage.read_memory(self._memory_id(memory_id))
 
-    def read_memory_source(self, memory_id: int) -> dict | None:
-        """读取长期记忆关联的原始聊天或共读发言。"""
-        memory = self.read_memory(memory_id)
-        if not memory or memory["source_message_id"] is None:
-            return None
-        row = self.storage.message_by_id(memory["source_message_id"])
-        if row is None or row["conversation_id"] != memory["source_conversation_id"]:
-            return None
-        text = self.visible_text(row)
+    def original_message_text(self, row: dict[str, object]) -> str:
         if row["sender_id"] == "co-reading":
-            text = str(row.get("turn_context") or "").partition(_READING_EVENT_MARKER)[2].strip()
+            return str(row.get("turn_context") or "").partition(_READING_EVENT_MARKER)[2].strip()
+        return self.visible_text(row)
+
+    def _read_memory_source(self, source: dict) -> dict:
+        row = self.storage.message_by_id(source["message_id"])
+        if row is None or row["conversation_id"] != source["conversation_id"]:
+            return {**source, "available": False}
+        text = self.original_message_text(row)
         return {
-            "message_id": row["id"], "conversation_id": row["conversation_id"],
-            "space": memory["source_space"], "occurred_at": memory["occurred_at"],
-            "role": row["role"], "sender_id": row["sender_id"],
+            **source, "available": True, "role": row["role"], "sender_id": row["sender_id"],
             "text": text[:6000], "was_truncated": len(text) > 6000,
         }
+
+    def read_memory_sources(self, memory_id: int) -> list[dict]:
+        """读取长期记忆关联的多条原话及其来源。每次最多返回 12 条。"""
+        return [self._read_memory_source(source)
+                for source in self.storage.memory_sources(self._memory_id(memory_id))[-12:]]
+
+    def read_memory_source(self, memory_id: int) -> dict | None:
+        """读取长期记忆关联的第一条原始聊天或共读发言。"""
+        sources = self.storage.memory_sources(self._memory_id(memory_id))
+        memory = self.read_memory(memory_id)
+        primary = next((source for source in sources if source["message_id"] == memory["source_message_id"]), None)
+        source = primary or (sources[0] if sources else None)
+        item = self._read_memory_source(source) if source else None
+        return item if item and item["available"] else None
+
+    def read_memory_history(self, memory_id: int) -> list[dict]:
+        """读取长期记忆最近 20 个历史版本和修改来源。"""
+        return self.storage.memory_history(self._memory_id(memory_id))
 
     def search_memories(self, query: str) -> list[dict]:
         """按关键词搜索小家长期记忆，返回最近更新的至多四条记录。"""
@@ -177,7 +204,10 @@ class SpaceContinuity:
 
     def update_memory(self, memory_id: int, content: str) -> dict | None:
         """按用户要求更正指定 ID 的长期记忆。记录不存在时返回空值。"""
-        return self.storage.update_memory(self._memory_id(memory_id), self._memory_content(content))
+        row = self.storage.update_memory(self._memory_id(memory_id), self._memory_content(content))
+        if row is not None and self.on_memory_change:
+            self.on_memory_change()
+        return row
 
     def delete_memory(self, memory_id: int) -> bool:
         """按用户要求删除指定 ID 的长期记忆。仅实际删除时返回 true。"""

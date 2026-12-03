@@ -92,7 +92,7 @@ def build_codex_command(
     return build_codex_app_server_command(executable, None, overrides)
 
 
-def build_policy_command(policy: str) -> list[str]:
+def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -112,6 +112,8 @@ def build_policy_command(policy: str) -> list[str]:
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if disable_mcp:
+        overrides.append("mcp_servers={}")
     return build_codex_app_server_command(executable, None, overrides)
 
 

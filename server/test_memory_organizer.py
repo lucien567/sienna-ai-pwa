@@ -1,0 +1,97 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from server.memory_organizer import MemoryOrganizer
+from server.space_context import SpaceContinuity
+from server.storage import ChatStorage
+
+
+class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.storage = ChatStorage(Path(directory.name) / "home.db")
+        self.continuity = SpaceContinuity(self.storage, None)
+
+    def exchange(self, text="今天我们到北岸灯塔，看到了一扇蓝门。", conversation_id="main"):
+        user = self.storage.save_message(conversation_id, "sienna", "codex", "user", text, [])
+        reply = self.storage.save_message(
+            conversation_id, "lucien", "codex", "assistant", "蓝门是一块带窗的木板。",
+            [], reply_to_message_id=user["id"], reply_status="succeeded",
+        )
+        self.continuity.record_interaction(conversation_id, user["id"], reply["id"])
+        return user, reply
+
+    async def test_manual_retry_is_atomic_and_keeps_multiple_sources(self):
+        user, reply = self.exchange()
+        calls = 0
+
+        async def generate(prompt, conversation_id, settings):
+            nonlocal calls
+            self.assertIn(user["text"], prompt)
+            self.assertIn(reply["text"], prompt)
+            calls += 1
+            sources = [user["id"], reply["id"]]
+            if calls == 1:
+                return json.dumps({"actions": [
+                    {"action": "create_experience", "content": "北岸灯塔蓝门", "source_ids": sources},
+                    {"action": "delete", "memory_id": 1, "source_ids": sources},
+                ]})
+            return json.dumps({"actions": [
+                {"action": "create_experience", "content": "北岸灯塔蓝门", "source_ids": sources},
+            ]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        self.assertTrue(await organizer.run_next())
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "failed")
+        self.assertEqual(self.continuity.search_memories("北岸"), [])
+        self.storage.queue_memory_organizer_run("main", "manual")
+        self.assertTrue(await organizer.run_next())
+        record, = self.continuity.search_memories("北岸")
+        self.assertEqual({row["message_id"] for row in self.continuity.read_memory_sources(record["id"])},
+                         {user["id"], reply["id"]})
+        self.storage.queue_memory_organizer_run("main", "manual")
+        self.assertTrue(await organizer.run_next())
+        self.assertEqual(calls, 2)
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["processed_count"], 0)
+
+    async def test_confirmed_state_changes_keep_prior_versions(self):
+        first, _ = self.exchange("北岸灯塔今天开放。")
+        old = self.continuity.create_memory("北岸灯塔开放", first["id"], kind="state")
+        second, reply = self.exchange("北岸灯塔明天开始闭馆。")
+
+        async def generate(prompt, *_):
+            self.assertIn("北岸灯塔开放", prompt)
+            return json.dumps({"actions": [{"action": "update_state", "memory_id": old["id"],
+                                            "content": "北岸灯塔明天闭馆",
+                                            "source_ids": [second["id"], reply["id"]]}]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        self.assertEqual(self.continuity.read_memory(old["id"])["content"], "北岸灯塔明天闭馆")
+        self.assertEqual(self.continuity.read_memory_history(old["id"])[0]["content"], "北岸灯塔开放")
+
+    async def test_idle_organizer_uses_original_exchange_and_preserves_summary_settings(self):
+        user, _ = self.exchange()
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.set_summary_additional_prompt("main", "仅用于会话摘要的指令")
+        self.storage.set_memory_organizer_instructions("main", "整理专用指令")
+        self.storage.save_memory_organizer_settings({"enabled": True, "idle_seconds": 0})
+        summary = self.storage.get_summary_settings()
+
+        async def generate(prompt, *_):
+            self.assertIn(user["text"], prompt)
+            self.assertIn("整理专用指令", prompt)
+            self.assertNotIn("仅用于会话摘要的指令", prompt)
+            return '{"actions":[]}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertTrue(await organizer.run_next())
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual((run["trigger_kind"], run["status"], run["processed_count"]), ("idle", "succeeded", 1))
+        self.assertEqual(self.storage.get_summary_settings(), summary)
+        self.assertEqual(self.storage.get_conversation("main")["summary_additional_prompt"], "仅用于会话摘要的指令")

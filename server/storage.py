@@ -44,32 +44,88 @@ class ChatStorage:
         finally:
             connection.close()
 
-    def create_memory(self, content: str, source_message_id: int | None = None) -> dict:
+    @staticmethod
+    def _attach_memory_sources(db, memory_id: int, ids: list[int]) -> None:
+        for message_id in dict.fromkeys(ids):
+            row = db.execute("SELECT id, conversation_id, created_at FROM messages WHERE id=?", (message_id,)).fetchone()
+            if row is None:
+                raise ValueError("原始消息不存在")
+            db.execute(
+                "INSERT OR IGNORE INTO memory_sources VALUES (?, ?, ?, ?, ?)",
+                (memory_id, message_id, row["conversation_id"],
+                 "reading" if row["conversation_id"].startswith("reading-") else "chat", row["created_at"]),
+            )
+
+    def _create_memory(self, db, content: str, source_message_id: int | None,
+                       ids: list[int], kind: str, now: str) -> tuple[dict, bool]:
+        existing = db.execute(
+            "SELECT * FROM long_term_memories WHERE lower(trim(content))=lower(?) AND kind=? ORDER BY id LIMIT 1",
+            (content, kind),
+        ).fetchone()
+        if existing is not None:
+            self._attach_memory_sources(db, existing["id"], ids)
+            return dict(existing), False
+        if source_message_id is None:
+            row = db.execute(
+                "INSERT INTO long_term_memories (content, kind, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING *",
+                (content, kind, now, now),
+            ).fetchone()
+        else:
+            row = db.execute(
+                """
+                INSERT INTO long_term_memories
+                  (content, kind, created_at, updated_at, source_message_id,
+                   source_conversation_id, source_space, occurred_at)
+                SELECT ?, ?, ?, ?, id, conversation_id,
+                       CASE WHEN conversation_id LIKE 'reading-%' THEN 'reading' ELSE 'chat' END,
+                       created_at
+                FROM messages WHERE id = ?
+                RETURNING *
+                """,
+                (content, kind, now, now, source_message_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("原始消息不存在")
+        self._attach_memory_sources(db, row["id"], ids)
+        return dict(row), True
+
+    def create_memory(self, content: str, source_message_id: int | None = None, *,
+                      source_message_ids: list[int] | None = None, kind: str = "experience") -> dict:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        ids = ([source_message_id] if source_message_id is not None else []) + (source_message_ids or [])
+        primary = ids[0] if ids else None
         with self._database() as db:
-            if source_message_id is None:
-                row = db.execute(
-                    "INSERT INTO long_term_memories (content, created_at, updated_at) VALUES (?, ?, ?) RETURNING *",
-                    (content, now, now),
-                ).fetchone()
-            else:
-                row = db.execute(
-                    """
-                    INSERT INTO long_term_memories
-                      (content, created_at, updated_at, source_message_id,
-                       source_conversation_id, source_space, occurred_at)
-                    SELECT ?, ?, ?, id, conversation_id,
-                           CASE WHEN conversation_id LIKE 'reading-%' THEN 'reading' ELSE 'chat' END,
-                           created_at
-                    FROM messages WHERE id = ?
-                    RETURNING *
-                    """,
-                    (content, now, now, source_message_id),
-                ).fetchone()
-                if row is None:
-                    raise ValueError("原始消息不存在")
-            return dict(row)
+            db.execute("BEGIN IMMEDIATE")
+            row, _ = self._create_memory(db, content, primary, ids, kind, now)
+            return row
+
+    def memory_sources(self, memory_id: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT message_id, conversation_id, space, occurred_at FROM memory_sources WHERE memory_id=?
+                UNION
+                SELECT source_message_id, source_conversation_id, source_space, occurred_at
+                FROM long_term_memories WHERE id=? AND source_message_id IS NOT NULL
+                ORDER BY occurred_at, message_id
+                """,
+                (memory_id, memory_id),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def memory_history(self, memory_id: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT content, kind, changed_at, origin, version_at
+                FROM memory_revisions WHERE memory_id=? ORDER BY id DESC LIMIT 20
+                """,
+                (memory_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def read_memory(self, memory_id: int) -> dict | None:
         self.initialize()
@@ -97,7 +153,9 @@ class ChatStorage:
         with self._database() as db:
             rows = db.execute(
                 f"""
-                SELECT m.*, v.vector FROM long_term_memories AS m
+                SELECT m.*, v.vector, (
+                    SELECT json_group_array(s.message_id) FROM memory_sources s WHERE s.memory_id=m.id
+                ) AS linked_source_ids FROM long_term_memories AS m
                 LEFT JOIN memory_vectors AS v ON v.memory_id = m.id AND v.index_key = ?
                 {condition} ORDER BY m.updated_at DESC, m.id DESC
                 """,
@@ -147,17 +205,30 @@ class ChatStorage:
                 (json.dumps(settings),),
             )
 
+    @staticmethod
+    def _update_memory(db, previous, content: str, now: str, origin: str) -> dict:
+        if previous["content"] == content:
+            return dict(previous)
+        memory_id = previous["id"]
+        db.execute(
+            "INSERT INTO memory_revisions (memory_id, content, kind, changed_at, origin, version_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (memory_id, previous["content"], previous["kind"], now, origin, previous["updated_at"]),
+        )
+        row = db.execute(
+            "UPDATE long_term_memories SET content=?, updated_at=? WHERE id=? RETURNING *",
+            (content, now, memory_id),
+        ).fetchone()
+        db.execute("DELETE FROM memory_vectors WHERE memory_id=?", (memory_id,))
+        return dict(row)
+
     def update_memory(self, memory_id: int, content: str) -> dict | None:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
-            row = db.execute(
-                "UPDATE long_term_memories SET content = ?, updated_at = ? WHERE id = ? RETURNING *",
-                (content, now, memory_id),
-            ).fetchone()
-            if row is not None:
-                db.execute("DELETE FROM memory_vectors WHERE memory_id = ?", (memory_id,))
-            return dict(row) if row else None
+            db.execute("BEGIN IMMEDIATE")
+            previous = db.execute("SELECT * FROM long_term_memories WHERE id=?", (memory_id,)).fetchone()
+            return self._update_memory(db, previous, content, now, "active") if previous else None
 
     def delete_memory(self, memory_id: int) -> bool:
         self.initialize()
@@ -177,6 +248,7 @@ class ChatStorage:
                     CREATE TABLE IF NOT EXISTS long_term_memories (
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
                       content TEXT NOT NULL,
+                      kind TEXT NOT NULL DEFAULT 'experience',
                       created_at TEXT NOT NULL,
                       updated_at TEXT NOT NULL,
                       source_message_id INTEGER,
@@ -184,6 +256,24 @@ class ChatStorage:
                       source_space TEXT,
                       occurred_at TEXT
                     );
+                    CREATE TABLE IF NOT EXISTS memory_sources (
+                      memory_id INTEGER NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                      message_id INTEGER NOT NULL,
+                      conversation_id TEXT NOT NULL,
+                      space TEXT NOT NULL,
+                      occurred_at TEXT NOT NULL,
+                      PRIMARY KEY (memory_id, message_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_revisions (
+                      id INTEGER PRIMARY KEY,
+                      memory_id INTEGER NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                      content TEXT NOT NULL,
+                      kind TEXT NOT NULL,
+                      changed_at TEXT NOT NULL,
+                      origin TEXT NOT NULL,
+                      version_at TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS memory_revisions_memory ON memory_revisions(memory_id, id);
                     CREATE TABLE IF NOT EXISTS memory_vectors (
                       memory_id INTEGER PRIMARY KEY REFERENCES long_term_memories(id) ON DELETE CASCADE,
                       index_key TEXT NOT NULL,
@@ -210,6 +300,27 @@ class ChatStorage:
                       assistant_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                       space TEXT NOT NULL,
                       completed_at TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_organizer_runs (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      conversation_id TEXT NOT NULL,
+                      trigger_kind TEXT NOT NULL,
+                      status TEXT NOT NULL,
+                      queued_at TEXT NOT NULL,
+                      started_at TEXT,
+                      finished_at TEXT,
+                      lease_until TEXT,
+                      processed_count INTEGER NOT NULL DEFAULT 0,
+                      changed_count INTEGER NOT NULL DEFAULT 0,
+                      error TEXT
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS memory_organizer_pending
+                      ON memory_organizer_runs(conversation_id) WHERE status IN ('queued', 'running');
+                    CREATE INDEX IF NOT EXISTS memory_organizer_conversation
+                      ON memory_organizer_runs(conversation_id, id DESC);
+                    CREATE TABLE IF NOT EXISTS memory_organized_interactions (
+                      assistant_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                      run_id INTEGER NOT NULL REFERENCES memory_organizer_runs(id)
                     );
                     CREATE TABLE IF NOT EXISTS xinchao_bridge_deliveries (
                       delivery_id TEXT PRIMARY KEY,
@@ -997,6 +1108,7 @@ class ChatStorage:
             db.execute("ALTER TABLE memory_injection_items ADD COLUMN retrieval_ms INTEGER")
         memory_columns = {row[1] for row in db.execute("PRAGMA table_info(long_term_memories)")}
         for name, definition in {
+            "kind": "TEXT NOT NULL DEFAULT 'experience'",
             "source_message_id": "INTEGER",
             "source_conversation_id": "TEXT",
             "source_space": "TEXT",
@@ -1042,6 +1154,7 @@ class ChatStorage:
             "title": "TEXT",
             "context_state": "TEXT",
             "summary_additional_prompt": "TEXT NOT NULL DEFAULT ''",
+            "memory_organizer_instructions": "TEXT NOT NULL DEFAULT ''",
         }.items():
             if name not in conversation_columns:
                 db.execute(f"ALTER TABLE conversations ADD COLUMN {name} {definition}")
@@ -1320,6 +1433,14 @@ class ChatStorage:
             )
         return normalized
 
+    def set_memory_organizer_instructions(self, conversation_id: str, text: str) -> None:
+        self.initialize()
+        with self._database() as db:
+            if db.execute(
+                "UPDATE conversations SET memory_organizer_instructions=? WHERE id=?", (text, conversation_id),
+            ).rowcount == 0:
+                raise LookupError("conversation not found")
+
     def set_summary_additional_prompt(self, conversation_id: str, text: str) -> str:
         if len(text) > 4_000:
             raise ValueError("summary additional prompt exceeds 4000 characters")
@@ -1370,7 +1491,7 @@ class ChatStorage:
         with self._database() as db:
             row = db.execute(
                 """
-                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title, context_state, summary_additional_prompt
+                SELECT codex_thread_id, memory_loaded, agent_id, provider_id, title, context_state, summary_additional_prompt, memory_organizer_instructions
                 FROM conversations WHERE id = ?
                 """,
                 (conversation_id,),
@@ -1685,6 +1806,218 @@ class ChatStorage:
                 """,
                 (space, completed_at, assistant_message_id, user_message_id, conversation_id),
             )
+
+    _UNORGANIZED_INTERACTIONS = """
+        FROM completed_interactions c
+        JOIN messages reply ON reply.id=c.assistant_message_id
+        JOIN messages source ON source.id=reply.reply_to_message_id AND source.conversation_id=reply.conversation_id
+        LEFT JOIN memory_organized_interactions done ON done.assistant_message_id=reply.id
+        WHERE done.assistant_message_id IS NULL AND reply.reply_status='succeeded'
+          AND reply.role='assistant' AND source.role='user'
+          AND (source.sender_id='sienna' OR
+               (source.sender_id='co-reading' AND instr(source.turn_context, '【共读真实 Sienna 事件】')>0))
+    """
+
+    def pending_memory_organizer_conversations(self) -> list[dict]:
+        self.initialize()
+        retry_before = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            rows = db.execute(
+                "SELECT reply.conversation_id, MAX(c.completed_at) AS last_completed "
+                + self._UNORGANIZED_INTERACTIONS + """
+                AND NOT EXISTS (
+                  SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
+                  AND (r.status IN ('queued','running') OR
+                       (r.status='failed' AND r.finished_at>? AND r.id=(
+                         SELECT MAX(latest.id) FROM memory_organizer_runs latest
+                         WHERE latest.conversation_id=r.conversation_id
+                       )))
+                )
+                GROUP BY reply.conversation_id ORDER BY MIN(c.completed_at)
+                """,
+                (retry_before,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def unorganized_memory_interactions(self, conversation_id: str) -> Iterator[dict]:
+        self.initialize()
+        with self._database() as db:
+            replies = db.execute(
+                "SELECT reply.*, c.completed_at AS organizer_completed_at, c.space AS organizer_space "
+                + self._UNORGANIZED_INTERACTIONS
+                + " AND reply.conversation_id=? ORDER BY c.completed_at, reply.id",
+                (conversation_id,),
+            )
+            for row in replies:
+                source = db.execute("SELECT * FROM messages WHERE id=?", (row["reply_to_message_id"],)).fetchone()
+                yield dict(row, source_message=dict(source))
+
+    def memory_organizer_settings(self) -> dict:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute("SELECT value FROM app_preferences WHERE key='memory_organizer'").fetchone()
+            value = json.loads(row["value"]) if row else {}
+            return value if isinstance(value, dict) else {}
+
+    def save_memory_organizer_settings(self, value: dict) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "INSERT INTO app_preferences VALUES ('memory_organizer', ?) "
+                "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                (json.dumps(value, ensure_ascii=False),),
+            )
+
+    def queue_memory_organizer_run(self, conversation_id: str, trigger: str) -> int:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            row = db.execute(
+                "INSERT INTO memory_organizer_runs (conversation_id, trigger_kind, status, queued_at) "
+                "VALUES (?, ?, 'queued', ?) ON CONFLICT DO NOTHING RETURNING id",
+                (conversation_id, trigger, now),
+            ).fetchone()
+            if row is None and trigger == "manual":
+                db.execute(
+                    "UPDATE memory_organizer_runs SET trigger_kind='manual' WHERE conversation_id=? "
+                    "AND (status='queued' OR (status='running' AND lease_until<?))",
+                    (conversation_id, now),
+                )
+            if row is None:
+                row = db.execute(
+                    "SELECT id FROM memory_organizer_runs WHERE conversation_id=? AND status IN ('queued','running')",
+                    (conversation_id,),
+                ).fetchone()
+            return row["id"]
+
+    def queued_memory_organizer_runs(self) -> list[dict]:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT * FROM memory_organizer_runs WHERE status='queued' OR (status='running' AND lease_until<?)
+                ORDER BY trigger_kind='manual' DESC, id
+                """,
+                (now,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def claim_memory_organizer_run(self, run_id: int) -> dict | None:
+        self.initialize()
+        current = datetime.now(timezone.utc)
+        now = current.isoformat().replace("+00:00", "Z")
+        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            row = db.execute(
+                """
+                UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
+                WHERE id=? AND (status='queued' OR (status='running' AND lease_until<?)) RETURNING *
+                """,
+                (now, lease, run_id, now),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def memory_organizer_runs(self, conversation_id: str) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                "SELECT * FROM memory_organizer_runs WHERE conversation_id=? ORDER BY id DESC LIMIT 8",
+                (conversation_id,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
+    def requeue_memory_organizer_run(self, run: dict) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute(
+                "UPDATE memory_organizer_runs SET status='queued', started_at=NULL, lease_until=NULL "
+                "WHERE id=? AND status='running' AND started_at=?",
+                (run["id"], run["started_at"]),
+            )
+
+    def fail_memory_organizer_run(self, run: dict, error: str) -> None:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            db.execute(
+                "UPDATE memory_organizer_runs SET status='failed', finished_at=?, error=? "
+                "WHERE id=? AND status='running' AND started_at=?",
+                (now, error, run["id"], run["started_at"]),
+            )
+
+    def finish_memory_organizer_run(self, run: dict, replies: list[dict], actions: list[dict]) -> list[int]:
+        self.initialize()
+        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        changed = set()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            claim = db.execute(
+                "SELECT 1 FROM memory_organizer_runs WHERE id=? AND status='running' AND started_at=?",
+                (run["id"], run["started_at"]),
+            ).fetchone()
+            if claim is None:
+                raise LookupError("整理任务已被重新领取")
+            for reply in replies:
+                current = db.execute(
+                    """
+                    SELECT c.completed_at FROM completed_interactions c JOIN messages m ON m.id=c.assistant_message_id
+                    WHERE m.id=? AND m.reply_status='succeeded' AND NOT EXISTS (
+                      SELECT 1 FROM memory_organized_interactions WHERE assistant_message_id=m.id
+                    )
+                    """,
+                    (reply["id"],),
+                ).fetchone()
+                if current is None or current["completed_at"] != reply["organizer_completed_at"]:
+                    raise ValueError("原始回复已变更")
+            for action in actions:
+                kind, content, ids = action["action"], action["content"], action["source_ids"]
+                if kind in {"create_experience", "create_state"}:
+                    row, created = self._create_memory(db, content, ids[0], ids, kind.removeprefix("create_"), now)
+                    if created:
+                        changed.add(row["id"])
+                    continue
+                target = db.execute("SELECT * FROM long_term_memories WHERE id=?", (action["memory_id"],)).fetchone()
+                if target is None or target["updated_at"] != action["updated_at"]:
+                    raise ValueError("目标记忆已变更")
+                if kind == "update_state":
+                    if target["kind"] != "state":
+                        raise ValueError("只能更新当前状态")
+                elif kind == "supplement":
+                    content = target["content"] if content.casefold() in target["content"].casefold() else (
+                        target["content"] + "\n\n" + content
+                    )
+                    if len(content) > 2000:
+                        raise ValueError("补充后记忆超出长度上限")
+                else:
+                    raise ValueError("不支持的自动记忆操作")
+                self._attach_memory_sources(db, target["id"], ids)
+                self._update_memory(db, target, content, now, "organizer")
+                if content != target["content"]:
+                    changed.add(target["id"])
+            db.executemany(
+                "INSERT INTO memory_organized_interactions VALUES (?, ?)",
+                [(reply["id"], run["id"]) for reply in replies],
+            )
+            db.execute(
+                "UPDATE memory_organizer_runs SET status='succeeded', finished_at=?, processed_count=?, changed_count=? "
+                "WHERE id=?",
+                (now, len(replies), len(changed), run["id"]),
+            )
+        return list(changed)
+
+    def pending_memory_vectors(self, index_key: str, limit: int) -> list[dict]:
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(
+                """
+                SELECT m.id, m.content, m.updated_at FROM long_term_memories m
+                LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.index_key=?
+                WHERE v.memory_id IS NULL ORDER BY m.updated_at DESC, m.id DESC LIMIT ?
+                """,
+                (index_key, limit),
+            ).fetchall()
+            return [dict(row) for row in rows]
 
     def cross_space_exchanges(
         self, conversation_id: str, current_message_id: int, limit: int = 200,

@@ -29,6 +29,7 @@ const SETTINGS_TITLES = {
   connections: "连接与服务",
   model: "对话模型",
   recall: "记忆检索",
+  organizer: "记忆整理",
   memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
@@ -383,6 +384,7 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
+  if (category === "organizer") loadMemoryOrganizerSettings();
   if (category === "recall") loadMemoryRecallSettings();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
@@ -398,7 +400,7 @@ function showSettingsCategory(category = "") {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice", "recall"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice", "recall", "organizer"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
   };
   if (currentView() === "settings") transitionSurface(update);
   else update();
@@ -1692,3 +1694,113 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   } catch (error) { settingsMessage.textContent = error.message; }
 });
 
+
+const memoryOrganizerForm = document.querySelector("#memoryOrganizerForm");
+const conversationOrganizerForm = document.querySelector("#conversationOrganizerForm");
+const organizerPath = "/app/settings/memory-organizer";
+
+async function organizerRequest(path, method = "GET", body) {
+  const response = await fetch(API + path, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "操作失败，请检查设置");
+  return data;
+}
+
+async function loadMemoryOrganizerSettings() {
+  const fields = memoryOrganizerForm.elements;
+  const fieldset = memoryOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryOrganizerStatus");
+  const picker = conversationOrganizerForm.elements.conversation;
+  fieldset.disabled = picker.disabled = true;
+  conversationOrganizerForm.querySelector("fieldset").disabled = true;
+  status.textContent = "加载中…";
+  try {
+    const { settings, connections, conversations } = await organizerRequest(organizerPath);
+    fields.enabled.checked = settings.enabled;
+    for (const key of ["trigger_tokens", "idle_seconds", "model", "rules"]) fields[key].value = settings[key];
+    const route = [settings.model_provider, settings.profile_id].join(":");
+    fields.route.replaceChildren(new Option("跟随会话模型", "follow:"),
+      new Option("Codex 本地", "codex:"), new Option("Claude Code CLI", "claude_code_cli:"));
+    for (const connection of connections) {
+      fields.route.add(new Option(connection.model + " · " + connection.base_url, connection.provider + ":" + connection.profile_id));
+    }
+    if (![...fields.route.options].some(option => option.value === route)) {
+      fields.route.add(new Option("原连接不可用", route));
+    }
+    fields.route.value = route;
+    const selected = picker.value;
+    picker.replaceChildren(...conversations.map(row => new Option(row.title, row.id)));
+    if (conversations.some(row => row.id === selected)) picker.value = selected;
+    fieldset.disabled = false;
+    status.textContent = "";
+    await updateConversationOrganizer();
+  } catch (error) { status.textContent = error.message; }
+}
+
+memoryOrganizerForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = memoryOrganizerForm.elements;
+  const fieldset = memoryOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryOrganizerStatus");
+  const [model_provider, profile_id] = fields.route.value.split(":");
+  fieldset.disabled = true;
+  status.textContent = "正在保存…";
+  try {
+    await organizerRequest(organizerPath, "PUT", {
+      enabled: fields.enabled.checked, model_provider, profile_id,
+      trigger_tokens: fields.trigger_tokens.valueAsNumber, idle_seconds: fields.idle_seconds.valueAsNumber,
+      model: fields.model.value.trim(), rules: fields.rules.value,
+    });
+    status.textContent = "已保存";
+  } catch (error) { status.textContent = error.message; }
+  finally { fieldset.disabled = false; }
+});
+
+async function updateConversationOrganizer(method = "GET") {
+  const fields = conversationOrganizerForm.elements;
+  const fieldset = conversationOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#conversationOrganizerStatus");
+  const list = document.querySelector("#memoryOrganizerRuns");
+  const id = fields.conversation.value;
+  fieldset.disabled = true;
+  list.replaceChildren();
+  if (!id) {
+    status.textContent = "暂无可整理的会话";
+    return;
+  }
+  fields.conversation.disabled = true;
+  status.textContent = "处理中…";
+  const path = "/app/conversations/" + encodeURIComponent(id) + "/memory-organizer";
+  try {
+    if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
+    if (method === "POST") await organizerRequest(path, method);
+    const { instructions, runs } = await organizerRequest(path);
+    if (method !== "POST") fields.instructions.value = instructions;
+    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败" };
+    for (const run of runs) {
+      const item = document.createElement("li");
+      const time = new Date(run.finished_at || run.started_at || run.queued_at).toLocaleString();
+      item.textContent = time + " · " + (labels[run.status] || run.status);
+      if (run.status === "succeeded") item.textContent += " · " + run.processed_count + " 轮对话，" + run.changed_count + " 条记忆变更";
+      if (run.error) item.textContent += " · " + run.error;
+      list.append(item);
+    }
+    status.textContent = method === "PUT" ? "已保存" : method === "POST" ? "已提交整理请求" : runs.length ? "" : "暂无整理记录";
+  } catch (error) {
+    status.textContent = error.message;
+    if (method === "GET") fields.instructions.value = "";
+  } finally {
+    fieldset.disabled = false;
+    fields.conversation.disabled = false;
+  }
+}
+
+conversationOrganizerForm?.elements.conversation.addEventListener("change", () => updateConversationOrganizer());
+conversationOrganizerForm?.elements.refresh.addEventListener("click", () => updateConversationOrganizer());
+conversationOrganizerForm?.elements.run.addEventListener("click", () => updateConversationOrganizer("POST"));
+conversationOrganizerForm?.addEventListener("submit", event => {
+  event.preventDefault();
+  updateConversationOrganizer("PUT");
+});

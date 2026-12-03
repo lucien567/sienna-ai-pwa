@@ -8,6 +8,8 @@ OPERATIONS = {
     "home_create_memory": "create_memory",
     "home_read_memory": "read_memory",
     "home_read_memory_source": "read_memory_source",
+    "home_read_memory_sources": "read_memory_sources",
+    "home_read_memory_history": "read_memory_history",
     "home_search_memories": "search_memories",
     "home_update_memory": "update_memory",
     "home_delete_memory": "delete_memory",
@@ -26,18 +28,23 @@ def tool_catalog(continuity):
         "search_memories": {"query": {"type": "string", "minLength": 1, "maxLength": 200}},
         "delete_memory": {"memory_id": {"type": "integer", "minimum": 1}},
     }
-    fields["read_memory_source"] = fields["read_memory"]
+    for name in ("read_memory_source", "read_memory_sources", "read_memory_history"):
+        fields[name] = fields["read_memory"]
     fields["update_memory"] = {**fields["read_memory"], **fields["create_memory"]}
     fields["create_memory"]["source_message_id"] = {
         "type": "integer", "minimum": 1,
         "description": "已核实的原始消息 ID。省略时关联当前消息。",
     }
+    fields["create_memory"]["source_message_ids"] = {
+        "type": "array", "items": {"type": "integer", "minimum": 1}, "maxItems": 24,
+    }
+    fields["create_memory"]["kind"] = {"type": "string", "enum": ["experience", "state"]}
     return [
         {
             "name": name,
             "description": getattr(continuity, method).__doc__,
             "inputSchema": {"type": "object", "properties": fields[method],
-                            "required": [key for key in fields[method] if key != "source_message_id"], "additionalProperties": False},
+                            "required": [key for key in fields[method] if key not in {"source_message_id", "source_message_ids", "kind"}], "additionalProperties": False},
         }
         for name, method in OPERATIONS.items()
     ]
@@ -46,7 +53,7 @@ def tool_catalog(continuity):
 async def call_memory_tool(continuity, name, arguments, current_message_id):
     if name not in OPERATIONS or not isinstance(arguments, dict):
         raise ValueError("无效的长期记忆工具调用")
-    if name == "home_create_memory" and arguments.get("source_message_id") is None:
+    if name == "home_create_memory" and arguments.get("source_message_id") is None and not arguments.get("source_message_ids"):
         arguments = {**arguments, "source_message_id": current_message_id}
     result = await asyncio.to_thread(getattr(continuity, OPERATIONS[name]), **arguments)
     return json.dumps(result, ensure_ascii=False)
