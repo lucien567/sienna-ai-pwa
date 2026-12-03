@@ -1,3 +1,4 @@
+import asyncio
 import json
 import tempfile
 import unittest
@@ -24,6 +25,28 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.continuity.record_interaction(conversation_id, user["id"], reply["id"])
         return user, reply
 
+    async def test_dream_failure_does_not_skip_actions_or_memory_organizer(self):
+        from unittest.mock import AsyncMock, Mock
+
+        dream = Mock()
+        dream.decay.side_effect = RuntimeError("dream storage unavailable")
+        action = Mock(tick=AsyncMock())
+        organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(),
+                                    dream_service=dream, action_service=action)
+        organized = asyncio.Event()
+
+        async def run_next():
+            organized.set()
+            return False
+
+        organizer.run_next = run_next
+        await organizer.start()
+        try:
+            await asyncio.wait_for(organized.wait(), 1)
+        finally:
+            await organizer.stop()
+        action.tick.assert_awaited_once()
+
     async def test_manual_retry_is_atomic_and_keeps_multiple_sources(self):
         user, reply = self.exchange()
         calls = 0
@@ -39,9 +62,9 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                     {"action": "create_experience", "content": "北岸灯塔蓝门", "source_ids": sources},
                     {"action": "delete", "memory_id": 1, "source_ids": sources},
                 ]})
-            return json.dumps({"actions": [
-                {"action": "create_experience", "content": "北岸灯塔蓝门", "source_ids": sources},
-            ]})
+            return '<memory>' + json.dumps({
+                "body": "北岸灯塔蓝门", "mood": "calm", "source_ids": sources,
+            }) + '</memory>\n{"actions": []}'
 
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         self.storage.queue_memory_organizer_run("main", "manual")
@@ -58,22 +81,22 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 2)
         self.assertEqual(self.storage.memory_organizer_runs("main")[0]["processed_count"], 0)
 
-    async def test_confirmed_state_changes_keep_prior_versions(self):
+    async def test_core_revisions_keep_prior_versions(self):
         first, _ = self.exchange("北岸灯塔今天开放。")
-        old = self.continuity.create_memory("北岸灯塔开放", first["id"], kind="state")
+        old = self.continuity.write_core_memory("北岸灯塔开放", "初次确认", [first["id"]])
         second, reply = self.exchange("北岸灯塔明天开始闭馆。")
 
         async def generate(prompt, *_):
             self.assertIn("北岸灯塔开放", prompt)
-            return json.dumps({"actions": [{"action": "update_state", "memory_id": old["id"],
-                                            "content": "北岸灯塔明天闭馆",
+            return json.dumps({"actions": [{"action": "core_write", "memory_id": old["id"],
+                                            "content": "北岸灯塔明天闭馆", "reason": "用户确认变更",
                                             "source_ids": [second["id"], reply["id"]]}]})
 
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         self.storage.queue_memory_organizer_run("main", "manual")
         await organizer.run_next()
-        self.assertEqual(self.continuity.read_memory(old["id"])["content"], "北岸灯塔明天闭馆")
-        self.assertEqual(self.continuity.read_memory_history(old["id"])[0]["content"], "北岸灯塔开放")
+        self.assertEqual(self.continuity.list_core_memories()[0]["content"], "北岸灯塔明天闭馆")
+        self.assertEqual(self.continuity.read_core_memory_history(old["id"])[-1]["content"], "北岸灯塔开放")
 
     async def test_idle_organizer_uses_original_exchange_and_preserves_summary_settings(self):
         user, _ = self.exchange()

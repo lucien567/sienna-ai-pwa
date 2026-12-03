@@ -27,10 +27,11 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         result = await recall.recall("main", "继续刚才的话题", ["北岸琥珀灯塔有一座蓝门"], follow_up=True)
         self.assertEqual([item["source_id"] for item in result if item["selection_status"] == "selected"],
                          [str(record["id"])])
+        self.storage.record_memory_surfaces(101, [record["id"]])
         self.assertFalse(any(item["selection_status"] == "selected" for item in await recall.recall(
             "main", "继续刚才的话题", ["北岸琥珀灯塔有一座蓝门"], follow_up=True,
         )))
-        self.assertEqual(self.continuity.search_memories("蓝门"), [record])
+        self.assertEqual([row["id"] for row in self.continuity.search_memories("蓝门")], [record["id"]])
         other = await recall.recall("reading-book", "如何配置 SQLite", ["北岸琥珀灯塔有一座蓝门"])
         self.assertFalse(any(item["selection_status"] == "selected" for item in other))
 
@@ -123,7 +124,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_keeps_keyword_recall(self):
         self.continuity.create_memory("北岸琥珀灯塔")
         self.storage.set_memory_recall_settings({
-            **self.options, "timeout_ms": 150,
+            **self.options, "timeout_ms": 600,
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
         })
 

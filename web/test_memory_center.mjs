@@ -4,6 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("./src/20-memory-center.js", import.meta.url), "utf8");
+const mindSource = readFileSync(new URL("./mind-ui.js", import.meta.url), "utf8");
+const { createMindUI } = await import("data:text/javascript;base64," + Buffer.from(mindSource).toString("base64"));
+const script = source.replace(/^import .*\n/, "");
 
 function records(kind, numbers) {
   return numbers.map(n => ({
@@ -40,7 +43,7 @@ function fixture(data, { waitForInjections } = {}) {
   };
   const dialog = { open: false, showModal() { this.open = true; } };
   const context = vm.createContext({
-    API: "/relay",
+    API: "/relay", createMindUI,
     auth: () => ({}),
     memoryTab: "all", memoryFeed: null, memoryLoadToken: 0, memoryLoading: false,
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
@@ -65,7 +68,9 @@ function fixture(data, { waitForInjections } = {}) {
     currentView: () => "memory",
     document: {
       getElementById: id => buttons[id],
-      querySelector: () => ({ textContent: "", addEventListener() {} }),
+      querySelectorAll: () => [],
+      querySelector: () => ({ textContent: "", addEventListener() {}, disabled: false,
+        elements: { query: { value: "" } }, classList: { add() {}, toggle() {} } }),
     },
     URLSearchParams, Date, Number,
     fetch: async url => {
@@ -93,7 +98,7 @@ function fixture(data, { waitForInjections } = {}) {
       return { ok: true, json: async () => ({ items: page, next_cursor }) };
     },
   });
-  vm.runInContext(source, context, { filename: "20-memory-center.js" });
+  vm.runInContext(script, context, { filename: "20-memory-center.js" });
   vm.runInContext(`
     renderMemoryWriteCard = item => ({ kind: "writes", item });
     renderMemoryInjectionCard = item => ({ kind: "injections", item });
@@ -334,6 +339,33 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
   assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
 });
 
+test("an obsolete library reload does not append core memories to the current filter", async () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const library = { children: [], replaceChildren() { this.children = []; },
+    append(item) { this.children.push(item); } };
+  ui.context.document.querySelector = selector => selector === "#memoryLibraryList" ? library : {};
+  const registryResolvers = [];
+  vm.runInContext("globalThis.testMind = mind", ui.context);
+  ui.context.testMind.loadRegistry = () => new Promise(resolve => registryResolvers.push(resolve));
+  const requests = [];
+  ui.context.memoryCenterRequest = async path => {
+    requests.push(path);
+    return { items: [], next_cursor: null };
+  };
+
+  ui.context.testMind.setCategory("feel");
+  const stale = ui.context.loadMemoryLibrary();
+  ui.context.testMind.setCategory("");
+  const current = ui.context.loadMemoryLibrary();
+  registryResolvers[1]();
+  await current;
+  registryResolvers[0]();
+  await stale;
+
+  assert.equal(requests.filter(path => path === "core").length, 1);
+  assert.equal(library.children.filter(child => child.tag === "details").length, 1);
+});
+
 test("memory center opens one panel and loads only its associated data", () => {
   const ui = fixture({ writes: [], injections: [] });
   const pages = ["overview", "recent", "organizer", "recall", "index", "transfer"];
@@ -506,4 +538,48 @@ test("chat and memory model controls offer only the corresponding types", () => 
     assert.equal(field.options.length, 3);
     assert.deepEqual(JSON.parse(field.value), legacy);
   }
+});
+
+test("the regulator loads persisted settings and sends the edited drive value", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(type, callback) { this.handlers[type] = callback; }
+    querySelectorAll(tag) {
+      return this.children.flatMap(child => [
+        ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
+      ]);
+    }
+  }
+
+  const root = new Element("main");
+  let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
+  const writes = [];
+  const context = vm.createContext({
+    document: {
+      createElement: tag => new Element(tag),
+      querySelector: selector => selector === "#mindSettings" ? root : null,
+    },
+    fetch: async (url, request) => {
+      assert.equal(url, "/relay/app/settings/drives");
+      if (request.method === "PUT") {
+        stored = JSON.parse(request.body);
+        writes.push(stored);
+      }
+      return { ok: true, json: async () => ({ settings: stored }) };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  await mind.settingsPage();
+  const initial = root.querySelectorAll("input").find(input => input.type === "number");
+  assert.equal(initial.value, 0.3);
+  initial.value = "0.6";
+  initial.handlers.input();
+  const save = root.querySelectorAll("button").find(button => button.textContent === "保存配置");
+  await save.handlers.click({ currentTarget: save });
+  assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
+  await mind.settingsPage();
+  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
 });

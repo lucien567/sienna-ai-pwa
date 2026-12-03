@@ -62,16 +62,20 @@ async def asgi_request(
     }
     sent: list[dict[str, object]] = []
     received = False
+    response_complete = asyncio.Event()
 
     async def receive() -> dict[str, object]:
         nonlocal received
         if not received:
             received = True
             return {"type": "http.request", "body": body, "more_body": False}
+        await response_complete.wait()
         return {"type": "http.disconnect"}
 
     async def send(message: dict[str, object]) -> None:
         sent.append(message)
+        if message["type"] == "http.response.body" and not message.get("more_body"):
+            response_complete.set()
 
     await app(scope, receive, send)
     start = next(message for message in sent if message["type"] == "http.response.start")

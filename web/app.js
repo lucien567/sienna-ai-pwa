@@ -1532,6 +1532,7 @@ async function loadMemoryLibrary(append = false) {
     libraryCursor = null;
     list.replaceChildren();
     await mind.loadRegistry();
+    if (request !== libraryRequest) return;
     if (!mind.category && !mind.layer && !libraryQuery) await loadCoreLibrary(list);
     if (request !== libraryRequest) return;
     list.append(memoryElement("h4", "", mind.category ? ROCK_TYPE_LABELS[mind.category] : "普通长期记忆"));

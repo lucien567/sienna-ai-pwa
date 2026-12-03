@@ -99,14 +99,23 @@ class MemoryOrganizer:
             self._event.clear()
             try:
                 if monotonic() - last_thought_tick >= 60:
-                    await asyncio.to_thread(DriveEngine(self.storage).snapshot)
-                    await asyncio.to_thread(ThoughtPool(self.storage).tick)
                     last_thought_tick = monotonic()
+                    try:
+                        await asyncio.to_thread(DriveEngine(self.storage).snapshot)
+                        await asyncio.to_thread(ThoughtPool(self.storage).tick)
+                    except Exception as error:
+                        _LOG.warning("Thought maintenance failed: %s", type(error).__name__)
                     if self.dream_service:
-                        await asyncio.to_thread(self.dream_service.decay)
-                        await self.dream_service.tick()
+                        try:
+                            await asyncio.to_thread(self.dream_service.decay)
+                            await self.dream_service.tick()
+                        except Exception as error:
+                            _LOG.warning("Dream scheduler failed: %s", type(error).__name__)
                     if self.action_service:
-                        await self.action_service.tick()
+                        try:
+                            await self.action_service.tick()
+                        except Exception as error:
+                            _LOG.warning("Inner action scheduler failed: %s", type(error).__name__)
                 if monotonic() >= self._retry_index_at and self.refresh_index:
                     retry_request = self._index_retry_request
                     try:
@@ -117,11 +126,14 @@ class MemoryOrganizer:
                             self._retry_index_at = monotonic() + 60
                         _LOG.warning("Memory index refresh failed: %s", type(error).__name__)
                 if self.core_notify:
-                    for event in await asyncio.to_thread(self.storage.pending_core_notifications):
-                        if await self.core_notify(event):
-                            await asyncio.to_thread(self.storage.mark_core_notification_delivered, event["id"])
-                        else:
-                            break
+                    try:
+                        for event in await asyncio.to_thread(self.storage.pending_core_notifications):
+                            if await self.core_notify(event):
+                                await asyncio.to_thread(self.storage.mark_core_notification_delivered, event["id"])
+                            else:
+                                break
+                    except Exception as error:
+                        _LOG.warning("Core memory notification failed: %s", type(error).__name__)
                 ran = await self.run_next()
                 if ran:
                     continue

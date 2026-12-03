@@ -168,21 +168,25 @@ class CodexAppServerCommandTests(unittest.TestCase):
 
 class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
     async def test_dispatches_native_tools_without_mcp(self):
-        messages = _happy_messages()
-        messages.insert(2, {
-            "id": 3, "method": "item/tool/call",
-            "params": {"threadId": "thr_1", "turnId": "turn_1", "tool": "home_create_memory",
-                       "arguments": {"content": "北岸灯塔"}},
-        })
-        process = _FakeProcess(messages)
-
-        async def spawn(*_args, **_kwargs):
-            return process
-
         with TemporaryDirectory() as directory:
             storage = ChatStorage(Path(directory) / "home.db")
             source = storage.save_message("main", "sienna", "codex", "user", "记住北岸灯塔", [])
             continuity = SpaceContinuity(storage, None)
+            messages = _happy_messages()
+            messages.insert(2, {
+                "id": 3, "method": "item/tool/call",
+                "params": {
+                    "threadId": "thr_1", "turnId": "turn_1", "tool": "home_write_core_memory",
+                    "arguments": {
+                        "content": "北岸灯塔", "reason": "明确请求",
+                        "source_message_ids": [source["id"]],
+                    },
+                },
+            })
+            process = _FakeProcess(messages)
+
+            async def spawn(*_args, **_kwargs):
+                return process
 
             async def call(name, arguments):
                 return await call_memory_tool(continuity, name, arguments, source["id"])
@@ -199,9 +203,9 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             reply = next(item["result"] for item in process.stdin.messages if "result" in item)
             self.assertTrue(reply["success"])
             receipt = json.loads(reply["contentItems"][0]["text"])
-            self.assertEqual(receipt["source_message_id"], source["id"])
+            self.assertEqual(json.loads(receipt["source_ids"]), [source["id"]])
             other = SpaceContinuity(ChatStorage(storage.path), None)
-            self.assertEqual(other.search_memories("灯塔"), [receipt])
+            self.assertEqual(other.list_core_memories(), [receipt])
             self.assertEqual(storage.history("reading-other", 0, 10), [])
             self.assertEqual(events[-1].kind, "completed")
 

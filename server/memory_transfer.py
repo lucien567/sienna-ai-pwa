@@ -23,7 +23,12 @@ def _json(value):
 
 
 def _fingerprint(record):
-    return sha256(_json(record).encode()).hexdigest()
+    normalized = {**record, **validate_memory_metadata(record, legacy=True)}
+    normalized.pop("layer", None)  # Derived from timestamps and changes without edits.
+    for key in ("weight", "intensity"):
+        if normalized[key] is not None:
+            normalized[key] = float(normalized[key])
+    return sha256(_json(normalized).encode()).hexdigest()
 
 
 def _validate(value):

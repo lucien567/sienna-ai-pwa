@@ -45,3 +45,31 @@ class InnerActionTests(unittest.TestCase):
         service=ActionService(self.storage,generate)
         with self.assertRaises(ValueError):
             service.save_settings({"enabled_actions":["notify"]})
+
+    def test_reloaded_scheduler_does_not_execute_the_same_intent_twice(self):
+        from unittest.mock import AsyncMock
+
+        generate = AsyncMock(return_value='{"decision":"execute","body":"我的随记"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": []})
+        self.storage.save_message("main", "sienna", "codex", "user", "聊天原文", [])
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            for _ in range(2):
+                enqueue(db, source="fixture", conversation_id="main", action="write",
+                        reason="测试重复触发", earliest_at=stamp(at),
+                        expires_at=stamp(at+timedelta(hours=1)), at=at)
+
+        reopened = ActionService(ChatStorage(self.storage.path), generate)
+
+        async def tick_both():
+            await asyncio.gather(service.tick(), reopened.tick())
+            await reopened.tick()
+
+        asyncio.run(tick_both())
+        generate.assert_awaited_once()
+        records = reopened.list()
+        self.assertEqual([row["status"] for row in records["intents"]], ["succeeded"])
+        self.assertEqual([row["body"] for row in records["notes"]], ["我的随记"])
+        self.assertEqual(len(records["receipts"]), 1)
+        self.assertEqual([row["text"] for row in self.storage.history("main", 0, 10)], ["聊天原文"])

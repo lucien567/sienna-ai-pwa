@@ -16,7 +16,7 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
-    async def test_api_chat_can_write_native_memory_without_an_upstream(self):
+    async def test_api_chat_can_write_core_memory_without_an_upstream(self):
         with tempfile.TemporaryDirectory() as directory:
             storage = ChatStorage(Path(directory) / "home.db")
             continuity = SpaceContinuity(storage, None)
@@ -26,17 +26,19 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             async def request(_url, method, body, headers, timeout):
                 requests.append(body)
                 names = {tool["function"]["name"] for tool in body["tools"]}
-                self.assertIn("home_create_memory", names)
+                self.assertIn("home_write_core_memory", names)
                 if len(requests) == 1:
                     return {"choices": [{"message": {"tool_calls": [{
                         "id": "call-1", "type": "function",
-                        "function": {"name": "home_create_memory", "arguments": '{"content":"北岸灯塔"}'},
+                        "function": {"name": "home_write_core_memory", "arguments": json.dumps({
+                            "content": "北岸灯塔", "reason": "明确请求",
+                            "source_message_ids": [message["id"]],
+                        }, ensure_ascii=False)},
                     }]}}]}
                 receipt = json.loads(body["messages"][-1]["content"])
-                self.assertEqual(continuity.read_memory(receipt["id"]), receipt)
-                self.assertEqual(receipt["source_message_id"], message["id"])
-                self.assertEqual(receipt["occurred_at"], message["created_at"])
-                self.assertEqual(receipt["source_space"], "chat")
+                self.assertEqual(continuity.list_core_memories(), [receipt])
+                self.assertEqual(json.loads(receipt["source_ids"]), [message["id"]])
+                self.assertEqual(receipt["version"], 1)
                 return {"choices": [{"message": {"content": "已记录"}}]}
 
             executor = LocalExecutor(storage, Path(directory) / "providers.json", {},
@@ -49,7 +51,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "https://unused.example", {}, body, False, current_message_id=message["id"],
             )
             self.assertEqual(result["choices"][0]["message"]["content"], "已记录")
-            self.assertEqual(len(continuity.search_memories("灯塔")), 1)
+            self.assertEqual(len(continuity.list_core_memories()), 1)
 
     async def test_recall_models_reuse_saved_local_and_cloud_profile_routes(self):
         with tempfile.TemporaryDirectory() as directory:

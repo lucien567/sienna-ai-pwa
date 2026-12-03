@@ -137,6 +137,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         cases = {
             "/": ("index.html", "text/html", "no-cache"),
             "/app.js": ("app.js", "text/javascript", "public, max-age=86400"),
+            "/mind-ui.js": ("mind-ui.js", "text/javascript", "public, max-age=86400"),
             "/app.css": ("app.css", "text/css", "public, max-age=86400"),
             "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
             "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
@@ -280,11 +281,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Math.max(44, Math.min(input.scrollHeight, 132))", script)
         self.assertIn("function schedulePinToLatest()", script)
         self.assertIn("if (!followLatest || latestScrollFrame) return", script)
-        self.assertIn('preview.className = "message-group ai-reply message-enter"', script)
-        self.assertIn("content.children[index].textContent", script)
-        self.assertNotIn("preview.replaceChildren", script)
-        self.assertIn("splitMarkdownBubbles(preview.dataset.text)", script)
-        self.assertIn("renderMarkdown(bubble, paragraph)", script)
+        self.assertIn('preview.id = "liveReplyPreview"', script)
+        self.assertIn("chatMessageSegments", script)
         self.assertIn('group.classList.add("message-enter")', script)
         self.assertRegex(
             script,
@@ -307,15 +305,14 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gesture.velocity > .45", script)
         self.assertRegex(styles, re.compile(r"#conversationDialog \.conversation-list \{[^}]*touch-action:pan-y;"))
         self.assertRegex(styles, re.compile(r"#settingsDrawer \.drawer-settings-categories \{[^}]*touch-action:pan-y;"))
-        self.assertIn("settingsDrawerCategories.replaceChildren", script)
-        self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
-        self.assertEqual(html.count("data-settings-target="), 7)
+        self.assertIn("showSettingsCategory(button.dataset.settingsTarget)", script)
+        self.assertIn('id="settingsDrawerCategories"', html)
         self.assertIn(".side-drawer", styles)
         self.assertIn("#settingsDrawer", styles)
         self.assertIn("touch-action:pan-y", styles)
         self.assertIn(".side-drawer[open].drawer-dragging", styles)
         self.assertIn("position:absolute", styles)
-        self.assertIn("backdrop-filter:blur(32px) saturate(155%)", styles)
+        self.assertRegex(styles, r"\.side-drawer \.dialog-head \{[^}]*backdrop-filter:blur\(")
         self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
         self.assertIn('#status.conversation-status[data-state="error"]', styles)
         self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
@@ -1206,11 +1203,8 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
-    async def test_memory_library_browses_edits_and_deletes_without_touching_sources(self):
-        from server.main import (
-            LibraryMemoryCreate, LibraryMemoryEdit, browse_memory_library, create_library_memory,
-            delete_library_memory, edit_library_memory, read_library_memory,
-        )
+    async def test_memory_library_filters_and_manages_without_touching_sources(self):
+        from server.main import browse_memory_library, manage_library_memory, read_library_memory
         from server.memory_transfer import MemoryTransfer
 
         source = self.storage.save_message("main", "sienna", "codex", "user", "原始对话", [])
@@ -1228,18 +1222,13 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(detail["content"], original)
         self.assertEqual(detail["sources"][0]["text"], "旧系统原话")
         self.assertEqual(read_library_memory(record["id"])["sources"][0]["text"], "原始对话")
-        with patch("server.main.memory_organizer.wake") as wake:
-            created = await create_library_memory(LibraryMemoryCreate(content="新记忆", kind="state"))
-            await edit_library_memory(LibraryMemoryEdit(content=original + "后记", edit_version=detail["edit_version"]), imported_id)
-            self.assertEqual(wake.call_count, 2)
-        updated = read_library_memory(imported_id)
-        self.assertEqual(updated["content"], original + "后记")
-        self.assertEqual([item["content"] for item in updated["revisions"]], ["旧版正文", original])
-        with self.assertRaises(HTTPException) as conflict:
-            delete_library_memory(detail["edit_version"], imported_id)
-        self.assertEqual(conflict.exception.status_code, 409)
-        self.assertTrue(delete_library_memory(updated["edit_version"], imported_id)["deleted"])
-        self.assertEqual(read_library_memory(created["id"])["kind"], "state")
+        manage_library_memory(imported_id, pinned=True)
+        self.assertEqual(browse_memory_library("", 2**63 - 1, 24, layer="pinned")["items"][0]["id"], imported_id)
+        manage_library_memory(imported_id, archived=True)
+        archived = browse_memory_library("", 2**63 - 1, 24, layer="archived")["items"]
+        self.assertEqual([item["id"] for item in archived], [imported_id])
+        self.assertEqual(read_library_memory(imported_id)["content"], original)
+        self.assertEqual(read_library_memory(imported_id)["revisions"], detail["revisions"])
         self.assertEqual(self.storage.message_by_id(source["id"])["text"], "原始对话")
 
     async def test_recent_memory_shows_genuine_chat_and_reading_sources(self):
@@ -1346,7 +1335,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             ))
             recall = await get_memory_recall_settings()
         self.assertEqual(recall["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
-        self.assertEqual(recall["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
+        self.assertIsNone(recall["memory_recall"]["reranker"])
         self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])

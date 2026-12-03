@@ -350,78 +350,40 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third["xinchao_session"], {})
         self.assertEqual(third["xinchao_now"], {})
 
-    async def test_chat_uses_native_ob_grow_without_old_memory_writer(self):
-        stream = self.events.stream("main")
-        await anext(stream)
+    async def test_chat_writes_private_memory_and_inside_without_external_growth(self):
+        from server.inner_actions import archive, reply_receipts
 
-        user = await self.coordinator.submit(
-            conversation_id="main",
-            sender_id="sienna",
-            requested_agent_id="codex",
-            requested_provider_id="codex",
-            text="记住这个：只由 FastAPI 决策",
-            attachments=[],
-        )
-        user_frame = await anext(stream)
-        await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=1)
-        await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
-        assistant_frame = await anext(stream)
+        async def codex_reply(*_args):
+            return {"text": '可见回复<inside>{"mark":"calm","body":"私密信笺"}</inside>'
+                            '<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}
 
-        self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
-        self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
-        records = self.storage.list_memory_write_records("", "", 10)
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["record_kind"], "native_grow")
-        self.assertEqual(records[0]["outcome"], "written")
-        detail = self.memory_observability.write_detail(records[0]["record_id"])
-        self.assertEqual(detail["memory_count"], 1)
-        self.assertEqual(detail["jobs"][0]["receipt"], {
-            "tool": "grow",
-            "success": True,
-            "item_count": 1,
-            "created_count": 1,
-            "merged_count": 0,
-            "batch_id": "g_test123",
-        })
-        self.assertNotIn("private title", json.dumps(detail, ensure_ascii=False))
-        self.assertEqual(len(self.codex_calls), 1)
-        self.assertEqual(len(self.memory.grown), 1)
-        self.assertEqual(self.memory.grown[0]["user_text"], "记住这个：只由 FastAPI 决策")
-        self.assertEqual(self.memory.grown[0]["assistant_text"], "CODEX:ok")
-        external = self.codex_calls[0][2]
-        self.assertEqual(external["home_memory"], "")
-        self.assertEqual(external["ob_memory"], "")
-        self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
-        self.assertEqual(external["xinchao_now"]["text"], "NOW")
-        self.assertEqual(self.executor.jobs, [])
-        self.assertEqual(
-            [row["text"] for row in self.storage.history("main", 0, 10)],
-            ["记住这个：只由 FastAPI 决策", "CODEX:ok"],
-        )
-        await stream.aclose()
+        self.coordinator.codex_reply = codex_reply
+        user = await self.coordinator.submit("main", "sienna", "codex", "codex", "请记住", [])
+        await self.coordinator.wait_idle("main")
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
+        memory, = self.storage.search_memories("北岸", 10)
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(memory["id"])},
+                         {user["id"], rows[1]["id"]})
+        self.assertEqual(archive(self.storage)[0]["body"], "私密信笺")
+        self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
+        self.assertEqual(self.memory.grown, [])
 
-    async def test_native_grow_error_is_recorded_as_uncertain_without_retry(self):
-        calls = 0
+    async def test_private_memory_write_failure_keeps_chat_reply(self):
+        async def codex_reply(*_args):
+            return {"text": '可见回复<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}
 
-        async def fail_grow(**_kwargs):
-            nonlocal calls
-            calls += 1
-            raise RuntimeError("private response details")
-
-        self.memory.remember_exchange = fail_grow
-        with self.assertLogs("server.replies", level="WARNING") as logs:
-            await self.coordinator.submit(
-                "uncertain-grow", "sienna", "codex", "codex", "请记住", [],
-            )
-            await asyncio.wait_for(self.coordinator.wait_idle("uncertain-grow"), timeout=1)
-            await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
-
-        records = self.storage.list_memory_write_records("", "", 10)
-        self.assertEqual(calls, 1)
-        self.assertEqual(records[0]["outcome"], "result_uncertain")
-        self.assertNotIn("private response", records[0]["last_error"])
-        self.assertNotIn("private response", "\n".join(logs.output))
+        self.coordinator.codex_reply = codex_reply
+        with patch.object(self.storage, "write_rock_records", side_effect=RuntimeError), self.assertLogs(
+            "server.replies", level="WARNING",
+        ) as logs:
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "请记住", [])
+            await self.coordinator.wait_idle("main")
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
+        self.assertEqual(rows[1]["reply_status"], "succeeded")
+        self.assertTrue(any("Private memory write failed" in line for line in logs.output))
+        self.assertEqual(self.storage.search_memories("北岸", 10), [])
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
