@@ -333,3 +333,28 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
   assert.notEqual(drawer("Writer 记录的记忆正文").open, true);
   assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
 });
+
+test("memory center opens one panel and loads only its associated data", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const pages = ["overview", "recent", "organizer", "recall", "index", "transfer"];
+  const panels = pages.map(memoryPage => ({
+    dataset: { memoryPage },
+    hidden: false,
+    classList: { toggle(_className, hidden) { panels.find(panel => panel.dataset.memoryPage === memoryPage).hidden = hidden; } },
+  }));
+  const title = {};
+  const back = { setAttribute(_name, label) { this.label = label; } };
+  const view = { querySelectorAll: () => panels };
+  ui.context.clearTimeout = () => {};
+  ui.context.document.querySelector = selector => ({
+    "#memoryView": view, "#memoryTitle": title, "#memoryBack": back,
+  })[selector];
+  const loaded = [];
+  ui.context.loadMemoryOrganizerSettings = () => loaded.push("organizer");
+  ui.context.loadMemoryRecallSettings = () => assert.fail("recall settings loaded from organizer");
+  ui.context.showMemoryPage("organizer");
+  assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
+  assert.deepEqual(loaded, ["organizer"]);
+  assert.equal(title.textContent, "自动整理");
+  assert.equal(back.label, "返回记忆中心");
+});

@@ -1004,6 +1004,60 @@ def rollback_memory_import(job_id: int):
         raise HTTPException(status_code=404, detail=str(error)) from error
 
 
+@app.get("/relay/app/memory-center/recent")
+def recent_memory_interactions(space: Literal["all", "chat", "reading"] = "all"):
+    items = []
+    continuity = space_continuity if space_continuity.storage is storage else SpaceContinuity(storage, reading_library)
+    for reply in storage.recent_memory_exchanges(space):
+        conversation_id = reply["conversation_id"]
+        title = reply["conversation_title"]
+        book_id = conversation_id.removeprefix("reading-") if conversation_id.startswith("reading-") else None
+        if book_id:
+            try:
+                title = reading_library.get(book_id, include_content=False)["title"]
+            except (LookupError, ReadingError):
+                pass
+        user = {
+            "id": reply["user_id"], "role": "user", "sender_id": reply["user_sender"],
+            "text": reply["user_text"], "turn_context": reply["user_context"],
+            "created_at": reply["user_created_at"], "conversation_id": conversation_id,
+        }
+        sources = []
+        for message in (user, reply):
+            text = continuity.original_message_text(message)
+            if text and text != "[SKIP]":
+                sources.append({"id": message["id"], "role": message["role"], "created_at": message["created_at"],
+                                "text": text[:8000], "truncated": len(text) > 8000})
+        if any(source["role"] == "assistant" for source in sources):
+            fallback_title = next((" ".join(source["text"].split())[:52] for source in sources
+                                   if source["role"] == "user"), conversation_id)
+            items.append({"id": reply["id"], "space": reply["source_space"], "title": title or fallback_title,
+                          "conversation_id": conversation_id, "book_id": book_id,
+                          "completed_at": reply["settled_at"], "sources": sources})
+    return {"items": items}
+
+
+@app.get("/relay/app/memory-center/index")
+async def memory_index_status():
+    return await memory_recall.index_status()
+
+
+@app.post("/relay/app/memory-center/index/retry", status_code=202)
+async def retry_memory_index():
+    memory_organizer.retry_index()
+    return {"queued": True}
+
+
+@app.post("/relay/app/memory-center/index/rebuild", status_code=202)
+async def rebuild_memory_index():
+    status = await memory_recall.index_status()
+    if status["status"] == "unconfigured":
+        raise HTTPException(status_code=409, detail="请先配置向量模型")
+    await memory_recall.rebuild_index()
+    memory_organizer.retry_index()
+    return {"queued": True}
+
+
 @app.get("/relay/app/settings/memory-recall")
 async def get_memory_recall_settings():
     return {"memory_recall": await asyncio.to_thread(recall_settings, storage),
@@ -1020,6 +1074,7 @@ async def update_memory_recall_settings(body: MemoryRecallSettings):
     except ProviderError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     await asyncio.to_thread(storage.set_memory_recall_settings, settings)
+    memory_organizer.retry_index()
     return {"memory_recall": settings}
 
 

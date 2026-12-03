@@ -134,3 +134,50 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         result = await recall.recall("main", "北岸琥珀灯塔", [])
         self.assertTrue(any(item["selection_status"] == "selected" for item in result))
         self.assertIn("向量超时", result[0]["last_error"])
+
+    async def test_rebuild_invalidates_inflight_vectors_and_reports_pending(self):
+        record = self.continuity.create_memory("海边信标")
+        self.storage.set_memory_recall_settings({
+            **self.options, "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def model(*_):
+            started.set()
+            await release.wait()
+            return {"data": [{"index": 0, "embedding": [1, 0]}]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        running = asyncio.create_task(recall.refresh_index())
+        await started.wait()
+        self.assertEqual((await recall.index_status())["status"], "running")
+        await recall.rebuild_index()
+        release.set()
+        await running
+        self.assertIsNotNone(self.storage.read_memory(record["id"]))
+        self.assertEqual((await recall.index_status())["pending"], 1)
+        await recall.refresh_index()
+        status = await recall.index_status()
+        self.assertEqual((status["status"], status["indexed"], status["pending"]), ("ready", 1, 0))
+
+    async def test_index_reports_failure_and_clears_it_on_success(self):
+        self.continuity.create_memory("索引原文")
+        self.storage.set_memory_recall_settings({
+            **self.options, "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+        failing = True
+
+        async def model(*_):
+            if failing:
+                raise RuntimeError("provider private detail")
+            return {"data": [{"index": 0, "embedding": [1, 0]}]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        with self.assertRaises(RuntimeError):
+            await recall.refresh_index()
+        status = await recall.index_status()
+        self.assertEqual((status["status"], status["pending"]), ("failed", 1))
+        self.assertNotIn("private detail", status["error"])
+        failing = False
+        await recall.refresh_index()
+        self.assertEqual((await recall.index_status())["status"], "ready")

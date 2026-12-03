@@ -28,8 +28,6 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   model: "对话模型",
-  recall: "记忆检索",
-  organizer: "记忆整理",
   memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
@@ -384,8 +382,6 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
-  if (category === "organizer") loadMemoryOrganizerSettings();
-  if (category === "recall") loadMemoryRecallSettings();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
@@ -400,7 +396,7 @@ function showSettingsCategory(category = "") {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice", "recall", "organizer"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
   };
   if (currentView() === "settings") transitionSurface(update);
   else update();

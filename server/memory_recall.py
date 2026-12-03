@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import OrderedDict
+from datetime import datetime, timezone
 from html import escape
 import json
 from math import isfinite, sqrt
@@ -133,13 +134,16 @@ class MemoryRecall:
         self.model = model
         self.index_key = index_key
         self._recent = OrderedDict()
+        self._index_running = None
+        self._index_failure = None
+        self._index_last_success = None
 
     @staticmethod
     async def _by(deadline, function, *args):
         async with asyncio.timeout_at(deadline):
             return await function(*args)
 
-    async def _vectors(self, route, key, rows, request, query, limit, deadline):
+    async def _vectors(self, route, key, generation, rows, request, query, limit, deadline):
         cached = {}
         missing = [row for row in rows if not row["vector"]][:min(24, limit)]
         queries = [request, query] if request != query else [request]
@@ -153,24 +157,63 @@ class MemoryRecall:
             cached[row["id"]] = vector
             entries.append((row["id"], row["updated_at"], row["content"], vector))
         if entries:
-            await self._by(deadline, asyncio.to_thread, self.storage.save_memory_vectors, key, entries)
+            await self._by(deadline, asyncio.to_thread, self.storage.save_memory_vectors, key, entries, generation)
         return vectors[0], vectors[len(queries) - 1], cached
 
+    def _index_identity(self, route) -> tuple[str, int]:
+        generation = self.storage.memory_index_generation()
+        key = self.index_key(route)
+        return (f"{key}:{generation}" if generation else key), generation
+
+    async def index_status(self) -> dict:
+        route = (await asyncio.to_thread(recall_settings, self.storage))["embedding"]
+        key = error = None
+        if route:
+            try:
+                key, _ = await asyncio.to_thread(self._index_identity, route)
+            except Exception as exc:
+                error = f"无法读取向量连接（{type(exc).__name__}）"
+        counts = await asyncio.to_thread(self.storage.memory_index_counts, key)
+        if self._index_failure and self._index_failure[0] == key:
+            error = self._index_failure[1]
+        status = "unconfigured"
+        if route:
+            status = ("running" if key and self._index_running == key else "failed" if error
+                      else "pending" if counts["pending"] else "ready")
+        last_success = self._index_last_success
+        return {**counts, "status": status, "error": error,
+                "model": route["model"] if route else None,
+                "last_success_at": last_success[1] if last_success and last_success[0] == key else None}
+
+    async def rebuild_index(self) -> None:
+        await asyncio.to_thread(self.storage.reset_memory_index)
+        self._index_failure = self._index_last_success = None
+
     async def refresh_index(self) -> int:
-        options = await asyncio.to_thread(recall_settings, self.storage)
-        route = options["embedding"]
+        route = (await asyncio.to_thread(recall_settings, self.storage))["embedding"]
         if not route or self.index_key is None or self.model is None:
             return 0
-        key = self.index_key(route)
-        pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
-        if not pending:
-            return 0
-        raw = await self.model(route, "embeddings", {"input": [_embedding_text(row["content"]) for row in pending]}, 20)
-        vectors = _response_vectors(raw, len(pending))
-        await asyncio.to_thread(self.storage.save_memory_vectors, key, [
-            (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
-        ])
-        return len(pending)
+        key, generation = await asyncio.to_thread(self._index_identity, route)
+        self._index_running = key
+        try:
+            pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
+            if pending:
+                raw = await self.model(route, "embeddings", {"input": [_embedding_text(row["content"]) for row in pending]}, 20)
+                vectors = _response_vectors(raw, len(pending))
+                await asyncio.to_thread(self.storage.save_memory_vectors, key, [
+                    (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
+                ], generation)
+                self._index_last_success = (key, datetime.now(timezone.utc).isoformat())
+            self._index_failure = None
+            return len(pending)
+        except asyncio.CancelledError:
+            self._index_failure = (key, "向量索引任务超时或中断")
+            raise
+        except Exception as error:
+            self._index_failure = (key, f"向量索引失败（{type(error).__name__}）")
+            raise
+        finally:
+            self._index_running = None
 
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
                      follow_up: bool = False, excluded_sources: set[str] | None = None) -> list[dict]:
@@ -201,10 +244,10 @@ class MemoryRecall:
         limit = options["candidate_count"]
         minimum = options["min_relevance"]
         embedding = options["embedding"]
-        key = ""
+        key, generation = "", 0
         if embedding and self.index_key:
             try:
-                key = self.index_key(embedding)
+                key, generation = await self._by(deadline, asyncio.to_thread, self._index_identity, embedding)
             except Exception as error:
                 errors.append(f"向量配置：{type(error).__name__}")
         try:
@@ -225,7 +268,7 @@ class MemoryRecall:
         if key and rows and self.model:
             try:
                 anchor_vector, query_vector, vectors = await self._vectors(
-                    embedding, key, rows, request, query, limit, model_deadline,
+                    embedding, key, generation, rows, request, query, limit, model_deadline,
                 )
             except Exception as error:
                 errors.append("向量超时" if isinstance(error, TimeoutError) else f"向量失败：{type(error).__name__}")

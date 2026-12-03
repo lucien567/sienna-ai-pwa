@@ -2843,3 +2843,43 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .memory-transfer-actions label { min-width: 0; }
 .memory-transfer-actions input { max-width: 100%; }
 .memory-transfer-job { padding: 12px; border: 1px solid #e6cab2; border-radius: 10px; overflow-wrap: anywhere; }
+
+/* Memory center */
+#memoryView {
+  background: radial-gradient(ellipse at 88% 0%, #f9fbfc, transparent 60%), linear-gradient(150deg, #eff4f6, #e4edf1);
+  color: #344c59;
+  scrollbar-color: #aabdc8 transparent;
+}
+#memoryView .page-header { background: #f5f9faef; color: #344c59; border-color: #d5e0e6; }
+#memoryView .memory-content { max-width: 640px; }
+.memory-sections, #memoryView .memory-panel { display: grid; gap: 12px; }
+.memory-sections button, #memoryView .memory-summary-entry {
+  width: 100%; min-height: 56px; display: flex; gap: 12px; align-items: center; justify-content: space-between;
+  padding: 12px 15px; border: 1px solid #d1dfe6; border-radius: 16px;
+  background: #fbfdfee8; color: #344c59; text-align: left;
+}
+#memoryView .memory-summary-entry { margin: 14px 0 0; }
+.memory-sections button small, #memoryView .memory-summary-entry small {
+  display: block; margin-top: 3px; color: #5a7380; font-size: .8rem;
+}
+.memory-sections button:focus-visible, .memory-recent-card summary:focus-visible { outline: 2px solid #608297; outline-offset: 2px; }
+#memoryView .memory-panel-group, #memoryView .memory-recent-card, #memoryView .memory-transfer-job,
+#memoryView .memory-record, #memoryView [data-memory-page="organizer"] form {
+  padding: 12px 14px; min-width: 0; border: 1px solid #d1dfe6; border-radius: 16px;
+  background: #fbfdfee8; color: #344c59;
+}
+#memoryView .memory-panel-group > summary, .memory-recent-card summary {
+  min-height: 36px; cursor: pointer; overflow-wrap: anywhere;
+}
+.memory-recent-card summary .muted { display: block; margin-top: 4px; }
+#memoryView .memory-panel-group > button { margin: 8px 0 12px; }
+#memoryView .memory-source-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+#memoryView .memory-source-label, #memoryView .muted, #memoryView .memory-intro, #memoryView .memory-record-meta { color: #58717d; }
+#memoryView .memory-tabs { background: #dbe7ed; border-color: #cfdde5; }
+#memoryView .memory-tabs button, #memoryView .memory-record-head strong { color: #344c59; }
+#memoryView .secondary-button { min-height: 44px; border-color: #bbcdd7; color: #344c59; background: #fafdfe; }
+#memoryView .secondary-button:not(:disabled):hover { background: #e8f1f5; }
+#memoryView .memory-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+#memoryView .memory-panel-actions select { margin-inline-start: 6px; }
+#memoryView #memoryIndexProgress { width: 100%; height: 12px; accent-color: #61879a; }
+#memoryView .memory-panel h2 { font-size: 1.05rem; }

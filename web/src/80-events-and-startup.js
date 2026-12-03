@@ -306,11 +306,23 @@ document.querySelector("#settingsHome").addEventListener("click", () => {
   if (activeSettingsCategory === "updates") {
     if (versionEntry) location.href = workroomBackUrl();
     else { location.href = "/workroom/?tools=1&return=home"; }
-  } else if (["model", "voice", "recall", "organizer"].includes(activeSettingsCategory)) showSettingsCategory("connections");
+  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
   else if (activeSettingsCategory) showSettingsCategory();
   else returnFromDrawerFunction(settingsReturnView);
 });
-document.querySelector("#memoryBack").addEventListener("click", () => returnFromDrawerFunction(memoryReturnView));
+document.querySelector("#memoryBack").addEventListener("click", () => {
+  if (memoryPage !== "overview") showMemoryPage("overview");
+  else returnFromDrawerFunction(memoryReturnView);
+});
+document.querySelectorAll("[data-memory-target]").forEach(button => {
+  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget));
+});
+document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
+  button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));
+});
+document.querySelectorAll("[data-memory-connections]").forEach(button => {
+  button.addEventListener("click", () => openSettings("memory", "connections"));
+});
 document.querySelector("#readingReturn").addEventListener("click", event => {
   if (!drawerFunctionOrigin) return;
   event.stopImmediatePropagation();

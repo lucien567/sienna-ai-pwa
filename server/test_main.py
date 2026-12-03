@@ -399,9 +399,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('memory-detail-dialog[open] { display: flex; flex-direction: column;', styles)
         self.assertIn('height: 0; min-height: 0; display: grid;', styles)
         self.assertIn('memory-detail-dialog > .dialog-head { position: relative;', styles)
-        self.assertIn('let memoryTab = "important"', script)
-        self.assertIn('const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"]', script)
-        self.assertIn('routineInjection(item)', script)
+        self.assertIn('let memoryTab = "injections"', script)
+        for page in ("recent", "organizer", "recall", "index", "transfer"):
+            self.assertIn(f'data-memory-page="{page}"', html)
+        self.assertIn('memoryTab === "injections" ? ["injections"]', script)
         self.assertIn('memoryTechnicalSection(facts)', script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
@@ -1204,6 +1205,31 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+
+    async def test_recent_memory_shows_genuine_chat_and_reading_sources(self):
+        from server.main import recent_memory_interactions
+
+        chat = self.storage.save_message("chat-fixture", "sienna", "codex", "user", "聊天原话", [])
+        self.storage.save_message("chat-fixture", "lucien", "codex", "assistant", "聊天回应", [],
+                                  reply_to_message_id=chat["id"])
+        self.storage.save_message("chat-fixture", "lucien", "codex", "assistant", "失败回复", [],
+                                  reply_to_message_id=chat["id"], reply_status="failed")
+        generated = self.storage.save_message("reading-fixture", "co-reading", "codex", "user", "书页提示", [])
+        self.storage.save_message("reading-fixture", "lucien", "codex", "assistant", "无真实交互", [],
+                                  reply_to_message_id=generated["id"])
+        read = self.storage.save_message(
+            "reading-fixture", "co-reading", "codex", "user", "系统共读提示", [],
+            turn_context="私有提示\n【共读真实 Sienna 事件】\n真的读书感想",
+        )
+        self.storage.save_message("reading-fixture", "lucien", "codex", "assistant",
+                                  '{"action":"chat","text":"共读原话"}', [], reply_to_message_id=read["id"])
+
+        items = recent_memory_interactions("all")["items"]
+        self.assertEqual([item["space"] for item in items], ["reading", "chat"])
+        reading, = recent_memory_interactions("reading")["items"]
+        self.assertEqual(reading["conversation_id"], "reading-fixture")
+        self.assertEqual([source["text"] for source in reading["sources"]], ["真的读书感想", "共读原话"])
+        self.assertEqual(reading["sources"][0]["id"], read["id"])
 
     async def test_memory_transfer_routes_preview_before_writes_and_return_private_backup(self):
         base = "/relay/app/memory-transfer"

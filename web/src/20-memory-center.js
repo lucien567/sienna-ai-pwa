@@ -868,7 +868,6 @@ async function openMemoryWriteDetail(recordId, source = null) {
 }
 
 
-const memoryTransferPanel = document.querySelector("#memoryTransfer");
 const memoryTransferPath = "/app/memory-transfer";
 let memoryTransferBusy = false;
 
@@ -956,10 +955,6 @@ async function runMemoryTransfer(operation) {
   }
 }
 
-memoryTransferPanel?.addEventListener("toggle", () => {
-  if (!memoryTransferPanel.open || memoryTransferBusy) return;
-  runMemoryTransfer(async status => { status.textContent = ""; });
-});
 document.querySelector("#previewMemoryImport")?.addEventListener("click", () => {
   const file = document.querySelector("#memoryImportFile").files[0];
   if (!file) {
@@ -971,3 +966,133 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
     status.textContent = "预览已生成，请查看结果并确认导入";
   });
 });
+
+const MEMORY_PAGES = {
+  overview: "记忆中心", recent: "近期记忆", organizer: "自动整理",
+  recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
+};
+let memoryPage = "overview";
+let recentMemoryRequest = 0;
+let memoryIndexTimer;
+let memoryIndexRequest = 0;
+
+function showMemoryPage(page) {
+  stopMemoryIndexPolling();
+  memoryPage = page;
+  const view = document.querySelector("#memoryView");
+  view.querySelectorAll("[data-memory-page]").forEach(panel => {
+    panel.classList.toggle("hidden", panel.dataset.memoryPage !== page);
+  });
+  view.scrollTop = 0;
+  document.querySelector("#memoryTitle").textContent = MEMORY_PAGES[page];
+  document.querySelector("#memoryBack").setAttribute("aria-label", page === "overview" ? "返回上一级" : "返回记忆中心");
+  if (page === "recent") loadRecentMemory();
+  if (page === "organizer") loadMemoryOrganizerSettings();
+  if (page === "recall") {
+    loadMemoryRecallSettings();
+    loadMemoryList(true);
+  }
+  if (page === "index") loadMemoryIndex();
+  if (page === "transfer") runMemoryTransfer(async status => { status.textContent = ""; });
+}
+
+async function memoryCenterRequest(path, method = "GET") {
+  const response = await fetch(API + "/app/memory-center/" + path, { method, cache: "no-store" });
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error || "读取记忆中心失败");
+  return data;
+}
+
+async function loadRecentMemory() {
+  const request = ++recentMemoryRequest;
+  const list = document.querySelector("#recentMemoryList");
+  const status = document.querySelector("#recentMemoryStatus");
+  const space = document.querySelector("#recentMemorySpace").value;
+  list.replaceChildren();
+  status.textContent = "正在读取原始互动…";
+  try {
+    const { items } = await memoryCenterRequest("recent?" + new URLSearchParams({ space }));
+    if (request !== recentMemoryRequest) return;
+    for (const item of items) {
+      const card = memoryElement("details", "memory-recent-card");
+      const heading = memoryElement("summary", "");
+      const spaceTitle = item.space === "reading" ? "共读" : "普通聊天";
+      heading.append(memoryElement("strong", "", item.title),
+        memoryElement("span", "muted", spaceTitle + " · " + new Date(item.completed_at).toLocaleString()));
+      card.append(heading);
+      for (const source of item.sources) {
+        const name = source.role === "user" ? "Sienna" : "Lucien";
+        card.append(memoryElement("p", "memory-source-label", name + " · 消息 #" + source.id + " · " + new Date(source.created_at).toLocaleString()),
+          memoryElement("p", "memory-source-text", source.text));
+        if (source.truncated) card.append(memoryElement("p", "muted", "长消息节选，完整原文在来源会话中。"));
+      }
+      card.append(memoryElement("p", "muted", "来源会话 · " + item.conversation_id));
+      list.append(card);
+    }
+    status.textContent = items.length ? "最近 " + items.length + " 轮已完成互动" : "此空间还没有已完成的真实互动";
+  } catch (error) {
+    if (request === recentMemoryRequest) status.textContent = error.message;
+  }
+}
+
+function stopMemoryIndexPolling() {
+  clearTimeout(memoryIndexTimer);
+  memoryIndexRequest++;
+}
+
+async function loadMemoryIndex() {
+  stopMemoryIndexPolling();
+  const request = memoryIndexRequest;
+  const status = document.querySelector("#memoryIndexStatus");
+  const counts = document.querySelector("#memoryIndexCounts");
+  const progress = document.querySelector("#memoryIndexProgress");
+  const retry = document.querySelector("#retryMemoryIndex");
+  const rebuild = document.querySelector("#rebuildMemoryIndex");
+  try {
+    const result = await memoryCenterRequest("index");
+    if (request !== memoryIndexRequest) return;
+    const labels = {
+      unconfigured: "尚未配置向量模型", running: "后台正在建立索引", failed: "索引处理失败",
+      pending: "等待后台索引", ready: "索引已就绪",
+    };
+    const headline = labels[result.status];
+    const message = result.error ? headline + " · " + result.error : headline;
+    if (status.textContent !== message) status.textContent = message;
+    counts.textContent = "已索引 " + result.indexed + " 条 · 待处理 " + result.pending + " 条 · 共 " + result.total + " 条";
+    if (result.last_success_at) counts.textContent += " · 最近成功 " + new Date(result.last_success_at).toLocaleString();
+    progress.max = Math.max(result.total, 1);
+    progress.value = result.indexed;
+    retry.disabled = !["failed", "pending"].includes(result.status);
+    rebuild.disabled = result.status === "unconfigured";
+  } catch (error) {
+    if (request !== memoryIndexRequest) return;
+    status.textContent = error.message;
+    retry.disabled = rebuild.disabled = true;
+  }
+  if (currentView() === "memory" && memoryPage === "index") {
+    memoryIndexTimer = setTimeout(loadMemoryIndex, 4000);
+  }
+}
+
+async function queueMemoryIndex(action) {
+  if (action === "rebuild" && !window.confirm("从现有记忆重新建立向量索引？重建期间仍可使用关键词检索。")) return;
+  stopMemoryIndexPolling();
+  const request = memoryIndexRequest;
+  const status = document.querySelector("#memoryIndexStatus");
+  document.querySelector("#retryMemoryIndex").disabled = true;
+  document.querySelector("#rebuildMemoryIndex").disabled = true;
+  status.textContent = "正在提交索引任务…";
+  try {
+    await memoryCenterRequest("index/" + action, "POST");
+    if (request === memoryIndexRequest) await loadMemoryIndex();
+  } catch (error) {
+    if (request !== memoryIndexRequest) return;
+    status.textContent = error.message;
+    memoryIndexTimer = setTimeout(loadMemoryIndex, 4000);
+  }
+}
+
+document.querySelector("#recentMemorySpace")?.addEventListener("change", loadRecentMemory);
+document.querySelector("#refreshRecentMemory")?.addEventListener("click", loadRecentMemory);
+document.querySelector("#retryMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("retry"));
+document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("rebuild"));

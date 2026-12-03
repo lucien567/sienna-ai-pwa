@@ -163,9 +163,43 @@ class ChatStorage:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def save_memory_vectors(self, index_key: str, entries: list[tuple[int, str, str, list[float]]]) -> None:
+    @staticmethod
+    def _memory_index_generation(db) -> int:
+        row = db.execute("SELECT value FROM app_preferences WHERE key='memory_index_generation'").fetchone()
+        return int(row["value"]) if row else 0
+
+    def memory_index_generation(self) -> int:
         self.initialize()
         with self._database() as db:
+            return self._memory_index_generation(db)
+
+    def reset_memory_index(self) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            generation = self._memory_index_generation(db) + 1
+            db.execute("""
+                INSERT INTO app_preferences (key, value) VALUES ('memory_index_generation', ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value
+            """, (str(generation),))
+            db.execute("DELETE FROM memory_vectors")
+
+    def memory_index_counts(self, index_key: str | None) -> dict:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute("""
+                SELECT (SELECT count(*) FROM long_term_memories) AS total,
+                       (SELECT count(*) FROM memory_vectors WHERE index_key=?) AS indexed
+            """, (index_key,)).fetchone()
+        return {**dict(row), "pending": row["total"] - row["indexed"]}
+
+    def save_memory_vectors(self, index_key: str, entries: list[tuple[int, str, str, list[float]]],
+                            generation: int) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if generation != self._memory_index_generation(db):
+                return
             db.executemany(
                 """
                 INSERT INTO memory_vectors (memory_id, index_key, vector)
@@ -2047,6 +2081,32 @@ class ChatStorage:
                 (index_key, limit),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def recent_memory_exchanges(self, space: str, limit: int = 30) -> list[dict]:
+        """Return genuine settled chat and co-reading exchanges from the source messages."""
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute("""
+                WITH recent AS (
+                    SELECT reply.*, COALESCE(c.completed_at, reply.reply_completed_at, reply.created_at) AS settled_at,
+                           COALESCE(c.space, CASE WHEN reply.conversation_id LIKE 'reading-%'
+                                                 THEN 'reading' ELSE 'chat' END) AS source_space,
+                           source.id AS user_id, source.sender_id AS user_sender, source.text AS user_text,
+                           source.turn_context AS user_context, source.created_at AS user_created_at
+                    FROM messages reply
+                    JOIN messages source ON source.id=reply.reply_to_message_id
+                                        AND source.conversation_id=reply.conversation_id
+                    LEFT JOIN completed_interactions c ON c.assistant_message_id=reply.id
+                    WHERE reply.role='assistant' AND reply.reply_status='succeeded' AND source.role='user'
+                      AND (source.sender_id='sienna' OR
+                           (source.sender_id='co-reading' AND instr(source.turn_context, '【共读真实 Sienna 事件】')>0))
+                )
+                SELECT recent.*, conversations.title AS conversation_title FROM recent
+                LEFT JOIN conversations ON conversations.id=recent.conversation_id
+                WHERE ?='all' OR source_space=?
+                ORDER BY settled_at DESC, recent.id DESC LIMIT ?
+            """, (space, space, limit)).fetchall()
+        return [dict(row) for row in rows]
 
     def cross_space_exchanges(
         self, conversation_id: str, current_message_id: int, limit: int = 200,

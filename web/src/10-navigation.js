@@ -158,7 +158,8 @@ function showView() {
     if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
     loadSettings();
   }
-  if (active === "memory") loadMemoryList(true);
+  if (active === "memory") showMemoryPage(memoryPage);
+  else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();
@@ -205,9 +206,11 @@ function openSettings(returnView, category = "") {
 }
 
 let memoryReturnView = "settings";
-function openMemoryCenter(tab = "important") {
-  memoryReturnView = currentView();
-  setMemoryTab(tab, false);
-  go("memory");
+function openMemoryCenter(page = "overview") {
+  const from = currentView();
+  if (from !== "memory" && !(from === "settings" && settingsReturnView === "memory")) memoryReturnView = from;
+  memoryPage = page;
+  if (from === "memory") showMemoryPage(page);
+  else go("memory");
 }
 
