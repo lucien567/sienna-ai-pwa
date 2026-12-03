@@ -50,6 +50,54 @@ class MobileManagerSafetyTest(unittest.TestCase):
             manager._restore("test", "a" * 40, None)
         manager._git.assert_not_called()
 
+    def test_unhealthy_deployment_rolls_back_after_stopping_the_new_service(self):
+        from contextlib import closing
+        from unittest.mock import Mock, call, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            data.mkdir()
+            database = data / "relay.db"
+            settings = data / "provider-settings.json"
+            settings.write_bytes(b'{"fixture": true}')
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("CREATE TABLE fixture (value TEXT)")
+                connection.execute("INSERT INTO fixture VALUES ('before')")
+
+            previous, target = "a" * 40, "b" * 40
+            manager = MobileManager(root / "code", data, database, root)
+            manager.state["job"] = {"id": "test"}
+            manager._head = Mock(return_value=previous)
+            manager._resolve_target = Mock(return_value=target)
+            lifecycle = Mock()
+            manager._stop_service = lifecycle.stop
+            manager._git = lifecycle.git
+            manager._install_dependencies = lifecycle.install
+            manager._start_service = lifecycle.start
+
+            def check_new_service():
+                with closing(sqlite3.connect(database)) as connection, connection:
+                    connection.execute("UPDATE fixture SET value='after'")
+                return False
+
+            manager._wait_health = Mock(side_effect=[False, True])
+            lifecycle.start.side_effect = [check_new_service, lambda: None]
+            with patch("server.mobile_manager.checkout_is_clean", return_value=True):
+                manager._deploy("test", {"kind": "pr", "number": 100}, None)
+
+            self.assertEqual(lifecycle.mock_calls, [
+                call.stop(), call.git("checkout", "--detach", target, timeout=60),
+                call.install(), call.start(),
+                call.stop(), call.git("checkout", "--detach", previous, timeout=60),
+                call.install(), call.start(),
+            ])
+            self.assertEqual(manager.state["job"]["phase"], "restored")
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone(), ("before",))
+            self.assertEqual(settings.read_bytes(), b'{"fixture": true}')
+
     def test_formal_start_preserves_android_runtime_without_widening_preview_environment(self):
         from unittest.mock import Mock, patch
         from server.mobile_manager import MobileManager
