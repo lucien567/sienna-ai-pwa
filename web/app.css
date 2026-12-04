@@ -3039,3 +3039,9 @@ html[data-surface-scoped]::view-transition-group(home-navigation-content){overfl
 .mind-inside[open]>p{animation:home-inside-in var(--motion-fast,.18s) var(--motion-ease-out) both}
 @keyframes home-inside-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
 @media(prefers-reduced-motion:reduce){#memoryView .mind-menu[open]>nav,.mind-inside[open]>p{animation:none}}
+
+/* During pop, the exiting page remains above the revealed previous page. */
+html[data-surface-motion="back"]:not([data-surface-scoped])::view-transition-old(root),
+html[data-surface-motion="back"]::view-transition-old(home-navigation-content){z-index:2;mix-blend-mode:normal}
+html[data-surface-motion="back"]:not([data-surface-scoped])::view-transition-new(root),
+html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z-index:1;mix-blend-mode:normal}

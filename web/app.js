@@ -349,6 +349,7 @@ function showView() {
   }else update();
 }
 function renderActiveView(active) {
+  if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
@@ -1455,6 +1456,9 @@ let memoryIndexTimer;
 let memoryIndexRequest = 0;
 
 const memoryScrollPositions = new Map();
+function rememberMemoryScroll(){
+  if(renderedMemoryPage)memoryScrollPositions.set(renderedMemoryPage,document.querySelector("#memoryView .memory-content").scrollTop);
+}
 let renderedMemoryPage = "";
 let memoryPageEpoch = 0;
 const memoryTabsOrder=["overview","feel","memory","knowledge","dream"];
@@ -1465,7 +1469,7 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
   const content=view.querySelector(".memory-content");
   const key=memoryPageKey(page,category??mind.category);
   const previous=renderedMemoryPage;
-  if(previous && !view.classList.contains("hidden"))memoryScrollPositions.set(previous,content.scrollTop);
+  if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
   const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
   const newTab=key.startsWith("library:")?key.slice(8):key;
   const oldIndex=memoryTabsOrder.indexOf(oldTab),newIndex=memoryTabsOrder.indexOf(newTab);
