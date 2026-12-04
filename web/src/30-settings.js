@@ -432,7 +432,7 @@ function showSettingsCategory(category = "") {
 }
 
 const memoryRecallForm = document.querySelector("#memoryRecallForm");
-const recallModelFields = ["embedding"];
+const recallModelFields = ["embedding", "reranker"];
 const recallNumberFields = ["token_budget", "timeout_ms"];
 
 async function loadMemoryRecallSettings() {
@@ -462,7 +462,7 @@ function renderRecallModelSelect(field, kind, stored, connections) {
   });
   const choices = connections.filter(connection => connection.model_kind === kind);
   field.replaceChildren(
-    new Option(kind === "embedding" ? "仅关键词检索" : "使用本地排序", ""),
+    new Option(kind === "embedding" ? "仅字面检索" : "关闭 · 使用本地排序", ""),
     ...choices.map(connection => new Option(memoryModelOptionLabel(connection), routeValue(connection))),
   );
   if (!stored) return;

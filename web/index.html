@@ -499,7 +499,8 @@
                   </select>
                 </label>
                 <label>向量检索模型 <select name="embedding"></select></label>
-                <p class="muted">Breath：最多5条；字面不足时向量补齐（相似度≥0.75）；普通冷却30分钟，梦境2小时，按浮现次数动态延长。</p>
+                <label>重排模型（可选） <select name="reranker"></select></label>
+                <p class="muted">每轮最多注入 5 条相关记忆。配置向量模型后，它会与字面检索并行。</p>
                 <p class="muted">从模型库选择对应用途的模型。选用云端连接时，会将相关对话和记忆文本发送给所选服务。</p>
                 <label>注入 Token 预算（建议1600） <input name="token_budget" type="number" autocomplete="off" min="96" max="2400" required></label>
                 <label>召回超时（毫秒） <input name="timeout_ms" type="number" autocomplete="off" min="150" max="5000" required></label>
@@ -858,6 +859,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=169"></script>
+  <script type="module" src="app.js?v=170"></script>
 </body>
 </html>

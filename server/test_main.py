@@ -1321,6 +1321,8 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                     model_provider=provider, profile_id=profiles["rank"])),
                 (update_memory_recall_settings, MemoryRecallSettings(
                     embedding={"provider": provider, "profile_id": profiles["rank"]})),
+                (update_memory_recall_settings, MemoryRecallSettings(
+                    reranker={"provider": provider, "profile_id": profiles["chat"]})),
             ]
             for update, body in invalid:
                 with self.assertRaises(HTTPException) as error:
@@ -1335,8 +1337,14 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 reranker={"provider": provider, "profile_id": profiles["rank"]},
             ))
             recall = await get_memory_recall_settings()
+            legacy_update = await update_memory_recall_settings(MemoryRecallSettings(
+                embedding={"provider": provider, "profile_id": profiles["vector"]},
+            ))
+            self.assertEqual(legacy_update["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
+            disabled = await update_memory_recall_settings(MemoryRecallSettings(reranker=None))
+            self.assertIsNone(disabled["memory_recall"]["reranker"])
         self.assertEqual(recall["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
-        self.assertIsNone(recall["memory_recall"]["reranker"])
+        self.assertEqual(recall["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
         self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])

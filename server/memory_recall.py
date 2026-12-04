@@ -10,10 +10,12 @@ from math import isfinite, sqrt
 from time import monotonic
 import re
 from server.memory_tags import near_duplicate
-from server.drives import DriveEngine
 
 from server.context_projection import estimate_text_tokens
 
+
+RECALL_POOL_PER_ROUTE = 24
+RRF_RANK_CONSTANT = 60
 
 DEFAULT_RECALL_SETTINGS = {
     "enabled": True,
@@ -22,15 +24,16 @@ DEFAULT_RECALL_SETTINGS = {
     "min_relevance": 0.75,
     "token_budget": 1600,
     "timeout_ms": 1200,
-    "cooldown_seconds": 0,
+    "cooldown_seconds": 1800,
     "embedding": None,
     "reranker": None,
 }
 
 
 def recall_settings(storage) -> dict:
+    fixed = ("candidate_count", "min_relevance", "cooldown_seconds")
     return {**DEFAULT_RECALL_SETTINGS, **storage.get_memory_recall_settings(),
-            "candidate_count": 5, "min_relevance": 0.75, "cooldown_seconds": 0, "reranker": None}
+            **{key: DEFAULT_RECALL_SETTINGS[key] for key in fixed}}
 
 
 def _unit_vector(value) -> list[float]:
@@ -43,9 +46,10 @@ def _unit_vector(value) -> list[float]:
     return [number / norm for number in vector]
 
 
-def _embedding_text(content: str) -> str:
-    # Imported diaries stay whole in storage. Keep embedding requests bounded.
-    return content if len(content) <= 6000 else content[:3000] + "\n…\n" + content[-3000:]
+def _model_text(content: str, limit: int = 6000) -> str:
+    # Imported diaries stay whole in storage. Keep retrieval requests bounded.
+    half = limit // 2
+    return content if len(content) <= limit else content[:half] + "\n…\n" + content[-half:]
 
 
 def _response_vectors(raw, size: int) -> dict[int, list[float]]:
@@ -78,11 +82,13 @@ def _memory_item(row: dict, text: str) -> str:
     return escape(json.dumps({
         "memory_id": row["id"],
         "source_message_id": row["source_message_id"],
+        "source_message_ids": row["source_message_ids"],
         "source_conversation_id": row["source_conversation_id"],
         "source_space": row["source_space"],
         "occurred_at": row["occurred_at"],
         "memory_type": row.get("memory_type", "memory"),
         "mood": row.get("mood"),
+        "intensity": row.get("intensity"),
         "content": text,
         **({"fictional": True, "note": "梦境是想象，不是实际发生的共同经历"} if row.get("memory_type") == "dream" else {}),
     }, ensure_ascii=False, separators=(",", ":")), quote=False)
@@ -103,11 +109,7 @@ def _fit(row: dict, budget: int) -> str:
 
 
 STOP = frozenset("什么 时候 早上 晚上 记得 怎么 怎样 这个 那个 现在 今天 昨天 明天 我们 你们 他们 可以 还是 就是 真的 一下 一起 然后 因为 所以 有没有 是不是 说过 知道 觉得 好的 the and you that this with for what when".split())
-HOT = {"fire", "ache", "jolt", "yearn"}
-WRITING = re.compile(r"写作|写诗|写文|小说|随笔|文风|创作|润色|措辞|拐杖|堆砌")
-RELATION = re.compile(r"初识|相识|第一次见|纪念日|在一起多久|关系史|相爱|确定关系|时间线")
-EMOTION = re.compile(r"想你|想我|想念|委屈|难过|伤心|生气|心动|害怕|抱抱|爱你|争吵|吵架|惊讶|舍不得")
-EXPLICIT = re.compile(r"还记得|你记得|记不记得|回忆一下|想起来|以前.*(说|聊|约定)|找.*记忆|查.*记忆")
+
 
 def breath_terms(text):
     terms = []
@@ -125,20 +127,31 @@ def _date(value):
     except (ValueError, TypeError):
         return None
 
-def _eligible(row, query, terms, semantic, explicit, hot=HOT):
-    content = row["content"]
-    if row.get("archived"):
-        return False
-    if WRITING.search(content) and not WRITING.search(query) and row.get("memory_type") == "feel":
-        return False
-    if RELATION.search(content) and not RELATION.search(query) and not explicit:
-        return False
-    hits = sum(term in content.casefold() for term in terms)
-    if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit and (row.get("weight") or 0) < .25 and hits < 3 and semantic < .85:
-        return False
-    if row.get("mood") in hot and not EMOTION.search(query) and hits < 3 and semantic < .85:
-        return False
-    return True
+def _rank_adjustment(row: dict, now: datetime, cooldown_seconds: int) -> float:
+    weight = row.get("weight")
+    importance = .5 if weight is None else weight
+    last = _date(row.get("last_surfaced_at"))
+    cooldown = cooldown_seconds * (4 if row.get("memory_type") == "dream" else 1)
+    cooldown *= min(3, 1 + .1 * max(0, row.get("surface_count") or 0))
+    remaining = 0.0
+    if last and cooldown:
+        elapsed = max(0.0, (now - last).total_seconds())
+        remaining = max(0.0, 1 - elapsed / cooldown)
+    return 1 + .02 * importance + (.01 if row.get("pinned") else 0) - .04 * remaining
+
+
+def _reciprocal_ranks(scores: dict[int, float], tie_breakers: dict[int, tuple]) -> dict[int, float]:
+    # Equal scores share a rank. Auxiliary factors only break ties at the pool boundary.
+    ordered = sorted(scores, key=lambda memory_id: (-scores[memory_id], tie_breakers[memory_id]))
+    ranks = {}
+    previous = None
+    for position, memory_id in enumerate(ordered[:RECALL_POOL_PER_ROUTE], 1):
+        if scores[memory_id] != previous:
+            rank = position
+            previous = scores[memory_id]
+        ranks[memory_id] = 1 / (RRF_RANK_CONSTANT + rank)
+    return ranks
+
 
 def _same_hour_duplicate(left, right):
     a, b = _date(left.get("created_at")), _date(right.get("created_at"))
@@ -160,11 +173,11 @@ class MemoryRecall:
         async with asyncio.timeout_at(deadline):
             return await function(*args)
 
-    async def _vectors(self, route, key, generation, rows, request, query, limit, deadline):
+    async def _vectors(self, route, key, generation, rows, request, query, deadline):
         cached = {}
-        missing = [row for row in rows if not row["vector"]][:min(24, limit)]
+        missing = [row for row in rows if not row["vector"]][:RECALL_POOL_PER_ROUTE]
         queries = [request, query] if request != query else [request]
-        payload = {"input": [*queries, *(_embedding_text(row["content"]) for row in missing)]}
+        payload = {"input": [*queries, *(_model_text(row["content"]) for row in missing)]}
         raw = await self._by(deadline, self.model, route, "embeddings", payload,
                              max(.01, deadline - asyncio.get_running_loop().time()))
         vectors = _response_vectors(raw, len(payload["input"]))
@@ -215,7 +228,7 @@ class MemoryRecall:
         try:
             pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
             if pending:
-                raw = await self.model(route, "embeddings", {"input": [_embedding_text(row["content"]) for row in pending]}, 20)
+                raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in pending]}, 20)
                 vectors = _response_vectors(raw, len(pending))
                 await asyncio.to_thread(self.storage.save_memory_vectors, key, [
                     (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
@@ -244,7 +257,9 @@ class MemoryRecall:
             return []
         timeout = options["timeout_ms"] / 1000
         deadline = loop.time() + max(0, timeout - (monotonic() - started))
-        search_deadline = deadline - min(.15, timeout / 4)  # leave time to verify current versions
+        model_deadline = deadline - min(.15, timeout / 4)  # reserve time to verify current versions
+        reranker = options["reranker"] if self.model else None
+        search_deadline = model_deadline - (min(.30, timeout / 3) if reranker else 0)
         recent = [line.strip()[-350:] for line in recent[-6:] if line.strip()]
         request = request.strip()[-600:]
         query = "\n".join([*recent, request]).strip()
@@ -262,7 +277,6 @@ class MemoryRecall:
         excluded_sources = excluded_sources or set()
         errors: list[str] = []
         embedding = options["embedding"]
-        explicit = bool(EXPLICIT.search(request))
         minimum = options["min_relevance"]
 
         def keyword_scores(rows):
@@ -294,13 +308,15 @@ class MemoryRecall:
                 return {}
             try:
                 request_vector, query_vector, vectors = await self._vectors(
-                    embedding, key, generation, rows, request if current_terms else query, query, 24, search_deadline,
+                    embedding, key, generation, rows, request or query, query, search_deadline,
                 )
                 matches = {}
                 for row in rows:
                     vector = vectors.get(row["id"]) or (json.loads(row["vector"]) if row["vector"] else None)
                     if vector:
-                        similarity = max(_cosine(query_vector, vector), _cosine(request_vector, vector))
+                        current_similarity = _cosine(request_vector, vector)
+                        contextual_similarity = _cosine(query_vector, vector)
+                        similarity = max(current_similarity, .9 * contextual_similarity + .1 * current_similarity)
                         if similarity >= minimum:
                             matches[row["id"]] = similarity
                 return matches
@@ -319,10 +335,12 @@ class MemoryRecall:
             try:
                 rows = await self._by(search_deadline, asyncio.to_thread, self.storage.recall_memory_rows,
                                       conversation_id, options["scope"], key)
+                for row in rows:
+                    source_ids = [row["source_message_id"], *json.loads(row["linked_source_ids"])]
+                    row["source_message_ids"] = list(dict.fromkeys(value for value in source_ids if value is not None))
                 rows = [
                     row for row in rows
-                    if not ({str(row["source_message_id"]), *(str(value) for value in json.loads(row["linked_source_ids"]))}
-                            & excluded_sources)
+                    if not row["archived"] and excluded_sources.isdisjoint(map(str, row["source_message_ids"]))
                 ]
             except Exception as error:
                 errors.append("读取索引：" + type(error).__name__)
@@ -338,46 +356,68 @@ class MemoryRecall:
             literal, semantic = await asyncio.gather(keywords(), semantic_matches(key, generation, rows))
             return rows, literal, semantic
 
-        async def hot_moods():
-            try:
-                registry = await self._by(search_deadline, asyncio.to_thread, DriveEngine(self.storage).config)
-                return {key for key, mood in registry["moods"].items() if mood["hot"]}
-            except Exception:
-                return HOT
-
-        (rows, literal, semantic), full_text, hot = await asyncio.gather(
-            search_rows(), full_text_matches(), hot_moods(),
-        )
-        ranked = []
-        match_reasons = {}
+        (rows, literal, semantic), full_text = await asyncio.gather(search_rows(), full_text_matches())
+        lexical = {}
         for row in rows:
             memory_id = row["id"]
             keyword_score, hits = literal.get(memory_id, (0, 0))
-            similarity = semantic.get(memory_id, 0)
-            fts_hit = bool(full_text.get(memory_id, 0))
-            # FTS phrase matches corroborate keyword hits and can supply standalone candidates.
-            literal_score = max(keyword_score + (.02 if hits and fts_hit else 0), minimum if fts_hit else 0)
-            score = max(literal_score, similarity)
-            if score < minimum or not _eligible(row, query, terms, similarity, explicit, hot):
-                continue
-            if literal_score and similarity:
-                score += .05
-            if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit:
-                score *= max(.15, row.get("weight") or 0)
-            ranked.append((score, bool(row.get("pinned")), row.get("weight") or 0, row))
-            match_reasons[memory_id] = " · ".join(filter(None, (
-                f"文字命中 {hits} 项" if hits else "",
-                "全文索引" if fts_hit else "",
-                f"向量相似度 {similarity:.2f}" if similarity else "",
-            )))
+            fts_hit = bool(full_text.get(memory_id))
+            score = max(keyword_score + (.02 if hits and fts_hit else 0), minimum if fts_hit else 0)
+            if score >= minimum:
+                lexical[memory_id] = score
+
+        now = datetime.now(timezone.utc)
+        adjustments = {
+            row["id"]: _rank_adjustment(row, now, options["cooldown_seconds"])
+            for row in rows if row["id"] in lexical or row["id"] in semantic
+        }
+        tie_breakers = {
+            row["id"]: (-adjustments[row["id"]], row["content"])
+            for row in rows if row["id"] in adjustments
+        }
+        lexical_ranks = _reciprocal_ranks(lexical, tie_breakers)
+        semantic_ranks = _reciprocal_ranks(semantic, tie_breakers)
+        ranking = {}
+        for memory_id in lexical_ranks.keys() | semantic_ranks.keys():
+            fused = lexical_ranks.get(memory_id, 0) + semantic_ranks.get(memory_id, 0)
+            relevance = max(lexical.get(memory_id, 0), semantic.get(memory_id, 0))
+            ranking[memory_id] = fused * (.8 + .2 * relevance) * adjustments[memory_id]
 
         candidates = []
-        for _, _, _, row in sorted(ranked, key=lambda item: item[:3], reverse=True):
+        for row in sorted(
+            (row for row in rows if row["id"] in ranking),
+            key=lambda row: (-ranking[row["id"]], row["content"], row["id"]),
+        ):
             if any(other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
                 continue
             candidates.append(row)
-            if len(candidates) >= options["candidate_count"]:
-                break
+
+        rerank_scores = {}
+        if reranker and candidates:
+            try:
+                raw = await self._by(
+                    model_deadline, self.model, reranker, "rerank",
+                    {"query": "\n".join(filter(None, [request, *recent])),
+                     "documents": [_model_text(row["content"], 2000) for row in candidates],
+                     "top_n": len(candidates)},
+                    max(.01, model_deadline - loop.time()),
+                )
+                scores = {}
+                for item in raw["results"]:
+                    index, score = int(item["index"]), float(item["relevance_score"])
+                    if index in scores or not 0 <= index < len(candidates) or not 0 <= score <= 1:
+                        raise ValueError("invalid rerank result")
+                    scores[index] = score
+                if len(scores) != len(candidates):
+                    raise ValueError("incomplete rerank result")
+                rerank_scores = {row["id"]: scores[index] for index, row in enumerate(candidates)}
+                candidates = sorted(
+                    (row for row in candidates if rerank_scores[row["id"]] >= minimum),
+                    key=lambda row: rerank_scores[row["id"]] * adjustments[row["id"]],
+                    reverse=True,
+                )
+            except Exception as error:
+                errors.append("重排超时" if isinstance(error, TimeoutError) else f"重排失败：{type(error).__name__}")
 
         try:
             versions = await self._by(deadline, asyncio.to_thread, self.storage.current_memory_versions,
@@ -388,19 +428,32 @@ class MemoryRecall:
 
         items = []
         budget = options["token_budget"] - 32  # enclosing reference block
+        selected_count = 0
         for row in candidates:
+            if selected_count >= options["candidate_count"]:
+                break
             if versions.get(row["id"]) != row["updated_at"]:
                 continue
-            text = _fit(row, budget)
+            separator = 2 if selected_count else 0
+            text = _fit(row, budget - separator)
             injected = _memory_item(row, text) if text else ""
             if injected:
-                budget -= estimate_text_tokens(injected) + 2  # newline between items
+                budget -= estimate_text_tokens(injected) + separator
+                selected_count += 1
+            _, hits = literal.get(row["id"], (0, 0))
+            similarity = semantic.get(row["id"], 0)
+            reason = " · ".join(filter(None, (
+                f"文字命中 {hits} 项" if hits else "",
+                "全文索引" if full_text.get(row["id"]) else "",
+                f"向量相似度 {similarity:.2f}" if similarity else "",
+                f"模型重排 {rerank_scores[row['id']]:.2f}" if row["id"] in rerank_scores else "",
+            )))
             items.append({
                 "classification": "native_long_term_memory",
                 "source_type": "sqlite_long_term_memory",
                 "source_id": str(row["id"]),
                 "source_version": row["updated_at"],
-                "title": f"记忆 #{row['id']} · {match_reasons[row['id']]}",
+                "title": f"记忆 #{row['id']} · {reason}",
                 "retrieval_status": "succeeded",
                 "selection_status": "selected" if injected else "not_selected",
                 "original_text": row["content"],
@@ -408,7 +461,7 @@ class MemoryRecall:
                 "was_truncated": bool(text and text != row["content"]),
             })
         if errors:
-            status = "partial" if items else "timeout" if any("超时" in error for error in errors) else "failed"
+            status = "partial" if items else "timeout" if any("超时" in error or error.endswith("TimeoutError") for error in errors) else "failed"
         else:
             status = "succeeded" if items else "empty"
         return [recall_diagnostic(status, round((monotonic() - started) * 1000), errors), *items]

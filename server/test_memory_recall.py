@@ -1,4 +1,5 @@
 import asyncio
+import json
 import tempfile
 import threading
 import unittest
@@ -49,11 +50,21 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.storage.set_memory_recall_settings({"enabled": False})
         self.assertEqual(await MemoryRecall(self.storage).recall("main", "北岸琥珀灯塔", []), [])
 
+    async def test_current_message_takes_precedence_over_recent_topic(self):
+        current = self.continuity.create_memory("红瓦花房里放着陶盆")
+        recent = self.continuity.create_memory("北岸灯塔有一扇蓝门")
+        result = await MemoryRecall(self.storage).recall("main", "红瓦花房", ["北岸灯塔"])
+        self.assertEqual(
+            [int(item["source_id"]) for item in result if item["selection_status"] == "selected"],
+            [current["id"], recent["id"]],
+        )
+
     async def test_vector_search_runs_alongside_fts_and_ranks_with_literal_candidates(self):
         literal = [
-            self.continuity.create_memory(f"琥珀灯塔，第{i}号记录") for i in range(5)
+            self.continuity.create_memory(f"北岸琥珀灯塔，第{i}号记录") for i in range(5)
         ]
         semantic = self.continuity.create_memory("远处那座海上航标")
+        dual = self.continuity.create_memory("眼前的琥珀灯熄灭了")
         self.storage.set_memory_recall_settings({
             **self.options, "timeout_ms": 3000,
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
@@ -71,25 +82,127 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         async def model(_route, task, payload, _timeout):
             self.assertEqual(task, "embeddings")
             self.assertTrue(await asyncio.to_thread(fts_started.wait, 1))
-            self.assertEqual(payload["input"][:2], ["琥珀灯塔", "北岸\n琥珀灯塔"])
+            self.assertEqual(payload["input"][:2], ["北岸琥珀灯塔", "海边\n北岸琥珀灯塔"])
             embedding_started.set()
-            return {"data": [
-                {"index": index, "embedding": [1, 0] if index < 2 or text in {
-                    "远处那座海上航标", "琥珀灯塔，第0号记录",
-                } else [0, 1]}
-                for index, text in enumerate(payload["input"])
-            ]}
+            vectors = []
+            for index, text in enumerate(payload["input"]):
+                vector = [0, 1]
+                if index < 2 or text == semantic["content"]:
+                    vector = [1, 0]
+                elif text == dual["content"]:
+                    vector = [.8, .6]
+                vectors.append({"index": index, "embedding": vector})
+            return {"data": vectors}
 
         self.storage.breath_lexical_hits = fts
         result = await MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture").recall(
-            "main", "琥珀灯塔", ["北岸"],
+            "main", "北岸琥珀灯塔", ["海边"],
         )
         self.assertEqual(result[0]["last_error"], "")
         ids = [item["source_id"] for item in result if item["selection_status"] == "selected"]
         self.assertEqual(len(ids), 5)
         self.assertEqual(len(ids), len(set(ids)))
         self.assertIn(str(semantic["id"]), ids)
-        self.assertEqual(ids[0], str(literal[0]["id"]))
+        self.assertEqual(ids[0], str(dual["id"]))
+        self.assertTrue(set(ids) & {str(row["id"]) for row in literal})
+        dual_item = next(item for item in result if item.get("source_id") == str(dual["id"]))
+        self.assertIn("全文索引", dual_item["title"])
+        self.assertIn("向量相似度 0.80", dual_item["title"])
+
+    async def test_cross_window_recall_keeps_emotion_origin_and_dream_metadata(self):
+        first = self.storage.save_message("old", "sienna", "codex", "user", "旧窗口原话", [])
+        second = self.storage.save_message("old", "sienna", "codex", "assistant", "旧窗口应答", [])
+        specifications = [
+            ("青铜印章旁谈过写作", "feel", "calm", .4, .5),
+            ("青铜印章让我想起初识那天", "memory", "calm", None, .5),
+            ("青铜纹样让我心头一震", "feel", "yearn", .9, .5),
+            ("梦里有一道青铜拱门", "dream", None, None, .1),
+        ]
+        records = [
+            self.storage.create_memory(
+                content, source_message_ids=[first["id"], second["id"]],
+                metadata={"memory_type": kind, "mood": mood, "intensity": intensity, "weight": weight,
+                          "title": "青铜拱门" if kind == "dream" else None},
+            )
+            for content, kind, mood, intensity, weight in specifications
+        ]
+        archived = self.continuity.create_memory("已经归档的青铜记录")
+        self.storage.set_memory_management(archived["id"], archived=True)
+        current = self.storage.save_message("new", "sienna", "codex", "user", "青铜", [])
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path),
+                                     memory_recall=MemoryRecall(self.storage))
+        projection = await continuity.prepare_context(
+            "new", current["id"], {}, normalize_messages=lambda _c, _id, rows: rows, summarize=None,
+        )
+        injected = {
+            int(item["source_id"]): json.loads(item["injected_text"])
+            for item in projection.native_memory_items if item["selection_status"] == "selected"
+        }
+        self.assertEqual(set(injected), {row["id"] for row in records})
+        for row, (_, kind, mood, intensity, _) in zip(records, specifications):
+            payload = injected[row["id"]]
+            self.assertEqual(payload["memory_type"], kind)
+            self.assertEqual(payload["mood"], mood)
+            self.assertEqual(payload["intensity"], intensity)
+            self.assertEqual(payload["occurred_at"], first["created_at"])
+            self.assertEqual(payload["source_conversation_id"], "old")
+            self.assertEqual(payload["source_space"], "chat")
+            self.assertEqual(payload["source_message_ids"], [first["id"], second["id"]])
+        dream = injected[records[-1]["id"]]
+        self.assertTrue(dream["fictional"])
+        self.assertIn("不是实际发生的共同经历", dream["note"])
+
+    async def test_cooldown_softly_demotes_recent_memory_and_dream_without_excluding_either(self):
+        for kind in ("memory", "dream"):
+            with self.subTest(kind=kind):
+                metadata = {"memory_type": kind, "weight": .5, **(
+                    {"title": "雨燕"} if kind == "dream" else {"mood": "calm"}
+                )}
+                older = self.storage.create_memory(
+                    f"雨燕 {kind} 甲", metadata=metadata,
+                )
+                fresh = self.storage.create_memory(
+                    f"雨燕 {kind} 乙", metadata=metadata,
+                )
+                self.storage.record_memory_surfaces(102, [fresh["id"]])
+                result = await MemoryRecall(self.storage).recall("main", f"雨燕 {kind}", [])
+                ids = [int(item["source_id"]) for item in result if item["selection_status"] == "selected"]
+                self.assertIn(fresh["id"], ids)
+                self.assertLess(ids.index(older["id"]), ids.index(fresh["id"]))
+
+    async def test_optional_reranker_sees_beyond_injection_limit_and_falls_back(self):
+        records = [
+            self.continuity.create_memory(f"远足路线第{i}段，标志物是不同编号 {i}")
+            for i in range(8)
+        ]
+        route = {"provider": "openai_compatible", "profile_id": "fixture", "model": "rank"}
+        calls = []
+        fail = False
+
+        async def model(config, task, payload, _timeout):
+            calls.append((config, task, payload))
+            if fail:
+                raise RuntimeError("provider error")
+            self.assertEqual(len(payload["documents"]), 8)
+            return {"results": [
+                {"index": i, "relevance_score": .99 if text == records[-1]["content"] else .2}
+                for i, text in enumerate(payload["documents"])
+            ]}
+
+        recall = MemoryRecall(self.storage, model=model)
+        baseline = await recall.recall("main", "远足路线", ["聊聊上周的安排"])
+        self.assertEqual(calls, [])
+        selected = lambda result: [int(item["source_id"]) for item in result if item["selection_status"] == "selected"]
+        self.assertEqual(len(selected(baseline)), 5)
+        self.storage.set_memory_recall_settings({**self.options, "reranker": route})
+        result = await recall.recall("main", "远足路线", ["聊聊上周的安排"])
+        self.assertEqual(selected(result), [records[-1]["id"]])
+        self.assertEqual(calls[0][:2], (route, "rerank"))
+        self.assertIn("远足路线", calls[0][2]["query"])
+        fail = True
+        result = await recall.recall("main", "远足路线", ["聊聊上周的安排"])
+        self.assertEqual(selected(result), selected(baseline))
+        self.assertIn("重排失败", result[0]["last_error"])
 
     async def test_classification_layers_and_breath_share_archive_state(self):
         message = self.storage.save_message("main", "sienna", "codex", "user", "琥珀灯塔", [])
@@ -126,9 +239,8 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
             return {"results": [{"index": 0, "relevance_score": .95}]}
 
         options = {
-            **self.options, "cooldown_seconds": 0,
+            **self.options,
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
-            "reranker": {"provider": "openai_compatible", "profile_id": "fixture", "model": "rank"},
         }
         self.storage.set_memory_recall_settings(options)
         recall = MemoryRecall(self.storage, model=model, index_key=lambda route: "fixture")
