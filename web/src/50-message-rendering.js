@@ -289,7 +289,7 @@ function rebuildMessageTimeline() {
     group.classList.remove("same-speaker");
     const timestamp = Date.parse(group.dataset.timestamp || "");
     if (previous?.speaker === group.dataset.speaker) group.classList.add("same-speaker");
-    if (Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= TIME_GAP_MS)) {
+    if (chatTimeGap > 0 && Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= chatTimeGap * 60000 || new Date(timestamp).toDateString() !== new Date(previous.timestamp).toDateString())) {
       const date = new Date(timestamp);
       const divider = document.createElement("time");
       divider.className = "time-separator";

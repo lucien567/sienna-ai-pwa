@@ -35,6 +35,11 @@ const SETTINGS_TITLES = {
   advanced: "诊断与高级设置",
   updates: "版本与更新",
 };
+const chatTimeGapSelect = document.querySelector("#chatTimeGap");
+if (chatTimeGapSelect) {
+  chatTimeGapSelect.value = String(chatTimeGap);
+  chatTimeGapSelect.addEventListener("change",()=>{chatTimeGap=Number(chatTimeGapSelect.value);localStorage.setItem(CHAT_TIME_GAP_KEY,String(chatTimeGap));rebuildMessageTimeline();});
+}
 const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
 chatBubbleStyleSelect.value = chatBubbleStyle;
 chatBubbleStyleSelect.addEventListener("change", () => {
@@ -1776,7 +1781,10 @@ async function loadMemoryOrganizerSettings() {
     if (conversations.some(row => row.id === selected)) picker.value = selected;
     fieldset.disabled = false;
     status.textContent = "";
+    const scope = document.querySelector("#catchupScope");
+    if(scope){const selectedScope=scope.value;scope.replaceChildren(new Option("全部会话",""),...conversations.map(row=>new Option(row.title,row.id)));if(conversations.some(row=>row.id===selectedScope))scope.value=selectedScope;}
     await updateConversationOrganizer();
+    void loadCatchupStatus(true);
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -1845,3 +1853,20 @@ conversationOrganizerForm?.addEventListener("submit", event => {
   event.preventDefault();
   updateConversationOrganizer("PUT");
 });
+
+async function loadCatchupStatus(loadLimit=false,action=""){
+  const status=document.querySelector("#catchupStatus"),limit=document.querySelector("#catchupLimit"),progress=document.querySelector("#catchupProgress");if(!status||!limit)return;
+  const controls=["catchupStart","catchupPause","catchupResume","catchupRefresh"].map(id=>document.querySelector("#"+id));
+  if(action)controls.forEach(b=>b.disabled=true);
+  try{
+    const r=await fetch(API+"/app/memory-center/catchup",{method:action?"POST":"GET",headers:{"Content-Type":"application/json"},...(action?{body:JSON.stringify({action,...(action==="pause"?{}:{daily_limit:limit.valueAsNumber}),conversation_id:document.querySelector("#catchupScope").value})}:{})});
+    const data=await r.json();if(!r.ok)throw Error(data.detail||"无法读取追赶状态");
+    if(loadLimit)limit.value=data.daily_limit;
+    progress.max=Math.max(1,data.total);progress.value=data.done;
+    status.textContent=(data.running?"正在整理一批":data.pending===0?(data.started?"已完成当前范围":"尚未开始"):!data.enabled?"已暂停":data.used_24h>=data.daily_limit?"已达到24小时额度":"等待 / 追赶中")+" · "+data.done+"/"+data.total+"轮 · 未纳入 "+data.available+"轮 · 24小时 "+data.used_24h+"/"+data.daily_limit+"批"+(data.error?" · "+data.error:"");
+    controls[1].disabled=!data.enabled;controls[2].disabled=!data.started||data.enabled||!data.pending;controls[0].disabled=false;controls[3].disabled=false;
+  }catch(e){status.textContent=e.message;controls.forEach(b=>b.disabled=false);}
+}
+for(const [id,action] of [["catchupStart","start"],["catchupPause","pause"],["catchupResume","resume"],["catchupRefresh",""]]){
+  document.querySelector("#"+id)?.addEventListener("click",()=>loadCatchupStatus(!action,action));
+}

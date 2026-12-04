@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=134">
+  <link rel="stylesheet" href="app.css?v=135">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -323,6 +323,9 @@
               <option value="plain">无气泡背景</option>
             </select>
           </label>
+          <label class="chat-display-setting">聊天时间分隔
+            <select id="chatTimeGap"><option value="0">隐藏</option><option value="1">1分钟</option><option value="5">5分钟（默认）</option><option value="15">15分钟</option><option value="30">30分钟</option><option value="60">60分钟</option></select>
+          </label><p class="muted">仅控制聊天显示；模型仍读取实际消息时间。</p>
         </section>
         <section class="settings-section personalization-card personalization-avatars hidden" data-settings-category="personalization">
           <h2>双人头像</h2>
@@ -455,6 +458,14 @@
             </fieldset>
             <p class="muted" role="status" id="memoryOrganizerStatus"></p>
           </form>
+          <section class="mind-paper" id="memoryCatchupPanel">
+            <h3>历史记忆追赶</h3><p class="mind-caption">补记旧会话中尚未整理的互动。只写入历史普通记忆，不改变当前驱力与核心约定。</p>
+            <label class="mind-field"><span>追赶范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
+            <label class="mind-field"><span>每24小时批次上限</span><input id="catchupLimit" type="number" min="1" max="50" value="8"></label>
+            <progress id="catchupProgress" max="1" value="0"></progress><p id="catchupStatus" class="mind-caption" role="status"></p>
+            <div class="mind-inline"><button id="catchupStart" class="secondary-button" type="button">开始 / 纳入历史</button><button id="catchupPause" class="secondary-button" type="button">暂停</button><button id="catchupResume" class="secondary-button" type="button">继续</button><button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button></div>
+            <p class="mind-caption">每批沿用后台整理模型，可能产生费用。暂停后不再开始新批次，正在执行的一批可完成。</p>
+          </section>
           <form id="conversationOrganizerForm">
             <h2>会话整理</h2>
             <label>会话 <select name="conversation" disabled></select></label>
@@ -483,7 +494,7 @@
                 <label>向量检索模型 <select name="embedding"></select></label>
                 <p class="muted">Breath：最多5条；字面不足时向量补齐（相似度≥0.75）；普通冷却30分钟，梦境2小时，按浮现次数动态延长。</p>
                 <p class="muted">从模型库选择对应用途的模型。选用云端连接时，会将相关对话和记忆文本发送给所选服务。</p>
-                <label>注入 Token 预算 <input name="token_budget" type="number" min="96" max="2400" required></label>
+                <label>注入 Token 预算（建议1600） <input name="token_budget" type="number" min="96" max="2400" required></label>
                 <label>召回超时（毫秒） <input name="timeout_ms" type="number" min="150" max="5000" required></label>
                 <button class="secondary-button" type="submit">保存设置</button>
               </fieldset>
@@ -495,7 +506,7 @@
           <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
           <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="true">注入记录</button>
           </div>
-          <p class="memory-intro">按时间查看记忆的写入与检索过程。注入记录不等于模型一定引用了这段记忆。</p>
+          <p class="memory-intro">查看核心记忆、Breath、会话原话及内心状态的实际记录。写入与注入分开统计；已发送不代表模型一定使用。旧外部记录仍可回看。</p>
           <p id="memoryListStatus" class="muted" role="status"></p>
           <div id="memoryList" class="memory-list"></div>
           <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
@@ -827,6 +838,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=161"></script>
+  <script type="module" src="app.js?v=162"></script>
 </body>
 </html>

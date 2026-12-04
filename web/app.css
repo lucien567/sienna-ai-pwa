@@ -2913,3 +2913,5 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .mind-inside summary{cursor:pointer;font-size:.8rem;color:#617d93}.mind-inside p{white-space:pre-wrap;line-height:1.65;margin:10px 0 0;font-style:italic;font-size:.9rem}
 .mind-action-footer{font-size:.75rem;opacity:.78;padding:4px 0}.mind-action-footer summary{cursor:pointer}
 .mind-action-footer pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem}
+
+#catchupProgress{width:100%;accent-color:#7899b2}.mind-config-section .memory-text-block{white-space:pre-wrap;overflow-wrap:anywhere}.mind-config-section .mind-card{margin:8px 0}.mind-config-section>summary{display:flex;align-items:center;gap:6px;justify-content:space-between}
