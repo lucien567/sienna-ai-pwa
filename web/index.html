@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=139">
+  <link rel="stylesheet" href="app.css?v=140">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -183,7 +183,7 @@
               </label>
               <div class="voice-limit-line">
                 <label for="voiceDailyLimit">每日生成上限<small id="voiceUsage" class="muted"></small></label>
-                <span class="voice-limit-input"><input id="voiceDailyLimit" name="daily_limit" type="number" min="0" max="1000" step="1" required><span>次</span></span>
+                <span class="voice-limit-input"><input id="voiceDailyLimit" name="daily_limit" type="number" autocomplete="off" min="0" max="1000" step="1" required><span>次</span></span>
               </div>
               <div class="voice-settings-actions voice-preferences-actions"><button class="secondary-button" type="submit">保存设置</button></div>
             </form>
@@ -444,7 +444,7 @@
         </section>
         <section class="memory-panel hidden" data-memory-page="recent">
           <div class="memory-panel-actions">
-            <label>空间 <select id="recentMemorySpace"><option value="all">全部空间</option><option value="chat">普通聊天</option><option value="reading">共读</option></select></label>
+            <label for="recentMemorySpace"><span>空间</span><select id="recentMemorySpace"><option value="all">全部空间</option><option value="chat">普通聊天</option><option value="reading">共读</option></select></label>
             <button id="refreshRecentMemory" class="secondary-button" type="button">刷新</button>
           </div>
           <p id="recentMemoryStatus" class="muted" role="status"></p>
@@ -452,11 +452,11 @@
         </section>
         <section class="memory-panel hidden" data-memory-page="organizer">
           <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
-          <form id="memoryOrganizerForm">
+          <form id="memoryOrganizerForm" autocomplete="off">
             <fieldset disabled>
               <label class="pill-switch-row"><span>自动整理长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
-              <label>待整理内容达到多少 Token 时运行 <input type="number" name="trigger_tokens" min="128" max="8000" required></label>
-              <label>会话空闲多少秒后运行 <input type="number" name="idle_seconds" min="30" max="86400" required></label>
+              <label>待整理内容达到多少 Token 时运行 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" required></label>
+              <label>会话空闲多少秒后运行 <input type="number" autocomplete="off" name="idle_seconds" min="30" max="86400" required></label>
               <label>自动整理模型 <select name="route"></select></label>
               <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
               <button class="secondary-button" type="submit">保存设置</button>
@@ -466,19 +466,21 @@
           <section class="mind-paper" id="memoryCatchupPanel">
             <h3>历史记忆追赶</h3><p class="mind-caption">补记旧会话中尚未整理的互动。只写入历史普通记忆，不改变当前驱力与核心约定。</p>
             <label class="mind-field"><span>追赶范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
-            <label class="mind-field"><span>每24小时批次上限</span><input id="catchupLimit" type="number" min="1" max="50" value="8"></label>
+            <label class="mind-field"><span>每24小时批次上限</span><input id="catchupLimit" type="number" autocomplete="off" min="1" max="50" value="8"></label>
             <progress id="catchupProgress" max="1" value="0"></progress><p id="catchupStatus" class="mind-caption" role="status"></p>
             <div class="mind-inline"><button id="catchupStart" class="secondary-button" type="button">开始 / 纳入历史</button><button id="catchupPause" class="secondary-button" type="button">暂停</button><button id="catchupResume" class="secondary-button" type="button">继续</button><button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button></div>
             <p class="mind-caption">每批沿用后台整理模型，可能产生费用。暂停后不再开始新批次，正在执行的一批可完成。</p>
           </section>
-          <form id="conversationOrganizerForm">
+          <form id="conversationOrganizerForm" autocomplete="off">
             <h2>会话整理</h2>
             <label>会话 <select name="conversation" disabled></select></label>
             <fieldset disabled>
               <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
-              <button class="secondary-button" type="submit">保存要求</button>
-              <button class="secondary-button" type="button" name="run">立即整理</button>
-              <button class="secondary-button" type="button" name="refresh">刷新记录</button>
+              <div class="conversation-organizer-actions">
+                <button class="secondary-button" type="submit">保存要求</button>
+                <button class="secondary-button" type="button" name="run">立即整理</button>
+              </div>
+              <div class="conversation-organizer-record-head"><strong>整理记录</strong><button class="secondary-button" type="button" name="refresh">刷新记录</button></div>
             </fieldset>
             <p class="muted" role="status" id="conversationOrganizerStatus"></p>
             <ul id="memoryOrganizerRuns"></ul>
@@ -488,7 +490,7 @@
           <details class="memory-panel-group">
             <summary>召回设置</summary>
             <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
-            <form id="memoryRecallForm">
+            <form id="memoryRecallForm" autocomplete="off">
               <fieldset disabled>
                 <label class="pill-switch-row"><span>自动召回长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
                 <label>自动检索范围
@@ -499,8 +501,8 @@
                 <label>向量检索模型 <select name="embedding"></select></label>
                 <p class="muted">Breath：最多5条；字面不足时向量补齐（相似度≥0.75）；普通冷却30分钟，梦境2小时，按浮现次数动态延长。</p>
                 <p class="muted">从模型库选择对应用途的模型。选用云端连接时，会将相关对话和记忆文本发送给所选服务。</p>
-                <label>注入 Token 预算（建议1600） <input name="token_budget" type="number" min="96" max="2400" required></label>
-                <label>召回超时（毫秒） <input name="timeout_ms" type="number" min="150" max="5000" required></label>
+                <label>注入 Token 预算（建议1600） <input name="token_budget" type="number" autocomplete="off" min="96" max="2400" required></label>
+                <label>召回超时（毫秒） <input name="timeout_ms" type="number" autocomplete="off" min="150" max="5000" required></label>
                 <button class="secondary-button" type="submit">保存设置</button>
               </fieldset>
               <p class="muted" role="status" id="memoryRecallStatus"></p>
@@ -527,12 +529,18 @@
           </div>
         </section>
         <section class="memory-panel hidden" data-memory-page="transfer">
-          <div class="memory-transfer-actions">
-            <a class="secondary-button" href="/relay/app/memory-transfer/export" download>导出全部记忆 JSON</a>
-            <label>选择记忆文件 <input id="memoryImportFile" type="file" accept=".json,.zip,.db,.sqlite3"></label>
+          <section class="memory-transfer-card">
+            <h2>记忆导出</h2>
+            <p class="muted">将全部记忆保存为 JSON 备份文件。</p>
+            <a class="secondary-button memory-export-link" href="/relay/app/memory-transfer/export" download>导出全部记忆 JSON</a>
+          </section>
+          <section class="memory-transfer-card">
+            <h2>记忆导入</h2>
+            <label for="memoryImportFile">选择记忆文件</label>
+            <input id="memoryImportFile" type="file" accept=".json,.zip,.db,.sqlite3">
             <button id="previewMemoryImport" class="secondary-button" type="button">预览导入</button>
-          </div>
-          <p class="muted">支持记忆 JSON、Ombre Brain 备份 ZIP 和 Serein SQLite 快照。预览后可确认导入，每项导入都会保留导入前备份。</p>
+            <p class="muted">支持记忆 JSON、Ombre Brain 备份 ZIP 和 Serein SQLite 快照。预览后可确认导入，每项导入都会保留导入前备份。</p>
+          </section>
           <p id="memoryTransferStatus" role="status" class="muted"></p>
           <div id="memoryImportJobs" class="memory-list"></div>
         </section>
@@ -778,9 +786,9 @@
         <form id="summaryGlobalForm" class="summary-form">
           <label class="privacy-confirm pill-switch-row"><input id="summaryEnabled" type="checkbox" class="pill-switch" role="switch"><span>自动滚动摘要</span></label>
           <div class="summary-control-grid">
-            <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" min="10000" max="200000" step="1000" required></label>
-            <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" min="1000" max="100000" step="1000" required></label>
-            <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" min="500" max="8000" step="500" required></label>
+            <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" autocomplete="off" min="10000" max="200000" step="1000" required></label>
+            <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" autocomplete="off" min="1000" max="100000" step="1000" required></label>
+            <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" autocomplete="off" min="500" max="8000" step="500" required></label>
           </div>
           <label>全家通用摘要规则<textarea id="summaryBaseRules" rows="7" maxlength="8000" required></textarea></label>
           <p class="muted summary-hint">设置影响后续压缩和重新生成，不会立即改写已有摘要。摘要模型在「连接与服务 → 模型管理」设置。</p>
@@ -850,6 +858,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=166"></script>
+  <script type="module" src="app.js?v=167"></script>
 </body>
 </html>

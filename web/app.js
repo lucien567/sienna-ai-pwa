@@ -416,7 +416,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=5";
+import { createMindUI } from "./mind-ui.js?v=6";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",

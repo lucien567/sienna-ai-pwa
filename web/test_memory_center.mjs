@@ -543,6 +543,7 @@ test("chat and memory model controls offer only the corresponding types", () => 
 test("the regulator loads persisted settings and sends the edited drive value", async () => {
   class Element {
     constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    setAttribute(name, value) { this[name] = value; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
     addEventListener(type, callback) { this.handlers[type] = callback; }
@@ -587,6 +588,10 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   await mind.settingsPage();
   const initial = root.querySelectorAll("input").find(input => input.type === "number");
   assert.equal(initial.value, 0.3);
+  assert.equal(initial.autocomplete, "off");
+  const enabled = root.querySelectorAll("input").find(input => input.type === "checkbox");
+  assert.equal(enabled.className, "pill-switch");
+  assert.equal(enabled.role, "switch");
   initial.value = "0.6";
   initial.handlers.input();
   const save = root.querySelectorAll("button").find(button => button.textContent === "保存配置");
