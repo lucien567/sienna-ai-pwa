@@ -939,6 +939,21 @@ def _validate_text_model_selection(settings: dict, previous: dict) -> None:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
 
+@app.get("/relay/app/memory-center/catchup")
+async def get_memory_catchup():
+    return await asyncio.to_thread(storage.memory_catchup_status)
+
+
+@app.post("/relay/app/memory-center/catchup")
+async def control_memory_catchup(body: dict):
+    try:
+        result = await asyncio.to_thread(storage.control_memory_catchup, body.get("action"), body.get("daily_limit"), body.get("conversation_id",""))
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    memory_organizer.wake()
+    return result
+
+
 @app.get("/relay/app/settings/memory-organizer")
 async def get_memory_organizer_settings():
     settings, conversations = await asyncio.gather(

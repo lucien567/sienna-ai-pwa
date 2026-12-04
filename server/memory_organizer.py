@@ -152,9 +152,9 @@ class MemoryOrganizer:
             for row in (reply["source_message"], reply)
         ]
 
-    def _batch(self, conversation_id: str) -> tuple[list[dict], list[list[dict]]]:
+    def _batch(self, conversation_id: str, catchup: bool = False) -> tuple[list[dict], list[list[dict]]]:
         replies, evidence, total = [], [], 0
-        with closing(self.storage.unorganized_memory_interactions(conversation_id)) as pending:
+        with closing(self.storage.unorganized_memory_interactions(conversation_id, catchup)) as pending:
             for reply in pending:
                 exchange = self._evidence(reply)
                 tokens = sum(estimate_text_tokens(item["text"]) for item in exchange)
@@ -276,7 +276,8 @@ class MemoryOrganizer:
 
     async def _execute(self, run: dict, settings: dict) -> None:
         conversation_id = run["conversation_id"]
-        replies, evidence = await asyncio.to_thread(self._batch, conversation_id)
+        catchup = run["trigger_kind"] == "catchup"
+        replies, evidence = await asyncio.to_thread(self._batch, conversation_id, catchup)
         if not replies:
             await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, [], [])
             return
@@ -295,8 +296,9 @@ class MemoryOrganizer:
         engine = DriveEngine(self.storage)
         drive_config = await asyncio.to_thread(engine.config)
         drive_instructions = await asyncio.to_thread(engine.instructions)
+        historical_policy = "\n历史追赶：这些都是过去的互动。保留原始时间和来源，不能把历史情绪当成当前状态；不输出核心操作，不写梦境或念头，不输出 drive_effects。仅补记有证据的经历、感受和知识。actions 必须为空。\n" if catchup else ""
         async with asyncio.timeout(90):
-            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(historical_policy + emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
         records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
@@ -308,14 +310,19 @@ class MemoryOrganizer:
             _LOG.warning("Distillation discarded %s invalid memory tags", errors)
             if not records and not actions:
                 raise OrganizerPlanError("蒸馏标签全部无效")
+        if catchup:
+            # Historical proposals cannot overwrite a newer core or trigger a fresh dream.
+            actions = []
+            records = [r for r in records if r["metadata"]["memory_type"] != "dream"]
         actions.extend(dict(record, action="rock_write") for record in records)
         await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
 
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
         queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
+        catchup_state = await asyncio.to_thread(self.storage.memory_catchup_status)
         chosen = next((row["id"] for row in queued
-                       if not self.busy(row["conversation_id"]) and (settings["enabled"] or row["trigger_kind"] == "manual")), None)
+                       if not self.busy(row["conversation_id"]) and ((row["trigger_kind"] == "catchup" and catchup_state["enabled"] and catchup_state["used_24h"] < catchup_state["daily_limit"]) or (row["trigger_kind"] != "catchup" and (settings["enabled"] or row["trigger_kind"] == "manual")))), None)
         if chosen is None and settings["enabled"]:
             for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
                 conversation_id = candidate["conversation_id"]
@@ -329,6 +336,10 @@ class MemoryOrganizer:
                         continue
                 chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conversation_id, trigger)
                 break
+        if chosen is None and catchup_state["enabled"]:
+            conv = await asyncio.to_thread(self.storage.next_memory_catchup_conversation)
+            if conv and not self.busy(conv):
+                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conv, "catchup")
         if chosen is None:
             return False
         run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
@@ -344,4 +355,6 @@ class MemoryOrganizer:
                 "整理模型超时" if isinstance(error, TimeoutError) else f"整理失败（{type(error).__name__}）"
             )
             await asyncio.to_thread(self.storage.fail_memory_organizer_run, run, detail)
+            if run["trigger_kind"] == "catchup":
+                await asyncio.to_thread(self.storage.pause_memory_catchup_error, detail)
         return True

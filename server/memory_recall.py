@@ -22,7 +22,7 @@ DEFAULT_RECALL_SETTINGS = {
     "scope": "global",
     "candidate_count": 5,
     "min_relevance": 0.75,
-    "token_budget": 650,
+    "token_budget": 1600,
     "timeout_ms": 1200,
     "cooldown_seconds": 1800,
     "embedding": None,

@@ -26,7 +26,7 @@ EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
     "梦境 <dream>{\"title\":\"标题\",\"body\":\"正文\"}</dream>；"
     "知识 <knowledge>{\"title\":\"标题\",\"body\":\"正文\"}</knowledge>。"
     "mood 必须选一项：" + ", ".join(MOODS) + "。"
-    "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false），不自动衰减。"
+    "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false）。普通记忆、感受、知识不自动衰减；梦境按独立衰减设置变化，钉选梦境不衰减。"
 )
 
 def emit_instructions(moods=MOODS):
