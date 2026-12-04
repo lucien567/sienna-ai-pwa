@@ -67,6 +67,7 @@ function fixture(data, { waitForInjections } = {}) {
     },
     currentView: () => "memory",
     document: {
+      addEventListener() {},
       getElementById: id => buttons[id],
       querySelectorAll: () => [],
       querySelector: () => ({ textContent: "", addEventListener() {}, disabled: false,
@@ -628,4 +629,43 @@ test("native detail uses core/Breath and separates post-reply evidence", () => {
   assert.ok(labels.includes("Breath 浮现"));
   assert.ok(labels.includes("回复之后 · Inside 与 Action"));
   assert.ok(!labels.includes("心潮"));
+});
+
+
+test("thought status tabs only read the requested list", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    setAttribute(name, value) { this[name] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(type, callback) { this.handlers[type] = callback; }
+    querySelectorAll(tag) {
+      return this.children.flatMap(child => [
+        ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
+      ]);
+    }
+  }
+  const root = new Element("main"), requests = [];
+  const context = vm.createContext({
+    document: { createElement: tag => new Element(tag), querySelector: () => root },
+    fetch: async (url, request) => {
+      requests.push([url, request.method]);
+      return { ok: true, json: async () => url.endsWith("/drives") ? { settings: {} } : { items: [] } };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  await mind.thoughts();
+  const active = root.querySelectorAll("button");
+  assert.equal(active.length, 2);
+  assert.equal(active[0].textContent, "活跃念头");
+  assert.equal(active[0]["aria-pressed"], "true");
+  assert.equal(active[1].textContent, "已结束念头");
+  await mind.thoughts(true);
+  const ended = root.querySelectorAll("button");
+  assert.equal(ended[1]["aria-pressed"], "true");
+  assert.deepEqual(requests.filter(([url]) => url.includes("thoughts?")), [
+    ["/relay/app/memory-center/thoughts?history=false", "GET"],
+    ["/relay/app/memory-center/thoughts?history=true", "GET"],
+  ]);
 });
