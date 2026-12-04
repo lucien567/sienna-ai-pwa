@@ -1361,6 +1361,33 @@ class ChatStorage:
             ).fetchall()
         return [dict(row) for row in rows]
 
+    _LOCAL_MEMORY_WRITE_ROWS = """
+            SELECT 'local-reply:' || a.id AS record_id, 'local_reply' AS record_kind,
+                   m.conversation_id, 'realtime' AS mode, 'succeeded' AS status, 'written' AS outcome,
+                   a.created_at, a.created_at AS updated_at, m.reply_to_message_id AS user_message_id,
+                   a.message_id AS assistant_message_id, 1 AS attempt_count, NULL AS last_error,
+                   NULL AS plan_json, NULL AS writer_route, NULL AS job_keys,
+                   json_array(m.reply_to_message_id,m.id) AS source_message_ids, NULL AS ob_tool, a.payload AS ob_receipt
+            FROM action_receipts a JOIN messages m ON m.id=a.message_id WHERE a.action='memory'
+            UNION ALL
+            SELECT 'local-organizer:' || r.id, 'local_organizer', r.conversation_id, r.trigger_kind,
+                   r.status, r.status, r.queued_at, COALESCE(r.finished_at,r.started_at,r.queued_at),
+                   NULL,NULL,1,r.error,NULL,NULL,NULL,
+                   COALESCE((SELECT json_group_array(m.id) FROM messages m WHERE m.id IN
+                     (SELECT d.assistant_message_id FROM memory_organized_interactions d WHERE d.run_id=r.id
+                      UNION SELECT reply.reply_to_message_id FROM memory_organized_interactions d JOIN messages reply ON reply.id=d.assistant_message_id WHERE d.run_id=r.id)),'[]'),
+                   NULL,json_object('processed_count',r.processed_count,'changed_count',r.changed_count,'trigger',r.trigger_kind)
+            FROM memory_organizer_runs r
+    """
+
+    def local_memory_write_detail(self, record_id):
+        self.initialize()
+        from server.inner_actions import schema
+        with self._database() as db:
+            schema(db)
+            row = db.execute("SELECT * FROM (" + self._LOCAL_MEMORY_WRITE_ROWS + ") WHERE record_id=?", (record_id,)).fetchone()
+            return dict(row) if row else None
+
     def list_memory_write_records(
         self,
         before_at: str,
@@ -1400,11 +1427,15 @@ class ChatStorage:
                    json_array(user_message_id, assistant_message_id) AS source_message_ids,
                    'grow' AS ob_tool, receipt_json AS ob_receipt
             FROM native_memory_writes
+            UNION ALL
+            {self._LOCAL_MEMORY_WRITE_ROWS}
           )
           SELECT * FROM records WHERE 1 = 1 {cursor}
           ORDER BY created_at DESC, record_id DESC LIMIT ?
         """
+        from server.inner_actions import schema
         with self._database() as db:
+            schema(db)
             rows = db.execute(
                 query,
                 (before_at, before_at, before_at, before_key, limit),
@@ -2163,7 +2194,7 @@ class ChatStorage:
         db.execute("INSERT INTO app_preferences(key,value) VALUES('memory_catchup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (json.dumps(state, ensure_ascii=False),))
 
-    def memory_catchup_status(self):
+    def memory_catchup_status(self, include_available=True):
         self.initialize()
         with self._database() as db:
             state = self._catchup_state(db)
@@ -2172,7 +2203,7 @@ class ChatStorage:
                 FROM memory_catchup_targets t LEFT JOIN memory_organized_interactions d
                 ON d.assistant_message_id=t.assistant_message_id
             """).fetchone()
-            available = db.execute("SELECT count(*) "+self._CATCHUP_SOURCE+" AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)").fetchone()[0]
+            available = db.execute("SELECT count(*) "+self._CATCHUP_SOURCE+" AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)").fetchone()[0] if include_available else None
             used = db.execute("SELECT count(*) FROM memory_organizer_runs WHERE trigger_kind='catchup' AND started_at>=?", ((datetime.now(timezone.utc)-timedelta(hours=24)).isoformat().replace("+00:00","Z"),)).fetchone()[0]
             running = db.execute("SELECT count(*) FROM memory_organizer_runs WHERE trigger_kind='catchup' AND status='running'").fetchone()[0]
             return {**state,"total":total,"done":done,"pending":total-done,"available":available,

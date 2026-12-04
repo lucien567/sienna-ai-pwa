@@ -298,7 +298,7 @@ class MemoryOrganizer:
         drive_instructions = await asyncio.to_thread(engine.instructions)
         historical_policy = "\n历史追赶：这些都是过去的互动。保留原始时间和来源，不能把历史情绪当成当前状态；不输出核心操作，不写梦境或念头，不输出 drive_effects。仅补记有证据的经历、感受和知识。actions 必须为空。\n" if catchup else ""
         async with asyncio.timeout(90):
-            answer = await self.generate(historical_policy + emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + historical_policy + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
         records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
@@ -320,7 +320,7 @@ class MemoryOrganizer:
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
         queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
-        catchup_state = await asyncio.to_thread(self.storage.memory_catchup_status)
+        catchup_state = await asyncio.to_thread(self.storage.memory_catchup_status, False)
         chosen = next((row["id"] for row in queued
                        if not self.busy(row["conversation_id"]) and ((row["trigger_kind"] == "catchup" and catchup_state["enabled"] and catchup_state["used_24h"] < catchup_state["daily_limit"]) or (row["trigger_kind"] != "catchup" and (settings["enabled"] or row["trigger_kind"] == "manual")))), None)
         if chosen is None and settings["enabled"]:

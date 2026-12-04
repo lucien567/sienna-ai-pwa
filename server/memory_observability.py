@@ -182,8 +182,16 @@ class MemoryObservability:
         row = self.storage.get_memory_injection(event_id)
         if row is None:
             return None
+        post_reply = None
+        if row["assistant_message_id"]:
+            from server.inner_actions import reply_receipts
+            message = self.storage.message_by_id(row["assistant_message_id"]) or {}
+            presentation = self._json(message.get("presentation"), {})
+            post_reply = {"inside": presentation.get("inside", []) if isinstance(presentation, dict) else [],
+                          "receipts": reply_receipts(self.storage, row["assistant_message_id"])}
         return {
             **self._injection_summary(row),
+            "post_reply": post_reply,
             "request_id": row["request_id"],
             "user_message_id": row["user_message_id"],
             "prepared_at": row["prepared_at"],
@@ -338,6 +346,13 @@ class MemoryObservability:
             _LOG.warning("Native grow observation update failed", exc_info=True)
 
     def write_detail(self, record_id: str) -> dict[str, object] | None:
+        if record_id.startswith(("local-reply:", "local-organizer:")):
+            record = self.storage.local_memory_write_detail(record_id)
+            if record is None:
+                return None
+            return {**self._write_summary(record), "local_receipt": self._json(record.get("ob_receipt"), {}),
+                    "reason": safe_error(record.get("last_error") or ""), "evidence": self._evidence(str(record["conversation_id"]), self._json(record.get("source_message_ids"), [])),
+                    "memories": [], "attempts": [], "jobs": []}
         if record_id.startswith("native-grow:"):
             record = self.storage.get_native_memory_write(
                 record_id.removeprefix("native-grow:")
@@ -427,6 +442,14 @@ class MemoryObservability:
 
     @staticmethod
     def _write_summary(row: dict[str, object]) -> dict[str, object]:
+        if row.get("record_kind") in {"local_reply","local_organizer"}:
+            receipt = MemoryObservability._json(row.get("ob_receipt"), {})
+            return {"id": row["record_id"], "record_kind": row["record_kind"], "conversation_id": row["conversation_id"],
+                    "user_message_id": row.get("user_message_id"), "assistant_message_id": row.get("assistant_message_id"),
+                    "mode": row["mode"], "target_storage": "sqlite", "status": row["status"], "outcome": row["outcome"],
+                    "title": "实时记忆关联" if row["record_kind"] == "local_reply" else ("历史追赶" if row["mode"] == "catchup" else "后台整理"),
+                    "memory_count": len(receipt.get("memory_ids", [])) if row["record_kind"] == "local_reply" else receipt.get("changed_count", 0),
+                    "memory_types": [], "attempt_count": 1, "created_at": row["created_at"], "updated_at": row["updated_at"]}
         plan = MemoryObservability._json(row.get("plan_json"), {})
         memories = plan.get("memories", []) if isinstance(plan, dict) else []
         first = memories[0] if memories and isinstance(memories[0], dict) else {}
