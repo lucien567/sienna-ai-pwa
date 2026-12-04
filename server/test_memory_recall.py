@@ -143,7 +143,13 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         observation.submission_attempted(event_id)
         detail = observation.injection_detail(event_id)
         self.assertIsInstance(detail["items"][0]["retrieval_ms"], int)
-        self.assertEqual(detail["items"][-1]["injected_text"], selected["injected_text"])
+        recorded_memory, = (
+            item for item in detail["items"]
+            if item["classification"] == "native_long_term_memory"
+            and item["source_id"] == str(record["id"])
+            and item["selection_status"] == "selected"
+        )
+        self.assertEqual(recorded_memory["injected_text"], selected["injected_text"])
 
     async def test_timeout_keeps_keyword_recall(self):
         self.continuity.create_memory("北岸琥珀灯塔")

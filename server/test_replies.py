@@ -316,7 +316,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job["home_memory"], "")
             self.assertEqual(job["ob_memory"], "")
 
-    async def test_claude_resume_restarts_only_at_projection_rotation(self):
+    async def test_legacy_claude_resume_restarts_only_at_projection_rotation(self):
         modes = iter(("plain", "plain", "incremental"))
 
         async def context_prompt(_conversation_id, message_id, external):
@@ -327,6 +327,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.storage, self.attachments, self.events, self.memory, self.executor,
             self.coordinator.codex_reply, self.memory_observability,
             context_prompt=context_prompt,
+            legacy_memory=True,
         )
         for text in ("第一轮", "第二轮", "第三轮"):
             await coordinator.submit("claude-projection", "sienna", "claude", "claude_code_cli", text, [])
