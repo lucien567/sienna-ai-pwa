@@ -485,6 +485,7 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
             self.executor,
             codex_reply,
             memory_observability=self.observability,
+            legacy_memory=True,
         )
 
     def tearDown(self):

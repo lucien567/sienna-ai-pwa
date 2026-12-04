@@ -1163,6 +1163,11 @@ class ChatStorage:
                 """,
                 (now, now, event_id),
             )
+            db.execute("""UPDATE memory_injection_events SET
+                prepared_memory_count=(SELECT count(DISTINCT source_id) FROM memory_injection_items WHERE event_id=? AND classification='native_long_term_memory' AND selection_status='selected' AND injected_snapshot_hash IS NOT NULL),
+                excluded_count=(SELECT count(DISTINCT source_id) FROM memory_injection_items WHERE event_id=? AND classification='native_long_term_memory' AND selection_status='not_selected'),
+                retrieval_status=COALESCE((SELECT retrieval_status FROM memory_injection_items WHERE event_id=? AND classification='native_memory_recall' ORDER BY id DESC LIMIT 1),'not_requested')
+                WHERE id=? AND memory_delivery_mode='native_local'""",(event_id,event_id,event_id,event_id))
 
     def mark_memory_submission_attempted(self, event_id: int) -> None:
         self.initialize()
@@ -1219,7 +1224,8 @@ class ChatStorage:
                       ELSE ?
                     END,
                     actual_injected_count = CASE
-                      WHEN ? = 'succeeded' AND memory_delivery_mode = 'explicit_blocks'
+                      WHEN ? = 'succeeded' AND memory_delivery_mode IN ('explicit_blocks','native_local')
+                        AND context_status='prepared' AND request_status='attempted'
                         THEN prepared_memory_count
                       ELSE actual_injected_count
                     END,

@@ -304,11 +304,13 @@ class MemoryRecall:
             return (hits(row)*f, lexical.get(row["id"], 0)*f, bool(row.get("pinned")), row.get("weight") or 0)
         ranked = sorted(rows, key=rank, reverse=True)
         candidates = []
+        match_reasons = {}
         def add(row, semantic=0):
             if any(other["id"] == row["id"] or other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
                 return
             if _eligible(row, query, terms, semantic, now, explicit, hot):
                 candidates.append(row)
+                match_reasons[row["id"]] = f"向量相似度 {semantic:.2f}" if semantic else f"文字命中 {hits(row)} 项" + (" · 全文索引" if lexical.get(row["id"], 0) else "")
         for row in ranked:
             if hits(row) or lexical.get(row["id"], 0):
                 add(row)
@@ -356,7 +358,7 @@ class MemoryRecall:
                 "source_type": "sqlite_long_term_memory",
                 "source_id": str(row["id"]),
                 "source_version": row["updated_at"],
-                "title": f"小家长期记忆 #{row['id']} · {row['source_space'] or '共享'}",
+                "title": f"记忆 #{row['id']} · {match_reasons[row['id']]}",
                 "retrieval_status": "succeeded",
                 "selection_status": "selected" if injected else "not_selected",
                 "original_text": row["content"],

@@ -60,7 +60,7 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
         *( [f"role={item.get('role')}"] if include_role else [] ),
         f"sender_id={item.get('sender_id') or ''}",
     ]
-    for name in ("source_type", "bridge_reason", "response_mode"):
+    for name in ("source_type", "bridge_reason", "response_mode", "created_at"):
         value = str(item.get(name) or "").strip()
         if value:
             fields.append(f"{name}={value}")
@@ -305,4 +305,14 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "injected_text": value.space_context,
         })
     items.extend(value.native_memory_items)
+    for classification, title, text in (
+        ("application_context", "应用规则与内心状态", serialize_application_context(value)),
+        ("conversation_history", "近期会话原话", serialize_messages(value.history)),
+        ("current_message", "本轮消息", serialize_message(value.current_message) if value.current_message else ""),
+        ("quoted_context", "引用资料", value.quoted_context),
+    ):
+        if text:
+            items.append({"classification": classification, "source_type": "local_context", "title": title,
+                          "retrieval_status": "succeeded", "selection_status": "selected",
+                          "original_text": text, "injected_text": text})
     return items

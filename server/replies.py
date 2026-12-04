@@ -142,11 +142,13 @@ class ReplyCoordinator:
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
         mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
+        legacy_memory: bool = False,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
         self.memory = memory
+        self.legacy_memory = legacy_memory
         self.executor = executor
         self.mobile_notify = mobile_notify
         self.codex_reply = codex_reply
@@ -690,22 +692,21 @@ class ReplyCoordinator:
                 and reply_message_id is None
             )
 
+            legacy_context = self.legacy_memory or bridge_turn
             # Xinchao's realtime hook treats the user's arrival as the first
             # event of the turn. Let heartbeat + /v1/now settle before taking
             # the session-start envelope so both views observe the same state.
             now_result = (
                 await self._xinchao_turn_input(xinchao_session_id)
-                if user_arrival and not bridge_turn
+                if legacy_context and user_arrival and not bridge_turn
                 else self._empty_xinchao_item(
                     "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
                 )
             )
-            session_result = await self._xinchao_session_input(
-                xinchao_session_id,
-                refresh=refresh_xinchao_session,
-            )
+            session_result = (await self._xinchao_session_input(xinchao_session_id, refresh=refresh_xinchao_session)
+                              if legacy_context else self._empty_xinchao_item("xinchao_context", "xinchao_context_session", "旧外部上下文"))
             phase_times["prefetch_done"] = time.monotonic()
-            delivery_mode = "xinchao_native"
+            delivery_mode = "xinchao_native" if legacy_context else "native_local"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
@@ -732,11 +733,7 @@ class ReplyCoordinator:
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
-                    [
-                        session_item,
-                        *section_items,
-                        now_result["item"],
-                    ],
+                    [session_item, *section_items, now_result["item"]] if legacy_context else [],
                 )
 
             surfaced_ids = set()
@@ -828,6 +825,7 @@ class ReplyCoordinator:
             application_context = "\n\n".join(
                 part for part in (
                     application_context,
+                    "本轮服务器时间（UTC，+00:00）：" + datetime.now(timezone.utc).isoformat() + "。消息 created_at 是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。",
                     (
                         "Conversation headers beginning [message_id= are internal metadata. "
                         "Use them to identify messages and speakers. Keep them out of your reply."
@@ -893,6 +891,7 @@ class ReplyCoordinator:
                     and provider_id == "claude_code_cli"
                     and (
                         not thread_id or projected_input.space_context or projected_input.native_memory_text
+                        or any(i.get("classification") == "core_memory" and i.get("injected_text") for i in projected_input.native_memory_items)
                         or projection_mode in {"incremental", "rebuild"}
                     )
                 )
@@ -1134,7 +1133,7 @@ class ReplyCoordinator:
                 _LOG.warning("Reply notification failed", exc_info=True)
             try:
                 xinchao_settlement: dict[str, object] | None = None
-                if source_sender_id == "co-reading" and effective_memory_eligible:
+                if self.legacy_memory and source_sender_id == "co-reading" and effective_memory_eligible:
                     visible_reply = str(reading_outcome.get("text") or "").strip()
                     if reading_event_text and visible_reply:
                         xinchao_settlement = await self.memory.record(
@@ -1158,7 +1157,7 @@ class ReplyCoordinator:
                                     "interaction_type": interaction_type,
                                 }
                             )
-                elif memory_eligible:
+                elif self.legacy_memory and memory_eligible:
                     xinchao_settlement = await self.memory.record(
                         {
                             "event_id": f"pwa-lucien-{conversation_id}-{message_id}",

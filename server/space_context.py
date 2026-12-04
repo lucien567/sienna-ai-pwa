@@ -394,6 +394,13 @@ class SpaceContinuity:
         ]
         recalled = core_items + recalled
         application = str(external.get("application_context") or "").strip()
+        previous = next((row for row in reversed(messages[:-1]) if row.get("sender_id") == "sienna"), None)
+        if previous:
+            try:
+                elapsed = max(0, int((datetime.fromisoformat(str(current["created_at"])) - datetime.fromisoformat(str(previous["created_at"]))).total_seconds()))
+                application += "\n距本会话上一次用户消息约 " + str(elapsed) + " 秒。"
+            except (ValueError, TypeError, KeyError):
+                pass
         if cross_space or any(item.get("injected_text") for item in recalled):
             application = "\n\n".join(filter(None, (
                 application,

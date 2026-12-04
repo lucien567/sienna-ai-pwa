@@ -200,6 +200,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.executor,
             codex_reply,
             self.memory_observability,
+            legacy_memory=True,
         )
 
     def tearDown(self):
