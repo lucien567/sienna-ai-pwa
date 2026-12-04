@@ -190,7 +190,8 @@ class PersonalizationStaticTest(unittest.TestCase):
         dynamic_ids = set(re.findall(r'\.id\s*=\s*"([A-Za-z][A-Za-z0-9_-]*)"', bundle))
         self.assertIn("liveReplyPreview", dynamic_ids)
         self.assertEqual(sorted(selectors - ids - dynamic_ids), [])
-        self.assertIn('document.querySelector("#loginForm").addEventListener("submit"', bundle)
+        self.assertIn('<template id="externalLoginTemplate">', html)
+        self.assertIn('login.querySelector("form").addEventListener("submit"', bundle)
 
     def test_settings_ui_and_generated_bundle_are_consistent(self):
         root = Path(__file__).resolve().parents[1]

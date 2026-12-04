@@ -6,7 +6,7 @@ import vm from "node:vm";
 const source = readFileSync(new URL("./src/20-memory-center.js", import.meta.url), "utf8");
 const mindSource = readFileSync(new URL("./mind-ui.js", import.meta.url), "utf8");
 const { createMindUI } = await import("data:text/javascript;base64," + Buffer.from(mindSource).toString("base64"));
-const script = source.replace(/^import .*\n/, "");
+const script = source.replace(/^import .*\r?\n/, "");
 
 function records(kind, numbers) {
   return numbers.map(n => ({
