@@ -299,11 +299,11 @@ document.querySelector("#settingsHome").addEventListener("click", () => {
   else returnFromDrawerFunction(settingsReturnView);
 });
 document.querySelector("#memoryBack").addEventListener("click", () => {
-  if (memoryPage !== "overview") showMemoryPage("overview");
+  if (memoryPage !== "overview") showMemoryPage("overview", {direction:"back"});
   else returnFromDrawerFunction(memoryReturnView);
 });
 document.querySelectorAll("[data-memory-target]").forEach(button => {
-  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget));
+  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")}));
 });
 document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
   button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));

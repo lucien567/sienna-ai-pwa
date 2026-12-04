@@ -9,7 +9,7 @@ const MOOD_PALETTE={warm:"#A3B7C4",sweet:"#C9A7B6",calm:"#A5B8AC",flutter:"#B6A8
 const DRIVE_PALETTE={explore:"#C6AB78",reflection:"#9CAFA0",social:"#C8B698",intimacy:"#BD8991",duty:"#83A2BB",possess:"#AD95AB",boredom:"#A5AAA9",solitude:"#A6B0C6",attention:"#9BAEB9",share:"#D0A084",grieve:"#929CAD",anger:"#B39891",fatigue:"#A4ADB5"};
 const HELP={drives:"每种行动倾向的初始值、增长、回落和可选行动。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"疲劳对行动选择的影响。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"只有满足触发条件才进入待执行队列；到期仍可取消。",enabled_actions:"仅列出当前真正接通的内部行动。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
 export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,openPage}){
- let registry=null, category="",layer="",section="drives",seq=0;
+ let registry=null, category="",layer="",section="drives",seq=0,overviewSeq=0;
  const label=k=>registry?.drives?.[k]?.label||registry?.moods?.[k]?.label||registry?.actions?.[k]?.label||names[k]||k||"想";
  async function request(path,method="GET",body){const r=await fetch(api+"/app/"+path,{method,cache:"no-store",headers:{...headers(),"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:data.error||"请求失败");return data;}
  const center=(path,method="GET",body)=>request("memory-center/"+path,method,body);
@@ -23,8 +23,10 @@ export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,o
  function direction(k,v){const row=el("div","mind-direction"),p=el("progress");p.max=1;p.value=Number(v)||0;p.style.setProperty("--mind-accent",DRIVE_PALETTE[k]||"#91A9BD");p.setAttribute("aria-label",label(k));row.append(el("span","",label(k)),p,el("span","mind-direction-value",p.value.toFixed(2)));return row;}
  async function overview(){
   const root=document.querySelector("#mindOverview");if(!root)return;
-  root.replaceChildren(el("p","mind-caption","正在翻开内心…"));
+  const requestId=++overviewSeq;
+  if(!root.childElementCount)root.replaceChildren(el("p","mind-caption","正在翻开内心…"));
   const results=await Promise.allSettled([loadRegistry(),center("drives"),center("thoughts"),center("library?category=feel&limit=50"),center("library?category=dream&limit=1")]);
+  if(requestId!==overviewSeq)return;
   const [,driveResult,thoughtResult,feelResult,dreamResult]=results;
   root.replaceChildren();
   const heading=(title,extra)=>{const row=el("div","mind-section-heading");row.append(el("h3","",title));if(extra)row.append(el("span","",extra));return row;};

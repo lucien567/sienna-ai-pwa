@@ -412,21 +412,23 @@ function showSettingsCategory(category = "") {
     refreshReplyDiagnostics();
   }
   if (category === "updates") loadMobileUpdates();
-  settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
-  activeSettingsCategory = category;
+  if(currentView()==="settings")settleSurfaceTransition();
+  const previous = activeSettingsCategory;
+  const view = document.querySelector("#settingsView");
+  settingsScrollPositions.set(previous, view.scrollTop);
+  const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
   const update = () => {
+    activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
     document.querySelectorAll("[data-settings-category]").forEach(section => {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
     document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
-  if (currentView() === "settings") transitionSurface(update);
+  if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
   else update();
-  requestAnimationFrame(() => {
-    document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
-  });
 }
 
 const memoryRecallForm = document.querySelector("#memoryRecallForm");

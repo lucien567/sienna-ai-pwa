@@ -1,4 +1,4 @@
-import { createMindUI } from "./mind-ui.js?v=3";
+import { createMindUI } from "./mind-ui.js?v=4";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1037,37 +1037,67 @@ let recentMemoryRequest = 0;
 let memoryIndexTimer;
 let memoryIndexRequest = 0;
 
-function showMemoryPage(page) {
-  stopMemoryIndexPolling();
-  memoryPage = page;
-  const view = document.querySelector("#memoryView");
-  view.querySelectorAll("[data-memory-page]").forEach(panel => {
-    panel.classList.toggle("hidden", panel.dataset.memoryPage !== page);
-  });
-  view.scrollTop = 0;
-  view.querySelector(".memory-content").scrollTop = 0;
-  document.querySelector("#mindMenu").open = false;
-  const active = page === "overview" ? "home" : page === "library" ? mind.category : "";
-  view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current", b.dataset.mindNav===active?"page":"false"));
-  document.querySelector("#memoryTitle").textContent = page === "library" ? ({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category] || "地层档案" : MEMORY_PAGES[page];
-  document.querySelector("#mindSubtitle").textContent = page === "overview" ? "内心地层" : "";
-  document.querySelector("#mindDock").classList.toggle("hidden", !["overview","library"].includes(page));
-  document.querySelector("#memoryBack").setAttribute("aria-label", page === "overview" ? "返回上一级" : "返回记忆中心");
-  if (page === "overview") void mind.overview();
-  if (page === "core") { const root=document.querySelector("#mindCore");root.replaceChildren();void loadCoreLibrary(root,true); }
-  if (page === "library") { mind.libraryTabs(); void loadMemoryLibrary(); }
-  if (page === "thoughts") void mind.thoughts();
-  if (page === "inside") void mind.inside();
-  if (page === "actions") void mind.actions();
-  if (page === "mind-settings") void mind.settingsPage();
-  if (page === "recent") loadRecentMemory();
-  if (page === "organizer") loadMemoryOrganizerSettings();
-  if (page === "recall") {
-    loadMemoryRecallSettings();
-    loadMemoryList(true);
-  }
-  if (page === "index") loadMemoryIndex();
-  if (page === "transfer") runMemoryTransfer(async status => { status.textContent = ""; });
+const memoryScrollPositions = new Map();
+let renderedMemoryPage = "";
+let memoryPageEpoch = 0;
+const memoryTabsOrder=["overview","feel","memory","knowledge","dream"];
+function memoryPageKey(page,category=mind.category){return page==="library"?"library:"+category:page;}
+function showMemoryPage(page, {animate=true, refresh=false, category, tab=false, query, direction} = {}) {
+  if(animate)settleSurfaceTransition();
+  const view=document.querySelector("#memoryView");
+  const content=view.querySelector(".memory-content");
+  const key=memoryPageKey(page,category??mind.category);
+  const previous=renderedMemoryPage;
+  if(previous && !view.classList.contains("hidden"))memoryScrollPositions.set(previous,content.scrollTop);
+  const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
+  const newTab=key.startsWith("library:")?key.slice(8):key;
+  const oldIndex=memoryTabsOrder.indexOf(oldTab),newIndex=memoryTabsOrder.indexOf(newTab);
+  const motion=direction||(tab&&oldIndex>=0&&newIndex>=0?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
+  const update=()=>{
+    const epoch=++memoryPageEpoch;
+    stopMemoryIndexPolling();
+    if(category!==undefined && category!==mind.category){mind.setCategory(category);librarySearch.elements.query.value="";}
+    if(query!==undefined){mind.setCategory(category??"");librarySearch.elements.query.value=query;}
+    memoryPage=page;renderedMemoryPage=key;
+    view.querySelectorAll("[data-memory-page]").forEach(panel=>panel.classList.toggle("hidden",panel.dataset.memoryPage!==page));
+    document.querySelector("#mindMenu").open=false;
+    const active=page==="overview"?"home":page==="library"?mind.category:"";
+    view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current",b.dataset.mindNav===active?"page":"false"));
+    document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
+    document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
+    document.querySelector("#mindDock").classList.toggle("hidden",!["overview","library"].includes(page));
+    document.querySelector("#memoryBack").setAttribute("aria-label",page==="overview"?"返回上一级":"返回记忆中心");
+    const desired=query!==undefined?0:memoryScrollPositions.get(key)||0;
+    const same=previous===key;
+    let loading;
+    // Keep the mounted page when the active tab is tapped again. Returning
+    // from an actual navigation still reads fresh data.
+    if(!same||refresh||query!==undefined){
+      if(page==="overview")loading=mind.overview();
+      if(page==="core"){const root=document.querySelector("#mindCore");root.replaceChildren();loading=loadCoreLibrary(root,true);}
+      if(page==="library"){mind.libraryTabs();loading=loadMemoryLibrary();}
+      if(page==="thoughts")loading=mind.thoughts();
+      if(page==="inside")loading=mind.inside();
+      if(page==="actions")loading=mind.actions();
+      if(page==="mind-settings")loading=mind.settingsPage();
+      if(page==="recent")loading=loadRecentMemory();
+      if(page==="organizer")loading=loadMemoryOrganizerSettings();
+      if(page==="recall"){loadMemoryRecallSettings();loading=loadMemoryList(true);}
+      if(page==="index")loading=loadMemoryIndex();
+      if(page==="transfer")loading=runMemoryTransfer(async status=>{status.textContent="";});
+    }else if(page==="index")loading=loadMemoryIndex();
+    content.scrollTop=desired;
+    const initial=content.scrollTop;
+    if(loading&&typeof loading.then==="function"){
+      Promise.resolve(loading).catch(()=>{}).then(()=>{
+        // Restore after async content has been rendered, unless the user has
+        // already moved on or scrolled somewhere else.
+        if(epoch===memoryPageEpoch&&content.scrollTop===initial)content.scrollTop=desired;
+      });
+    }
+  };
+  if(animate&&previous&&previous!==key&&!view.classList.contains("hidden"))transitionSurface(update,{direction:motion,target:content});
+  else update();
 }
 
 async function memoryCenterRequest(path, method = "GET", payload) {
@@ -1365,8 +1395,7 @@ libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
 document.querySelector("#newLibraryMemory")?.classList.add("hidden");
 
 const mind = createMindUI({api: API, headers: auth, formatTime: formatMemoryTime, openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage});
-document.querySelectorAll("[data-mind-type]").forEach(b=>b.addEventListener("click",()=>{mind.setCategory(b.dataset.mindType);librarySearch.elements.query.value="";}));
-document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();mind.setCategory("");librarySearch.elements.query.value=e.currentTarget.elements.query.value.trim();showMemoryPage("library");});
+document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
 document.querySelector("#mindMenu")?.addEventListener("keydown",e=>{if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary").focus();}});
 document.addEventListener("click",e=>{const menu=document.querySelector("#mindMenu");if(menu?.open&&!menu.contains(e.target))menu.open=false;});
 document.querySelector("#openConversationSummary")?.addEventListener("click",()=>{document.querySelector("#mindMenu").open=false;});

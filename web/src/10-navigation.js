@@ -20,9 +20,55 @@ function reducedMotion() {
   return window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 }
 
-function transitionSurface(update) {
-  if (document.startViewTransition && !reducedMotion()) document.startViewTransition(update);
-  else update();
+// Preserve the existing native View Transition path, with a directional
+// fallback for browsers that do not implement it.
+let activeSurfaceTransition = null;
+function settleSurfaceTransition() {
+  const pending = activeSurfaceTransition;
+  if (!pending) return;
+  pending.apply();
+  pending.transition?.skipTransition();
+  pending.cleanup();
+}
+function transitionSurface(update, { direction = "forward", target = null } = {}) {
+  settleSurfaceTransition();
+  const root = document.documentElement;
+  if (reducedMotion()) { update(); return; }
+  const incoming = () => {
+    update();
+    if (target?.animate && target.isConnected) {
+      const x = direction === "back" ? -18 : direction === "tab-back" ? -9 : direction === "tab-forward" ? 9 : 24;
+      target.animate([{opacity:.82, transform:"translateX("+x+"px)"},{opacity:1,transform:"none"}],
+        {duration:220,easing:"cubic-bezier(.2,.75,.25,1)"});
+    }
+  };
+  if (!document.startViewTransition) { incoming(); return; }
+  const scoped = target && target.closest("#memoryView") && !target.classList.contains("view");
+  const originalName = scoped ? target.style.viewTransitionName : "";
+  if (scoped) target.style.viewTransitionName = "home-navigation-content";
+  root.dataset.surfaceMotion = direction;
+  if(scoped)root.dataset.surfaceScoped="true";
+  let applied = false;
+  const pending = {
+    transition: null,
+    apply() { if (!applied) { applied = true; update(); } },
+    cleanup() {
+      if (activeSurfaceTransition !== pending) return;
+      if(scoped)target.style.viewTransitionName=originalName;
+      delete root.dataset.surfaceMotion;
+      delete root.dataset.surfaceScoped;
+      activeSurfaceTransition=null;
+    },
+  };
+  activeSurfaceTransition=pending;
+  try {
+    pending.transition=document.startViewTransition(()=>pending.apply());
+    pending.transition.finished.catch(()=>{}).finally(()=>pending.cleanup());
+  } catch(error) {
+    pending.cleanup();
+    if(!applied)incoming();
+    else throw error;
+  }
 }
 
 function showSurfaceDialog(dialog, source = null) {
@@ -145,8 +191,26 @@ function currentView() {
   return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats)$/)?.[1] || "home";
 }
 
+let renderedView = null;
+const viewTrail = [];
 function showView() {
   const active = currentView();
+  settleSurfaceTransition();
+  const previous = renderedView;
+  const index = viewTrail.lastIndexOf(active);
+  const direction = index >= 0 && active !== previous ? "back" : "forward";
+  const update = () => {
+    if (currentView() !== active) return;
+    renderedView = active;
+    if(index >= 0)viewTrail.splice(index+1);
+    else viewTrail.push(active);
+    renderActiveView(active);
+  };
+  if(previous && previous!==active && !app.classList.contains("hidden")){
+    transitionSurface(update,{direction,target:views[active]});
+  }else update();
+}
+function renderActiveView(active) {
   reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
   if (active !== "settings") apiKey.value = "";
@@ -158,7 +222,7 @@ function showView() {
     if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
     loadSettings();
   }
-  if (active === "memory") showMemoryPage(memoryPage);
+  if (active === "memory") showMemoryPage(memoryPage, {animate:false, refresh:true});
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
@@ -209,8 +273,7 @@ let memoryReturnView = "settings";
 function openMemoryCenter(page = "overview") {
   const from = currentView();
   if (from !== "memory" && !(from === "settings" && settingsReturnView === "memory")) memoryReturnView = from;
-  memoryPage = page;
   if (from === "memory") showMemoryPage(page);
-  else go("memory");
+  else { memoryPage=page; go("memory"); }
 }
 

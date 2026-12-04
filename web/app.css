@@ -2997,3 +2997,45 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 #memoryView .mind-field input:not([type=checkbox]),#memoryView .mind-field select{background:#fff}
 #memoryView button:focus-visible,#memoryView summary:focus-visible{outline:2px solid #7899b2;outline-offset:2px}
 @media(max-width:360px){#memoryView>.memory-content{padding-inline:13px}.mind-direction{grid-template-columns:3.5rem minmax(0,1fr) 2rem;gap:6px}#memoryView .mind-layers button{font-size:.7rem}}
+
+/* Directional navigation uses the same motion tokens as the reading room.
+   Only the shared navigation helper sets these attributes, so the existing
+   book-cover shared-element transitions retain their original behavior. */
+html[data-surface-motion]::view-transition-group(root),
+html[data-surface-motion]::view-transition-group(home-navigation-content),
+html[data-surface-motion]::view-transition-old(root),
+html[data-surface-motion]::view-transition-new(root),
+html[data-surface-motion]::view-transition-old(home-navigation-content),
+html[data-surface-motion]::view-transition-new(home-navigation-content){
+  animation-duration:var(--motion-base,.22s);
+  animation-timing-function:var(--motion-ease-out,cubic-bezier(.2,.75,.25,1));
+}
+html[data-surface-motion="forward"]::view-transition-old(root),
+html[data-surface-motion="forward"]::view-transition-old(home-navigation-content){animation-name:home-forward-out}
+html[data-surface-motion="forward"]::view-transition-new(root),
+html[data-surface-motion="forward"]::view-transition-new(home-navigation-content){animation-name:home-forward-in}
+html[data-surface-motion="back"]::view-transition-old(root),
+html[data-surface-motion="back"]::view-transition-old(home-navigation-content){animation-name:home-back-out}
+html[data-surface-motion="back"]::view-transition-new(root),
+html[data-surface-motion="back"]::view-transition-new(home-navigation-content){animation-name:home-back-in}
+html[data-surface-motion="tab-forward"]::view-transition-old(home-navigation-content){animation-name:home-tab-out}
+html[data-surface-motion="tab-forward"]::view-transition-new(home-navigation-content){animation-name:home-tab-in}
+html[data-surface-motion="tab-back"]::view-transition-old(home-navigation-content){animation-name:home-tab-back-out}
+html[data-surface-motion="tab-back"]::view-transition-new(home-navigation-content){animation-name:home-tab-back-in}
+/* Keep the Mind header and dock stationary when the content surface moves. */
+html[data-surface-scoped]::view-transition-old(root){animation:none;opacity:0}
+html[data-surface-scoped]::view-transition-new(root){animation:none;opacity:1}
+html[data-surface-scoped]::view-transition-group(home-navigation-content){overflow:hidden}
+@keyframes home-forward-out{to{transform:translateX(-9%);opacity:.75}}
+@keyframes home-forward-in{from{transform:translateX(100%);opacity:.98}to{transform:translateX(0);opacity:1}}
+@keyframes home-back-out{to{transform:translateX(100%);opacity:.98}}
+@keyframes home-back-in{from{transform:translateX(-9%);opacity:.75}to{transform:translateX(0);opacity:1}}
+@keyframes home-tab-out{to{transform:translateX(-12px);opacity:0}}
+@keyframes home-tab-in{from{transform:translateX(12px);opacity:0}}
+@keyframes home-tab-back-out{to{transform:translateX(12px);opacity:0}}
+@keyframes home-tab-back-in{from{transform:translateX(-12px);opacity:0}}
+#memoryView .mind-menu[open]>nav{transform-origin:top right;animation:home-menu-in var(--motion-fast,.18s) var(--motion-ease-out) both}
+@keyframes home-menu-in{from{opacity:0;transform:translateY(-5px) scale(.96)}to{opacity:1;transform:none}}
+.mind-inside[open]>p{animation:home-inside-in var(--motion-fast,.18s) var(--motion-ease-out) both}
+@keyframes home-inside-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
+@media(prefers-reduced-motion:reduce){#memoryView .mind-menu[open]>nav,.mind-inside[open]>p{animation:none}}
