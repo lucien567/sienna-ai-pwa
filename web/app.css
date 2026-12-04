@@ -2915,3 +2915,85 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .mind-action-footer pre{white-space:pre-wrap;overflow-wrap:anywhere;font-size:.75rem}
 
 #catchupProgress{width:100%;accent-color:#7899b2}.mind-config-section .memory-text-block{white-space:pre-wrap;overflow-wrap:anywhere}.mind-config-section .mind-card{margin:8px 0}.mind-config-section>summary{display:flex;align-items:center;gap:6px;justify-content:space-between}
+
+/* Mind v3 — an intimate reading surface, not an admin dashboard. */
+#memoryView{--mind-ink:#334b61;--mind-muted:#687d8c;--mind-paper:#f8f9f7;--mind-line:#dce4e7;background:#f8f9f7;color:var(--mind-ink);overflow:hidden;display:flex;flex-direction:column;min-height:0}
+#memoryView>.mind-header{flex:0 0 auto;position:relative;z-index:5;background:#f8f9f7;border-bottom:1px solid #e3e8e9;box-shadow:none;min-height:58px}
+#memoryView .mind-header h1{font:600 1.08rem/1.4 system-ui,sans-serif;color:var(--mind-ink);letter-spacing:.03em;text-align:center}
+.mind-heading{text-align:center}.mind-heading small{display:block;color:var(--mind-muted);font-size:.7rem;line-height:1.4}.mind-heading small:empty{display:none}
+#memoryView>.memory-content{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;width:100%;max-width:640px;padding:18px 20px 24px;display:block;scrollbar-gutter:auto}
+#memoryView [data-memory-page="overview"]{min-width:0}
+.mind-menu{justify-self:end;position:relative}
+.mind-menu>summary{list-style:none;display:grid;place-items:center;width:44px;height:44px;border-radius:12px;font-size:1.5rem;letter-spacing:2px;cursor:pointer;color:var(--mind-ink)}
+.mind-menu>summary::-webkit-details-marker{display:none}
+.mind-menu[open]>summary{background:#e5edf2}
+.mind-menu nav{position:absolute;right:0;top:calc(100% + 4px);width:min(280px,calc(100vw - 32px));max-height:65dvh;overflow-y:auto;padding:7px;border:1px solid #dbe4ea;border-radius:16px;background:#fbfcfc;box-shadow:0 10px 32px #334b6122}
+.mind-menu nav button{display:block;width:100%;text-align:left;padding:12px 10px;min-height:44px;background:transparent;color:var(--mind-ink);border-radius:9px;font-size:.88rem}
+.mind-menu nav button:hover,.mind-menu nav button:focus-visible{background:#e4edf3}
+.mind-menu-label{display:block;font-size:.73rem;color:var(--mind-muted);padding:12px 10px 5px;border-top:1px solid var(--mind-line)}
+.mind-dock{flex:0 0 auto;width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:7px max(12px,calc((100% - 640px)/2)) calc(9px + env(safe-area-inset-bottom));border-top:1px solid #dfe7eb;background:#f8f9f7}
+.mind-dock button{min-width:0;min-height:55px;display:grid;justify-items:center;align-content:center;gap:3px;padding:0;background:transparent;color:#6b7c89;border-radius:14px;font-size:.72rem}
+.mind-dock-icon{display:grid;place-items:center;width:49px;height:30px;border-radius:999px}
+.mind-dock svg,.mind-search svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+.mind-dock button[aria-current="page"]{color:var(--mind-ink);font-weight:600}.mind-dock button[aria-current="page"] .mind-dock-icon{background:#526e85;color:#fff}
+.mind-intro{padding:5px 0 16px;border-bottom:1px solid var(--mind-line);margin-bottom:15px}
+.mind-intro h2{font:italic 600 1.35rem/1.5 "Songti SC","STSong",Georgia,serif;margin:0;color:var(--mind-ink)}
+.mind-intro p,.mind-page-note{font-size:.82rem;line-height:1.65;color:#687d8c;margin:6px 0}
+#memoryView .mind-search{display:flex;align-items:center;gap:8px;padding:4px 10px;margin:0 0 12px;background:#e9eef0;border:1px solid transparent;border-radius:12px;min-width:0}
+#memoryView .mind-search svg{flex:none;color:#728998}
+#memoryView .mind-search input{flex:1;width:0;min-width:0;padding:10px 0;border:0;background:transparent;box-shadow:none;font-size:.9rem}
+#memoryView .mind-search button{background:transparent;color:#526e85;min-height:36px;padding:0 5px;font-size:.8rem;flex:none}
+#memoryView .mind-search:focus-within{border-color:#9ab2c5}
+#memoryView .mind-overview{border:0;background:none;margin:0;padding:0;display:grid;gap:11px}
+.mind-section-heading{display:flex;align-items:baseline;justify-content:space-between;gap:8px;margin:9px 0 1px;color:#526879}
+.mind-section-heading h3{font-size:.82rem;font-weight:600;letter-spacing:.035em;margin:0}
+.mind-section-heading>span{font-size:.7rem;color:#71828e;text-align:right}
+.mind-trail{display:flex;gap:3px;overflow-x:auto;padding:4px 0}
+.mind-trail-chip{flex:1 0 12px;min-width:12px;height:9px;min-height:9px;padding:0;border:0;border-radius:3px}
+.mind-dream-preview{display:grid;text-align:left;gap:4px;border:0;border-bottom:1px solid var(--mind-line);padding:3px 0 12px;background:transparent;color:var(--mind-ink)}
+.mind-dream-preview .mind-memory-prose{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.mind-intent{padding:18px;border:1px solid #dce7ef;border-radius:17px;background:linear-gradient(120deg,#edf2f6,#dce9f3);color:#334b61}
+.mind-intent h2{font:italic 600 1.28rem/1.6 "Songti SC","STSong",Georgia,serif!important;margin:6px 0 12px!important;overflow-wrap:anywhere}
+.mind-intent progress{width:100%;height:5px;accent-color:#839fb6}
+.mind-directions{display:grid;gap:10px;padding:1px 0 8px}
+.mind-direction{display:grid;grid-template-columns:4rem minmax(0,1fr) 2.25rem;gap:9px;align-items:center;font-size:.8rem;color:#506779}
+.mind-direction-value{text-align:right;font-variant-numeric:tabular-nums;color:#687d8c;font-size:.73rem}
+.mind-direction progress,.mind-weight progress{appearance:none;width:100%;height:7px;border:0;border-radius:999px;overflow:hidden;background:#e5e9e8;accent-color:var(--mind-accent,#91a9bd)}
+.mind-direction progress::-webkit-progress-bar,.mind-weight progress::-webkit-progress-bar{background:#e5e9e8;border-radius:999px}
+.mind-direction progress::-webkit-progress-value,.mind-weight progress::-webkit-progress-value{background:var(--mind-accent,#91a9bd);border-radius:999px}
+.mind-direction progress::-moz-progress-bar,.mind-weight progress::-moz-progress-bar{background:var(--mind-accent,#91a9bd);border-radius:999px}
+#memoryView .mind-thought-preview{margin:0;background:transparent;border:0;border-bottom:1px solid var(--mind-line);border-radius:0;padding:9px 4px}
+#memoryView .mind-thought-preview[data-state="obsession"]{background:#eee9df;border:1px solid #e2dbce;border-radius:10px;padding:12px}
+#memoryView .mind-thought-preview[data-state="flash"] .mind-body{color:#677d8e}
+.mind-thought-preview h4{font-size:.75rem;color:#728391;font-weight:500}
+.mind-thought-preview .mind-body{font-family:"Songti SC","STSong",Georgia,serif}
+.mind-text-link{min-height:44px;text-align:left;background:transparent;padding:8px 0;color:#526e85;font-size:.84rem}
+#memoryView .mind-layers{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;background:#e9eef0;padding:4px;border-radius:10px;margin:0}
+#memoryView .mind-layers button{min-height:36px;min-width:0;padding:4px 0;font-size:.74rem;border:0;border-radius:7px;background:transparent;color:#647889;white-space:nowrap}
+#memoryView .mind-layers button.active{background:#fff;color:#334b61;box-shadow:0 1px 5px #334b6114;font-weight:600}
+#memoryView #memoryLibraryList{gap:11px}
+#memoryView .mind-memory-card{margin:0;position:relative;display:grid;gap:8px;border:1px solid #dfe6e9;border-left:3px solid var(--mind-accent,#a9bdcc);border-radius:11px;background:#fff;box-shadow:none;padding:13px 14px;color:var(--mind-ink);opacity:1}
+#memoryView .mind-memory-card[data-layer="pinned"]{border-color:#bcae86;border-left:3px solid #bcae86}
+#memoryView .mind-memory-card[data-layer="faded"] .mind-memory-prose{color:#708290}
+#memoryView .mind-memory-card[data-layer="sleeping"] .mind-memory-prose{color:#7c8a96}
+#memoryView .mind-memory-card[data-layer="archived"]{background:#f0f2f2}
+#memoryView .mind-memory-card:hover,#memoryView .mind-memory-card:focus-visible{border-color:#8ba7bb;background:#fff}
+.mind-memory-head{display:flex;align-items:center;gap:6px;font-size:.72rem;color:#627a8a;flex-wrap:wrap}
+.mind-mood-dot{width:7px;height:7px;flex:none;border-radius:50%}.mind-pin{margin-left:auto;color:#87764d}
+.mind-intensity{margin-left:auto}
+.mind-entry-title{font:600 1rem/1.5 "Songti SC","STSong",Georgia,serif}
+.mind-memory-prose{font-family:"Songti SC","STSong",Georgia,serif;font-size:1rem;line-height:1.75;color:#40586c;white-space:pre-wrap;overflow-wrap:anywhere}
+.mind-entry-date,.mind-memory-foot{font-size:.72rem;color:#6e8190;line-height:1.5}
+.mind-memory-foot,.mind-weight{display:flex;align-items:center;gap:7px;justify-content:space-between;font-variant-numeric:tabular-nums}
+.mind-weight progress{width:64px;height:4px}
+.mind-date-heading{font-size:.78rem;color:#738796;margin:8px 0 0}
+#memoryView .mind-dream-card{background:linear-gradient(130deg,#f1f2f4,#e8edf3);border:1px solid #dbe3eb}
+.mind-dream-open{font-size:.76rem;text-align:right;color:#58768d}
+#memoryView .mind-letter-paper{background:#f0f4f7;border:1px solid #dce5ec;padding:15px 16px;box-shadow:none}
+#memoryView .mind-letter-paper .mind-body{font-family:"Songti SC","STSong",Georgia,serif;line-height:1.8}
+#memoryView #mindSettings .mind-paper{background:#fff;border:1px solid #dce5ea;box-shadow:none;padding:13px}
+#memoryView .mind-config-section{background:#fbfcfd;border-color:#dce5e9}
+#memoryView .mind-field-help{display:block;flex:0 0 100%;font-size:.75rem;line-height:1.55;color:#687d8c;font-weight:400;margin:3px 0 5px}
+#memoryView .mind-field input:not([type=checkbox]),#memoryView .mind-field select{background:#fff}
+#memoryView button:focus-visible,#memoryView summary:focus-visible{outline:2px solid #7899b2;outline-offset:2px}
+@media(max-width:360px){#memoryView>.memory-content{padding-inline:13px}.mind-direction{grid-template-columns:3.5rem minmax(0,1fr) 2rem;gap:6px}#memoryView .mind-layers button{font-size:.7rem}}
