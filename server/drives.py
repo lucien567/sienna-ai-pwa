@@ -37,7 +37,7 @@ DEFAULTS = {
                       links=links.split(), fallback=links.split()[0], stimulus=.03)
               for k,label,links in MOOD_ROWS},
     "actions": {
-        "chat": {"label":"实际交流", "satisfy":{"social":.97}, "inhibit":{}, "stimulate":{"solitude":.01}},
+        "chat": {"label":"实际交流", "satisfy":{}, "inhibit":{}, "stimulate":{}},
         "read": {"label":"阅读", "satisfy":{"reflection":.70,"solitude":.90}, "inhibit":{"intimacy":.95}},
         "write": {"label":"写随记", "satisfy":{"reflection":.70}, "inhibit":{"intimacy":.95}},
         "browse": {"label":"探索", "satisfy":{"explore":.70,"boredom":.90}, "inhibit":{"intimacy":.95}},
@@ -163,7 +163,19 @@ def validate_config(value):
 
 def config_from_db(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='drive_registry'").fetchone()
-    return validate_config(json.loads(row[0])) if row else copy.deepcopy(DEFAULTS)
+    if not row:
+        return copy.deepcopy(DEFAULTS)
+    c = validate_config(json.loads(row[0]))
+    explicit_chat_effects = db.execute(
+        "SELECT 1 FROM app_preferences WHERE key='drive_chat_effects_explicit'"
+    ).fetchone()
+    chat = c["actions"].get("chat")
+    # Older saved registries included the previous defaults even when only
+    # unrelated settings were edited. A new save makes these settings explicit.
+    if (not explicit_chat_effects and chat
+            and chat["satisfy"] == {"social": .97} and chat["stimulate"] == {"solitude": .01}):
+        chat.update(satisfy={}, stimulate={})
+    return c
 
 def active_moods(config):
     return tuple(k for k,v in config["moods"].items() if v["enabled"])
@@ -265,14 +277,14 @@ def change(s,k,delta):
     if k=="fatigue": s["fatigue"]=clamp(s["fatigue"]+delta)
     else: s["values"][k]=clamp(s["values"][k]+delta)
 
-def apply_feels(db,records,now,*,distill=False):
+def apply_feels(db,records,now,*,distill=False,reply_id=None):
     """Only newly saved feels enter here; source receipts prevent re-stimulation."""
     if not records: return
     c=config_from_db(db)
     s=advance(db,c,now)
     # Group budget by actual interaction, not by model tag. Distillation is
     # conservative: reject old events or any previously stimulated source.
-    effects={}
+    before={}
     count=0
     budget=c["round_effect"]
     claimed=set()
@@ -296,13 +308,18 @@ def apply_feels(db,records,now,*,distill=False):
         scale=min(1,budget/total) if total else 0
         for k,v in vals.items():
             delta=v*scale
+            before.setdefault(k,s["fatigue"] if k=="fatigue" else s["values"][k])
             change(s,k,delta)
-            effects[k]=effects.get(k,0)+delta
             budget-=abs(delta)
         budget=max(0,budget)
     if claimed:
-        db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",
-                   ("distill" if distill else "feel",now.isoformat(),json.dumps(effects)))
+        effects={k:(s["fatigue"] if k=="fatigue" else s["values"][k])-v for k,v in before.items()}
+        source="distill" if distill else "feel"
+        if reply_id is not None and not distill:
+            source=f"feel:reply:{reply_id}"
+        if reply_id is None or any(effects.values()):
+            db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",
+                       (source,now.isoformat(),json.dumps(effects)))
     pick_intent(s,c,now)
     save_state(db,s)
 
@@ -321,6 +338,7 @@ class DriveEngine:
                 if set(old[key])-set(c[key]): raise ValueError("已有标识不能删除，请停用或保留")
             s=advance(db,old,now_utc())
             db.execute("INSERT INTO app_preferences(key,value) VALUES('drive_registry',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(c,ensure_ascii=False),))
+            db.execute("INSERT OR IGNORE INTO app_preferences(key,value) VALUES('drive_chat_effects_explicit','true')")
             s["intent_until"]=None
             save_state(db,s)
         return c
@@ -380,7 +398,8 @@ class DriveEngine:
                 for other,mult in c["cross"].get(k,{}).items():
                     if other in allowed: change(s,other,drop*mult)
             effects={k:(s["fatigue"] if k=="fatigue" else s["values"][k])-v for k,v in before.items()}
-            db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",(action+":"+source,now.isoformat(),json.dumps(effects)))
+            if action!="chat" or any(effects.values()):
+                db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",(action+":"+source,now.isoformat(),json.dumps(effects)))
             save_state(db,s)
             return s
     def events(self):

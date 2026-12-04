@@ -377,15 +377,23 @@ test("memory center opens one panel and loads only its associated data", () => {
   }));
   const title = {};
   const back = { setAttribute(_name, label) { this.label = label; } };
-  const view = { querySelectorAll: () => panels };
+  const content = { scrollTop: 0 };
+  const view = {
+    querySelector: () => content,
+    querySelectorAll: selector => selector === "[data-memory-page]" ? panels : [],
+  };
+  const menu = { open: true };
+  const subtitle = {};
+  const dock = { classList: { toggle() {} } };
   ui.context.clearTimeout = () => {};
   ui.context.document.querySelector = selector => ({
     "#memoryView": view, "#memoryTitle": title, "#memoryBack": back,
+    "#mindMenu": menu, "#mindSubtitle": subtitle, "#mindDock": dock,
   })[selector];
   const loaded = [];
   ui.context.loadMemoryOrganizerSettings = () => loaded.push("organizer");
   ui.context.loadMemoryRecallSettings = () => assert.fail("recall settings loaded from organizer");
-  ui.context.showMemoryPage("organizer");
+  ui.context.showMemoryPage("organizer", { animate: false });
   assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
   assert.deepEqual(loaded, ["organizer"]);
   assert.equal(title.textContent, "自动整理");
@@ -667,5 +675,34 @@ test("thought status tabs only read the requested list", async () => {
   assert.deepEqual(requests.filter(([url]) => url.includes("thoughts?")), [
     ["/relay/app/memory-center/thoughts?history=false", "GET"],
     ["/relay/app/memory-center/thoughts?history=true", "GET"],
+  ]);
+});
+
+test("reply Action labels feeling effects separately from chat settlement", async () => {
+  const context = vm.createContext({
+    document: {
+      createElement: tag => ({
+        tag, children: [], dataset: {},
+        append(...children) { this.children.push(...children); },
+        addEventListener(type, callback) { this[type] = callback; },
+        querySelectorAll(tag) { return this.children.filter(child => child.tag === tag); },
+      }),
+    },
+    fetch: async url => {
+      assert.equal(url, "/relay/app/memory-center/actions/reply/7");
+      return { ok: true, json: async () => ({ items: [
+        { action: "drive_feel", payload: { effects: [{ intimacy: 0.1, social: 0 }] } },
+        { action: "drive", payload: { effects: [{ intimacy: -0.09, social: 0.0001 }] } },
+      ] }) };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  const footer = mind.actionFooter({ id: 7 });
+  footer.open = true;
+  await footer.toggle();
+  assert.deepEqual(footer.querySelectorAll("p").map(node => node.textContent), [
+    "感受联动 · intimacy +0.100",
+    "行动结算 · intimacy -0.090 · social +1.00e-4",
   ]);
 });

@@ -370,6 +370,49 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
         self.assertEqual(self.memory.grown, [])
 
+    async def test_chat_action_reports_feel_and_satisfaction_separately(self):
+        from datetime import datetime, timezone
+
+        from server.drives import DriveEngine
+        from server.inner_actions import record_reply, reply_receipts
+
+        clock = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        drive_clock = patch("server.drives.now_utc", return_value=clock)
+        storage_clock = patch("server.storage.datetime", wraps=datetime)
+        drive_clock.start()
+        storage_clock.start().now.return_value = clock
+        self.addCleanup(drive_clock.stop)
+        self.addCleanup(storage_clock.stop)
+
+        async def reply(*_args):
+            return {"text": response}
+
+        self.coordinator.codex_reply = reply
+        engine = DriveEngine(self.storage)
+        response = "普通回复"
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(engine.events(), [])
+
+        response = ('我也想靠近你。<feel>{"mood":"sweet","intensity":8,"body":"我想更靠近她",'
+                    '"drive_effects":{"intimacy":0.1}}</feel>'
+                    '<satisfy>{"level":"medium","drives":["intimacy"]}</satisfy>')
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "抱抱", [])
+        await self.coordinator.wait_idle("main")
+        assistant = self.storage.history("main", 0, 10)[-1]
+        source = f"reply:{assistant['id']}"
+        events = {event["source"]: event["effects"] for event in engine.events()}
+        self.assertEqual(set(events), {f"feel:{source}", f"chat:{source}"})
+        receipts = {row["action"]: row["payload"] for row in reply_receipts(self.storage, assistant["id"])}
+        self.assertEqual(receipts["drive_feel"]["effects"], [events[f"feel:{source}"]])
+        self.assertEqual(receipts["drive"]["effects"], [events[f"chat:{source}"]])
+        self.assertAlmostEqual(events[f"feel:{source}"]["intimacy"], .1)
+        self.assertAlmostEqual(events[f"chat:{source}"]["intimacy"], -.09)
+        engine.complete("chat", source, {"level": "medium", "drives": ["intimacy"]})
+        record_reply(self.storage, assistant, [], [])
+        self.assertEqual(len(engine.events()), 2)
+        self.assertEqual({row["action"]: row["payload"] for row in reply_receipts(self.storage, assistant["id"])}, receipts)
+
     async def test_private_memory_write_failure_keeps_chat_reply(self):
         async def codex_reply(*_args):
             return {"text": '可见回复<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}

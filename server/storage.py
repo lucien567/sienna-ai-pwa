@@ -121,7 +121,7 @@ class ChatStorage:
                 return dict(row), False
         return self._create_memory(db, content, ids[0], ids, "experience", now, metadata)
 
-    def write_rock_records(self, records):
+    def write_rock_records(self, records, *, reply_id=None):
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
@@ -132,7 +132,7 @@ class ChatStorage:
                 rows.append(row)
                 if created and record['metadata']['memory_type'] == 'feel':
                     feels.append(record)
-            apply_feels(db, feels, datetime.fromisoformat(now))
+            apply_feels(db, feels, datetime.fromisoformat(now), reply_id=reply_id)
             return rows
 
     def memory_sources(self, memory_id: int) -> list[dict]:

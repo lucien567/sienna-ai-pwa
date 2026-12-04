@@ -1,4 +1,5 @@
 import copy
+import json
 import sqlite3
 import tempfile
 import unittest
@@ -64,6 +65,34 @@ class DriveTests(unittest.TestCase):
         self.assertLess(b["values"]["intimacy"],a["values"]["intimacy"])
         self.engine.complete("chat","reply:1",{"level":"medium","drives":["intimacy"]})
         self.assertEqual(len([e for e in self.engine.events() if e["source"]=="chat:reply:1"]),1)
+    def test_saved_chat_defaults_are_removed_but_explicit_settings_work(self):
+        config = copy.deepcopy(DEFAULTS)
+        config["actions"]["chat"].update(satisfy={"social": .97}, stimulate={"solitude": .01})
+        config["actions"]["read"]["stimulate"] = {"explore": .07}
+        with self.storage._database() as db:
+            db.execute("INSERT INTO app_preferences(key,value) VALUES('drive_registry',?)", (json.dumps(config),))
+        self.assertEqual(self.engine.config()["actions"]["chat"]["satisfy"], {})
+        self.assertEqual(self.engine.config()["actions"]["chat"]["stimulate"], {})
+        self.assertEqual(self.engine.config()["actions"]["read"]["stimulate"], {"explore": .07})
+        self.engine.save_config(config)
+        self.assertEqual(self.engine.config()["actions"]["chat"]["satisfy"], {"social": .97})
+        self.assertEqual(self.engine.config()["actions"]["chat"]["stimulate"], {"solitude": .01})
+
+    def test_feel_event_reports_the_applied_delta_after_clamping(self):
+        t = datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+        record = {"metadata": {"mood": "sweet"}, "source_ids": [1, 2],
+                  "drive_effects": {"intimacy": .15}}
+        with self.storage._database() as db:
+            state = load_state(db, DEFAULTS, t)
+            state["values"]["intimacy"] = .95
+            save_state(db, state)
+            apply_feels(db, [record], t, reply_id=2)
+            apply_feels(db, [record], t, reply_id=2)
+            self.assertEqual(load_state(db, DEFAULTS, t)["values"]["intimacy"], 1)
+        event, = self.engine.events()
+        self.assertEqual(event["source"], "feel:reply:2")
+        self.assertAlmostEqual(event["effects"]["intimacy"], .05)
+
     def test_validation_and_private_tags(self):
         with self.assertRaises(ValueError):
             validate_config({"high":.3,"low":.5})

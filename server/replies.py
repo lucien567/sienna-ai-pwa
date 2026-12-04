@@ -1066,7 +1066,9 @@ class ReplyCoordinator:
                 try:
                     records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config))
                     if records:
-                        saved_records = await asyncio.to_thread(self.storage.write_rock_records, records)
+                        saved_records = await asyncio.to_thread(
+                            self.storage.write_rock_records, records, reply_id=int(assistant_row["id"]),
+                        )
                         inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
                     if errors:
                         _LOG.warning('Invalid private memory tags: %s', errors)

@@ -73,8 +73,12 @@ def record_reply(storage,message,letters,receipts):
             events=[dict(r) for r in db.execute("SELECT thought_id,event,intensity FROM thought_events WHERE source=?",(source,))]
             if events: receipts=list(receipts)+[("thought",{"events":events})]
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='drive_events'").fetchone():
-            events=[json.loads(r[0]) for r in db.execute("SELECT effects FROM drive_events WHERE source=?",("chat:"+source,))]
-            if events: receipts=list(receipts)+[("drive",{"effects":events})]
+            for action,kind in (("drive_feel","feel"),("drive","chat")):
+                events=[json.loads(r[0]) for r in db.execute(
+                    "SELECT effects FROM drive_events WHERE source=? ORDER BY id",(kind+":"+source,)
+                )]
+                if events:
+                    receipts=list(receipts)+[(action,{"effects":events})]
         for action,payload in receipts:
             db.execute("INSERT OR IGNORE INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
                        (f"reply:{mid}:{action}",mid,action,json.dumps(payload,ensure_ascii=False),stamp(now())))
