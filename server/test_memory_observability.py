@@ -497,6 +497,15 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         )
         await self.coordinator.wait_idle(conversation_id)
 
+    async def test_native_default_does_not_inject_legacy_external_context(self):
+        self.coordinator.legacy_memory = False
+        await self.send("native")
+        event = self.storage.list_memory_injections(None, 10)[0]
+        detail = self.observability.injection_detail(event["id"])
+        self.assertEqual(detail["memory_delivery_mode"], "native_local")
+        self.assertFalse(any(i["classification"].startswith("xinchao") for i in detail["items"]))
+        self.assertIsNone(detail["xinchao_settlement"])
+
     async def test_reply_records_xinchao_context_route_and_successful_return(self):
         await self.send("main")
         event = self.storage.list_memory_injections(None, 10)[0]

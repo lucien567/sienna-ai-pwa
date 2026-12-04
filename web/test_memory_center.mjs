@@ -608,3 +608,19 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
   }
 });
+
+
+test("native detail uses core/Breath and separates post-reply evidence", () => {
+  const ui = fixture({writes:[],injections:[]});
+  ui.context.renderMemoryInjectionDetail({
+    memory_delivery_mode:"native_local",provider_status:"succeeded",request_status:"attempted",
+    items:[{classification:"core_memory",selection_status:"selected",title:"核心记忆 #1",injected_text:"核心正文"},
+      {classification:"native_memory_recall",retrieval_status:"empty"}],
+    post_reply:{inside:[],receipts:[]}
+  });
+  const labels=ui.elements.map(x=>x.textContent).filter(Boolean);
+  assert.ok(labels.includes("核心记忆"));
+  assert.ok(labels.includes("Breath 浮现"));
+  assert.ok(labels.includes("回复之后 · Inside 与 Action"));
+  assert.ok(!labels.includes("心潮"));
+});

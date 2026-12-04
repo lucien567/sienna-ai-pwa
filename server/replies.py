@@ -890,7 +890,7 @@ class ReplyCoordinator:
                     projected_input is not None
                     and provider_id == "claude_code_cli"
                     and (
-                        not thread_id or projected_input.space_context or projected_input.native_memory_text
+                        not legacy_context or not thread_id or projected_input.space_context or projected_input.native_memory_text
                         or any(i.get("classification") == "core_memory" and i.get("injected_text") for i in projected_input.native_memory_items)
                         or projection_mode in {"incremental", "rebuild"}
                     )
@@ -948,7 +948,7 @@ class ReplyCoordinator:
                 next_thread_id = str(result.get("thread_id") or "")
                 if (
                     provider_id == "claude_code_cli" and projected_input
-                    and (projected_input.space_context or projected_input.native_memory_text)
+                    and (not legacy_context or projected_input.space_context or projected_input.native_memory_text)
                 ):
                     # A resumed provider session must not retain transient cross-space evidence.
                     next_thread_id = ""

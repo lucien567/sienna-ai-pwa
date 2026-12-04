@@ -118,3 +118,37 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((run["trigger_kind"], run["status"], run["processed_count"]), ("idle", "succeeded", 1))
         self.assertEqual(self.storage.get_summary_settings(), summary)
         self.assertEqual(self.storage.get_conversation("main")["summary_additional_prompt"], "仅用于会话摘要的指令")
+
+
+class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):
+    async def test_old_unindexed_turn_pause_resume_and_idempotent_completion(self):
+        from server.drives import DriveEngine
+        with tempfile.TemporaryDirectory() as directory:
+            storage = ChatStorage(Path(directory) / "home.db")
+            continuity = SpaceContinuity(storage, None)
+            user = storage.save_message("old-window", "sienna", "codex", "user", "那天我们看了灯塔。", [])
+            reply = storage.save_message("old-window", "lucien", "codex", "assistant", "记得那天很安静。", [], reply_to_message_id=user["id"])
+            with storage._database() as db:
+                db.execute("UPDATE messages SET created_at='2025-01-01T12:00:00Z' WHERE id IN (?,?)", (user["id"],reply["id"]))
+            calls = []
+            async def generate(prompt, *_):
+                calls.append(prompt)
+                self.assertIn("历史追赶", prompt)
+                self.assertIn("2025-01-01", prompt)
+                return '<feel>' + json.dumps({"body":"我记得那天灯塔边很安静。","mood":"calm","intensity":5,"source_ids":[user["id"],reply["id"]]}) + '</feel>\n{"actions":[]}'
+            organizer = MemoryOrganizer(storage, continuity, generate)
+            self.assertEqual(storage.memory_catchup_status()["available"], 1)
+            self.assertEqual(list(storage.unorganized_memory_interactions("old-window")), [])
+            storage.control_memory_catchup("start", 1)
+            storage.control_memory_catchup("pause")
+            self.assertFalse(await organizer.run_next())
+            self.assertEqual(calls, [])
+            storage.control_memory_catchup("resume")
+            self.assertTrue(await organizer.run_next())
+            self.assertEqual(storage.memory_catchup_status()["done"], 1)
+            records = continuity.search_memories("灯塔")
+            self.assertEqual(len(records),1)
+            self.assertEqual(records[0]["occurred_at"],"2025-01-01T12:00:00Z")
+            storage.control_memory_catchup("start", 1)
+            self.assertFalse(await organizer.run_next())
+            self.assertEqual(len(calls), 1)

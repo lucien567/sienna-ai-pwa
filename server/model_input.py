@@ -60,10 +60,19 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
         *( [f"role={item.get('role')}"] if include_role else [] ),
         f"sender_id={item.get('sender_id') or ''}",
     ]
-    for name in ("source_type", "bridge_reason", "response_mode", "created_at"):
+    for name in ("source_type", "bridge_reason", "response_mode"):
         value = str(item.get(name) or "").strip()
         if value:
             fields.append(f"{name}={value}")
+    timestamp = str(item.get("created_at") or "").strip()
+    if timestamp:
+        from datetime import datetime
+        try:
+            parsed = datetime.fromisoformat(timestamp)
+            if parsed.tzinfo is not None:
+                fields.append("created_at=" + parsed.isoformat().replace("+00:00", "Z"))
+        except ValueError:
+            pass
     return "[" + " ".join(fields) + "]"
 
 
