@@ -7,6 +7,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from server.memory_recall import MemoryRecall
 from server.reading import ReadingLibrary
 from server.space_context import ActionStreamFilter, SpaceContinuity
 from server.storage import ChatStorage
@@ -108,6 +109,157 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         context = self.continuity.context("main", int(current["id"]), str(current["text"]))
         self.assertIn("我当时也特别生气", context)
         self.assertNotIn("UNREAD_ENDING", context)
+
+    def test_old_short_topic_is_searchable_despite_local_topic_and_space_cue(self):
+        user = self.storage.save_message("chat-old", "sienna", "codex", "user", "石榴", [])
+        reply = self.storage.save_message(
+            "chat-old", "lucien", "codex", "assistant", "石榴是那天的约定。" + "其他无关的内容。" * 200, [], reply_to_message_id=user["id"],
+        )
+        with self.storage._database() as db:
+            db.execute("UPDATE messages SET created_at=? WHERE id IN (?,?)",
+                       ("2020-01-01T00:00:00Z", user["id"], reply["id"]))
+            for _ in range(205):
+                other = db.execute(
+                    "INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES (?,?,?,?,?)",
+                    ("chat-newer", "sienna", "user", "天气预报", reply["created_at"]),
+                ).lastrowid
+                db.execute(
+                    "INSERT INTO messages(conversation_id,sender_id,role,text,created_at,reply_to_message_id)"
+                    " VALUES (?,?,?,?,?,?)", ("chat-newer", "lucien", "assistant", "阴天", reply["created_at"], other),
+                )
+        local = self.storage.save_message("main", "sienna", "codex", "user", "石榴石榴", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "石榴", [], reply_to_message_id=local["id"])
+        current = self.storage.save_message("main", "sienna", "codex", "user", "共读时，石榴", [])
+        evidence = json.loads(self.continuity.context("main", current["id"], current["text"]))
+        original = next(item for item in evidence["related_real_history"] if item["source_id"] == str(reply["id"]))
+        self.assertIn("石榴是那天的约定", original["text"])
+
+    async def test_shared_index_batches_dialogue_and_reuses_query_vectors(self):
+        self.storage.set_memory_recall_settings({
+            "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+        memory = self.continuity.create_memory("青铜航标的来历")
+        replies = []
+        for conversation, count in (("old", 5), ("another", 1)):
+            for index in range(count):
+                source = self.storage.save_message(conversation, "sienna", "codex", "user", f"石榴故事 {index}", [])
+                replies.append(self.storage.save_message(
+                    conversation, "lucien", "codex", "assistant", f"石榴答案 {index}", [],
+                    reply_to_message_id=source["id"],
+                ))
+        requests = []
+        failing = False
+
+        async def model(_route, task, payload, _timeout):
+            if failing:
+                raise RuntimeError("fixture embedding outage")
+            self.assertEqual(task, "embeddings")
+            requests.append(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(payload["input"]))]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        self.continuity.memory_recall = recall
+        self.assertEqual(await recall.refresh_index(), 4)
+        self.assertEqual(len(requests), 1)
+        self.assertIn(memory["content"], requests[0])
+        with self.storage._database() as db:
+            chunks = db.execute("SELECT conversation_id,reply_ids FROM history_segments ORDER BY id").fetchall()
+        self.assertEqual([(row[0], len(json.loads(row[1]))) for row in chunks],
+                         [("old", 4), ("old", 1), ("another", 1)])
+
+        query = self.storage.save_message("main", "sienna", "codex", "user", "想看以前的航线", [])
+
+        async def prepare():
+            return await self.continuity.prepare_context(
+                "main", query["id"], {}, normalize_messages=lambda *args: args[-1], summarize=None,
+            )
+
+        result = await prepare()
+        self.assertEqual(requests[1:], [["想看以前的航线"]])
+        self.assertIn("石榴答案", result.space_context)
+        self.assertTrue(any(item.get("source_id") == str(memory["id"]) for item in result.native_memory_items))
+        self.assertEqual((await recall.index_status())["history"]["indexed"], 3)
+
+        self.storage.update_reply(replies[0]["id"], "已改写的原话", "succeeded")
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertIn("已改写的原话", requests[-1][0])
+        self.assertNotIn("石榴答案 0", requests[-1][0])
+        self.storage.delete_conversation("another")
+        self.assertEqual(await recall.refresh_index(), 0)
+        self.assertEqual((await recall.index_status())["history"]["indexed"], 2)
+
+        await recall.rebuild_index()
+        progress = await recall.index_status()
+        self.assertEqual((progress["indexed"], progress["history"]["indexed"]), (0, 0))
+        self.assertEqual(self.storage.message_by_id(replies[0]["id"])["text"], "已改写的原话")
+        self.assertIsNotNone(self.storage.read_memory(memory["id"]))
+        lexical = self.storage.save_message("main", "sienna", "codex", "user", "石榴", [])
+        failing = True
+        fallback = await self.continuity.prepare_context(
+            "main", lexical["id"], {}, normalize_messages=lambda *args: args[-1], summarize=None,
+        )
+        self.assertIn("石榴答案", fallback.space_context)
+        self.storage.set_memory_recall_settings({"enabled": False})
+        self.assertEqual((await prepare()).space_context, "")
+
+    def test_reading_fts_finds_old_annotations_and_observes_read_boundaries(self):
+        book = self.reading.add("灯塔.txt", ("琥珀灯塔。花房。" * 120).encode())
+        self.reading.update_position(book["id"], 12)
+        annotation = self.reading.save_annotation(book["id"], 0, 4, "琥珀灯塔", "老批注")
+        with self.reading._database() as db:
+            db.executemany(
+                """INSERT INTO reading_annotations(id,book_id,start_offset,end_offset,quote,note,created_at,updated_at)
+                   VALUES (?,?,0,4,'','其他笔记','2090','2090')""",
+                [(f"fixture-{i}", book["id"]) for i in range(501)],
+            )
+        matches = self.reading.related(None, "琥珀灯塔")
+        self.assertIn(annotation["id"], {item["source_id"] for item in matches})
+        with self.reading._database() as db:
+            index = db.execute("SELECT 1 FROM sqlite_master WHERE name='reading_annotations_recall_fts'").fetchone()
+            self.assertIsNotNone(index)
+            db.execute("UPDATE reading_books SET position=1 WHERE id=?", (book["id"],))
+        self.assertNotIn(annotation["id"], {item["source_id"] for item in self.reading.related(None, "琥珀灯塔")})
+
+    async def test_reading_annotation_threads_share_the_vector_index(self):
+        book = self.reading.add("花盆.txt", "红瓦花房。另一章。".encode())
+        self.reading.update_position(book["id"], 7)
+        note = self.reading.save_annotation(book["id"], 0, 4, "红瓦花房", "关于陶盆的批注")
+        reply = self.reading.add_reply(book["id"], note["id"], "想起修补花盆的经历", author="lucien")
+        route = {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"}
+        self.storage.set_memory_recall_settings({"embedding": route})
+        requests = []
+
+        async def model(_route, _, payload, _timeout):
+            requests.append(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(payload["input"]))]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda route: route["model"])
+        self.continuity.memory_recall = recall
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertIn("想起修补花盆的经历", requests[0][0])
+        room = "reading-" + book["id"]
+        current = self.storage.save_message(
+            room, "sienna", "codex", "user", "你有什么感受", [], turn_context="已读进度：7/10",
+        )
+
+        async def prepare():
+            return await self.continuity.prepare_context(
+                room, current["id"], {}, normalize_messages=lambda *args: args[-1], summarize=None,
+            )
+
+        evidence = json.loads((await prepare()).space_context)["related_real_history"]
+        self.assertIn(reply["id"], {item["source_id"] for item in evidence})
+        self.reading.update_position(book["id"], 1)
+        self.assertEqual((await prepare()).space_context, "")
+        self.reading.update_position(book["id"], 7)
+        self.storage.set_memory_recall_settings({"embedding": {**route, "model": "other"}})
+        self.assertEqual((await recall.index_status())["history"]["pending"], 1)
+        self.assertEqual((await prepare()).space_context, "")
+        self.reading.remove_annotation(book["id"], note["id"])
+        self.storage.set_memory_recall_settings({})
+        await recall.refresh_index()
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM history_segments").fetchone()[0], 0)
 
     def test_bookshelf_alone_does_not_emit_cross_space_context(self):
         self.reading.add("书架里的一本书.txt", "只是书架状态。".encode())

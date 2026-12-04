@@ -20,6 +20,8 @@ from html.parser import HTMLParser
 from pathlib import Path
 from xml.etree import ElementTree
 
+from server.history_search import fts_filter, install_reading_vectors
+
 MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 MAX_COVER_BYTES = 1024 * 1024
 MAX_BOOK_CHARS = 1_200_000
@@ -416,6 +418,7 @@ class ReadingLibrary:
                     "CREATE INDEX IF NOT EXISTS reading_annotation_events_book "
                     "ON reading_annotation_events(book_id,created_at)"
                 )
+                install_reading_vectors(db)
             self._initialized = True
 
     @staticmethod
@@ -761,6 +764,8 @@ class ReadingLibrary:
 
     def related(
         self, current_book_id: str | None, query: str, *, limit: int = 6, include_discussion: bool = True,
+        include_current_notes: bool = False, current_position: int | None = None,
+        as_of: str | None = None, semantic: dict[str, float] | None = None,
     ) -> list[dict[str, object]]:
         """Retrieve traceable cross-book evidence from this SQLite file only."""
         if current_book_id:
@@ -768,19 +773,29 @@ class ReadingLibrary:
         self.initialize()
         excluded = current_book_id or ""
         terms = _search_terms(query)
-        if not terms:
+        semantic = semantic or {}
+        if not terms and not semantic:
             return []
         candidates: list[dict[str, object]] = []
         with self._database() as db:
+            note_scope = """
+                (?='' OR a.book_id<>? OR ?) AND a.end_offset<=b.position
+                AND (? IS NULL OR a.book_id<>? OR a.end_offset<=?)
+            """
+            scope = (excluded, excluded, include_current_notes, current_position, excluded, current_position)
+            predicate, values = fts_filter(db, "reading_annotations", ("quote", "note"), "a", terms)
             annotation_rows = db.execute(
                 "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at "
                 "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
-                "WHERE (?='' OR a.book_id<>?) AND a.end_offset<=b.position ORDER BY a.updated_at DESC LIMIT 500",
-                (excluded, excluded),
+                f"WHERE {note_scope} AND (? IS NULL OR a.updated_at<=?) "
+                f"AND ({predicate} OR a.id IN (SELECT value FROM json_each(?)))",
+                (*scope, as_of, as_of, *values, json.dumps([
+                    key.removeprefix("annotation:") for key in semantic if key.startswith("annotation:")
+                ])),
             ).fetchall()
             for row in annotation_rows:
                 text = f"{row['quote']}\n{row['note']}"
-                score = _term_score(text, terms)
+                score = _term_score(text, terms) + 8 * semantic.get("annotation:" + row["id"], 0)
                 if score:
                     candidates.append({
                         "type": "annotation", "source_id": row["id"], "book_id": row["book_id"],
@@ -788,16 +803,20 @@ class ReadingLibrary:
                         "speaker": row["author"], "created_at": row["created_at"],
                         "text": text[:700], "score": score + 2,
                     })
+            predicate, values = fts_filter(db, "reading_annotation_replies", ("text",), "r", terms)
             reply_rows = db.execute(
                 "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at "
                 "FROM reading_annotation_replies r "
                 "JOIN reading_annotations a ON a.id=r.annotation_id "
                 "JOIN reading_books b ON b.id=a.book_id "
-                "WHERE (?='' OR a.book_id<>?) AND a.end_offset<=b.position ORDER BY r.created_at DESC LIMIT 500",
-                (excluded, excluded),
+                f"WHERE {note_scope} AND (? IS NULL OR r.created_at<=?) "
+                f"AND ({predicate} OR r.id IN (SELECT value FROM json_each(?)))",
+                (*scope, as_of, as_of, *values, json.dumps([
+                    key.removeprefix("annotation_reply:") for key in semantic if key.startswith("annotation_reply:")
+                ])),
             ).fetchall()
             for row in reply_rows:
-                score = _term_score(str(row["text"]), terms)
+                score = _term_score(str(row["text"]), terms) + 8 * semantic.get("annotation_reply:" + row["id"], 0)
                 if score:
                     candidates.append({
                         "type": "annotation_reply", "source_id": row["id"], "book_id": row["book_id"],
@@ -812,14 +831,16 @@ class ReadingLibrary:
                     "COALESCE(source.turn_context,source.text,m.turn_context,m.text)"
                     if "turn_context" in message_columns else "COALESCE(source.text,m.text)"
                 )
+                predicate, values = fts_filter(db, "messages", ("text",), "m", terms)
+                succeeded = "m.reply_status='succeeded'" if "reply_status" in message_columns else "1"
                 message_rows = db.execute(
                     "SELECT m.id,m.role,m.sender_id,m.text,m.reply_to_message_id,b.id AS book_id,b.title,b.position,"
                     f"{source_text} AS source_text FROM messages m "
                     "JOIN reading_books b ON m.conversation_id='reading-' || b.id "
                     "LEFT JOIN messages source ON source.id=m.reply_to_message_id "
-                    "WHERE (?='' OR b.id<>?) AND (m.role='assistant' OR m.sender_id='sienna') "
-                    "ORDER BY m.id DESC LIMIT 500", (excluded, excluded),
-                ).fetchall()
+                    f"WHERE (?='' OR b.id<>?) AND {succeeded} "
+                    f"AND (m.role='assistant' OR m.sender_id='sienna') AND {predicate}", (excluded, excluded, *values),
+                )
                 for row in message_rows:
                     value = str(row["text"])
                     if row["role"] == "user":
@@ -860,10 +881,10 @@ class ReadingLibrary:
         unique: dict[tuple[str, object], dict[str, object]] = {}
         for item in candidates:
             key = (str(item["type"]), item["source_id"])
-            if key not in unique or int(item["score"]) > int(unique[key]["score"]):
+            if key not in unique or item["score"] > unique[key]["score"]:
                 unique[key] = item
-        ranked = sorted(unique.values(), key=lambda item: (-int(item["score"]), str(item["book_title"])))
-        return [item for item in ranked if int(item["score"]) >= 4][:max(1, min(limit, 10))]
+        ranked = sorted(unique.values(), key=lambda item: (-item["score"], str(item["book_title"])))
+        return [item for item in ranked if item["score"] >= 2][:max(1, min(limit, 10))]
 
     def related_any(self, query: str, *, limit: int = 6) -> list[dict[str, object]]:
         return self.related(None, query, limit=limit)

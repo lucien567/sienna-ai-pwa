@@ -1157,6 +1157,8 @@ async function loadMemoryIndex() {
   const status = document.querySelector("#memoryIndexStatus");
   const counts = document.querySelector("#memoryIndexCounts");
   const progress = document.querySelector("#memoryIndexProgress");
+  const historyCounts = document.querySelector("#historyIndexCounts");
+  const historyProgress = document.querySelector("#historyIndexProgress");
   const retry = document.querySelector("#retryMemoryIndex");
   const rebuild = document.querySelector("#rebuildMemoryIndex");
   try {
@@ -1169,7 +1171,14 @@ async function loadMemoryIndex() {
     const headline = labels[result.status];
     const message = result.error ? headline + " · " + result.error : headline;
     if (status.textContent !== message) status.textContent = message;
-    counts.textContent = "已索引 " + result.indexed + " 条 · 待处理 " + result.pending + " 条 · 共 " + result.total + " 条";
+    counts.textContent = "Breath 长期记忆 · 已索引 " + result.indexed + " / " + result.total + " 条";
+    const history = result.history;
+    if (history) {
+      historyCounts.textContent = "历史原话 · 已索引 " + history.indexed + " / " + history.total + " 段"
+        + (history.preparing ? " · " + history.preparing + " 组记录待分段" : "");
+      historyProgress.max = Math.max(history.total, 1);
+      historyProgress.value = history.indexed;
+    }
     if (result.last_success_at) counts.textContent += " · 最近成功 " + new Date(result.last_success_at).toLocaleString();
     progress.max = Math.max(result.total, 1);
     progress.value = result.indexed;
@@ -1186,7 +1195,7 @@ async function loadMemoryIndex() {
 }
 
 async function queueMemoryIndex(action) {
-  if (action === "rebuild" && !window.confirm("从现有记忆重新建立向量索引？重建期间仍可使用关键词检索。")) return;
+  if (action === "rebuild" && !window.confirm("重新建立 Breath 长期记忆和历史原话的向量索引？重建期间仍可使用关键词检索。")) return;
   stopMemoryIndexPolling();
   const request = memoryIndexRequest;
   const status = document.querySelector("#memoryIndexStatus");

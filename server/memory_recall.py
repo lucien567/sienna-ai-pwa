@@ -205,15 +205,19 @@ class MemoryRecall:
                 key, _ = await asyncio.to_thread(self._index_identity, route)
             except Exception as exc:
                 error = f"无法读取向量连接（{type(exc).__name__}）"
-        counts = await asyncio.to_thread(self.storage.memory_index_counts, key)
+        counts, history = await asyncio.gather(
+            asyncio.to_thread(self.storage.memory_index_counts, key),
+            asyncio.to_thread(self.storage.history_index_counts, key),
+        )
         if self._index_failure and self._index_failure[0] == key:
             error = self._index_failure[1]
         status = "unconfigured"
         if route:
             status = ("running" if key and self._index_running == key else "failed" if error
-                      else "pending" if counts["pending"] else "ready")
+                      else "pending" if counts["pending"] or history["pending"] or history["preparing"]
+                      else "ready")
         last_success = self._index_last_success
-        return {**counts, "status": status, "error": error,
+        return {**counts, "history": history, "status": status, "error": error,
                 "model": route["model"] if route else None,
                 "last_success_at": last_success[1] if last_success and last_success[0] == key else None}
 
@@ -224,20 +228,30 @@ class MemoryRecall:
     async def refresh_index(self) -> int:
         route = (await asyncio.to_thread(recall_settings, self.storage))["embedding"]
         if not route or self.index_key is None or self.model is None:
+            await asyncio.to_thread(self.storage.discard_dirty_history_segments)
             return 0
         key, generation = await asyncio.to_thread(self._index_identity, route)
         self._index_running = key
         try:
-            pending = await asyncio.to_thread(self.storage.pending_memory_vectors, key, 12)
-            if pending:
-                raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in pending]}, 20)
-                vectors = _response_vectors(raw, len(pending))
+            pending, history = await asyncio.gather(
+                asyncio.to_thread(self.storage.pending_memory_vectors, key, 12),
+                asyncio.to_thread(self.storage.pending_history_vectors, key, 12),
+            )
+            batch = pending + history
+            if batch:
+                raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in batch]}, 20)
+                vectors = _response_vectors(raw, len(batch))
                 await asyncio.to_thread(self.storage.save_memory_vectors, key, [
                     (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
                 ], generation)
+                if history:
+                    await asyncio.to_thread(
+                        self.storage.save_history_vectors, key,
+                        [(row, vectors[len(pending) + index]) for index, row in enumerate(history)], generation,
+                    )
                 self._index_last_success = (key, datetime.now(timezone.utc).isoformat())
             self._index_failure = None
-            return len(pending)
+            return len(batch)
         except asyncio.CancelledError:
             self._index_failure = (key, "向量索引任务超时或中断")
             raise
@@ -247,7 +261,25 @@ class MemoryRecall:
         finally:
             self._index_running = None
 
-    async def recall(self, conversation_id: str, request: str, recent: list[str]) -> list[dict]:
+    def _history_matches(self, key, generation, message_id, current, contextual, minimum, excluded):
+        ranked = []
+        for row in self.storage.history_vector_rows(key, generation, message_id):
+            ids = [reply_id for reply_id in json.loads(row["reply_ids"]) if reply_id not in excluded]
+            if not ids:
+                continue
+            vector = json.loads(row["vector"])
+            current_score = _cosine(current, vector)
+            score = max(current_score, .9 * _cosine(contextual, vector) + .1 * current_score)
+            if score >= minimum:
+                ranked.append((score, row["id"], ids))
+        return {
+            reply_id: score
+            for score, _, ids in sorted(ranked, reverse=True)[:RECALL_POOL_PER_ROUTE]
+            for reply_id in ids
+        }
+
+    async def recall(self, conversation_id: str, request: str, recent: list[str], *,
+                     history_message_id=None, history_matches=None, history_excluded=()) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
@@ -304,7 +336,7 @@ class MemoryRecall:
                 return {}
 
         async def semantic_matches(key, generation, rows):
-            if not key or not rows:
+            if not key or (not rows and history_message_id is None):
                 return {}
             try:
                 request_vector, query_vector, vectors = await self._vectors(
@@ -319,6 +351,15 @@ class MemoryRecall:
                         similarity = max(current_similarity, .9 * contextual_similarity + .1 * current_similarity)
                         if similarity >= vector_minimum:
                             matches[row["id"]] = similarity
+                if history_message_id is not None and history_matches is not None:
+                    try:
+                        history_matches.update(await self._by(
+                            search_deadline, asyncio.to_thread, self._history_matches,
+                            key, generation, history_message_id, request_vector, query_vector,
+                            vector_minimum, history_excluded,
+                        ))
+                    except Exception as error:
+                        errors.append("历史向量：" + type(error).__name__)
                 return matches
             except Exception as error:
                 errors.append("向量超时" if isinstance(error, TimeoutError) else "向量失败：" + type(error).__name__)

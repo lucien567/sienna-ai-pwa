@@ -14,8 +14,10 @@ import threading
 from contextlib import contextmanager
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+from itertools import islice
 from pathlib import Path
 from typing import Iterator
+from server import history_search
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.memory_tags import near_duplicate
 from server.drives import config_from_db, apply_feels, active_moods
@@ -261,6 +263,7 @@ class ChatStorage:
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
             """, (str(generation),))
             db.execute("DELETE FROM memory_vectors")
+            db.execute("DELETE FROM history_vectors")
 
     def memory_index_counts(self, index_key: str | None) -> dict:
         self.initialize()
@@ -270,6 +273,161 @@ class ChatStorage:
                        (SELECT count(*) FROM memory_vectors WHERE index_key=?) AS indexed
             """, (index_key,)).fetchone()
         return {**dict(row), "pending": row["total"] - row["indexed"]}
+
+    def refresh_history_segments(self, limit: int = 4) -> None:
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            conversations = db.execute(
+                "SELECT conversation_id,first_reply_id FROM history_index_dirty ORDER BY rowid LIMIT ?", (limit,),
+            ).fetchall()
+            for owner, first_reply_id in conversations:
+                if owner.startswith("annotation:"):
+                    annotation = owner.removeprefix("annotation:")
+                    updated = list(history_search.annotation_segments(db, annotation))
+                    existing = db.execute("SELECT * FROM history_segments WHERE annotation_id=?", (annotation,))
+                    self._replace_history_segments(db, updated, existing)
+                    next_id = None
+                else:
+                    next_id = self._refresh_dialogue_segments(db, owner, first_reply_id)
+                if next_id is None:
+                    db.execute("DELETE FROM history_index_dirty WHERE conversation_id=?", (owner,))
+                else:
+                    db.execute("UPDATE history_index_dirty SET first_reply_id=? WHERE conversation_id=?",
+                               (next_id, owner))
+
+    @staticmethod
+    def _replace_history_segments(db, updated, existing):
+        old = {row["id"]: tuple(row) for row in existing}
+        for row in updated:
+            if old.pop(row[0], None) != row:
+                db.execute("DELETE FROM history_segments WHERE id=?", (row[0],))
+                db.execute("INSERT INTO history_segments VALUES (?,?,?,?,?,?,?,?)", row)
+        db.executemany("DELETE FROM history_segments WHERE id=?", [(key,) for key in old])
+
+    def _refresh_dialogue_segments(self, db, conversation_id, first_reply_id):
+        # Recalculate from the preceding segment so an append can extend the tail.
+        previous = db.execute(
+            "SELECT max(id) FROM history_segments WHERE conversation_id=? AND id>=0 AND id<?",
+            (conversation_id, first_reply_id),
+        ).fetchone()[0]
+        start = previous if previous is not None else 0
+        rows = db.execute(history_search.EXCHANGES + " AND reply.conversation_id=? AND reply.id>=? ORDER BY reply.id",
+                          (conversation_id, start))
+        groups = history_search.segments(map(history_search.exchange, rows))
+        updated = list(islice(groups, 64))
+        following = next(groups, None)
+        next_id = following[0] if following else None
+        existing = db.execute("""
+            SELECT * FROM history_segments WHERE conversation_id=? AND id>=? AND (? IS NULL OR id<?)
+        """, (conversation_id, start, next_id, next_id))
+        self._replace_history_segments(db, updated, existing)
+        return next_id
+
+    @staticmethod
+    def _history_is_dirty():
+        return """EXISTS (
+            SELECT 1 FROM history_index_dirty d
+            WHERE d.conversation_id=COALESCE('annotation:' || s.annotation_id,s.conversation_id)
+              AND (s.annotation_id IS NOT NULL OR d.first_reply_id<=s.last_message_id)
+        )"""
+
+    def discard_dirty_history_segments(self):
+        self.initialize()
+        with self._database() as db:
+            dirty = self._history_is_dirty()
+            if db.execute(f"SELECT 1 FROM history_segments s WHERE {dirty} LIMIT 1").fetchone():
+                db.execute(f"DELETE FROM history_segments AS s WHERE {dirty}")
+
+    def _history_scope(self, db):
+        visible = "s.conversation_id NOT LIKE 'reading-%'"
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='reading_books'").fetchone():
+            visible += """ OR EXISTS (
+                SELECT 1 FROM reading_books b WHERE b.id=substr(s.conversation_id,9)
+                    AND b.position>=s.reading_position
+            )"""
+        return f"({visible}) AND NOT {self._history_is_dirty()}"
+
+    def history_index_counts(self, index_key: str | None) -> dict:
+        self.initialize()
+        with self._database() as db:
+            total, indexed = db.execute(f"""
+                SELECT count(*), count(v.segment_id) FROM history_segments s
+                LEFT JOIN history_vectors v ON v.segment_id=s.id AND v.index_key=?
+                WHERE {self._history_scope(db)}
+            """, (index_key,)).fetchone()
+            preparing = db.execute("SELECT count(*) FROM history_index_dirty").fetchone()[0]
+        return {"total": total, "indexed": indexed, "pending": total - indexed, "preparing": preparing}
+
+    def pending_history_vectors(self, index_key: str, limit: int) -> list[dict]:
+        self.refresh_history_segments()
+        with self._database() as db:
+            return [dict(row) for row in db.execute(f"""
+                SELECT s.id,s.content,s.reply_ids FROM history_segments s
+                LEFT JOIN history_vectors v ON v.segment_id=s.id AND v.index_key=?
+                WHERE {self._history_scope(db)} AND v.segment_id IS NULL
+                ORDER BY s.id LIMIT ?
+            """, (index_key, limit))]
+
+    def save_history_vectors(self, index_key, entries, generation):
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if self._memory_index_generation(db) != generation:
+                return
+            db.executemany(f"""
+                INSERT INTO history_vectors(segment_id,index_key,vector)
+                SELECT s.id,?,? FROM history_segments s WHERE s.id=? AND s.content=? AND s.reply_ids=?
+                  AND NOT {self._history_is_dirty()}
+                ON CONFLICT(segment_id) DO UPDATE SET index_key=excluded.index_key,vector=excluded.vector
+            """, [(index_key, json.dumps(vector), row["id"], row["content"], row["reply_ids"])
+                  for row, vector in entries])
+
+    def history_vector_rows(self, index_key, generation, current_message_id):
+        self.initialize()
+        with self._database() as db:
+            if self._memory_index_generation(db) != generation:
+                return []
+            current = db.execute("SELECT conversation_id,turn_context,text,created_at FROM messages WHERE id=?",
+                                 (current_message_id,)).fetchone()
+            if current is None:
+                return []
+            match = (history_search.READING_POSITION.search(current["turn_context"])
+                     or history_search.READING_POSITION.search(current["text"]))
+            position = int(match[1]) if match and current["conversation_id"].startswith("reading-") else None
+            return [dict(row) for row in db.execute(f"""
+                SELECT s.id,s.reply_ids,v.vector FROM history_segments s
+                JOIN history_vectors v ON v.segment_id=s.id AND v.index_key=?
+                WHERE {self._history_scope(db)} AND s.last_message_id<? AND s.completed_at<=?
+                  AND (? IS NULL OR s.conversation_id<>? OR s.reading_position<=?)
+            """, (index_key, current_message_id, current["created_at"],
+                  position, current["conversation_id"], position))]
+
+    def search_history_exchanges(self, current_message_id, terms, semantic_ids=(), *, recent_cutoff=None):
+        self.initialize()
+        with self._database() as db:
+            sql = history_search.EXCHANGES + """
+                AND reply.id < ? AND source.id < ?
+                AND max(COALESCE(completed.completed_at, reply.created_at),
+                        COALESCE(reply.reply_completed_at, reply.created_at)) <=
+                    (SELECT created_at FROM messages WHERE id=?)
+            """
+            params = [current_message_id] * 3
+            if recent_cutoff is not None:
+                sql += " AND reply.conversation_id<>(SELECT conversation_id FROM messages WHERE id=?)"
+                sql += " AND julianday(max(COALESCE(completed.completed_at,reply.created_at),COALESCE(reply.reply_completed_at,reply.created_at))) >= julianday(?)"
+                params.extend((current_message_id, recent_cutoff))
+                sql += " ORDER BY completed_at DESC, reply.id DESC"
+            else:
+                predicate, values = history_search.fts_filter(db, "messages", ("text",), "m", terms)
+                sql = f"WITH matches AS (SELECT m.id FROM messages m WHERE {predicate}) " + sql
+                params = values + params
+                filters = "reply.id IN matches OR source.id IN matches"
+                if semantic_ids:
+                    filters += " OR reply.id IN (SELECT value FROM json_each(?))"
+                    params.append(json.dumps(list(semantic_ids)))
+                sql += " AND (" + filters + ")"
+            return [history_search.exchange(row) for row in db.execute(sql, params)]
 
     def save_memory_vectors(self, index_key: str, entries: list[tuple[int, str, str, list[float]]],
                             generation: int) -> None:
@@ -734,6 +892,8 @@ class ChatStorage:
                     )
                     """
                 )
+            with self._database() as db:
+                history_search.install_vectors(db)
             self._initialized = True
 
     def core_memories(self, include_inactive: bool = False) -> list[dict]:
@@ -2497,41 +2657,6 @@ class ChatStorage:
                 ORDER BY settled_at DESC, recent.id DESC LIMIT ?
             """, (space, space, limit)).fetchall()
         return [dict(row) for row in rows]
-
-    def cross_space_exchanges(
-        self, conversation_id: str, current_message_id: int, limit: int = 200,
-    ) -> list[dict[str, object]]:
-        """Read completed exchanges in other conversations as of the current turn."""
-        self.initialize()
-        with self._database() as db:
-            rows = db.execute(
-                """
-                SELECT reply.*, completed.space AS recorded_space,
-                       COALESCE(completed.completed_at, reply.reply_completed_at, reply.created_at) AS completed_at
-                FROM messages reply
-                JOIN messages source ON source.id=reply.reply_to_message_id
-                JOIN messages current ON current.id=? AND current.conversation_id=?
-                LEFT JOIN completed_interactions completed ON completed.assistant_message_id=reply.id
-                WHERE reply.id < current.id AND source.id < current.id
-                  AND reply.conversation_id<>current.conversation_id
-                  AND source.conversation_id=reply.conversation_id
-                  AND source.role='user' AND reply.role='assistant' AND reply.reply_status='succeeded'
-                  AND (source.sender_id='sienna' OR completed.assistant_message_id IS NOT NULL)
-                  AND COALESCE(completed.completed_at, reply.reply_completed_at, reply.created_at) <= current.created_at
-                ORDER BY completed_at DESC, reply.id DESC LIMIT ?
-                """,
-                (current_message_id, conversation_id, max(1, min(limit, 500))),
-            ).fetchall()
-            sources = {}
-            if rows:
-                ids = {row["reply_to_message_id"] for row in rows}
-                sources = {
-                    row["id"]: dict(row) for row in db.execute(
-                        "SELECT * FROM messages WHERE id IN (" + ",".join("?" for _ in ids) + ")",
-                        tuple(ids),
-                    )
-                }
-        return [dict(row, source_message=sources.get(row["reply_to_message_id"])) for row in rows]
 
     def later_message_count(self, conversation_id: str, message_id: int) -> int:
         self.initialize()
