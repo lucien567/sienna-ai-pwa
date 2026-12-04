@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -22,19 +23,73 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True}
         self.storage.set_memory_recall_settings(self.options)
 
-    async def test_uses_recent_turns_for_follow_up_and_keeps_active_search_available(self):
+    async def test_default_short_turn_uses_recent_context_even_after_memory_surfaced(self):
         record = self.continuity.create_memory("北岸琥珀灯塔有一座蓝门")
-        recall = MemoryRecall(self.storage)
-        result = await recall.recall("main", "继续刚才的话题", ["北岸琥珀灯塔有一座蓝门"], follow_up=True)
-        self.assertEqual([item["source_id"] for item in result if item["selection_status"] == "selected"],
-                         [str(record["id"])])
+        self.storage.set_memory_recall_settings({})
         self.storage.record_memory_surfaces(101, [record["id"]])
-        self.assertFalse(any(item["selection_status"] == "selected" for item in await recall.recall(
-            "main", "继续刚才的话题", ["北岸琥珀灯塔有一座蓝门"], follow_up=True,
-        )))
-        self.assertEqual([row["id"] for row in self.continuity.search_memories("蓝门")], [record["id"]])
-        other = await recall.recall("reading-book", "如何配置 SQLite", ["北岸琥珀灯塔有一座蓝门"])
-        self.assertFalse(any(item["selection_status"] == "selected" for item in other))
+        self.storage.save_message("main", "sienna", "codex", "user", "北岸琥珀灯塔", [])
+        current = self.storage.save_message("main", "sienna", "codex", "user", "嗯", [])
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path),
+                                     memory_recall=MemoryRecall(self.storage))
+        projection = await continuity.prepare_context(
+            "main", current["id"], {}, normalize_messages=lambda _c, _id, rows: rows, summarize=None,
+        )
+        self.assertEqual(
+            [item["source_id"] for item in projection.native_memory_items if item["selection_status"] == "selected"],
+            [str(record["id"])],
+        )
+        pet = self.continuity.create_memory("院子里养过一只猫")
+        single_character = await MemoryRecall(self.storage).recall("main", "猫", [])
+        self.assertEqual(
+            [item["source_id"] for item in single_character if item["selection_status"] == "selected"],
+            [str(pet["id"])],
+        )
+        result = await MemoryRecall(self.storage).recall("main", "SQLite", [])
+        self.assertEqual([item["retrieval_status"] for item in result], ["empty"])
+        self.storage.set_memory_recall_settings({"enabled": False})
+        self.assertEqual(await MemoryRecall(self.storage).recall("main", "北岸琥珀灯塔", []), [])
+
+    async def test_vector_search_runs_alongside_fts_and_ranks_with_literal_candidates(self):
+        literal = [
+            self.continuity.create_memory(f"琥珀灯塔，第{i}号记录") for i in range(5)
+        ]
+        semantic = self.continuity.create_memory("远处那座海上航标")
+        self.storage.set_memory_recall_settings({
+            **self.options, "timeout_ms": 3000,
+            "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+        embedding_started = threading.Event()
+        fts_started = threading.Event()
+        original_fts = self.storage.breath_lexical_hits
+
+        def fts(terms):
+            fts_started.set()
+            if not embedding_started.wait(1):
+                raise RuntimeError("embedding did not run alongside FTS")
+            return original_fts(terms)
+
+        async def model(_route, task, payload, _timeout):
+            self.assertEqual(task, "embeddings")
+            self.assertTrue(await asyncio.to_thread(fts_started.wait, 1))
+            self.assertEqual(payload["input"][:2], ["琥珀灯塔", "北岸\n琥珀灯塔"])
+            embedding_started.set()
+            return {"data": [
+                {"index": index, "embedding": [1, 0] if index < 2 or text in {
+                    "远处那座海上航标", "琥珀灯塔，第0号记录",
+                } else [0, 1]}
+                for index, text in enumerate(payload["input"])
+            ]}
+
+        self.storage.breath_lexical_hits = fts
+        result = await MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture").recall(
+            "main", "琥珀灯塔", ["北岸"],
+        )
+        self.assertEqual(result[0]["last_error"], "")
+        ids = [item["source_id"] for item in result if item["selection_status"] == "selected"]
+        self.assertEqual(len(ids), 5)
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertIn(str(semantic["id"]), ids)
+        self.assertEqual(ids[0], str(literal[0]["id"]))
 
     async def test_classification_layers_and_breath_share_archive_state(self):
         message = self.storage.save_message("main", "sienna", "codex", "user", "琥珀灯塔", [])
@@ -120,11 +175,19 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertLessEqual(estimate_text_tokens(selected[0]["injected_text"]) + 32, 128)
         self.assertEqual(self.continuity.read_memory_source(first["id"])["text"], "北岸灯塔的蓝色门")
 
-    async def test_unified_context_records_injection_and_keeps_it_out_of_history(self):
+    async def test_vector_failure_records_literal_injection_and_keeps_it_out_of_history(self):
         record = self.continuity.create_memory("北岸琥珀灯塔的门朝向大海")
         query = self.storage.save_message("main", "sienna", "codex", "user", "北岸琥珀灯塔", [])
-        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path),
-                                     memory_recall=MemoryRecall(self.storage))
+        self.storage.set_memory_recall_settings({
+            **self.options,
+            "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+
+        async def model(*_):
+            raise RuntimeError("private provider error")
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path), memory_recall=recall)
         projection = await continuity.prepare_context(
             "main", query["id"], {},
             normalize_messages=lambda _c, _id, rows: rows,
@@ -138,11 +201,16 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(projection.capsule)
 
         observation = MemoryObservability(self.storage)
-        event_id = observation.begin("main", query["id"], "codex", "explicit_blocks")
+        event_id = observation.begin("main", query["id"], "codex", "native_local")
         observation.context_prepared(event_id, items)
         observation.submission_attempted(event_id)
+        observation.finish(event_id, "succeeded")
         detail = observation.injection_detail(event_id)
-        self.assertIsInstance(detail["items"][0]["retrieval_ms"], int)
+        diagnostic, = (item for item in detail["items"] if item["classification"] == "native_memory_recall")
+        self.assertIsInstance(diagnostic["retrieval_ms"], int)
+        self.assertEqual(diagnostic["retrieval_status"], "partial")
+        self.assertEqual(diagnostic["error"], "向量失败：RuntimeError")
+        self.assertEqual(detail["actual_injected_count"], 1)
         recorded_memory, = (
             item for item in detail["items"]
             if item["classification"] == "native_long_term_memory"
@@ -150,6 +218,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
             and item["selection_status"] == "selected"
         )
         self.assertEqual(recorded_memory["injected_text"], selected["injected_text"])
+        self.assertEqual(recorded_memory["injection_status"], "provider_returned")
 
     async def test_timeout_keeps_keyword_recall(self):
         self.continuity.create_memory("北岸琥珀灯塔")

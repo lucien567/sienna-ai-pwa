@@ -1297,7 +1297,7 @@ async def update_memory_recall_settings(body: MemoryRecallSettings):
     settings = body.model_dump()
     previous = await asyncio.to_thread(recall_settings, storage)
     try:
-        settings.update(candidate_count=5, min_relevance=.75, cooldown_seconds=1800, reranker=None)
+        settings.update(candidate_count=5, min_relevance=.75, cooldown_seconds=0, reranker=None)
         for field, task in (("embedding", "embeddings"),):
             route = settings[field]
             if route:

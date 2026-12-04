@@ -355,7 +355,7 @@ class SpaceContinuity:
                           current_message_id, (monotonic() - started) * 1000, bool(cross_space))
 
         recalled = []
-        if self.memory_recall is not None and external.get("_automatic_memory_recall", True) and query.strip():
+        if self.memory_recall is not None and external.get("_automatic_memory_recall", True):
             recent = [
                 self.visible_text(row) for row in messages[-7:-1]
                 if row.get("reply_status") not in {"pending", "failed", "cancelled"}
@@ -371,13 +371,10 @@ class SpaceContinuity:
                         )
                 except (AttributeError, TypeError, ValueError):
                     pass
-            follow_up = bool(_CONTINUATION.search(query) or re.match(
-                r"^(?:那(?:它|这个|这件事)?呢|它呢|这是什么意思|具体一点|再举个例子)[？?。！! ]*$", query.strip(),
-            ))
             started = monotonic()
             try:
                 recalled = await self.memory_recall.recall(
-                    conversation_id, query, recent, follow_up=follow_up, excluded_sources=excluded_sources,
+                    conversation_id, query, recent, excluded_sources=excluded_sources,
                 )
             except Exception as error:
                 recalled = [recall_diagnostic("failed", round((monotonic() - started) * 1000),

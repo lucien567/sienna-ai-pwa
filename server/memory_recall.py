@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections import OrderedDict
 from datetime import datetime, timezone
 from html import escape
 import json
@@ -14,17 +13,16 @@ from server.memory_tags import near_duplicate
 from server.drives import DriveEngine
 
 from server.context_projection import estimate_text_tokens
-from server.reading import _search_terms, _term_score
 
 
 DEFAULT_RECALL_SETTINGS = {
-    "enabled": False,
+    "enabled": True,
     "scope": "global",
     "candidate_count": 5,
     "min_relevance": 0.75,
     "token_budget": 1600,
     "timeout_ms": 1200,
-    "cooldown_seconds": 1800,
+    "cooldown_seconds": 0,
     "embedding": None,
     "reranker": None,
 }
@@ -32,7 +30,7 @@ DEFAULT_RECALL_SETTINGS = {
 
 def recall_settings(storage) -> dict:
     return {**DEFAULT_RECALL_SETTINGS, **storage.get_memory_recall_settings(),
-            "candidate_count": 5, "min_relevance": 0.75, "cooldown_seconds": 1800, "reranker": None}
+            "candidate_count": 5, "min_relevance": 0.75, "cooldown_seconds": 0, "reranker": None}
 
 
 def _unit_vector(value) -> list[float]:
@@ -62,12 +60,6 @@ def _cosine(left: list[float], right: list[float]) -> float:
     if len(left) != len(right):
         return 0.0
     return max(0.0, min(1.0, sum(a * b for a, b in zip(left, right))))
-
-
-def _keywords(text: str, terms: list[str]) -> float:
-    score = min(1.0, _term_score(text, terms) / 10)
-    normalized = text.lower()
-    return max(score, .65) if any(len(term) >= 4 and term in normalized for term in terms) else score
 
 
 def recall_diagnostic(status: str, elapsed: int, errors: list[str]) -> dict:
@@ -133,11 +125,7 @@ def _date(value):
     except (ValueError, TypeError):
         return None
 
-def cooldown_seconds(row):
-    base = 7200 if row.get("memory_type") == "dream" else 1800
-    return base * min(3, 1 + .1 * max(0, row.get("surface_count") or 0))
-
-def _eligible(row, query, terms, semantic, now, explicit, hot=HOT):
+def _eligible(row, query, terms, semantic, explicit, hot=HOT):
     content = row["content"]
     if row.get("archived"):
         return False
@@ -149,9 +137,6 @@ def _eligible(row, query, terms, semantic, now, explicit, hot=HOT):
     if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit and (row.get("weight") or 0) < .25 and hits < 3 and semantic < .85:
         return False
     if row.get("mood") in hot and not EMOTION.search(query) and hits < 3 and semantic < .85:
-        return False
-    last = _date(row.get("last_surfaced_at"))
-    if not explicit and last and (now - last).total_seconds() < cooldown_seconds(row):
         return False
     return True
 
@@ -166,7 +151,6 @@ class MemoryRecall:
         self.storage = storage
         self.model = model
         self.index_key = index_key
-        self._recent = OrderedDict()
         self._index_running = None
         self._index_failure = None
         self._index_last_success = None
@@ -249,91 +233,151 @@ class MemoryRecall:
             self._index_running = None
 
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
-                     follow_up: bool = False, excluded_sources: set[str] | None = None) -> list[dict]:
+                     excluded_sources: set[str] | None = None) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
             options = await self._by(loop.time() + 1, asyncio.to_thread, recall_settings, self.storage)
         except Exception as error:
             return [recall_diagnostic("failed", round((monotonic() - started) * 1000), [type(error).__name__])]
-        if not options["enabled"] or not request.strip():
+        if not options["enabled"]:
             return []
-        deadline = loop.time() + max(0, options["timeout_ms"] / 1000 - (monotonic() - started))
+        timeout = options["timeout_ms"] / 1000
+        deadline = loop.time() + max(0, timeout - (monotonic() - started))
+        search_deadline = deadline - min(.15, timeout / 4)  # leave time to verify current versions
         recent = [line.strip()[-350:] for line in recent[-6:] if line.strip()]
         request = request.strip()[-600:]
-        query = "\n".join([*recent, request])
+        query = "\n".join([*recent, request]).strip()
+        if not query:
+            return [recall_diagnostic("empty", round((monotonic() - started) * 1000), [])]
+        current_terms = breath_terms(request)
+        single_character = re.fullmatch(r"([\u3400-\u9fff])[？?。！!：:]*", request)
+        if single_character and single_character[1] not in "嗯啊哦呃唔诶欸哈呀喔":
+            current_terms = [single_character[1]]
+        context_terms = list(dict.fromkeys(
+            term for line in reversed(recent) for term in breath_terms(line)
+            if term not in current_terms
+        ))[:64]
+        terms = current_terms + context_terms
         excluded_sources = excluded_sources or set()
         errors: list[str] = []
-        scope = options["scope"]
-        limit = options["candidate_count"]
-        minimum = options["min_relevance"]
         embedding = options["embedding"]
-        key, generation = "", 0
-        if embedding and self.index_key:
-            try:
-                key, generation = await self._by(deadline, asyncio.to_thread, self._index_identity, embedding)
-            except Exception as error:
-                errors.append(f"向量配置：{type(error).__name__}")
-        try:
-            rows = await self._by(deadline, asyncio.to_thread, self.storage.recall_memory_rows,
-                                  conversation_id, scope, key)
-        except Exception as error:
-            return [recall_diagnostic("timeout" if isinstance(error, TimeoutError) else "failed",
-                                round((monotonic() - started) * 1000), ["读取索引：" + type(error).__name__])]
-
-        try:
-            registry = await self._by(deadline, asyncio.to_thread, DriveEngine(self.storage).config)
-            hot = {k for k,v in registry['moods'].items() if v['hot']}
-        except Exception:
-            hot = HOT
-        terms = breath_terms(query if follow_up else request)
         explicit = bool(EXPLICIT.search(request))
-        now = datetime.now(timezone.utc)
-        try:
-            lexical = await self._by(deadline, asyncio.to_thread, self.storage.breath_lexical_hits, terms)
-        except Exception as error:
-            lexical = {}
-            errors.append("全文索引：" + type(error).__name__)
-        rows = [row for row in rows if not ({str(row["source_message_id"]), *(str(value) for value in json.loads(row["linked_source_ids"]))} & excluded_sources)]
-        def hits(row):
-            return sum(term in row["content"].casefold() for term in terms)
-        def dream_factor(row):
-            return max(.15, row.get("weight") or 0) if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit else 1
-        def rank(row):
-            f = dream_factor(row)
-            return (hits(row)*f, lexical.get(row["id"], 0)*f, bool(row.get("pinned")), row.get("weight") or 0)
-        ranked = sorted(rows, key=rank, reverse=True)
-        candidates = []
-        match_reasons = {}
-        def add(row, semantic=0):
-            if any(other["id"] == row["id"] or other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
-                return
-            if _eligible(row, query, terms, semantic, now, explicit, hot):
-                candidates.append(row)
-                match_reasons[row["id"]] = f"向量相似度 {semantic:.2f}" if semantic else f"文字命中 {hits(row)} 项" + (" · 全文索引" if lexical.get(row["id"], 0) else "")
-        for row in ranked:
-            if hits(row) or lexical.get(row["id"], 0):
-                add(row)
-            if len(candidates) >= 5:
-                break
-        if len(candidates) < 5 and key and rows and self.model:
-            try:
-                _, qvector, vectors = await self._vectors(
-                    embedding, key, generation, rows, request, query if follow_up else request, 24, deadline - .05,
+        minimum = options["min_relevance"]
+
+        def keyword_scores(rows):
+            matches = {}
+            for row in rows:
+                content = row["content"].casefold()
+                current_hits = sum(term in content for term in current_terms)
+                context_hits = sum(term in content for term in context_terms)
+                # Recent turns can supply the topic, with priority given to the current message.
+                score = max(
+                    .95 * min(1, current_hits / min(4, len(current_terms) or 1)),
+                    .80 * min(1, context_hits / min(4, len(context_terms) or 1)),
                 )
-                scored = []
+                if current_hits or context_hits:
+                    if current_hits and context_hits:
+                        score += .02
+                    matches[row["id"]] = (score, current_hits + context_hits)
+            return matches
+
+        async def full_text_matches():
+            try:
+                return await self._by(search_deadline, asyncio.to_thread, self.storage.breath_lexical_hits, terms)
+            except Exception as error:
+                errors.append("全文索引：" + type(error).__name__)
+                return {}
+
+        async def semantic_matches(key, generation, rows):
+            if not key or not rows:
+                return {}
+            try:
+                request_vector, query_vector, vectors = await self._vectors(
+                    embedding, key, generation, rows, request if current_terms else query, query, 24, search_deadline,
+                )
+                matches = {}
                 for row in rows:
                     vector = vectors.get(row["id"]) or (json.loads(row["vector"]) if row["vector"] else None)
                     if vector:
-                        similarity = _cosine(qvector, vector)
-                        if similarity >= .75:
-                            scored.append((similarity, row))
-                for similarity, row in sorted(scored, key=lambda item: (item[0]*dream_factor(item[1]), bool(item[1].get("pinned")), item[1].get("weight") or 0), reverse=True):
-                    add(row, similarity)
-                    if len(candidates) >= 5:
-                        break
+                        similarity = max(_cosine(query_vector, vector), _cosine(request_vector, vector))
+                        if similarity >= minimum:
+                            matches[row["id"]] = similarity
+                return matches
             except Exception as error:
                 errors.append("向量超时" if isinstance(error, TimeoutError) else "向量失败：" + type(error).__name__)
+                return {}
+
+        async def search_rows():
+            key, generation = "", 0
+            if embedding and self.index_key and self.model:
+                try:
+                    config_deadline = min(search_deadline, loop.time() + timeout / 3)
+                    key, generation = await self._by(config_deadline, asyncio.to_thread, self._index_identity, embedding)
+                except Exception as error:
+                    errors.append(f"向量配置：{type(error).__name__}")
+            try:
+                rows = await self._by(search_deadline, asyncio.to_thread, self.storage.recall_memory_rows,
+                                      conversation_id, options["scope"], key)
+                rows = [
+                    row for row in rows
+                    if not ({str(row["source_message_id"]), *(str(value) for value in json.loads(row["linked_source_ids"]))}
+                            & excluded_sources)
+                ]
+            except Exception as error:
+                errors.append("读取索引：" + type(error).__name__)
+                return [], {}, {}
+
+            async def keywords():
+                try:
+                    return await self._by(search_deadline, asyncio.to_thread, keyword_scores, rows)
+                except TimeoutError:
+                    errors.append("关键词超时")
+                    return {}
+
+            literal, semantic = await asyncio.gather(keywords(), semantic_matches(key, generation, rows))
+            return rows, literal, semantic
+
+        async def hot_moods():
+            try:
+                registry = await self._by(search_deadline, asyncio.to_thread, DriveEngine(self.storage).config)
+                return {key for key, mood in registry["moods"].items() if mood["hot"]}
+            except Exception:
+                return HOT
+
+        (rows, literal, semantic), full_text, hot = await asyncio.gather(
+            search_rows(), full_text_matches(), hot_moods(),
+        )
+        ranked = []
+        match_reasons = {}
+        for row in rows:
+            memory_id = row["id"]
+            keyword_score, hits = literal.get(memory_id, (0, 0))
+            similarity = semantic.get(memory_id, 0)
+            fts_hit = bool(full_text.get(memory_id, 0))
+            # FTS phrase matches corroborate keyword hits and can supply standalone candidates.
+            literal_score = max(keyword_score + (.02 if hits and fts_hit else 0), minimum if fts_hit else 0)
+            score = max(literal_score, similarity)
+            if score < minimum or not _eligible(row, query, terms, similarity, explicit, hot):
+                continue
+            if literal_score and similarity:
+                score += .05
+            if row.get("memory_type") == "dream" and not row.get("pinned") and not explicit:
+                score *= max(.15, row.get("weight") or 0)
+            ranked.append((score, bool(row.get("pinned")), row.get("weight") or 0, row))
+            match_reasons[memory_id] = " · ".join(filter(None, (
+                f"文字命中 {hits} 项" if hits else "",
+                "全文索引" if fts_hit else "",
+                f"向量相似度 {similarity:.2f}" if similarity else "",
+            )))
+
+        candidates = []
+        for _, _, _, row in sorted(ranked, key=lambda item: item[:3], reverse=True):
+            if any(other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
+                continue
+            candidates.append(row)
+            if len(candidates) >= options["candidate_count"]:
+                break
 
         try:
             versions = await self._by(deadline, asyncio.to_thread, self.storage.current_memory_versions,
@@ -344,7 +388,6 @@ class MemoryRecall:
 
         items = []
         budget = options["token_budget"] - 32  # enclosing reference block
-        selected_ids = set()
         for row in candidates:
             if versions.get(row["id"]) != row["updated_at"]:
                 continue
@@ -352,7 +395,6 @@ class MemoryRecall:
             injected = _memory_item(row, text) if text else ""
             if injected:
                 budget -= estimate_text_tokens(injected) + 2  # newline between items
-                selected_ids.add(row["id"])
             items.append({
                 "classification": "native_long_term_memory",
                 "source_type": "sqlite_long_term_memory",
