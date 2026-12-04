@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=138">
+  <link rel="stylesheet" href="app.css?v=139">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -242,8 +242,8 @@
               <form id="settingsForm" autocomplete="off">
               <label id="settingsProviderRow">接入协议<select id="settingsProvider"></select></label>
               <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
-              <label class="privacy-confirm" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
-              <label class="privacy-confirm" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
+              <label class="privacy-confirm pill-switch-row" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
+              <label class="privacy-confirm pill-switch-row" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
               <fieldset id="codexModelFields" class="hidden">
                 <label id="chatModelSelectRow">Codex 模型<select id="chatModelSelect"></select></label>
                 <label id="chatModelManualRow" class="hidden">模型 ID<input id="chatModel" maxlength="200"></label>
@@ -271,8 +271,8 @@
                   <option value="reranker">重排</option>
                 </select></label>
                 <label>用途备注<input id="apiModelPurpose" maxlength="200"></label>
-                <label class="privacy-confirm"><input id="visionEnabled" type="checkbox"><span>支持图片输入</span></label>
-                <label class="privacy-confirm"><input id="apiStreamEnabled" type="checkbox"><span>流式显示回复</span></label>
+                <label class="privacy-confirm pill-switch-row"><input id="visionEnabled" type="checkbox" class="pill-switch" role="switch"><span>支持图片输入</span></label>
+                <label class="privacy-confirm pill-switch-row"><input id="apiStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
                   <button id="saveSettings" class="secondary-button" type="submit" formnovalidate>保存模型配置</button>
@@ -298,8 +298,8 @@
           <div class="usage-actions"><button id="refreshReplyDiagnostics" class="secondary-button" type="button">刷新最近回复</button><button id="openUsageStats" class="primary-button" type="button">查看使用统计</button></div>
           <div id="replyDiagnostics" class="reply-diagnostics" role="status">点击“刷新最近回复”查看记录。</div>
           <div class="usage-preferences">
-            <label class="usage-toggle"><span><strong>聊天中显示 Token 统计</strong><small>在 AI 回复下显示简短用量和耗时；仅本设备有效</small></span><input type="checkbox" id="showChatTokenUsage"></label>
-            <label class="usage-toggle"><span><strong>记录详细诊断日志</strong><small>关闭后仍保存基本用量与耗时，不再持久保存新的技术明细</small></span><input type="checkbox" id="detailLoggingToggle" checked></label>
+            <label class="usage-toggle"><span><strong>聊天中显示 Token 统计</strong><small>在 AI 回复下显示简短用量和耗时；仅本设备有效</small></span><input type="checkbox" role="switch" id="showChatTokenUsage"></label>
+            <label class="usage-toggle"><span><strong>记录详细诊断日志</strong><small>关闭后仍保存基本用量与耗时，不再持久保存新的技术明细</small></span><input type="checkbox" role="switch" id="detailLoggingToggle" checked></label>
             <p id="usageSettingsStatus" class="muted" role="status"></p>
           </div>
         </section>
@@ -454,7 +454,7 @@
           <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
           <form id="memoryOrganizerForm">
             <fieldset disabled>
-              <label><input type="checkbox" name="enabled"> 自动整理长期记忆</label>
+              <label class="pill-switch-row"><span>自动整理长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
               <label>待整理内容达到多少 Token 时运行 <input type="number" name="trigger_tokens" min="128" max="8000" required></label>
               <label>会话空闲多少秒后运行 <input type="number" name="idle_seconds" min="30" max="86400" required></label>
               <label>自动整理模型 <select name="route"></select></label>
@@ -490,7 +490,7 @@
             <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
             <form id="memoryRecallForm">
               <fieldset disabled>
-                <label><input type="checkbox" name="enabled"> 自动召回长期记忆</label>
+                <label class="pill-switch-row"><span>自动召回长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
                 <label>自动检索范围
                   <select name="scope">
                     <option value="global">全家共享</option><option value="space">当前空间</option><option value="conversation">当前会话</option>
@@ -776,7 +776,7 @@
       <section id="summaryGlobalSettings" class="summary-global-settings hidden" aria-label="全家摘要设置">
         <h3>全家摘要规则与 Token 设置</h3>
         <form id="summaryGlobalForm" class="summary-form">
-          <label class="privacy-confirm"><input id="summaryEnabled" type="checkbox"><span>自动滚动摘要</span></label>
+          <label class="privacy-confirm pill-switch-row"><input id="summaryEnabled" type="checkbox" class="pill-switch" role="switch"><span>自动滚动摘要</span></label>
           <div class="summary-control-grid">
             <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" min="10000" max="200000" step="1000" required></label>
             <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" min="1000" max="100000" step="1000" required></label>
@@ -850,6 +850,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=165"></script>
+  <script type="module" src="app.js?v=166"></script>
 </body>
 </html>
