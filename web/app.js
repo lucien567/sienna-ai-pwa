@@ -2255,7 +2255,13 @@ function showSettingsCategory(category = "") {
 
 const memoryRecallForm = document.querySelector("#memoryRecallForm");
 const recallModelFields = ["embedding", "reranker"];
-const recallNumberFields = ["token_budget", "timeout_ms"];
+const recallNumberFields = ["min_relevance", "token_budget", "timeout_ms"];
+
+document.querySelector("#resetRecallSimilarity")?.addEventListener("click", () => {
+  const field = memoryRecallForm.elements.min_relevance;
+  field.value = field.defaultValue;
+  document.querySelector("#memoryRecallStatus").textContent = "已恢复默认阈值，请保存设置";
+});
 
 async function loadMemoryRecallSettings() {
   const fieldset = memoryRecallForm.querySelector("fieldset");

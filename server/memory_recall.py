@@ -16,6 +16,8 @@ from server.context_projection import estimate_text_tokens
 
 RECALL_POOL_PER_ROUTE = 24
 RRF_RANK_CONSTANT = 60
+LEXICAL_MIN_RELEVANCE = 0.75
+RERANK_MIN_RELEVANCE = 0.75
 
 DEFAULT_RECALL_SETTINGS = {
     "enabled": True,
@@ -31,7 +33,7 @@ DEFAULT_RECALL_SETTINGS = {
 
 
 def recall_settings(storage) -> dict:
-    fixed = ("candidate_count", "min_relevance", "cooldown_seconds")
+    fixed = ("candidate_count", "cooldown_seconds")
     return {**DEFAULT_RECALL_SETTINGS, **storage.get_memory_recall_settings(),
             **{key: DEFAULT_RECALL_SETTINGS[key] for key in fixed}}
 
@@ -245,8 +247,7 @@ class MemoryRecall:
         finally:
             self._index_running = None
 
-    async def recall(self, conversation_id: str, request: str, recent: list[str], *,
-                     excluded_sources: set[str] | None = None) -> list[dict]:
+    async def recall(self, conversation_id: str, request: str, recent: list[str]) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
@@ -274,10 +275,9 @@ class MemoryRecall:
             if term not in current_terms
         ))[:64]
         terms = current_terms + context_terms
-        excluded_sources = excluded_sources or set()
         errors: list[str] = []
         embedding = options["embedding"]
-        minimum = options["min_relevance"]
+        vector_minimum = options["min_relevance"]
 
         def keyword_scores(rows):
             matches = {}
@@ -317,7 +317,7 @@ class MemoryRecall:
                         current_similarity = _cosine(request_vector, vector)
                         contextual_similarity = _cosine(query_vector, vector)
                         similarity = max(current_similarity, .9 * contextual_similarity + .1 * current_similarity)
-                        if similarity >= minimum:
+                        if similarity >= vector_minimum:
                             matches[row["id"]] = similarity
                 return matches
             except Exception as error:
@@ -338,10 +338,7 @@ class MemoryRecall:
                 for row in rows:
                     source_ids = [row["source_message_id"], *json.loads(row["linked_source_ids"])]
                     row["source_message_ids"] = list(dict.fromkeys(value for value in source_ids if value is not None))
-                rows = [
-                    row for row in rows
-                    if not row["archived"] and excluded_sources.isdisjoint(map(str, row["source_message_ids"]))
-                ]
+                rows = [row for row in rows if not row["archived"]]
             except Exception as error:
                 errors.append("读取索引：" + type(error).__name__)
                 return [], {}, {}
@@ -362,8 +359,8 @@ class MemoryRecall:
             memory_id = row["id"]
             keyword_score, hits = literal.get(memory_id, (0, 0))
             fts_hit = bool(full_text.get(memory_id))
-            score = max(keyword_score + (.02 if hits and fts_hit else 0), minimum if fts_hit else 0)
-            if score >= minimum:
+            score = max(keyword_score + (.02 if hits and fts_hit else 0), LEXICAL_MIN_RELEVANCE if fts_hit else 0)
+            if score >= LEXICAL_MIN_RELEVANCE:
                 lexical[memory_id] = score
 
         now = datetime.now(timezone.utc)
@@ -412,7 +409,7 @@ class MemoryRecall:
                     raise ValueError("incomplete rerank result")
                 rerank_scores = {row["id"]: scores[index] for index, row in enumerate(candidates)}
                 candidates = sorted(
-                    (row for row in candidates if rerank_scores[row["id"]] >= minimum),
+                    (row for row in candidates if rerank_scores[row["id"]] >= RERANK_MIN_RELEVANCE),
                     key=lambda row: rerank_scores[row["id"]] * adjustments[row["id"]],
                     reverse=True,
                 )

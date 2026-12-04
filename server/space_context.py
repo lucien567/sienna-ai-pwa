@@ -329,6 +329,7 @@ class SpaceContinuity:
         current = messages[-1]
         query = self.visible_text(current)
         reading_query = ""
+        automatic = False
         if conversation_id.startswith("reading-"):
             turn_context = str(current.get("turn_context") or "")
             automatic = current.get("sender_id") == "co-reading"
@@ -360,22 +361,12 @@ class SpaceContinuity:
                 self.visible_text(row) for row in messages[-7:-1]
                 if row.get("reply_status") not in {"pending", "failed", "cancelled"}
             ]
-            excluded_sources = {str(row["id"]) for row in projection.tail}
-            if cross_space:
-                try:
-                    evidence = json.loads(cross_space)
-                    for field in ("recent_continuation", "related_real_history"):
-                        excluded_sources.update(
-                            str(item["source_id"]) for item in evidence.get(field, [])
-                            if isinstance(item, dict) and item.get("source_type") == "message" and item.get("source_id")
-                        )
-                except (AttributeError, TypeError, ValueError):
-                    pass
+            memory_query = query
+            if automatic and reading_query:
+                memory_query = "\n".join(filter(None, (reading_query[-400:], query[-200:])))
             started = monotonic()
             try:
-                recalled = await self.memory_recall.recall(
-                    conversation_id, query, recent, excluded_sources=excluded_sources,
-                )
+                recalled = await self.memory_recall.recall(conversation_id, memory_query, recent)
             except Exception as error:
                 recalled = [recall_diagnostic("failed", round((monotonic() - started) * 1000),
                                               [type(error).__name__])]

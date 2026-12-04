@@ -5,6 +5,7 @@ import threading
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from server.context_projection import estimate_text_tokens
 from server.memory_observability import MemoryObservability
@@ -108,6 +109,70 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         dual_item = next(item for item in result if item.get("source_id") == str(dual["id"]))
         self.assertIn("全文索引", dual_item["title"])
         self.assertIn("向量相似度 0.80", dual_item["title"])
+
+        for row in literal:
+            self.storage.set_memory_management(row["id"], archived=True)
+        self.storage.set_memory_recall_settings({
+            **self.storage.get_memory_recall_settings(), "min_relevance": .99,
+        })
+        raised = await MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture").recall(
+            "main", "北岸琥珀灯塔", ["海边"],
+        )
+        dual_item = next(item for item in raised if item.get("source_id") == str(dual["id"]))
+        self.assertNotIn("向量相似度", dual_item["title"])
+        self.assertIn("全文索引", dual_item["title"])
+
+    async def test_source_overlap_preserves_memory_and_evidence(self):
+        recent = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章往事", [])
+        cross = self.storage.save_message("old", "sienna", "codex", "user", "青铜印章", [])
+        record = self.storage.create_memory(
+            "青铜印章让我想起了那次夜谈", source_message_ids=[recent["id"], cross["id"]],
+        )
+        current = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章", [])
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path),
+                                     memory_recall=MemoryRecall(self.storage))
+        projection = await continuity.prepare_context(
+            "main", current["id"], {"space_context": json.dumps({
+                "related_real_history": [{"source_type": "message", "source_id": str(cross["id"])}],
+            })}, normalize_messages=lambda _c, _id, rows: rows, summarize=None,
+        )
+        selected, = [item for item in projection.native_memory_items if item["selection_status"] == "selected"]
+        self.assertEqual(selected["source_id"], str(record["id"]))
+        self.assertEqual(json.loads(selected["injected_text"])["source_message_ids"], [recent["id"], cross["id"]])
+
+    async def test_autonomous_reading_recall_uses_excerpt_and_recent_dialogue(self):
+        conversation = "reading-autonomous"
+        excerpt = self.continuity.create_memory("北岸琥珀灯塔有一扇蓝门")
+        dialogue = self.continuity.create_memory("红瓦花房曾经放着陶盆")
+        prompt = self.continuity.create_memory("紫色气球口诀应该被忽略")
+        self.storage.save_message(conversation, "sienna", "codex", "user", "红瓦花房", [])
+        current = self.storage.save_message(
+            conversation, "co-reading", "codex", "user", "紫色气球口诀", [],
+            turn_context="紫色气球口诀\n【已读原文开始】北岸琥珀灯塔【已读原文结束】",
+        )
+        from server.main import prepare_provider_prompt
+
+        reading = ReadingLibrary(self.storage.path)
+        continuity = SpaceContinuity(self.storage, reading, memory_recall=MemoryRecall(self.storage))
+
+        async def selected():
+            with (
+                patch("server.main.storage", self.storage),
+                patch("server.main.reading_library", reading),
+                patch("server.main.space_continuity", continuity),
+            ):
+                projection = await prepare_provider_prompt(
+                    conversation, current["id"],
+                    {"_auto_draft": True, "_allow_local_memory": False, "space_context": "{}"},
+                )
+            return {int(item["source_id"]) for item in projection.native_memory_items
+                    if item["selection_status"] == "selected"}
+
+        recalled = await selected()
+        self.assertEqual(recalled, {excerpt["id"], dialogue["id"]})
+        self.assertNotIn(prompt["id"], recalled)
+        self.storage.set_memory_recall_settings({"enabled": False})
+        self.assertEqual(await selected(), set())
 
     async def test_cross_window_recall_keeps_emotion_origin_and_dream_metadata(self):
         first = self.storage.save_message("old", "sienna", "codex", "user", "旧窗口原话", [])

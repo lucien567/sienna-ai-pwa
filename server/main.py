@@ -617,7 +617,7 @@ async def prepare_provider_prompt(
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
-        automatic_memory_recall=bool(external.get("_allow_local_memory", not external.get("_auto_draft"))),
+        automatic_memory_recall=bool(external.get("_auto_draft") or external.get("_allow_local_memory", True)),
     )
 
 _READING_RECONCILE_POLICY = (
@@ -1297,8 +1297,10 @@ async def update_memory_recall_settings(body: MemoryRecallSettings):
     settings = body.model_dump()
     previous = await asyncio.to_thread(recall_settings, storage)
     try:
-        for key in ("candidate_count", "min_relevance", "cooldown_seconds"):
+        for key in ("candidate_count", "cooldown_seconds"):
             settings[key] = DEFAULT_RECALL_SETTINGS[key]
+        if "min_relevance" not in body.model_fields_set:
+            settings["min_relevance"] = previous["min_relevance"]
         if "reranker" not in body.model_fields_set:
             settings["reranker"] = previous["reranker"]
         for field, task in (("embedding", "embeddings"), ("reranker", "rerank")):

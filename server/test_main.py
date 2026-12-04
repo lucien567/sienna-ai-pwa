@@ -1333,6 +1333,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             await update_memory_organizer_settings(MemoryOrganizerSettings(
                 model_provider=provider, profile_id=profiles["organize"]))
             await update_memory_recall_settings(MemoryRecallSettings(
+                min_relevance=.92,
                 embedding={"provider": provider, "profile_id": profiles["vector"]},
                 reranker={"provider": provider, "profile_id": profiles["rank"]},
             ))
@@ -1343,6 +1344,10 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(legacy_update["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
             disabled = await update_memory_recall_settings(MemoryRecallSettings(reranker=None))
             self.assertIsNone(disabled["memory_recall"]["reranker"])
+            self.assertEqual(legacy_update["memory_recall"]["min_relevance"], .92)
+            restored = await update_memory_recall_settings(MemoryRecallSettings(min_relevance=.75))
+            self.assertEqual(restored["memory_recall"]["min_relevance"], .75)
+        self.assertEqual(recall["memory_recall"]["min_relevance"], .92)
         self.assertEqual(recall["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
         self.assertEqual(recall["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
         self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
