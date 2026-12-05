@@ -2940,6 +2940,7 @@ document.querySelector("#avatarEditorSave").addEventListener("click", async even
 async function mobileManagerRequest(path, method = "GET", body) {
   const response = await fetch(`/relay/mobile-manager${path}`, {
     method, cache: "no-store",
+    signal: method === "GET" && (path === "/status" || path.startsWith("/jobs/")) ? AbortSignal.timeout(15000) : undefined,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -2961,6 +2962,8 @@ let latestTargets;
 let versionOperation = false;
 const DEPLOYMENT_JOB_KEY = "sienna-deployment-job";
 let deploymentPoll;
+let maintenanceRunning = false;
+let versionStatusRetry;
 
 function selectedMobileTarget() {
   const raw = updateBranch?.value || updatePull?.value;
@@ -2973,7 +2976,7 @@ function selectedPullInfo() {
 }
 
 function syncVersionActions() {
-  const busy = versionOperation || Boolean(deploymentPoll);
+  const busy = versionOperation || maintenanceRunning || Boolean(deploymentPoll);
   const disabled = busy || !selectedMobileTarget();
   const ready = !busy && Boolean(latestTargets?.main_commit) && !latestTargets?.preview;
   const pr = selectedPullInfo();
@@ -3058,7 +3061,16 @@ function renderDeploymentHistory(version) {
     row.className = "version-entry";
     const label = document.createElement("span");
     label.textContent = `${item.status === "completed" ? "已部署" : "未完成"} · ${(item.deployed_commit || item.previous_commit || "").slice(0, 12)} · ${item.message || ""}`;
-    row.append(label);
+    if (item.stage_labels) {
+      const details = document.createElement("details");
+      const summary = document.createElement("summary");
+      const list = document.createElement("ol");
+      summary.textContent = label.textContent;
+      list.className = "deployment-stages";
+      renderDeploymentStages(list, item);
+      details.append(summary, list);
+      row.append(details);
+    } else row.append(label);
     history.append(row);
     const commit = item.rollback_commit;
     if (!commit) continue;
@@ -3090,19 +3102,43 @@ function renderDeploymentHistory(version) {
   }
 }
 
+function renderDeploymentStages(list, job) {
+  const labels = { completed: "✓ 已完成", running: "◉ 进行中", failed: "× 失败", waiting: "○ 等待" };
+  list.replaceChildren(...Object.entries(job.stage_labels || {}).map(([key, label]) => {
+    const row = document.createElement("li");
+    const state = job.stages?.[key] || "waiting";
+    row.dataset.status = state;
+    row.textContent = `${labels[state]} · ${label}${key === job.failed_stage && job.failure ? ` · ${job.failure}` : ""}`;
+    return row;
+  }));
+}
+
 function showDeploymentResult(status, job) {
+  const panel = document.querySelector("#deploymentProgress");
+  const stages = Object.keys(job.stage_labels || {});
+  panel.hidden = !stages.length;
+  if (stages.length) {
+    if (panel.dataset.job !== job.id) panel.open = job.status === "running";
+    panel.dataset.job = job.id;
+    const progress = document.querySelector("#deploymentProgressBar");
+    progress.max = stages.length;
+    progress.value = stages.filter(key => job.stages?.[key] === "completed").length;
+    renderDeploymentStages(document.querySelector("#deploymentStages"), job);
+  }
   if (job.status === "completed") {
     const commit = job.deployed_commit?.slice(0, 12);
     status.textContent = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
   } else if (job.status === "running") {
     status.textContent = job.message || "部署任务正在运行…";
   } else {
-    status.textContent = `部署失败。${job.message || "请查看部署记录。"}`;
+    const stage = job.stage_labels?.[job.failed_stage];
+    status.textContent = `部署失败${stage ? ` · ${stage}` : ""}。${job.message || "请查看部署记录。"}`;
   }
 }
 
 async function loadMobileUpdates({ refreshTargets = true } = {}) {
   if (!updateBranch || !updatePull) return;
+  clearTimeout(versionStatusRetry);
   const request = ++updateRequest;
   const status = document.querySelector("#updateStatus");
   const pending = sessionStorage.getItem(DEPLOYMENT_JOB_KEY);
@@ -3116,17 +3152,41 @@ async function loadMobileUpdates({ refreshTargets = true } = {}) {
     if (latestTargets) document.querySelector("#githubSyncStatus").textContent = displayGitHubSync(latestTargets);
     document.querySelector("#runningBranch").textContent = version.preview ? "隔离预览" : version.branch;
     renderDeploymentHistory(version);
-    if (refreshTargets && !deploymentPoll && version.job) {
+    document.querySelector("#maintenanceStatus").textContent = version.maintenance?.message || "";
+    const wasMaintaining = maintenanceRunning;
+    maintenanceRunning = version.maintenance?.status === "running";
+    syncVersionActions();
+    if (maintenanceRunning) {
+      versionStatusRetry = setTimeout(() => void loadMobileUpdates({ refreshTargets: false }), 2500);
+    } else if (wasMaintaining && !refreshTargets && !versionOperation) {
+      void refreshMobileTargets();
+    }
+    if (!deploymentPoll && version.job) {
       showDeploymentResult(status, version.job);
       if (version.job.status === "running") void pollMobileDeployment(version.job.id);
     }
   } catch (error) {
-    if (!refreshTargets || request !== updateRequest || deploymentPoll) return;
-    runningVersion = undefined;
-    document.querySelector("#runningVersion").textContent = "版本不可用";
+    if (request !== updateRequest || deploymentPoll) return;
     status.textContent = error.message;
+    if (!error.status || error.status >= 500) {
+      versionStatusRetry = setTimeout(() => {
+        if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
+      }, 3000);
+    }
   }
 }
+
+function versionUpdatesVisible() {
+  return !document.hidden && !document.querySelector("#mobileUpdates").classList.contains("hidden")
+    && !document.querySelector("#settingsView").classList.contains("hidden");
+}
+
+document.addEventListener("visibilitychange", () => {
+  if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted && versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
+});
 
 function pollMobileDeployment(id) {
   if (deploymentPoll?.id === id) return deploymentPoll.promise;
@@ -3159,7 +3219,8 @@ function pollMobileDeployment(id) {
           sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
           deploymentPoll = undefined;
           syncVersionActions();
-          status.textContent = "找不到该部署任务，请查看版本与更新中的部署记录。";
+          status.textContent = "正在重新查询版本管理任务…";
+          await loadMobileUpdates();
           return;
         }
         status.textContent = "暂时无法读取部署状态，正在自动重连…";
@@ -3171,7 +3232,7 @@ function pollMobileDeployment(id) {
 }
 
 async function runVersionOperation(path, body, message) {
-  if (versionOperation || !window.confirm(message)) return;
+  if (versionOperation || maintenanceRunning || deploymentPoll || !window.confirm(message)) return;
   versionOperation = true;
   syncVersionActions();
   const status = document.querySelector("#updateStatus");
@@ -3182,10 +3243,12 @@ async function runVersionOperation(path, body, message) {
     if (result.id) {
       await pollMobileDeployment(result.id);
     } else {
-      await refreshMobileTargets();
+      await Promise.all([refreshMobileTargets(), loadMobileUpdates({ refreshTargets: false })]);
     }
   } catch (error) {
     status.textContent = error.message;
+    await loadMobileUpdates({ refreshTargets: false });
+    if (!deploymentPoll && !maintenanceRunning) status.textContent = error.message;
   } finally {
     versionOperation = false;
     syncVersionActions();
