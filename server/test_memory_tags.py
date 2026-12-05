@@ -1,7 +1,18 @@
 import unittest
-from server.memory_tags import parse_memory_tag_slots, parse_memory_tags, near_duplicate, MemoryTagStreamFilter
+from server.memory_tags import parse_memory_tag_slots, parse_memory_tags, near_duplicate, MemoryTagStreamFilter, emit_instructions
 
 class MemoryTagTests(unittest.TestCase):
+    def test_chat_instructions_keep_protocol_without_behavior_script(self):
+        prompt = emit_instructions(("relief",), chat=True)
+        for tag in ("memory", "feel", "dream", "knowledge"):
+            self.assertIn(f"<{tag}>", prompt)
+        self.assertIn("relief", prompt)
+        self.assertIn("第一人称", prompt)
+        self.assertNotIn("四条书写法则", prompt)
+        self.assertNotIn("开口前", prompt)
+        self.assertNotIn("relief", emit_instructions(("relief",), chat=True, include_moods=False))
+        self.assertIn("四条书写法则", emit_instructions(("relief",)))
+
     def test_defaults_and_slots(self):
         text = '<memory>{"body":"第一条","mood":"warm",}</memory><feel>{"body":"缺情绪"}</feel><knowledge>{"title":"知识","body":"第三条"}</knowledge>'
         slots = parse_memory_tag_slots(text, source_ids=[1])

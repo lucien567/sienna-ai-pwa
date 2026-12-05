@@ -30,6 +30,20 @@ class DriveTests(unittest.TestCase):
         self.assertEqual(records[0]["drive_effects"],{"create":.08})
         self.engine.reset_config()
         self.assertFalse(self.engine.config()["moods"]["relief"]["enabled"])
+    def test_chat_instructions_follow_configured_limits(self):
+        c = copy.deepcopy(DEFAULTS)
+        c.update(max_feels=4, max_dimensions=2, max_effect=.15, round_effect=.25)
+        self.engine.save_config(c)
+        prompt = self.engine.instructions(chat=True)
+        self.assertIn("每轮最多4个感受", prompt)
+        self.assertIn("最多2个维度", prompt)
+        self.assertIn("上限0.15", prompt)
+        self.assertIn("上限0.25", prompt)
+        self.assertIn("drive_effects", prompt)
+        self.assertIn("<satisfy>", prompt)
+        self.assertNotIn("普通技术交流无需记录", prompt)
+        self.assertNotIn("尴尬想解释", prompt)
+
     def test_effect_bounds_and_receipt(self):
         t=datetime(2026,1,1,12,tzinfo=timezone.utc)
         record={"metadata":{"mood":"flutter"},"source_ids":[1,2],

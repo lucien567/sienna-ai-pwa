@@ -206,6 +206,23 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
+    async def test_chat_application_context_includes_full_thought_and_compact_capabilities(self):
+        thought = {"id": 12, "body": "这个念头的完整正文", "keywords": ["关键词"],
+                   "drive": "reflection", "intensity": .65, "state": "flash"}
+        with patch("server.replies.ThoughtPool.list", return_value=[thought]):
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
+            await self.coordinator.wait_idle("main")
+        context = self.codex_calls[-1][2]["application_context"]
+        self.assertIn("这个念头的完整正文", context)
+        self.assertIn("当前念头列表", context)
+        self.assertIn("<inside>", context)
+        self.assertIn("书写中产生的感受可自主用 feel", context)
+        self.assertIn("不自动触发情绪联动", context)
+        self.assertIn("<thought>", context)
+        self.assertNotIn("四条书写法则", context)
+        self.assertNotIn("普通技术交流无需记录", context)
+        self.assertNotIn("可以犹豫、反驳", context)
+
     async def test_latest_global_personalization_is_used_on_each_chat_turn(self):
         self.storage.set_custom_instructions("不要机械总结")
         await self.coordinator.submit("prefs", "sienna", "codex", "codex", "第一句", [])

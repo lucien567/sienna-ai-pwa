@@ -364,8 +364,22 @@ class DriveEngine:
         with self.storage._database() as db:
             schema(db)
             return [dict(r,effects=json.loads(r["effects"])) for r in db.execute("SELECT * FROM drive_events ORDER BY id DESC LIMIT 100")]
-    def instructions(self):
+    def instructions(self, *, chat=False):
         c=self.config()
+        if chat:
+            return (
+                "感受可附 drive_effects 对象，键为已启用驱动力标识或 fatigue，值为正负变化；"
+                "空对象表示不联动，省略则使用配置中的默认联动。"
+                f"当前限制：每轮最多{c['max_feels']}个感受参与联动，每个感受最多{c['max_dimensions']}个维度，"
+                f"单维度绝对变化上限{c['max_effect']:g}，每轮总绝对变化上限{c['round_effect']:g}。"
+                "参考关系（不是强制映射）："
+                + json.dumps({k: {"label": v["label"], "links": v["links"]} for k, v in c["moods"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
+                + "；驱动力："
+                + json.dumps({k: v["label"] for k, v in c["drives"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
+                + '。真实交流的满足程度可附一次 <satisfy>{"level":"light","drives":["驱动力ID"]}</satisfy>；'
+                + "level 可选 light/medium/full（轻度/中度/充分），drives 为已启用驱动力标识，"
+                + f"最多{c['max_dimensions']}个。只结算实际发生的交流，不重复结算同一感受，不评价未完成行动。"
+            )
         return ("情绪联动：feel 可附 drive_effects 对象，键只能是已启用驱动力或 fatigue，值为正负变化。"
                 "按真实语境判断，不必联动；明确不联动写空对象，遗漏则轻度兜底。"
                 "普通技术交流无需记录；不要因持续同一感受重复写入。每轮最多三个感受参与联动，单维度默认最多0.20，总绝对变化默认不超过0.30。"

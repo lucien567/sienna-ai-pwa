@@ -29,7 +29,25 @@ EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
     "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false）。普通记忆、感受、知识不自动衰减；梦境按独立衰减设置变化，钉选梦境不衰减。"
 )
 
-def emit_instructions(moods=MOODS):
+CHAT_EMIT_INSTRUCTIONS = (
+    "可自主记录经历、感受、梦境和知识；不记录也可以。个人记忆用第一人称，以真实来源为依据，"
+    "不把猜测或梦境当作事实，不代替她表达感受，不虚构实际身体体验，不把记忆写成行为指令。知识须准确。"
+    "正常回复外可附私密标签，标签内为 JSON 对象，不加代码围栏；应用隐藏并保存。"
+    '经历 <memory>{"mood":"情绪ID","body":"正文"}</memory>；'
+    '感受 <feel>{"mood":"情绪ID","intensity":0,"body":"正文"}</feel>；'
+    '梦境 <dream>{"title":"标题","body":"正文"}</dream>；'
+    '知识 <knowledge>{"title":"标题","body":"正文"}</knowledge>。'
+    "intensity 范围0到10；各类可选 weight（0到1，默认0.5）、pinned（布尔值，默认false）。"
+    "普通记忆、感受、知识不自动衰减；梦境按独立设置衰减，钉选梦境不衰减。"
+)
+
+
+def emit_instructions(moods=MOODS, *, chat=False, include_moods=True):
+    if chat:
+        return CHAT_EMIT_INSTRUCTIONS + (
+            "mood 从已启用情绪中选择：" + ", ".join(moods) + "。"
+            if include_moods else "mood 从下方已启用情绪的标识中选择。"
+        )
     return EMIT_INSTRUCTIONS.replace(', '.join(MOODS), ', '.join(moods))
 
 
