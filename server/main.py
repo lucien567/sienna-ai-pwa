@@ -329,6 +329,7 @@ class HistoryResend(BaseModel):
 class ConversationMutation(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     provider_id: str | None = Field(default=None, min_length=1, max_length=50)
+    archived: bool | None = None
 
 
 class XinchaoCabinTargetUpdate(BaseModel):
@@ -839,10 +840,13 @@ async def mutate_reply_conversation(
     conversation_id: str,
     body: ConversationMutation,
 ):
-    if (body.title is None) == (body.provider_id is None):
-        return JSONResponse({"error": "supply title or provider_id"}, status_code=400)
+    if sum(value is not None for value in (body.title, body.provider_id, body.archived)) != 1:
+        return JSONResponse({"error": "supply one of title, provider_id, or archived"}, status_code=400)
     try:
-        if body.provider_id is not None:
+        if body.archived is not None:
+            if conversation_id.startswith("reading-") or not storage.set_conversation_archived(conversation_id, body.archived):
+                return JSONResponse({"error": "conversation not found"}, status_code=404)
+        elif body.provider_id is not None:
             await reply_coordinator.switch_provider(conversation_id, body.provider_id)
         else:
             await reply_coordinator.rename_conversation(conversation_id, body.title or "")
@@ -1472,7 +1476,7 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
 async def list_conversations() -> dict[str, object]:
     target = _xinchao_bridge_conversation_id()
     return {"conversations": [
-        {**item, "xinchao_cabin_target": item["id"] == target}
+        {**item, "archived": bool(item["archived"]), "xinchao_cabin_target": item["id"] == target}
         for item in storage.list_conversations()
         if not str(item["id"]).startswith("reading-")
     ]}

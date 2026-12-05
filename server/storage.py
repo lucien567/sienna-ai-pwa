@@ -1662,6 +1662,7 @@ class ChatStorage:
             "provider_id": "TEXT NOT NULL DEFAULT 'codex'",
             "title": "TEXT",
             "context_state": "TEXT",
+            "archived": "INTEGER NOT NULL DEFAULT 0",
             "summary_additional_prompt": "TEXT NOT NULL DEFAULT ''",
             "memory_organizer_instructions": "TEXT NOT NULL DEFAULT ''",
         }.items():
@@ -1972,6 +1973,7 @@ class ChatStorage:
                   conversations.id,
                   conversations.agent_id,
                   conversations.provider_id,
+                  conversations.archived,
                   COALESCE(conversations.title, (
                     SELECT SUBSTR(REPLACE(REPLACE(messages.text, CHAR(13), ' '), CHAR(10), ' '), 1, 60)
                     FROM messages
@@ -2018,6 +2020,15 @@ class ChatStorage:
                 """,
                 (conversation_id, agent_id, provider_id),
             )
+
+    def set_conversation_archived(self, conversation_id: str, archived: bool) -> bool:
+        self.initialize()
+        with self._database() as db:
+            updated = db.execute(
+                "UPDATE conversations SET archived = ? WHERE id = ?",
+                (archived, conversation_id),
+            )
+            return updated.rowcount == 1
 
     def rename_conversation(self, conversation_id: str, title: str) -> None:
         self.initialize()

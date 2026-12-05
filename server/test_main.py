@@ -627,6 +627,32 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(deleted.status_code, 200)
         self.assertIsNone(self.storage.get_conversation("chat-one"))
 
+    async def test_conversation_archive_and_restore_preserve_history(self):
+        headers = await self.login_headers()
+        self.storage.bind_conversation("chat-archive", "codex", "codex")
+        self.storage.save_message("chat-archive", "sienna", "codex", "user", "keep me", [])
+        path = "/relay/app/conversations"
+        listed = await self.request("GET", path, headers=headers)
+        self.assertFalse(listed.json()["conversations"][0]["archived"])
+
+        archived = await self.request("PATCH", f"{path}/chat-archive", {"archived": True}, headers)
+        self.assertEqual(archived.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertTrue(listed.json()["conversations"][0]["archived"])
+        self.assertEqual(self.storage.history("chat-archive", 0, 10)[0]["text"], "keep me")
+
+        restored = await self.request("PATCH", f"{path}/chat-archive", {"archived": False}, headers)
+        self.assertEqual(restored.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertFalse(listed.json()["conversations"][0]["archived"])
+
+        missing = await self.request("PATCH", f"{path}/missing", {"archived": True}, headers)
+        self.assertEqual(missing.status_code, 404)
+        conflict = await self.request(
+            "PATCH", f"{path}/chat-archive", {"archived": True, "title": "other"}, headers,
+        )
+        self.assertEqual(conflict.status_code, 400)
+
     async def test_xinchao_cabin_target_switches_live_and_cannot_be_deleted(self):
         headers = await self.login_headers()
         for conversation_id in ("main", "letters"):

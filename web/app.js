@@ -3996,6 +3996,16 @@ const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
 let conversationListSignature = null;
 let conversationRefreshId = 0;
+let conversationItems = null;
+let showArchivedConversations = false;
+const conversationArchiveToggle = document.querySelector("#conversationArchiveToggle");
+
+conversationArchiveToggle.addEventListener("click", () => {
+  showArchivedConversations = !showArchivedConversations;
+  conversationArchiveToggle.setAttribute("aria-pressed", String(showArchivedConversations));
+  conversationList.scrollTop = 0;
+  renderConversationList();
+});
 
 function updateCabinTargetButton(isTarget, available = conversationBound) {
   cabinTargetButton.dataset.active = String(Boolean(isTarget));
@@ -4114,55 +4124,89 @@ async function openConversations() {
     if (!response.ok) throw new Error(String(response.status));
     const items = (await response.json()).conversations;
     if (refreshId !== conversationRefreshId) return;
-    const signature = JSON.stringify(items);
-    if (signature === conversationListSignature) return;
-    const scrollTop = conversationList.scrollTop;
-    conversationList.replaceChildren(...items.map(item => {
-      const row = document.createElement("div");
-      row.className = "conversation-row";
-      const button = document.createElement("button");
-      const title = document.createElement("span");
-      const meta = document.createElement("span");
-      button.type = "button";
-      button.className = "conversation-item";
-      button.dataset.cp = "tiny";
-      button.dataset.conversationId = item.id;
-      button.setAttribute("aria-current", String(item.id === conversationId));
-      title.className = "conversation-title";
-      title.textContent = item.title || item.id;
-      meta.className = "conversation-meta";
-      const time = item.last_message_at ? new Date(item.last_message_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "暂无消息";
-      meta.textContent = `${ROUTES.find(([id]) => id === item.provider_id)?.[1] || item.provider_id} · ${time}`;
-      button.append(title, meta);
-      button.addEventListener("click", () => {
-        setRoute(item.agent_id, item.provider_id, true);
-        closeConversationDrawer(false);
-        go("chat");
-        switchConversation(item.id);
-      });
-      const actions = document.createElement("details");
-      actions.className = "conversation-actions";
-      const summary = document.createElement("summary");
-      summary.textContent = "⋯";
-      summary.setAttribute("aria-label", `${item.title}的操作`);
-      const menu = document.createElement("nav");
-      for (const [label, method] of [["重命名", "PATCH"], ["删除对话", "DELETE"]]) {
-        const action = document.createElement("button");
-        action.type = "button";
-        action.textContent = label;
-        action.disabled = method === "DELETE" && (item.id === "main" || item.xinchao_cabin_target);
-        action.addEventListener("click", () => manageConversation(item, method));
-        menu.append(action);
-      }
-      actions.append(summary, menu);
-      row.append(button, actions);
-      return row;
-    }));
-    if (!items.length) conversationList.textContent = "还没有历史会话。";
-    conversationList.scrollTop = scrollTop;
-    conversationListSignature = signature;
+    conversationItems = items;
+    renderConversationList();
   } catch {
     if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
+  }
+}
+
+function renderConversationList() {
+  if (conversationItems === null) return;
+  const items = conversationItems.filter(item => Boolean(item.archived) === showArchivedConversations);
+  const signature = JSON.stringify([showArchivedConversations, items]);
+  if (signature === conversationListSignature) return;
+  const scrollTop = conversationList.scrollTop;
+  conversationList.replaceChildren(...items.map(item => {
+    const row = document.createElement("div");
+    row.className = "conversation-row";
+    const button = document.createElement("button");
+    const title = document.createElement("span");
+    const meta = document.createElement("span");
+    button.type = "button";
+    button.className = "conversation-item";
+    button.dataset.cp = "tiny";
+    button.dataset.conversationId = item.id;
+    button.setAttribute("aria-current", String(item.id === conversationId));
+    title.className = "conversation-title";
+    title.textContent = item.title || item.id;
+    meta.className = "conversation-meta";
+    const time = item.last_message_at ? new Date(item.last_message_at).toLocaleString("zh-CN", { dateStyle: "short", timeStyle: "short" }) : "暂无消息";
+    meta.textContent = `${ROUTES.find(([id]) => id === item.provider_id)?.[1] || item.provider_id} · ${time}`;
+    button.append(title, meta);
+    button.addEventListener("click", () => {
+      setRoute(item.agent_id, item.provider_id, true);
+      closeConversationDrawer(false);
+      go("chat");
+      switchConversation(item.id);
+    });
+    const actions = document.createElement("details");
+    actions.className = "conversation-actions";
+    const summary = document.createElement("summary");
+    summary.textContent = "⋯";
+    summary.setAttribute("aria-label", `${item.title}的操作`);
+    const menu = document.createElement("nav");
+    for (const [label, method] of [["重命名", "PATCH"], ["删除对话", "DELETE"]]) {
+      const action = document.createElement("button");
+      action.type = "button";
+      action.textContent = label;
+      action.disabled = method === "DELETE" && (item.id === "main" || item.xinchao_cabin_target);
+      action.addEventListener("click", () => manageConversation(item, method));
+      menu.append(action);
+    }
+    const archiveAction = document.createElement("button");
+    archiveAction.type = "button";
+    archiveAction.textContent = item.archived ? "恢复会话" : "归档会话";
+    archiveAction.addEventListener("click", () => setConversationArchived(item, archiveAction));
+    menu.append(archiveAction);
+    actions.append(summary, menu);
+    row.append(button, actions);
+    return row;
+  }));
+  if (!items.length) {
+    conversationList.textContent = showArchivedConversations ? "还没有已归档会话。" : "还没有历史会话。";
+  }
+  conversationList.scrollTop = scrollTop;
+  conversationListSignature = signature;
+}
+
+async function setConversationArchived(item, action) {
+  const archived = !item.archived;
+  action.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/conversations/${encodeURIComponent(item.id)}`, {
+      method: "PATCH",
+      headers: { ...auth(), "Content-Type": "application/json" },
+      body: JSON.stringify({ archived }),
+    });
+    if (!response.ok) throw new Error(String(response.status));
+    ++conversationRefreshId;
+    conversationItems = conversationItems.map(row => row.id === item.id ? { ...row, archived } : row);
+    renderConversationList();
+  } catch {
+    alert(archived ? "归档失败，请重试。" : "恢复失败，请重试。");
+  } finally {
+    action.disabled = false;
   }
 }
 
@@ -4202,7 +4246,7 @@ async function leaveDeletedConversation() {
     messages.replaceChildren(empty);
     const response = await fetch(`${API}/app/conversations`).catch(() => null);
     const items = response?.ok ? (await response.json()).conversations : [];
-    await switchConversation(items[0]?.id || conversationId);
+    await switchConversation(items.find(item => !item.archived)?.id || conversationId);
   } finally { leavingDeleted = false; }
 }
 
