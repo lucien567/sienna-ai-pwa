@@ -3,15 +3,9 @@ let drawerSettleTimer;
 let conversationListSignature = null;
 let conversationRefreshId = 0;
 let conversationItems = null;
-let showArchivedConversations = false;
-const conversationArchiveToggle = document.querySelector("#conversationArchiveToggle");
-
-conversationArchiveToggle.addEventListener("click", () => {
-  showArchivedConversations = !showArchivedConversations;
-  conversationArchiveToggle.setAttribute("aria-pressed", String(showArchivedConversations));
-  conversationList.scrollTop = 0;
-  renderConversationList();
-});
+const activeConversationList = document.querySelector("#activeConversationList");
+const archivedConversationList = document.querySelector("#archivedConversationList");
+const archivedConversationCount = document.querySelector("#archivedConversationCount");
 
 function updateCabinTargetButton(isTarget, available = conversationBound) {
   cabinTargetButton.dataset.active = String(Boolean(isTarget));
@@ -120,7 +114,7 @@ function showSettingsDrawer() {
 
 async function openConversations() {
   const refreshId = ++conversationRefreshId;
-  if (conversationListSignature === null) conversationList.textContent = "加载中…";
+  if (conversationListSignature === null) activeConversationList.textContent = "加载中…";
   conversationList.querySelectorAll(".conversation-item").forEach(button => {
     button.setAttribute("aria-current", String(button.dataset.conversationId === conversationId));
   });
@@ -133,17 +127,17 @@ async function openConversations() {
     conversationItems = items;
     renderConversationList();
   } catch {
-    if (refreshId === conversationRefreshId && conversationListSignature === null) conversationList.textContent = "会话列表加载失败。";
+    if (refreshId === conversationRefreshId && conversationListSignature === null) activeConversationList.textContent = "会话列表加载失败。";
   }
 }
 
 function renderConversationList() {
-  if (conversationItems === null) return;
-  const items = conversationItems.filter(item => Boolean(item.archived) === showArchivedConversations);
-  const signature = JSON.stringify([showArchivedConversations, items]);
+  const signature = JSON.stringify(conversationItems);
   if (signature === conversationListSignature) return;
   const scrollTop = conversationList.scrollTop;
-  conversationList.replaceChildren(...items.map(item => {
+  const activeRows = [];
+  const archivedRows = [];
+  for (const item of conversationItems) {
     const row = document.createElement("div");
     row.className = "conversation-row";
     const button = document.createElement("button");
@@ -182,16 +176,18 @@ function renderConversationList() {
     }
     const archiveAction = document.createElement("button");
     archiveAction.type = "button";
-    archiveAction.textContent = item.archived ? "恢复会话" : "归档会话";
+    archiveAction.textContent = item.archived ? "取消归档" : "归档";
     archiveAction.addEventListener("click", () => setConversationArchived(item, archiveAction));
     menu.append(archiveAction);
     actions.append(summary, menu);
     row.append(button, actions);
-    return row;
-  }));
-  if (!items.length) {
-    conversationList.textContent = showArchivedConversations ? "还没有已归档会话。" : "还没有历史会话。";
+    (item.archived ? archivedRows : activeRows).push(row);
   }
+  activeConversationList.replaceChildren(...activeRows);
+  archivedConversationList.replaceChildren(...archivedRows);
+  if (!activeRows.length) activeConversationList.textContent = "还没有历史会话。";
+  if (!archivedRows.length) archivedConversationList.textContent = "还没有已归档会话。";
+  archivedConversationCount.textContent = String(archivedRows.length);
   conversationList.scrollTop = scrollTop;
   conversationListSignature = signature;
 }
@@ -210,7 +206,7 @@ async function setConversationArchived(item, action) {
     conversationItems = conversationItems.map(row => row.id === item.id ? { ...row, archived } : row);
     renderConversationList();
   } catch {
-    alert(archived ? "归档失败，请重试。" : "恢复失败，请重试。");
+    alert(archived ? "归档失败，请重试。" : "取消归档失败，请重试。");
   } finally {
     action.disabled = false;
   }
@@ -235,7 +231,12 @@ async function manageConversation(item, method) {
           ? "请先把小屋收件窗口切换到其他对话。"
           : "操作失败，请检查名称或刷新后重试。");
     }
-    if (method === "DELETE" && conversationId === item.id) await leaveDeletedConversation();
+    if (method === "DELETE") {
+      ++conversationRefreshId;
+      conversationItems = conversationItems.filter(row => row.id !== item.id);
+      renderConversationList();
+      if (conversationId === item.id) await leaveDeletedConversation();
+    }
     await openConversations();
   } catch (error) { alert(error.message); }
 }

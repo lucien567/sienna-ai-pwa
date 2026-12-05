@@ -1421,12 +1421,15 @@ body { background:linear-gradient(145deg,#fbf4ed,#f6eade); color:var(--home-ink)
 @keyframes drawer-in-right { from { transform:translateX(100%); } to { transform:translateX(0); } }
 .side-drawer .dialog-head { display:grid; grid-template-columns:44px 1fr 44px; align-items:center; gap:8px; padding:calc(8px + env(safe-area-inset-top)) 12px 8px; background:rgba(253,249,244,.34); border-color:rgba(255,255,255,.58); backdrop-filter:blur(18px) saturate(140%); -webkit-backdrop-filter:blur(18px) saturate(140%); }
 .side-drawer .dialog-head strong { text-align:center; }
-#conversationDialog .conversation-list { flex:1; min-height:0; overscroll-behavior:contain; touch-action:pan-y; }
+#conversationDialog .conversation-list { display:flex; flex:1; flex-direction:column; min-height:0; overscroll-behavior:contain; touch-action:pan-y; }
+#conversationDialog #activeConversationList, .conversation-archive { flex:none; }
+.conversation-archive { margin-top:auto; color:#736455; }
+.conversation-archive > summary { min-height:44px; padding:12px; cursor:pointer; border-top:1px solid rgba(220,189,163,.35); }
+#archivedConversationList { padding:0 4px 8px; }
 #conversationDialog .conversation-item { min-height:54px; border-color:rgba(255,255,255,.32); border-radius:16px; background:rgba(254,251,245,.18); }
 #conversationDialog .conversation-actions summary { min-width:44px; min-height:44px; display:grid; place-items:center; padding:0; border-radius:14px; color:#736455; }
 #conversationDialog .dialog-footer { padding-bottom:calc(12px + env(safe-area-inset-bottom)); }
-#conversationDialog #conversationArchiveToggle[aria-pressed="true"] { background:#fff1e4; border-color:#ad8263; }
-#conversationDialog .new-chat { flex:1; min-height:46px; border-radius:15px; }
+#conversationDialog .new-chat { width:100%; min-height:46px; border-radius:15px; }
 #settingsDrawer .drawer-settings-categories { flex:1; min-height:0; align-content:start; overflow-y:auto; overscroll-behavior:contain; touch-action:pan-y; padding:14px 12px calc(18px + env(safe-area-inset-bottom)); }
 #settingsDrawer .settings-categories > button { min-height:72px; background:linear-gradient(145deg,rgba(255,254,251,.32),rgba(245,231,218,.14)); border-color:rgba(255,255,255,.62); box-shadow:0 10px 24px rgba(83,69,56,.08),inset 0 1px 0 rgba(255,255,255,.78); backdrop-filter:blur(14px); -webkit-backdrop-filter:blur(14px); }
 

@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=141">
+  <link rel="stylesheet" href="app.css?v=142">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -715,11 +715,14 @@
       <span aria-hidden="true"></span>
     </div>
     <button id="enterChat" class="drawer-current-chat" type="button" data-cp="none">继续最近的聊天 <span aria-hidden="true">›</span></button>
-    <div id="conversationList" class="conversation-list"></div>
-    <div class="dialog-footer">
-      <button id="listNewChat" class="new-chat" type="button">＋ 新对话</button>
-      <button id="conversationArchiveToggle" class="secondary-button" type="button" aria-pressed="false" aria-controls="conversationList">已归档</button>
+    <div id="conversationList" class="conversation-list">
+      <div id="activeConversationList"></div>
+      <details class="conversation-archive">
+        <summary>已归档会话（<span id="archivedConversationCount">0</span>）</summary>
+        <div id="archivedConversationList"></div>
+      </details>
     </div>
+    <div class="dialog-footer"><button id="listNewChat" class="new-chat" type="button">＋ 新对话</button></div>
   </dialog>
 
   <dialog id="settingsDrawer" class="side-drawer" data-drawer-side="right" aria-labelledby="settingsDrawerTitle">
@@ -868,6 +871,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=173"></script>
+  <script type="module" src="app.js?v=174"></script>
 </body>
 </html>

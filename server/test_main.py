@@ -639,7 +639,11 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archived.status_code, 200)
         listed = await self.request("GET", path, headers=headers)
         self.assertTrue(listed.json()["conversations"][0]["archived"])
-        self.assertEqual(self.storage.history("chat-archive", 0, 10)[0]["text"], "keep me")
+        reopened_storage = ChatStorage(self.storage.path)
+        with patch("server.main.storage", reopened_storage):
+            listed_after_restart = await self.request("GET", path, headers=headers)
+        self.assertEqual(listed_after_restart.json(), listed.json())
+        self.assertEqual(reopened_storage.history("chat-archive", 0, 10)[0]["text"], "keep me")
 
         restored = await self.request("PATCH", f"{path}/chat-archive", {"archived": False}, headers)
         self.assertEqual(restored.status_code, 200)
@@ -652,6 +656,13 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "PATCH", f"{path}/chat-archive", {"archived": True, "title": "other"}, headers,
         )
         self.assertEqual(conflict.status_code, 400)
+
+        archived_again = await self.request("PATCH", f"{path}/chat-archive", {"archived": True}, headers)
+        self.assertEqual(archived_again.status_code, 200)
+        deleted = await self.request("DELETE", f"{path}/chat-archive", headers=headers)
+        self.assertEqual(deleted.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertEqual(listed.json()["conversations"], [])
 
     async def test_xinchao_cabin_target_switches_live_and_cannot_be_deleted(self):
         headers = await self.login_headers()

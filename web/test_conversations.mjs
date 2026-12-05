@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 
+const html = readFileSync(new URL("./index.html", import.meta.url), "utf8");
 const source = readFileSync(new URL("./src/40-conversations.js", import.meta.url), "utf8");
 
 function node(tag = "div") {
@@ -43,7 +44,17 @@ function conversationList() {
 
 function fixture(responses) {
   const list = conversationList();
-  const archiveToggle = node("button");
+  const archivedList = conversationList();
+  const archiveCount = node("span");
+  const scroll = conversationList();
+  scroll.querySelectorAll = selector => [
+    ...list.querySelectorAll(selector), ...archivedList.querySelectorAll(selector),
+  ];
+  const elements = {
+    "#activeConversationList": list,
+    "#archivedConversationList": archivedList,
+    "#archivedConversationCount": archiveCount,
+  };
   const context = vm.createContext({
     API: "/relay",
     ROUTES: [["codex", "Codex"]],
@@ -51,11 +62,13 @@ function fixture(responses) {
     conversationId: "one",
     conversationBound: true,
     cabinTargetButton: node("button"),
-    conversationList: list,
+    conversationList: scroll,
     conversationDialog: {}, settingsDrawer: {}, conversationsButton: {}, chatSettingsButton: {},
     setRoute() {},
+    confirm: () => true,
+    go() {},
     showMemoryToast() {},
-    document: { createElement: node, querySelector: () => archiveToggle },
+    document: { createElement: node, querySelector: selector => elements[selector] || node() },
     fetch: async () => {
       const response = await responses.shift();
       if (response instanceof Error) throw response;
@@ -64,8 +77,8 @@ function fixture(responses) {
     Date, JSON, String, encodeURIComponent, clearTimeout, setTimeout,
   });
   vm.runInContext(source, context, { filename: "40-conversations.js" });
-  vm.runInContext("showConversationDrawer = () => {};", context);
-  return { context, list, archiveToggle };
+  vm.runInContext("showConversationDrawer = () => {}; closeConversationDrawer = () => {};", context);
+  return { context, list, archivedList, archiveCount, scroll };
 }
 
 const item = title => ({
@@ -77,11 +90,11 @@ test("conversation refresh keeps cached rows, failures, and scroll position stab
 
   await ui.context.openConversations();
   const cachedRow = ui.list.children[0];
-  ui.list.scrollTop = 72;
+  ui.scroll.scrollTop = 72;
 
   await ui.context.openConversations();
   assert.equal(ui.list.children[0], cachedRow);
-  assert.equal(ui.list.scrollTop, 72);
+  assert.equal(ui.scroll.scrollTop, 72);
 
   await ui.context.openConversations();
   assert.equal(ui.list.children[0], cachedRow);
@@ -89,7 +102,7 @@ test("conversation refresh keeps cached rows, failures, and scroll position stab
 
   await ui.context.openConversations();
   assert.notEqual(ui.list.children[0], cachedRow);
-  assert.equal(ui.list.scrollTop, 72);
+  assert.equal(ui.scroll.scrollTop, 72);
   assert.equal(ui.list.children[0].children[0].children[0].textContent, "Renamed");
 });
 
@@ -124,12 +137,18 @@ test("cabin target button changes state only after the server confirms", async (
   assert.equal(ui.context.cabinTargetButton.disabled, false);
 });
 
-test("archive and restore move a conversation between sidebar views", async () => {
+test("the archive section follows active conversations and is collapsed by default", () => {
+  assert.match(html, /id="activeConversationList"[^>]*><\/div>\s*<details class="conversation-archive">\s*<summary>已归档会话/);
+});
+
+test("archive and unarchive move rows between sections and update the count", async () => {
   const ui = fixture([[item("First"), { ...item("Second"), id: "two", archived: true }]]);
   await ui.context.openConversations();
   assert.equal(ui.list.children.length, 1);
+  assert.equal(ui.archiveCount.textContent, "1");
+  assert.equal(ui.archivedList.children.length, 1);
   const archive = ui.list.children[0].children[1].children[1].children.find(
-    action => action.textContent === "归档会话",
+    action => action.textContent === "归档",
   );
   let finish;
   ui.context.fetch = async (url, options) => {
@@ -145,17 +164,42 @@ test("archive and restore move a conversation between sidebar views", async () =
   assert.equal(ui.list.children.length, 0);
   assert.equal(ui.context.conversationId, "one");
 
-  ui.archiveToggle.onclick();
-  assert.equal(ui.list.children.length, 2);
-  const restore = ui.list.children[0].children[1].children[1].children.find(
-    action => action.textContent === "恢复会话",
+  assert.equal(ui.archiveCount.textContent, "2");
+  assert.equal(ui.archivedList.children.length, 2);
+  const restore = ui.archivedList.children[0].children[1].children[1].children.find(
+    action => action.textContent === "取消归档",
   );
   ui.context.fetch = async (_url, options) => {
     assert.deepEqual(JSON.parse(options.body), { archived: false });
     return { ok: true };
   };
   await restore.onclick();
-  assert.equal(ui.list.children.length, 1);
-  ui.archiveToggle.onclick();
+  assert.equal(ui.archiveCount.textContent, "1");
+  assert.equal(ui.archivedList.children.length, 1);
   assert.equal(ui.list.children[0].children[0].dataset.conversationId, "one");
+});
+
+test("archived conversations can be opened and deleted through their usual actions", async () => {
+  const archived = { ...item("Second"), id: "two", archived: true };
+  const ui = fixture([[item("First"), archived]]);
+  await ui.context.openConversations();
+
+  let opened;
+  ui.context.switchConversation = id => { opened = id; };
+  const [open, actions] = ui.archivedList.children[0].children;
+  open.onclick();
+  assert.equal(opened, "two");
+
+  const remove = actions.children[1].children.find(action => action.textContent === "删除对话");
+  ui.context.fetch = async (url, options) => {
+    if (options.method === "DELETE") {
+      assert.equal(url, "/relay/app/conversations/two");
+      return { ok: true };
+    }
+    return { ok: true, json: async () => ({ conversations: [item("First")] }) };
+  };
+  await remove.onclick();
+  assert.equal(ui.archiveCount.textContent, "0");
+  assert.equal(ui.archivedList.children.length, 0);
+  assert.equal(ui.list.children.length, 1);
 });
