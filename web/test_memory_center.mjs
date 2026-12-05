@@ -728,3 +728,16 @@ test("run detail without a snapshot says so instead of inferring state", () => {
   ui.context.memoryRunStateSections([{ injected_text: "无" }]);
   assert.ok(ui.elements.some(x => x.textContent === "这条记录没有保存内心状态快照，不能用当前状态反推。"));
 });
+
+
+test("run detail ignores original_text when nothing was injected", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const drive = { values: { intimacy: 0.4 }, fatigue: 0.2 };
+  const original = ["<thought>x</thought>", "当前状态（仅供参考）：" + JSON.stringify(drive)].join(String.fromCharCode(10));
+  ui.context.memoryRunStateSections([{ injected_text: "", original_text: original }]);
+  const labels = ui.elements.map(x => x.textContent).filter(Boolean);
+  assert.ok(labels.includes("这条记录没有保存内心状态快照，不能用当前状态反推。"));
+  assert.ok(labels.includes("本轮没有识别到应用规则。"));
+  assert.ok(!labels.includes("念头记录协议"));
+  assert.ok(!ui.textBlocks.some(block => block.text === original));
+});

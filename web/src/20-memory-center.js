@@ -759,7 +759,7 @@ function renderMemoryInjectionDetail(record) {
 }
 
 function memoryRunStateSections(app) {
-  const text = app.map(x => x.injected_text || x.original_text || '').join('\n\n');
+  const text = app.map(x => x.injected_text || '').join('\n\n');
   const read = marker => {
     const line = text.split('\n').find(t => t.includes(marker));
     if (!line) return null;
@@ -819,7 +819,7 @@ function memoryRunStateSections(app) {
   copy.type = 'button';
   copy.addEventListener('click', () => copyReply(text, copy));
   raw.append(copy);
-  for (const x of app) raw.append(memoryTextBlock('原文', x.injected_text || x.original_text, '无内容'));
+  for (const x of app) if (x.injected_text) raw.append(memoryTextBlock('原文', x.injected_text));
   return [state, rules, caps, raw];
 }
 
