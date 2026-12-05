@@ -16,6 +16,17 @@ Homecoming is for explicit homecoming, private Obsidian notes, and shared-memory
 
 For interaction design or UI changes, consult `docs/interaction-patterns.md` when a relevant established pattern exists. It is a reference, not a mandate to add features or refactor. Respect the NEST attribution and licensing notes if reusing its adapted code or styles.
 
+### Model autonomy and program boundaries
+
+**能力说明，而非行为规定。信息尽量完整，规则尽量简单，判断尽量交给模型。**
+
+- 程序负责维护状态、提供信息、开放能力、执行行动及记录真实结果；模型负责理解语境、形成判断、自主选择能力及决定是否行动，也可以选择不行动。
+- 驱动力、情绪、念头和记忆是判断依据，不是行为命令。不要用硬编码条件、候选筛选或随机抽选替代模型对自主行为的判断。
+- 自主型 Hook 只提供思考与行动的机会，不预先指定行为结果。明确由用户配置的定时任务或指定行动仍按用户意图执行。后台唤起阈值与调用频率控制可以保留，但不能等同于模型选择行为的资格门槛。
+- 提示词和工具说明只提供能力用途、调用方式及必要边界，不堆砌行为范例或“如果……就应该……”式指导，不为实现新能力擅自改写人格核心提示词。
+- 保留必要的权限校验、隐私与数据安全、并发保护、防重复执行、资源消耗控制和真实行动反馈。不得将未执行的行动记为已完成。
+- 优先复用已有能力和模型调用，避免重复建设。发现实际问题后再针对性调整，不为假设中的问题预设大量硬性门控，也不因本原则启动无关模块的审计或重构。
+
 1. Fetch the latest `origin/main` and create a temporary task branch from it.
 2. Complete the requested changes and relevant tests, push the task branch, and open a pull request to `main`. Wait for Sienna's acceptance and explicit merge approval.
 3. After approval, merge through the pull request, synchronize the phone deployment and shared development baseline, and verify both before cleaning up merged local and remote task branches.
