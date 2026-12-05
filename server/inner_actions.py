@@ -30,7 +30,6 @@ INSIDE_INSTRUCTIONS=(
     '正常回复外附 <inside>{"mark":"情绪或驱动力ID","body":"正文"}</inside>；'
     "mark 可省略或使用已启用情绪、驱动力标识。"
     "信笺独立保存，不属于长期记忆，不自动触发情绪联动。"
-    "书写中产生的感受可自主用 feel 记录及联动，同一感受不重复结算。"
 )
 def now(): return datetime.now(timezone.utc)
 def schema(db):

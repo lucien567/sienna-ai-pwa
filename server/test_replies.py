@@ -216,7 +216,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("这个念头的完整正文", context)
         self.assertIn("当前念头列表", context)
         self.assertIn("<inside>", context)
-        self.assertIn("书写中产生的感受可自主用 feel", context)
+        self.assertNotIn("书写中产生的感受可自主用 feel", context)
         self.assertIn("不自动触发情绪联动", context)
         self.assertIn("<thought>", context)
         self.assertNotIn("四条书写法则", context)
