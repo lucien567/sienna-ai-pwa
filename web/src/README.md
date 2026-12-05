@@ -20,16 +20,16 @@
 
 ## 更新生成文件
 
-在仓库根目录执行：
+在手机开发检出目录的仓库根目录中，使用已安装项目依赖的 Python 解释器执行（以下 `python3` 为示例）：
 
-```powershell
-python scripts/build_web_app.py
+```sh
+python3 scripts/build_web_app.py
 ```
 
 检查生成文件是否与分区源码一致（不会写文件）：
 
-```powershell
-python scripts/build_web_app.py --check
+```sh
+python3 scripts/build_web_app.py --check
 ```
 
 ## 为什么暂时保留生成步骤？
