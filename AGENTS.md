@@ -6,6 +6,8 @@ The active Home backend runs on the Android phone in Termux's Debian PRoot: Fast
 
 The latest `origin/main` is the formal development baseline; an unmerged PR or preview is not an accepted release. Codex and Pi use the same up-to-date development project. Check its branch, commit, and local changes before each new task. Keep the development checkout separate from the running Android checkout and private data. Preserve dirty worktrees, unique commits, and local development records during cleanup.
 
+Historical design records, old branch trial notes, and dated implementation plans in `docs/` are reference material, not current tasks or deployment instructions. Do not restart old migrations or copy their desktop commands, ports, or environment assumptions. For operational work, use the current Android guide and verify the actual checkout and code.
+
 ## Working agreements
 
 For ordinary PWA development or bug fixes, inspect only the code relevant to the reported problem, make the smallest necessary change, and run only basic relevant tests. Sienna will validate the actual behavior locally. Do not start a full-project audit unless the specific issue requires it.
