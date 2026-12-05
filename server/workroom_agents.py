@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import json
 import os
@@ -151,7 +152,7 @@ async def _agent_process(command, directory, environment):
     process = await asyncio.create_subprocess_exec(
         *command, cwd=directory, env=environment, stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        start_new_session=True, limit=4 * 1024 * 1024,
+        start_new_session=True, limit=32 * 1024 * 1024,
     )
     try:
         yield process
@@ -229,7 +230,7 @@ async def _emit_test_result(emit, test, exit_code):
         await emit("test_result", json.dumps({"tool": test, "passed": exit_code == 0}))
 
 
-async def _pi(session, project, prompt, tools, config, emit, stop, directory, approve):
+async def _pi(session, project, prompt, tools, config, emit, stop, directory, approve, images=()):
     pi = os.environ.get("PI_BIN") or "pi"
     directory.mkdir(mode=0o700, parents=True, exist_ok=True)
     base_url = _pi_base(config)
@@ -241,7 +242,7 @@ async def _pi(session, project, prompt, tools, config, emit, stop, directory, ap
     try:
         async with transport as (base_url, credential):
             await _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
-                              pi, base_url, credential)
+                              pi, base_url, credential, images)
     except PiRunError:
         raise
     except TimeoutError as exc:
@@ -253,7 +254,7 @@ async def _pi(session, project, prompt, tools, config, emit, stop, directory, ap
 
 
 async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, directory, approve,
-                      pi, base_url, credential):
+                      pi, base_url, credential, images=()):
     # The private per-run registry keeps credentials out of argv and tool environments.
     if credential.startswith(("$", "!")):
         credential = "$" + credential
@@ -290,7 +291,16 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
         ]
         command += ["--tools", "read,edit,write,bash", "--extension", str(_PI_GUARD)] if tools else ["--no-tools"]
         async with _agent_process(command, project, env) as process:
-            await _send(process, {"id": "workspace-prompt", "type": "prompt", "message": prompt})
+            command_payload = {"id": "workspace-prompt", "type": "prompt", "message": prompt}
+            if images:
+                if not config.get("vision_enabled"):
+                    raise PiRunError("当前 Pi 模型未启用图片输入")
+                command_payload["images"] = [
+                    {"type": "image", "mimeType": item["mime"],
+                     "data": base64.b64encode(Path(item["path"]).read_bytes()).decode("ascii")}
+                    for item in images
+                ]
+            await _send(process, command_payload)
             tests = {}
             while True:
                 record = await _next(process, stop)
@@ -329,7 +339,7 @@ async def _run_pi_rpc(session, project, prompt, tools, config, emit, stop, direc
                     return
 
 
-async def _codex(session, project, prompt, tools, model, emit, stop, directory, approve):
+async def _codex(session, project, prompt, tools, model, emit, stop, directory, approve, images=()):
     executable = os.environ.get("CODEX_BIN") or "codex"
     reasoning = session.get("reasoning", "medium")
     env = build_chat_environment()
@@ -380,7 +390,8 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
         if not thread:
             raise RuntimeError("Codex 未返回开发会话")
         _write_private(thread_file, thread)
-        turn = {"threadId": thread, "input": [{"type": "text", "text": prompt}]}
+        turn = {"threadId": thread, "input": [{"type": "text", "text": prompt},
+                *({"type": "localImage", "path": item["path"]} for item in images)]}
         if reasoning in _CODEX_REASONING:
             turn["effort"] = reasoning
         await _send(process, {"id": 3, "method": "turn/start", "params": turn})
@@ -446,7 +457,7 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
                 turn_id = str(((record.get("result") or {}).get("turn") or {}).get("id") or "")
 
 
-async def run_agent(session, project, prompt, allow_tools, models, emit, stop, state_dir, *, approve=None):
+async def run_agent(session, project, prompt, allow_tools, models, emit, stop, state_dir, *, approve=None, images=()):
     selected = next(
         (item for item in models if item["id"] == session["model"] and item["agent"] == session["agent"]),
         None,
@@ -455,6 +466,6 @@ async def run_agent(session, project, prompt, allow_tools, models, emit, stop, s
         raise RuntimeError("该模型当前不可用，请重新选择")
     directory = Path(state_dir)
     if session["agent"] == "pi":
-        await _pi(session, project, prompt, allow_tools, selected, emit, stop, directory, approve)
+        await _pi(session, project, prompt, allow_tools, selected, emit, stop, directory, approve, images)
     else:
-        await _codex(session, project, prompt, allow_tools, selected["id"], emit, stop, directory, approve)
+        await _codex(session, project, prompt, allow_tools, selected["id"], emit, stop, directory, approve, images)
