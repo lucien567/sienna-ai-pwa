@@ -1,6 +1,8 @@
 # FastAPI Public Entry and Authentication Implementation Plan
 
-> **Execution:** Implement task-by-task in the current checkout. This is an atomic public-boundary migration: do not commit partially migrated runtime code. Create one implementation commit only after all behavior tests, cleanup audit, and the real smoke test pass.
+> **历史记录（已停止作为现行开发指令使用）。** 本文保存当时的设计与验证背景，其中旧电脑环境、端口、架构、分支、测试命令和任务步骤不代表当前状态，不要据此重新实施或部署。现行开发和运行环境以 [Android Termux 部署说明](../../reading-mcp-android.md) 及当前代码为准。
+
+当时计划以一次完整迁移提交交付。下列实施步骤及验证要求均为历史记录，不是当前工作区的操作指令。
 
 **Goal:** Make FastAPI the only public HTTP entry on port 8787, preserve the existing PWA and Relay-key login contract, reduce Node to a loopback-only provider/settings/Web-Push executor, and delete the replaced Node authentication and proxy code.
 
