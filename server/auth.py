@@ -140,17 +140,22 @@ class RelayAuthMiddleware:
                 status_code=403,
             )(scope, receive, send_with_headers)
             return
-        local_session = (
-            self.mobile_host and self.auth.configured
-            and path == "/relay/app/session" and request.method == "POST"
-            and fetch_site == "same-origin" and origin == self.mobile_origin
+        access_mode = path == "/relay/app/access-mode" and request.method == "GET"
+        local_browser = (
+            self.mobile_host and fetch_site == "same-origin"
+            and (request.method in {"GET", "HEAD"} or origin == self.mobile_origin)
+            and (path == "/relay/healthz" or path.startswith((
+                "/relay/app/", "/relay/avatars/", "/relay/uploads/",
+                "/relay/mobile-manager/", "/relay/workroom/",
+            )))
         )
-        if not local_session and not self.auth.authorized(request):
+        if not access_mode and not local_browser and not self.auth.authorized(request):
             await JSONResponse(
-                {"error": "unauthorized"},
-                status_code=401,
+                {"error": "unauthorized"}, status_code=401,
             )(scope, receive, send_with_headers)
             return
+        if local_browser:
+            scope["sienna.mobile_browser"] = True
         await self.app(scope, receive, send_with_headers)
 
 

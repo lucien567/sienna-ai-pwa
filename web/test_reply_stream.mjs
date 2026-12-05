@@ -63,6 +63,7 @@ function fixture() {
     emit(name, data) { (name === "message" ? this.onmessage : this.events[name])({ data: JSON.stringify(data) }); }
   }
   const context = vm.createContext({
+    showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
     messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
@@ -137,7 +138,7 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(after[0], before[0]);
   assert.equal(after[1], before[1]);
   assert.equal(after[1].textContent, "第二段！");
-  assert.equal(after.length, 3); // Two bubbles and one toolbar.
+  assert.equal(after.length, 4); // Two bubbles, the action footer, and the toolbar.
   ui.advance(100);
   assert.equal(after[1].textContent, "第二段！");
 });

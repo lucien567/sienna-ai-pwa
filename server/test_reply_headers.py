@@ -48,3 +48,10 @@ class ReplyHeaderTest(unittest.TestCase):
         self.assertIn("[message_id=18 sender_id=lucien]", stored["items"][0]["text"])
         reading = ProjectionResult(stored, [{"conversation_id": "reading-1"}], None, "plain")
         self.assertEqual(build_model_input(reading, {}).capsule, stored)
+
+
+    def test_timestamp_is_preserved_for_model_and_hidden_if_echoed(self):
+        row = {"id": 7, "role":"user", "sender_id":"sienna", "created_at":"2026-12-04T09:00:00Z", "text":"昨天的事情"}
+        serialized = serialize_message(row)
+        self.assertIn("created_at=2026-12-04T09:00:00Z", serialized)
+        self.assertEqual(strip_reply_headers(serialized), row["text"])

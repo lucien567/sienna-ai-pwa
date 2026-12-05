@@ -137,6 +137,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         cases = {
             "/": ("index.html", "text/html", "no-cache"),
             "/app.js": ("app.js", "text/javascript", "public, max-age=86400"),
+            "/mind-ui.js": ("mind-ui.js", "text/javascript", "public, max-age=86400"),
             "/app.css": ("app.css", "text/css", "public, max-age=86400"),
             "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
             "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
@@ -237,7 +238,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('/app/messages/${messageId}/retry', script)
         self.assertIn('/app/messages/${message.id}/resend-preview', script)
         self.assertIn('messageTool("重发"', script)
-        self.assertIn('TIME_GAP_MS', script)
+        self.assertIn('id="chatTimeGap"', html)
+        self.assertIn('timestamp - previous.timestamp >= chatTimeGap * 60000', script)
         self.assertIn('className = "time-separator"', script)
         self.assertIn('window.visualViewport.height', script)
         self.assertIn('showTypingIndicator()', script)
@@ -280,11 +282,8 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Math.max(44, Math.min(input.scrollHeight, 132))", script)
         self.assertIn("function schedulePinToLatest()", script)
         self.assertIn("if (!followLatest || latestScrollFrame) return", script)
-        self.assertIn('preview.className = "message-group ai-reply message-enter"', script)
-        self.assertIn("content.children[index].textContent", script)
-        self.assertNotIn("preview.replaceChildren", script)
-        self.assertIn("splitMarkdownBubbles(preview.dataset.text)", script)
-        self.assertIn("renderMarkdown(bubble, paragraph)", script)
+        self.assertIn('preview.id = "liveReplyPreview"', script)
+        self.assertIn("chatMessageSegments", script)
         self.assertIn('group.classList.add("message-enter")', script)
         self.assertRegex(
             script,
@@ -307,15 +306,14 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("gesture.velocity > .45", script)
         self.assertRegex(styles, re.compile(r"#conversationDialog \.conversation-list \{[^}]*touch-action:pan-y;"))
         self.assertRegex(styles, re.compile(r"#settingsDrawer \.drawer-settings-categories \{[^}]*touch-action:pan-y;"))
-        self.assertIn("settingsDrawerCategories.replaceChildren", script)
-        self.assertIn('openSettings("chat", button.dataset.settingsTarget)', script)
-        self.assertEqual(html.count("data-settings-target="), 7)
+        self.assertIn("showSettingsCategory(button.dataset.settingsTarget)", script)
+        self.assertIn('id="settingsDrawerCategories"', html)
         self.assertIn(".side-drawer", styles)
         self.assertIn("#settingsDrawer", styles)
         self.assertIn("touch-action:pan-y", styles)
         self.assertIn(".side-drawer[open].drawer-dragging", styles)
         self.assertIn("position:absolute", styles)
-        self.assertIn("backdrop-filter:blur(32px) saturate(155%)", styles)
+        self.assertRegex(styles, r"\.side-drawer \.dialog-head \{[^}]*backdrop-filter:blur\(")
         self.assertIn('#status.conversation-status[data-state="connecting"]', styles)
         self.assertIn('#status.conversation-status[data-state="error"]', styles)
         self.assertIn(': /连接中|重新连接|重连/.test(text) ? "connecting" : "connected"', script)
@@ -399,9 +397,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('memory-detail-dialog[open] { display: flex; flex-direction: column;', styles)
         self.assertIn('height: 0; min-height: 0; display: grid;', styles)
         self.assertIn('memory-detail-dialog > .dialog-head { position: relative;', styles)
-        self.assertIn('let memoryTab = "important"', script)
-        self.assertIn('const sources = memoryTab === "writes" ? ["writes"] : ["writes", "injections"]', script)
-        self.assertIn('routineInjection(item)', script)
+        self.assertIn('let memoryTab = "injections"', script)
+        for page in ("library", "recent", "organizer", "recall", "index", "transfer"):
+            self.assertIn(f'data-memory-page="{page}"', html)
+        self.assertIn('memoryTab === "injections" ? ["injections"]', script)
         self.assertIn('memoryTechnicalSection(facts)', script)
         self.assertIn("@media (max-width: 480px)", styles)
         self.assertIn("white-space: pre-wrap", styles)
@@ -627,6 +626,43 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         deleted = await self.request("DELETE", "/relay/app/conversations/chat-one", headers=headers)
         self.assertEqual(deleted.status_code, 200)
         self.assertIsNone(self.storage.get_conversation("chat-one"))
+
+    async def test_conversation_archive_and_restore_preserve_history(self):
+        headers = await self.login_headers()
+        self.storage.bind_conversation("chat-archive", "codex", "codex")
+        self.storage.save_message("chat-archive", "sienna", "codex", "user", "keep me", [])
+        path = "/relay/app/conversations"
+        listed = await self.request("GET", path, headers=headers)
+        self.assertFalse(listed.json()["conversations"][0]["archived"])
+
+        archived = await self.request("PATCH", f"{path}/chat-archive", {"archived": True}, headers)
+        self.assertEqual(archived.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertTrue(listed.json()["conversations"][0]["archived"])
+        reopened_storage = ChatStorage(self.storage.path)
+        with patch("server.main.storage", reopened_storage):
+            listed_after_restart = await self.request("GET", path, headers=headers)
+        self.assertEqual(listed_after_restart.json(), listed.json())
+        self.assertEqual(reopened_storage.history("chat-archive", 0, 10)[0]["text"], "keep me")
+
+        restored = await self.request("PATCH", f"{path}/chat-archive", {"archived": False}, headers)
+        self.assertEqual(restored.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertFalse(listed.json()["conversations"][0]["archived"])
+
+        missing = await self.request("PATCH", f"{path}/missing", {"archived": True}, headers)
+        self.assertEqual(missing.status_code, 404)
+        conflict = await self.request(
+            "PATCH", f"{path}/chat-archive", {"archived": True, "title": "other"}, headers,
+        )
+        self.assertEqual(conflict.status_code, 400)
+
+        archived_again = await self.request("PATCH", f"{path}/chat-archive", {"archived": True}, headers)
+        self.assertEqual(archived_again.status_code, 200)
+        deleted = await self.request("DELETE", f"{path}/chat-archive", headers=headers)
+        self.assertEqual(deleted.status_code, 200)
+        listed = await self.request("GET", path, headers=headers)
+        self.assertEqual(listed.json()["conversations"], [])
 
     async def test_xinchao_cabin_target_switches_live_and_cannot_be_deleted(self):
         headers = await self.login_headers()
@@ -1204,6 +1240,179 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
+
+    async def test_memory_library_filters_and_manages_without_touching_sources(self):
+        from server.main import browse_memory_library, manage_library_memory, read_library_memory
+        from server.memory_transfer import MemoryTransfer
+
+        source = self.storage.save_message("main", "sienna", "codex", "user", "原始对话", [])
+        record = self.storage.create_memory("本地长期记忆", source["id"])
+        transfer = MemoryTransfer(self.storage)
+        original = "旧日记\n" + "正文" * 1200 + "\n"
+        preview = transfer.preview(json.dumps([{"content": original, "sources": [{"text": "旧系统原话"}],
+                                               "revisions": [{"content": "旧版正文"}]}]).encode())
+        transfer.advance(preview["id"])
+        first = browse_memory_library("", 2**63 - 1, 1)
+        imported_id = first["items"][0]["id"]
+        self.assertEqual(browse_memory_library("", first["next_cursor"], 1)["items"][0]["id"], record["id"])
+        self.assertEqual(browse_memory_library("本地", 2**63 - 1, 24)["items"][0]["id"], record["id"])
+        detail = read_library_memory(imported_id)
+        self.assertEqual(detail["content"], original)
+        self.assertEqual(detail["sources"][0]["text"], "旧系统原话")
+        self.assertEqual(read_library_memory(record["id"])["sources"][0]["text"], "原始对话")
+        manage_library_memory(imported_id, pinned=True)
+        self.assertEqual(browse_memory_library("", 2**63 - 1, 24, layer="pinned")["items"][0]["id"], imported_id)
+        manage_library_memory(imported_id, archived=True)
+        archived = browse_memory_library("", 2**63 - 1, 24, layer="archived")["items"]
+        self.assertEqual([item["id"] for item in archived], [imported_id])
+        self.assertEqual(read_library_memory(imported_id)["content"], original)
+        self.assertEqual(read_library_memory(imported_id)["revisions"], detail["revisions"])
+        self.assertEqual(self.storage.message_by_id(source["id"])["text"], "原始对话")
+
+    async def test_recent_memory_shows_genuine_chat_and_reading_sources(self):
+        from server.main import recent_memory_interactions
+
+        chat = self.storage.save_message("chat-fixture", "sienna", "codex", "user", "聊天原话", [])
+        self.storage.save_message("chat-fixture", "lucien", "codex", "assistant", "聊天回应", [],
+                                  reply_to_message_id=chat["id"])
+        self.storage.save_message("chat-fixture", "lucien", "codex", "assistant", "失败回复", [],
+                                  reply_to_message_id=chat["id"], reply_status="failed")
+        generated = self.storage.save_message("reading-fixture", "co-reading", "codex", "user", "书页提示", [])
+        self.storage.save_message("reading-fixture", "lucien", "codex", "assistant", "无真实交互", [],
+                                  reply_to_message_id=generated["id"])
+        read = self.storage.save_message(
+            "reading-fixture", "co-reading", "codex", "user", "系统共读提示", [],
+            turn_context="私有提示\n【共读真实 Sienna 事件】\n真的读书感想",
+        )
+        self.storage.save_message("reading-fixture", "lucien", "codex", "assistant",
+                                  '{"action":"chat","text":"共读原话"}', [], reply_to_message_id=read["id"])
+
+        items = recent_memory_interactions("all")["items"]
+        self.assertEqual([item["space"] for item in items], ["reading", "chat"])
+        reading, = recent_memory_interactions("reading")["items"]
+        self.assertEqual(reading["conversation_id"], "reading-fixture")
+        self.assertEqual([source["text"] for source in reading["sources"]], ["真的读书感想", "共读原话"])
+        self.assertEqual(reading["sources"][0]["id"], read["id"])
+
+    async def test_memory_transfer_routes_preview_before_writes_and_return_private_backup(self):
+        base = "/relay/app/memory-transfer"
+        body = json.dumps([{"content": "历史日记" * 1000, "occurred_at": "2021-01-01"}]).encode()
+        auth = patch("server.main.relay_auth._secret", PUBLIC_SECRET)
+        auth.start()
+        self.addCleanup(auth.stop)
+
+        async def request(method, path, data=b""):
+            return await asgi_request(app, method, path, {"Authorization": f"Bearer {PUBLIC_SECRET}"}, data)
+
+        unauthenticated = await asgi_request(app, "GET", base + "/export")
+        self.assertEqual(unauthenticated.status_code, 401)
+        with patch("server.main.memory_organizer.wake") as wake:
+            preview = await request("POST", base + "/imports", body)
+            self.assertEqual(preview.status_code, 201)
+            self.assertEqual(self.storage.search_memories("历史日记", 5), [])
+            path = f"{base}/imports/{preview.json()['id']}"
+            result = await request("POST", path + "/advance")
+            self.assertEqual(result.json()["inserted"], 1)
+            wake.assert_called_once()
+        snapshot = await request("GET", base + "/export")
+        self.assertEqual(snapshot.headers["cache-control"], "no-store")
+        self.assertEqual(snapshot.json()["memories"][0]["content"], "历史日记" * 1000)
+        backup = await request("GET", path + "/backup")
+        self.assertEqual(backup.json()["memories"], [])
+        rollback = await request("POST", path + "/rollback")
+        self.assertEqual(rollback.json()["rolled_back"], 1)
+
+    async def test_model_library_routes_are_independent_and_reject_wrong_types(self):
+        from server.integrations import LocalExecutor
+        from server.main import (
+            MemoryOrganizerSettings, MemoryRecallSettings, SummarySettingsUpdate,
+            get_memory_recall_settings, update_memory_organizer_settings,
+            update_memory_recall_settings, update_summary_settings,
+        )
+        from fastapi import HTTPException
+
+        provider = "openai_compatible"
+        executor = LocalExecutor(self.storage, Path(self.temporary_directory.name) / "models.json", {})
+        profiles = {}
+        for model, kind in (
+            ("chat", "llm"), ("summary", "llm"), ("organize", "llm"),
+            ("vector", "embedding"), ("rank", "reranker"),
+        ):
+            saved = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://models.test/v1", "api_key": "test-key",
+                "model": model, "model_kind": kind,
+            })
+            config = next(item for item in saved if item["provider_id"] == provider)
+            profiles[model] = config["profiles"][-1]["id"]
+        await executor.use_profile(provider, profiles["chat"])
+
+        with (
+            patch("server.main.local_executor", executor),
+            patch("server.main.memory_organizer.wake"),
+            patch("server.main.memory_organizer.retry_index"),
+        ):
+            invalid = [
+                (update_summary_settings, SummarySettingsUpdate(
+                    base_rules="摘要", model_provider=provider, profile_id=profiles["vector"])),
+                (update_memory_organizer_settings, MemoryOrganizerSettings(
+                    model_provider=provider, profile_id=profiles["rank"])),
+                (update_memory_recall_settings, MemoryRecallSettings(
+                    embedding={"provider": provider, "profile_id": profiles["rank"]})),
+                (update_memory_recall_settings, MemoryRecallSettings(
+                    reranker={"provider": provider, "profile_id": profiles["chat"]})),
+            ]
+            for update, body in invalid:
+                with self.assertRaises(HTTPException) as error:
+                    await update(body)
+                self.assertEqual(error.exception.status_code, 422)
+            await update_summary_settings(SummarySettingsUpdate(
+                base_rules="摘要", model_provider=provider, profile_id=profiles["summary"]))
+            await update_memory_organizer_settings(MemoryOrganizerSettings(
+                model_provider=provider, profile_id=profiles["organize"]))
+            await update_memory_recall_settings(MemoryRecallSettings(
+                min_relevance=.92,
+                embedding={"provider": provider, "profile_id": profiles["vector"]},
+                reranker={"provider": provider, "profile_id": profiles["rank"]},
+            ))
+            recall = await get_memory_recall_settings()
+            legacy_update = await update_memory_recall_settings(MemoryRecallSettings(
+                embedding={"provider": provider, "profile_id": profiles["vector"]},
+            ))
+            self.assertEqual(legacy_update["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
+            disabled = await update_memory_recall_settings(MemoryRecallSettings(reranker=None))
+            self.assertIsNone(disabled["memory_recall"]["reranker"])
+            self.assertEqual(legacy_update["memory_recall"]["min_relevance"], .92)
+            restored = await update_memory_recall_settings(MemoryRecallSettings(min_relevance=.75))
+            self.assertEqual(restored["memory_recall"]["min_relevance"], .75)
+        self.assertEqual(recall["memory_recall"]["min_relevance"], .92)
+        self.assertEqual(recall["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
+        self.assertEqual(recall["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
+        self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
+        self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
+        self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
+
+    async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
+        from server.main import (
+            MemoryOrganizerSettings, OrganizerConversationSettings,
+            get_conversation_memory_organizer, queue_conversation_memory_organizer,
+            update_conversation_memory_organizer, update_memory_organizer_settings,
+        )
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.set_summary_additional_prompt("main", "摘要规则")
+        self.storage.save_context_state("main", {"summary": "保留现有摘要"})
+        with patch("server.main.memory_organizer.wake") as wake:
+            await update_memory_organizer_settings(MemoryOrganizerSettings(enabled=True))
+            await update_conversation_memory_organizer("main", OrganizerConversationSettings(instructions="整理规则"))
+            queued = await queue_conversation_memory_organizer("main")
+        wake.assert_called()
+        result = await get_conversation_memory_organizer("main")
+        self.assertEqual(result["instructions"], "整理规则")
+        self.assertEqual(result["runs"][0]["id"], queued["run_id"])
+        self.assertEqual(result["runs"][0]["trigger_kind"], "manual")
+        conversation = self.storage.get_conversation("main")
+        self.assertEqual(conversation["summary_additional_prompt"], "摘要规则")
+        self.assertEqual(json.loads(conversation["context_state"]), {"summary": "保留现有摘要"})
 
     async def test_manual_summary_saves_and_preserves_concurrent_edits(self):
         from server.main import SummaryContentEdit, compress_conversation_summary, edit_conversation_summary

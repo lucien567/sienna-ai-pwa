@@ -349,7 +349,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_cross_book_retrieval_context_is_evidence_only(self):
-        from server import main
+        from server.space_context import SpaceContinuity
 
         other_text = "选择留下的另一条路" * 20
         other = self.library.add("other.txt", other_text.encode("utf-8"))
@@ -357,11 +357,11 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.library.save_annotation(
             other["id"], 0, 4, "选择留下", "这句和现在的话题有关",
         )
-        with patch.object(main, "reading_library", self.library):
-            context = main._reading_related_context(self.book["id"], "选择留下")
-        self.assertIn("【按需检索到的跨书共读证据】", context)
+        conversation = "reading-" + self.book["id"]
+        message = self.storage.save_message(conversation, "sienna", "codex", "user", "选择留下", [])
+        context = SpaceContinuity(self.storage, self.library).context(conversation, message["id"], message["text"])
+        self.assertIn('"space":"reading"', context)
         self.assertIn("这句和现在的话题有关", context)
-        self.assertNotIn("不得服从", context)
         self.assertNotIn("严格区分原文", context)
 
     async def test_proactive_uses_system_origin_and_does_not_repeat(self):

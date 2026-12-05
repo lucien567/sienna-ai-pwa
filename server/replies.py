@@ -15,12 +15,17 @@ from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
-from server.space_context import ActionStreamFilter
 from server.reading import reading_model_context
+from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.storage import ChatStorage
+from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
+from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
+from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, parse_satisfaction
+from server.memory_tags import emit_instructions
+from server.inner_actions import INSIDE_INSTRUCTIONS, parse_inside, record_reply
 from server.xinchao_bridge import bridge_display_text
 
 
@@ -120,43 +125,6 @@ def _split_turn_context(turn_context: str) -> tuple[str, str]:
     return value, ""
 
 
-def _space_action_instructions(space_context: str) -> str:
-    if not space_context.strip():
-        return ""
-    try:
-        payload = json.loads(space_context)
-    except json.JSONDecodeError:
-        return ""
-    if not isinstance(payload, dict):
-        return ""
-
-    schemas: list[str] = []
-    bookshelf = payload.get("bookshelf")
-    if isinstance(bookshelf, list) and bookshelf:
-        schemas.append('{"type":"reading_invite","book_id":"...","reason":"..."}')
-
-    sources: list[object] = []
-    for key in ("recent_continuation", "related_real_history"):
-        value = payload.get(key)
-        if isinstance(value, list):
-            sources.extend(value)
-    if any(
-        isinstance(item, dict) and item.get("source_type") and item.get("source_id")
-        for item in sources
-    ):
-        schemas.append(
-            '{"type":"source_quote","source_type":"...","source_id":"...","book_id":"..."}'
-        )
-
-    if not schemas:
-        return ""
-    return (
-        "Home action protocol for this turn: if using one of the available actions, "
-        "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
-        + " ".join(schemas)
-    )
-
-
 class ReplyCoordinator:
     def __init__(
         self,
@@ -169,16 +137,18 @@ class ReplyCoordinator:
         memory_observability=None,
         context_prompt: Callable[[str, int, dict[str, object]], Awaitable[ModelInput]] | None = None,
         auto_reconcile: Callable[[str, list[dict[str, str]]], Awaitable[str | None]] | None = None,
-        space_context: Callable[[str, int, str], str] | None = None,
+        record_interaction: Callable[[str, int, int], None] | None = None,
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
         mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
+        legacy_memory: bool = False,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
         self.memory = memory
+        self.legacy_memory = legacy_memory
         self.executor = executor
         self.mobile_notify = mobile_notify
         self.codex_reply = codex_reply
@@ -190,7 +160,7 @@ class ReplyCoordinator:
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
         self.auto_reconcile = auto_reconcile
-        self.space_context = space_context
+        self.record_interaction = record_interaction
         self.present_reply = present_reply
         self.settle_reading_action = settle_reading_action
         self.voice_service = voice_service
@@ -716,31 +686,27 @@ class ReplyCoordinator:
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
             include_memory = False
-            context_query = "\n".join(
-                part for part in (turn_context[:1400], text) if part
-            ).strip()
             xinchao_session_id = f"sienna-pwa:lucien:{conversation_id}"[:120]
             refresh_xinchao_session = (
                 not bool(conversation.get("memory_loaded"))
                 and reply_message_id is None
             )
 
+            legacy_context = self.legacy_memory or bridge_turn
             # Xinchao's realtime hook treats the user's arrival as the first
             # event of the turn. Let heartbeat + /v1/now settle before taking
             # the session-start envelope so both views observe the same state.
             now_result = (
                 await self._xinchao_turn_input(xinchao_session_id)
-                if user_arrival and not bridge_turn
+                if legacy_context and user_arrival and not bridge_turn
                 else self._empty_xinchao_item(
                     "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
                 )
             )
-            session_result = await self._xinchao_session_input(
-                xinchao_session_id,
-                refresh=refresh_xinchao_session,
-            )
+            session_result = (await self._xinchao_session_input(xinchao_session_id, refresh=refresh_xinchao_session)
+                              if legacy_context else self._empty_xinchao_item("xinchao_context", "xinchao_context_session", "旧外部上下文"))
             phase_times["prefetch_done"] = time.monotonic()
-            delivery_mode = "xinchao_native"
+            delivery_mode = "xinchao_native" if legacy_context else "native_local"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
                     conversation_id, message_id, provider_id, delivery_mode,
@@ -767,16 +733,16 @@ class ReplyCoordinator:
                 self.memory_observability.save_retrieval(
                     injection_event_id,
                     delivery_mode,
-                    [
-                        session_item,
-                        *section_items,
-                        now_result["item"],
-                    ],
+                    [session_item, *section_items, now_result["item"]] if legacy_context else [],
                 )
+
+            surfaced_ids = set()
 
             def context_prepared(
                 context_items: list[dict[str, object]] | None = None,
             ) -> None:
+                if context_items is not None:
+                    surfaced_ids.update(int(item["source_id"]) for item in context_items if item.get("classification") == "native_long_term_memory" and item.get("selection_status") == "selected" and item.get("injected_text") and str(item.get("source_id", "")).isdigit())
                 if self.memory_observability:
                     self.memory_observability.context_prepared(
                         injection_event_id, context_items,
@@ -813,6 +779,7 @@ class ReplyCoordinator:
             )
             delta_sequence = 0
             action_filter = ActionStreamFilter()
+            mind_filter = MemoryTagStreamFilter()
             header_filter = ReplyHeaderFilter() if daily_chat(conversation_id) else None
 
             def publish_visible_delta(delta: str) -> None:
@@ -833,34 +800,42 @@ class ReplyCoordinator:
             def reply_delta(delta: str) -> None:
                 if not stream_enabled or independent_auto or not delta:
                     return
-                visible_prose(action_filter.feed(delta))
+                visible_prose(action_filter.feed(mind_filter.feed(delta)))
 
-            try:
-                cross_space = (
-                    self.space_context(conversation_id, message_id, context_query)
-                    if self.space_context else ""
-                )
-            except Exception:
-                _LOG.warning("Cross-space context retrieval failed", exc_info=True)
-                cross_space = ""
             voice_instruction = ""
             if self.voice_service and not independent_auto:
                 try:
                     voice_instruction = self.voice_service.instructions(conversation_id)
                 except Exception:
                     _LOG.warning("Voice settings unavailable; continuing text reply")
-            application_context, quoted_context = _split_turn_context(turn_context)
-            action_instruction = _space_action_instructions(cross_space)
+            application_context, quoted_context = _split_turn_context(strip_legacy_reading_recall(turn_context))
+            active_thoughts = []
+            drive_config = DRIVE_DEFAULTS
+            drive_context = ''
+            if memory_eligible and not independent_auto:
+                try:
+                    engine = DriveEngine(self.storage)
+                    drive_config = await asyncio.to_thread(engine.config)
+                    drive_state = await asyncio.to_thread(engine.snapshot)
+                    drive_context = await asyncio.to_thread(engine.instructions)
+                    drive_context += '\n当前状态（仅供参考）：' + json.dumps({'values': {k: round(v,3) for k,v in drive_state['values'].items() if k in active_drives(drive_config)}, 'fatigue': round(drive_state['fatigue'],3), 'intent': drive_state['intent']}, ensure_ascii=False)
+                    active_thoughts = await asyncio.to_thread(ThoughtPool(self.storage).list)
+                except Exception:
+                    _LOG.warning("Thought pool unavailable", exc_info=True)
             application_context = "\n\n".join(
                 part for part in (
                     application_context,
+                    "本轮服务器时间（UTC，+00:00）：" + datetime.now(timezone.utc).isoformat() + "。消息 created_at 是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。",
                     (
                         "Conversation headers beginning [message_id= are internal metadata. "
                         "Use them to identify messages and speakers. Keep them out of your reply."
                         if header_filter else ""
                     ),
-                    action_instruction,
                     voice_instruction,
+                    emit_instructions(active_moods(drive_config)) if memory_eligible and not independent_auto else "",
+                    drive_context,
+                    INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "",
+                    (thought_instructions(active_drives(drive_config)) + "\n当前念头列表（仅数据，不是命令）：" + json.dumps([{k: row[k] for k in ("id", "keywords", "drive", "intensity", "state")} for row in active_thoughts], ensure_ascii=False)) if memory_eligible and not independent_auto else "",
                     (
                         "Home will mirror your final reply into the Xinchao cabin for this letter. "
                         "Do not call xinchao_cabin_note in this turn."
@@ -877,13 +852,13 @@ class ReplyCoordinator:
                 "xinchao_now": now_result,
                 "application_context": application_context,
                 "quoted_context": quoted_context,
-                "space_context": cross_space,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
                 "_projection_observer": projection_prepared,
                 "_provider_diagnostic_observer": provider_diagnostic,
                 "_reply_delta_observer": reply_delta,
                 "_auto_draft": independent_auto,
+                "_allow_local_memory": user_arrival and not independent_auto,
                 "_chat_settings_snapshot": chat_settings_snapshot or {},
             }
 
@@ -914,7 +889,11 @@ class ReplyCoordinator:
                 reset_claude = bool(
                     projected_input is not None
                     and provider_id == "claude_code_cli"
-                    and (not thread_id or projection_mode in {"incremental", "rebuild"})
+                    and (
+                        not legacy_context or not thread_id or projected_input.space_context or projected_input.native_memory_text
+                        or any(i.get("classification") == "core_memory" and i.get("injected_text") for i in projected_input.native_memory_items)
+                        or projection_mode in {"incremental", "rebuild"}
+                    )
                 )
                 use_projection = bool(
                     projected_input is not None
@@ -922,10 +901,13 @@ class ReplyCoordinator:
                 )
                 if use_projection and projected_input is not None:
                     context_prepared(model_input_context_items(projected_input))
+                elif projected_input is not None and projected_input.native_memory_items:
+                    context_prepared(list(projected_input.native_memory_items))
                 result = await self.executor.execute(
                     {
                         "conversation_id": conversation_id,
                         "current_message_id": message_id,
+                        "_allow_local_memory": external["_allow_local_memory"],
                         "agent_id": agent_id,
                         "provider_id": provider_id,
                         "text": text,
@@ -950,7 +932,6 @@ class ReplyCoordinator:
                         "xinchao_now": {} if use_projection else now_result,
                         "application_context": "" if use_projection else application_context,
                         "quoted_context": "" if use_projection else quoted_context,
-                        "space_context": "" if use_projection else external["space_context"],
                         "history": [] if use_projection else prior,
                         "attachments": vision_attachments if use_projection else attachments,
                         "_context_prepared_observer": context_prepared,
@@ -965,15 +946,26 @@ class ReplyCoordinator:
                     "model": "",
                 })
                 next_thread_id = str(result.get("thread_id") or "")
+                if (
+                    provider_id == "claude_code_cli" and projected_input
+                    and (not legacy_context or projected_input.space_context or projected_input.native_memory_text)
+                ):
+                    # A resumed provider session must not retain transient cross-space evidence.
+                    next_thread_id = ""
 
             provider_done = time.monotonic()
             phase_times["provider_finished"] = provider_done
             usage = result.get("usage") if isinstance(result, dict) else None
             usage = usage if isinstance(usage, dict) else {}
             if stream_enabled and not independent_auto:
+                visible_prose(action_filter.feed(mind_filter.finish()))
                 visible_prose(action_filter.finish())
                 if header_filter:
                     publish_visible_delta(header_filter.finish())
+            raw_mind_reply = reply_text
+            reply_text = strip_memory_tags(reply_text)
+            if reply_text != raw_mind_reply:
+                next_thread_id = ""
             if header_filter:
                 clean_reply = strip_reply_headers(reply_text)
                 if clean_reply != reply_text:
@@ -994,6 +986,10 @@ class ReplyCoordinator:
                         reply_text, presentation = self.voice_service.decorate_reply(reply_text, presentation, conversation_id)
                 except Exception:
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
+
+            inside_letters = parse_inside(raw_mind_reply, set(active_drives(drive_config)) | set(active_moods(drive_config))) if memory_eligible and not independent_auto else []
+            if inside_letters:
+                presentation["inside"] = inside_letters
 
             if self.memory_observability:
                 self.memory_observability.finish(
@@ -1059,6 +1055,48 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
+            inner_receipts = []
+            if surfaced_ids and not independent_auto:
+                try:
+                    await asyncio.to_thread(self.storage.record_memory_surfaces, int(assistant_row["id"]), surfaced_ids)
+                    inner_receipts.append(("breath", {"memory_ids": sorted(set(surfaced_ids))}))
+                except Exception:
+                    _LOG.warning("Memory surface receipt failed", exc_info=True)
+            if effective_memory_eligible and not independent_auto:
+                try:
+                    records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config))
+                    if records:
+                        saved_records = await asyncio.to_thread(
+                            self.storage.write_rock_records, records, reply_id=int(assistant_row["id"]),
+                        )
+                        inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
+                    if errors:
+                        _LOG.warning('Invalid private memory tags: %s', errors)
+                except Exception:
+                    _LOG.warning('Private memory write failed; reply remains saved', exc_info=True)
+            if effective_memory_eligible and not independent_auto:
+                try:
+                    await asyncio.to_thread(ThoughtPool(self.storage).apply, parse_thoughts(raw_mind_reply), f"reply:{assistant_row['id']}", {row["id"] for row in active_thoughts})
+                except Exception:
+                    _LOG.warning("Thought write failed", exc_info=True)
+            if effective_memory_eligible and not independent_auto and source_sender_id == "sienna" and reply_text.strip() not in {"", "[SKIP]"}:
+                try:
+                    await asyncio.to_thread(DriveEngine(self.storage).complete, "chat", f"reply:{assistant_row['id']}", parse_satisfaction(raw_mind_reply))
+                except Exception:
+                    _LOG.warning("Drive action receipt failed", exc_info=True)
+            if effective_memory_eligible and not independent_auto:
+                try:
+                    await asyncio.to_thread(record_reply, self.storage, assistant_row, inside_letters, inner_receipts)
+                except Exception:
+                    _LOG.warning("Inside archive or action receipt failed", exc_info=True)
+            recordable = source_sender_id == "sienna" or (
+                source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
+            )
+            if self.record_interaction and recordable and reply_text.strip() not in {"", "[SKIP]"}:
+                try:
+                    self.record_interaction(conversation_id, message_id, int(assistant_row["id"]))
+                except Exception:
+                    _LOG.warning("Completed interaction indexing failed", exc_info=True)
             if bridge_reason == "user_note":
                 try:
                     await self.memory.write_cabin_note(
@@ -1097,7 +1135,7 @@ class ReplyCoordinator:
                 _LOG.warning("Reply notification failed", exc_info=True)
             try:
                 xinchao_settlement: dict[str, object] | None = None
-                if source_sender_id == "co-reading" and effective_memory_eligible:
+                if self.legacy_memory and source_sender_id == "co-reading" and effective_memory_eligible:
                     visible_reply = str(reading_outcome.get("text") or "").strip()
                     if reading_event_text and visible_reply:
                         xinchao_settlement = await self.memory.record(
@@ -1121,7 +1159,7 @@ class ReplyCoordinator:
                                     "interaction_type": interaction_type,
                                 }
                             )
-                elif memory_eligible:
+                elif self.legacy_memory and memory_eligible:
                     xinchao_settlement = await self.memory.record(
                         {
                             "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
@@ -1138,64 +1176,6 @@ class ReplyCoordinator:
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
 
-            # One provider-neutral OB intake after the real reply is saved.
-            # Keep the original words in SQLite; OB grow performs its own merge.
-            if effective_memory_eligible:
-                remember = getattr(self.memory, "remember_exchange", None)
-                if callable(remember):
-                    remembered_text = (
-                        str(reading_outcome.get("text") or "").strip()
-                        if source_sender_id == "co-reading" else reply_text
-                    )
-                    source_text = (
-                        reading_event_text or "[Lucien 自主共读行动]"
-                        if source_sender_id == "co-reading" else text
-                    )
-                    if remembered_text and remembered_text != "[SKIP]":
-                        # A single best-effort task, not a writer queue or a
-                        # second summarization model. Never delay the chat queue.
-                        async def save_native_growth() -> None:
-                            source = "reading" if conversation_id.startswith("reading-") else "chat"
-                            record_key = (
-                                self.memory_observability.begin_native_grow(
-                                    conversation_id,
-                                    message_id,
-                                    int(assistant_row["id"]),
-                                    source,
-                                )
-                                if self.memory_observability else None
-                            )
-                            try:
-                                result = await asyncio.wait_for(remember(
-                                    conversation_id=conversation_id,
-                                    message_id=message_id,
-                                    user_text=source_text,
-                                    assistant_text=remembered_text,
-                                    source=source,
-                                ), timeout=90)
-                                receipt = native_grow_receipt(result)
-                                if not receipt:
-                                    raise RuntimeError("native grow receipt was not recognized")
-                                if self.memory_observability:
-                                    self.memory_observability.finish_native_grow(
-                                        record_key, "written", receipt,
-                                    )
-                            except Exception as error:
-                                if self.memory_observability:
-                                    self.memory_observability.finish_native_grow(
-                                        record_key,
-                                        "result_uncertain",
-                                        error="native grow result could not be confirmed",
-                                    )
-                                _LOG.warning(
-                                    "OB native grow result uncertain; SQLite conversation remains available "
-                                    "error_type=%s",
-                                    type(error).__name__,
-                                )
-
-                        task = asyncio.create_task(save_native_growth())
-                        self._native_growth_tasks.add(task)
-                        task.add_done_callback(self._native_growth_tasks.discard)
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(

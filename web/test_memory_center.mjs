@@ -4,6 +4,9 @@ import test from "node:test";
 import vm from "node:vm";
 
 const source = readFileSync(new URL("./src/20-memory-center.js", import.meta.url), "utf8");
+const mindSource = readFileSync(new URL("./mind-ui.js", import.meta.url), "utf8");
+const { createMindUI } = await import("data:text/javascript;base64," + Buffer.from(mindSource).toString("base64"));
+const script = source.replace(/^import .*\r?\n/, "");
 
 function records(kind, numbers) {
   return numbers.map(n => ({
@@ -40,7 +43,7 @@ function fixture(data, { waitForInjections } = {}) {
   };
   const dialog = { open: false, showModal() { this.open = true; } };
   const context = vm.createContext({
-    API: "/relay",
+    API: "/relay", createMindUI,
     auth: () => ({}),
     memoryTab: "all", memoryFeed: null, memoryLoadToken: 0, memoryLoading: false,
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
@@ -64,8 +67,11 @@ function fixture(data, { waitForInjections } = {}) {
     },
     currentView: () => "memory",
     document: {
+      addEventListener() {},
       getElementById: id => buttons[id],
-      querySelector: () => ({ textContent: "" }),
+      querySelectorAll: () => [],
+      querySelector: () => ({ textContent: "", addEventListener() {}, disabled: false,
+        elements: { query: { value: "" } }, classList: { add() {}, toggle() {} } }),
     },
     URLSearchParams, Date, Number,
     fetch: async url => {
@@ -93,7 +99,7 @@ function fixture(data, { waitForInjections } = {}) {
       return { ok: true, json: async () => ({ items: page, next_cursor }) };
     },
   });
-  vm.runInContext(source, context, { filename: "20-memory-center.js" });
+  vm.runInContext(script, context, { filename: "20-memory-center.js" });
   vm.runInContext(`
     renderMemoryWriteCard = item => ({ kind: "writes", item });
     renderMemoryInjectionCard = item => ({ kind: "injections", item });
@@ -332,4 +338,371 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
   assert.ok(drawer("Writer 记录的记忆正文"));
   assert.notEqual(drawer("Writer 记录的记忆正文").open, true);
   assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
+});
+
+test("an obsolete library reload does not append core memories to the current filter", async () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const library = { children: [], replaceChildren() { this.children = []; },
+    append(item) { this.children.push(item); } };
+  ui.context.document.querySelector = selector => selector === "#memoryLibraryList" ? library : {};
+  const registryResolvers = [];
+  vm.runInContext("globalThis.testMind = mind", ui.context);
+  ui.context.testMind.loadRegistry = () => new Promise(resolve => registryResolvers.push(resolve));
+  const requests = [];
+  ui.context.memoryCenterRequest = async path => {
+    requests.push(path);
+    return { items: [], next_cursor: null };
+  };
+
+  ui.context.testMind.setCategory("feel");
+  const stale = ui.context.loadMemoryLibrary();
+  ui.context.testMind.setCategory("");
+  const current = ui.context.loadMemoryLibrary();
+  registryResolvers[1]();
+  await current;
+  registryResolvers[0]();
+  await stale;
+
+  assert.equal(requests.filter(path => path === "core").length, 1);
+  assert.equal(library.children.filter(child => child.tag === "details").length, 1);
+});
+
+test("memory center opens one panel and loads only its associated data", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const pages = ["overview", "recent", "organizer", "recall", "index", "transfer"];
+  const panels = pages.map(memoryPage => ({
+    dataset: { memoryPage },
+    hidden: false,
+    classList: { toggle(_className, hidden) { panels.find(panel => panel.dataset.memoryPage === memoryPage).hidden = hidden; } },
+  }));
+  const title = {};
+  const back = { setAttribute(_name, label) { this.label = label; } };
+  const content = { scrollTop: 0 };
+  const view = {
+    querySelector: () => content,
+    querySelectorAll: selector => selector === "[data-memory-page]" ? panels : [],
+  };
+  const menu = { open: true };
+  const subtitle = {};
+  const dock = { classList: { toggle() {} } };
+  ui.context.clearTimeout = () => {};
+  ui.context.document.querySelector = selector => ({
+    "#memoryView": view, "#memoryTitle": title, "#memoryBack": back,
+    "#mindMenu": menu, "#mindSubtitle": subtitle, "#mindDock": dock,
+  })[selector];
+  const loaded = [];
+  ui.context.loadMemoryOrganizerSettings = () => loaded.push("organizer");
+  ui.context.loadMemoryRecallSettings = () => assert.fail("recall settings loaded from organizer");
+  ui.context.showMemoryPage("organizer", { animate: false });
+  assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
+  assert.deepEqual(loaded, ["organizer"]);
+  assert.equal(title.textContent, "自动整理");
+  assert.equal(back.label, "返回记忆中心");
+});
+
+test("model management returns to the memory configuration it opened from", () => {
+  const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
+  const navigation = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
+  const handlers = events.slice(events.indexOf('document.querySelector("#settingsHome")'),
+    events.indexOf('document.querySelector("#readingReturn")'));
+  const navigate = navigation.slice(navigation.indexOf("function returnFromDrawerFunction"),
+    navigation.indexOf('let memoryReturnView'));
+  const callbacks = new Map();
+  const location = { hash: "#/memory" };
+  const context = {
+    location, drawerFunctionOrigin: "home", memoryPage: "recall",
+    document: {
+      querySelector: selector => ({ addEventListener: (_, handler) => callbacks.set(selector, handler) }),
+      querySelectorAll: selector => [{ addEventListener: (_, handler) => callbacks.set(selector, handler) }],
+    },
+    showSettingsCategory(category) { context.activeSettingsCategory = category; },
+  };
+  vm.runInNewContext(navigate + handlers, context);
+  for (const page of ["recall", "organizer"]) {
+    context.memoryPage = page;
+    callbacks.get("[data-memory-connections]")();
+    assert.equal(location.hash, "#/settings");
+    assert.equal(context.activeSettingsCategory, "model");
+    callbacks.get("#settingsHome")();
+    assert.equal(location.hash, "#/memory");
+    assert.equal(context.memoryPage, page);
+  }
+});
+
+test("connection and model saves send independent fields for an existing profile", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const save = settings.slice(settings.indexOf("async function saveModelSettings"),
+    settings.indexOf('document.querySelector("#useProvider").addEventListener'));
+  const fields = new Map(Object.entries({
+    "#settingsProfile": { value: "model-1" },
+    "#apiConnectionName": { value: "Work" },
+    "#baseUrl": { value: "https://gateway.test/v1" },
+    "#apiModelId": { value: "chat" },
+    "#apiModelName": { value: "Daily chat" },
+    "#apiModelPurpose": { value: "Conversation" },
+    "#apiModelKind": { value: "llm" },
+    "#visionEnabled": { checked: true },
+    "#apiStreamEnabled": { checked: false },
+  }));
+  const requests = [];
+  const status = {};
+  const apiKey = { value: "new-key" };
+  const context = {
+    API: "/relay",
+    document: {
+      querySelector(selector) {
+        if (!fields.has(selector)) fields.set(selector, {});
+        return fields.get(selector);
+      },
+    },
+    settingsProvider: { value: "openai_compatible" }, sourceModelProfileId: "",
+    isExternalProvider: provider => provider === "openai_compatible",
+    settingsData: [], settingsMessage: status, apiKey, apiModelId: fields.get("#apiModelId"), modelSwitchPending: false,
+    modelConnectionLabel: () => "Work",
+    renderModelConnectionOverview() {}, renderSummaryModelSettings() {}, updateModelPill() {},
+    async fetch(_url, request) {
+      requests.push(JSON.parse(request.body));
+      return { ok: true, json: async () => ({
+        claude: [{ provider_id: "openai_compatible", profiles: [{ id: "model-1", model: "chat" }] }],
+      }) };
+    },
+  };
+  vm.runInNewContext(save, context);
+  await context.saveModelSettings();
+  assert.deepEqual(requests[0], {
+    profile_id: "model-1", source_profile_id: "", model: "chat",
+    display_name: "Daily chat", purpose: "Conversation", model_kind: "llm", vision_enabled: true, stream_enabled: false,
+  });
+  assert.equal(status.textContent, "模型配置已保存。");
+  await context.saveModelSettings(true);
+  assert.deepEqual(requests[1], {
+    profile_id: "model-1", source_profile_id: "", connection_name: "Work",
+    base_url: "https://gateway.test/v1", api_key: "new-key",
+  });
+  assert.equal(status.textContent, "连接设置已保存。");
+});
+
+test("switching a model sends only the existing selection identity", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const switchCode = settings.slice(settings.indexOf("async function switchChatProvider"),
+    settings.indexOf("let modelSwitchPending"));
+  const requests = [];
+  const context = {
+    API: "/relay", chatModelSettings: {}, settingsData: [], conversationBound: false,
+    ROUTES: [["codex", "Codex", "codex"], ["openai_compatible", "OpenAI", "claude"]],
+    setRoute() {},
+    async fetch(url, request) {
+      requests.push([url, request.method, request.body]);
+      return { ok: true, json: async () => ({ chat_model: {}, claude: [] }) };
+    },
+  };
+  vm.runInNewContext(switchCode, context);
+  await context.switchChatProvider({ provider_id: "openai_compatible", profile_id: "saved-model", model: "draft" });
+  await context.switchChatProvider({ provider_id: "codex", model: "codex-model" });
+  assert.deepEqual(requests, [
+    ["/relay/app/settings/claude/openai_compatible/profiles/saved-model/use", "POST", undefined],
+    ["/relay/app/settings/chat-model", "PUT", '{"model":"codex-model"}'],
+  ]);
+});
+
+test("chat and memory model controls offer only the corresponding types", () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
+  const profiles = ["llm", "embedding", "reranker"].map(model_kind => ({
+    model_kind, id: model_kind, model: model_kind + "-model", api_key_configured: true,
+    base_url: "https://gateway.test/v1",
+  }));
+  const connections = profiles.map(profile => ({
+    ...profile, provider: "openai_compatible", profile_id: profile.id,
+  }));
+  const context = {
+    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined,
+    settingsData: [{ provider_id: "openai_compatible", profiles }],
+    ROUTES: [["openai_compatible", "OpenAI Compatible"]],
+    Option: function (text, value) { Object.assign(this, { text, value }); },
+  };
+  vm.runInNewContext(code("function modelConnectionLabel", "function renderSummaryModelSettings")
+    + code("function renderRecallModelSelect", "memoryRecallForm?.addEventListener")
+    + code("function memoryModelOptionLabel", "async function loadMemoryOrganizerSettings"), context);
+  function select() {
+    return {
+      options: [], value: "",
+      replaceChildren(...options) { this.options = options; this.value = options[0].value; },
+      append(option) { this.options.push(option); },
+    };
+  }
+  assert.equal(Array.from(context.availableChatModels(), item => item.model).join(","), "codex-model,llm-model");
+  const summary = select();
+  context.renderTextModelSelect(summary, {model_provider: "openai_compatible", profile_id: "llm"}, "跟随");
+  assert.deepEqual(JSON.parse(summary.value), {model_provider: "openai_compatible", model: "", profile_id: "llm"});
+  assert.equal(summary.options.length, 3);
+  for (const kind of ["embedding", "reranker"]) {
+    const field = select();
+    const stored = { provider: "openai_compatible", profile_id: kind, model: "" };
+    context.renderRecallModelSelect(field, kind, stored, connections);
+    assert.equal(field.options.length, 2);
+    assert.deepEqual(JSON.parse(field.value), stored);
+    const legacy = { ...stored, profile_id: "llm", model: "legacy-override" };
+    context.renderRecallModelSelect(field, kind, legacy, connections);
+    assert.equal(field.options.length, 3);
+    assert.deepEqual(JSON.parse(field.value), legacy);
+  }
+});
+
+test("the regulator loads persisted settings and sends the edited drive value", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    setAttribute(name, value) { this[name] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(type, callback) { this.handlers[type] = callback; }
+    querySelectorAll(tag) {
+      return this.children.flatMap(child => [
+        ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
+      ]);
+    }
+  }
+
+  const root = new Element("main");
+  let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
+  const writes = [];
+  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24 } };
+  const context = vm.createContext({
+    document: {
+      createElement: tag => new Element(tag),
+      querySelector: selector => selector === "#mindSettings" ? root : null,
+    },
+    fetch: async (url, request) => {
+      const section = url.split("/").at(-1);
+      if (section in defaults) {
+        const settings = request.method === "PUT" ? JSON.parse(request.body) : { edited: true };
+        if (request.method === "PUT") writes.push({ section, settings });
+        return { ok: true, json: async () => ({ settings, defaults: defaults[section] }) };
+      }
+      if (url.endsWith("/drives/reset")) {
+        assert.equal(request.method, "POST");
+        stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
+      } else {
+        assert.equal(url, "/relay/app/settings/drives");
+      }
+      if (request.method === "PUT") {
+        stored = JSON.parse(request.body);
+        writes.push(stored);
+      }
+      return { ok: true, json: async () => ({ settings: stored }) };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  await mind.settingsPage();
+  const initial = root.querySelectorAll("input").find(input => input.type === "number");
+  assert.equal(initial.value, 0.3);
+  assert.equal(initial.autocomplete, "off");
+  const enabled = root.querySelectorAll("input").find(input => input.type === "checkbox");
+  assert.equal(enabled.className, "pill-switch");
+  assert.equal(enabled.role, "switch");
+  initial.value = "0.6";
+  initial.handlers.input();
+  const save = root.querySelectorAll("button").find(button => button.textContent === "保存配置");
+  await save.handlers.click({ currentTarget: save });
+  assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
+  await mind.settingsPage();
+  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
+  const click = async label => {
+    const button = root.querySelectorAll("button").find(button => button.textContent === label);
+    assert.ok(button, label);
+    await button.handlers.click({ currentTarget: button });
+  };
+  await click("恢复默认（保留历史）");
+  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
+  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
+    await click(label);
+    await new Promise(resolve => setImmediate(resolve));
+    await click("恢复默认（保留历史）");
+    assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
+  }
+});
+
+
+test("native detail uses core/Breath and separates post-reply evidence", () => {
+  const ui = fixture({writes:[],injections:[]});
+  ui.context.renderMemoryInjectionDetail({
+    memory_delivery_mode:"native_local",provider_status:"succeeded",request_status:"attempted",
+    items:[{classification:"core_memory",selection_status:"selected",title:"核心记忆 #1",injected_text:"核心正文"},
+      {classification:"native_memory_recall",retrieval_status:"empty"}],
+    post_reply:{inside:[],receipts:[]}
+  });
+  const labels=ui.elements.map(x=>x.textContent).filter(Boolean);
+  assert.ok(labels.includes("核心记忆"));
+  assert.ok(labels.includes("Breath 浮现"));
+  assert.ok(labels.includes("回复之后 · Inside 与 Action"));
+  assert.ok(!labels.includes("心潮"));
+});
+
+
+test("thought status tabs only read the requested list", async () => {
+  class Element {
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    setAttribute(name, value) { this[name] = value; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    addEventListener(type, callback) { this.handlers[type] = callback; }
+    querySelectorAll(tag) {
+      return this.children.flatMap(child => [
+        ...(child.tag === tag ? [child] : []), ...child.querySelectorAll(tag),
+      ]);
+    }
+  }
+  const root = new Element("main"), requests = [];
+  const context = vm.createContext({
+    document: { createElement: tag => new Element(tag), querySelector: () => root },
+    fetch: async (url, request) => {
+      requests.push([url, request.method]);
+      return { ok: true, json: async () => url.endsWith("/drives") ? { settings: {} } : { items: [] } };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  await mind.thoughts();
+  const active = root.querySelectorAll("button");
+  assert.equal(active.length, 2);
+  assert.equal(active[0].textContent, "活跃念头");
+  assert.equal(active[0]["aria-pressed"], "true");
+  assert.equal(active[1].textContent, "已结束念头");
+  await mind.thoughts(true);
+  const ended = root.querySelectorAll("button");
+  assert.equal(ended[1]["aria-pressed"], "true");
+  assert.deepEqual(requests.filter(([url]) => url.includes("thoughts?")), [
+    ["/relay/app/memory-center/thoughts?history=false", "GET"],
+    ["/relay/app/memory-center/thoughts?history=true", "GET"],
+  ]);
+});
+
+test("reply Action labels feeling effects separately from chat settlement", async () => {
+  const context = vm.createContext({
+    document: {
+      createElement: tag => ({
+        tag, children: [], dataset: {},
+        append(...children) { this.children.push(...children); },
+        addEventListener(type, callback) { this[type] = callback; },
+        querySelectorAll(tag) { return this.children.filter(child => child.tag === tag); },
+      }),
+    },
+    fetch: async url => {
+      assert.equal(url, "/relay/app/memory-center/actions/reply/7");
+      return { ok: true, json: async () => ({ items: [
+        { action: "drive_feel", payload: { effects: [{ intimacy: 0.1, social: 0 }] } },
+        { action: "drive", payload: { effects: [{ intimacy: -0.09, social: 0.0001 }] } },
+      ] }) };
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  const footer = mind.actionFooter({ id: 7 });
+  footer.open = true;
+  await footer.toggle();
+  assert.deepEqual(footer.querySelectorAll("p").map(node => node.textContent), [
+    "感受联动 · intimacy +0.100",
+    "行动结算 · intimacy -0.090 · social +1.00e-4",
+  ]);
 });

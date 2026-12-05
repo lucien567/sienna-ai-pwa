@@ -21,6 +21,7 @@ from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 from server.processes import probe_local_cli
+from server.native_memory_tools import INSTRUCTIONS, call_memory_tool, tool_catalog
 
 
 _LOG = logging.getLogger(__name__)
@@ -58,7 +59,9 @@ def _native_memory_mcp_overrides() -> list[str]:
     ]
 
 
-def build_codex_command(personalization: str = "") -> list[str]:
+def build_codex_command(
+    personalization: str = "", *, native_memory: bool = False,
+) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -67,6 +70,8 @@ def build_codex_command(personalization: str = "") -> list[str]:
     instructions = build_companion_instructions(personalization)
     if memory_tools:
         instructions += "\n\n" + _NATIVE_MEMORY_NOTE
+    if native_memory:
+        instructions += "\n\n" + INSTRUCTIONS
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(instructions, ensure_ascii=False)}",
@@ -87,7 +92,7 @@ def build_codex_command(personalization: str = "") -> list[str]:
     return build_codex_app_server_command(executable, None, overrides)
 
 
-def build_policy_command(policy: str) -> list[str]:
+def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -107,6 +112,8 @@ def build_policy_command(policy: str) -> list[str]:
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if disable_mcp:
+        overrides.append("mcp_servers={}")
     return build_codex_app_server_command(executable, None, overrides)
 
 
@@ -166,7 +173,18 @@ def _codex_events(
     model: str = "",
     reasoning_effort: str = "",
     personalization: str = "",
+    *,
+    space_continuity=None,
+    current_message_id: int | None = None,
 ):
+    native_tools = {}
+    if space_continuity is not None:
+        async def call(name, arguments):
+            return await call_memory_tool(space_continuity, name, arguments, current_message_id)
+
+        native_tools = {"dynamic_tools": tool_catalog(space_continuity), "call_dynamic_tool": call}
+        if command is None:
+            command = build_codex_command(personalization, native_memory=True)
     return stream_codex_app_server(
         command or build_codex_command(personalization),
         env=build_chat_environment(),
@@ -176,6 +194,7 @@ def _codex_events(
         image_paths=image_paths,
         reasoning_summary="auto",
         reasoning_effort=reasoning_effort,
+        **native_tools,
     )
 
 
@@ -364,18 +383,19 @@ async def stream_chat_events(
     model: str = "",
     reasoning_effort: str = "",
     personalization: str = "",
+    *,
+    space_continuity=None,
+    current_message_id: int | None = None,
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
-        events = (
-            _codex_events(
-                message, image_paths, model=model,
-                reasoning_effort=reasoning_effort, personalization=personalization,
-            )
-            if personalization else _codex_events(
-                message, image_paths, model=model, reasoning_effort=reasoning_effort,
-            )
-        )
+        options = {"model": model, "reasoning_effort": reasoning_effort}
+        if personalization:
+            options["personalization"] = personalization
+        if space_continuity is not None:
+            options["space_continuity"] = space_continuity
+            options["current_message_id"] = current_message_id
+        events = _codex_events(message, image_paths, **options)
         async for event in events:
             if event.kind == "text_delta" and event.text:
                 collected += event.text

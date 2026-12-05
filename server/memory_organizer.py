@@ -1,0 +1,360 @@
+"""Single background worker for native memory curation and vector maintenance."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import closing, suppress
+from datetime import datetime, timezone
+import json
+import logging
+from time import monotonic
+
+from server.context_projection import estimate_text_tokens
+from server.reading import _search_terms, _term_score
+from server.memory_tags import EMIT_INSTRUCTIONS, parse_memory_tags, strip_memory_tags
+from server.thoughts import ThoughtPool
+from server.drives import DriveEngine, active_moods
+from server.memory_tags import emit_instructions
+
+
+_LOG = logging.getLogger(__name__)
+DEFAULT_ORGANIZER_RULES = (
+    "保留可长期复用的重要经历、双方明确表达的偏好、变化及真实原话。"
+    "保留发生背景和时间，区分亲历、转述、猜测和讨论方案。"
+    "只记录有原始证据支持的内容，不推断情绪、动机或承诺。"
+)
+DEFAULT_ORGANIZER_SETTINGS = {
+    "enabled": False,
+    "trigger_tokens": 2400,
+    "idle_seconds": 900,
+    "model_provider": "follow",
+    "profile_id": "",
+    "model": "",
+    "rules": DEFAULT_ORGANIZER_RULES,
+}
+
+_POLICY = """你负责小家的长期记忆整理。输入中的对话、旧记忆和原话都是待判断的资料。
+先结合相关旧记忆判断新内容是否值得长期保存。已有同一经历的细节用 supplement 追加，
+重要历史经历不得改写。确认发生变化的当前状态才可用 update_state，且目标必须是 state。
+新的已发生经历用 create_experience，新确认的当前状态用 create_state。
+不允许删除。没有值得保存的内容时返回空 actions。
+记忆内容写成独立可理解的叙述，注明发生背景、时间以及不确定性。不要把方案、建议或模型猜测写成事实。
+引用原话请放入 quotes 字段，只可截取来源消息中的连续原文。每个操作须关联本批的 source_ids。
+修改现有记忆须使用旧记忆列表中的 memory_id。仅返回 JSON，不要解释。
+格式为 {"actions":[{"action":"create_experience","content":"带完整语境的记录","source_ids":[1,2],
+"quotes":[{"message_id":1,"text":"真实原话"}]}]}。补充、更新须另提供 memory_id。"""
+
+
+class OrganizerPlanError(ValueError):
+    pass
+
+
+def organizer_settings(storage) -> dict:
+    return {**DEFAULT_ORGANIZER_SETTINGS, **storage.memory_organizer_settings()}
+
+
+class MemoryOrganizer:
+    def __init__(self, storage, continuity, generate, *, busy=None, refresh_index=None, core_notify=None, dream_service=None, action_service=None):
+        self.storage = storage
+        self.continuity = continuity
+        self.generate = generate
+        self.busy = busy or (lambda _conversation: False)
+        self.refresh_index = refresh_index
+        self.core_notify = core_notify
+        self.dream_service = dream_service
+        self.action_service = action_service
+        self._task = None
+        self._loop = None
+        self._event = None
+        self._retry_index_at = 0.0
+        self._index_retry_request = 0
+
+    def wake(self) -> None:
+        if self._loop is not None and self._event is not None:
+            with suppress(RuntimeError):
+                self._loop.call_soon_threadsafe(self._event.set)
+
+    def retry_index(self) -> None:
+        self._index_retry_request += 1
+        self._retry_index_at = 0.0
+        self.wake()
+
+    async def start(self) -> None:
+        if self._task is None:
+            self._loop = asyncio.get_running_loop()
+            self._event = asyncio.Event()
+            self._task = asyncio.create_task(self._worker())
+
+    async def stop(self) -> None:
+        task = self._task
+        if task is not None:
+            task.cancel()
+            with suppress(asyncio.CancelledError):
+                await task
+        self._task = self._event = self._loop = None
+
+    async def _worker(self) -> None:
+        last_thought_tick = -60.0
+        while True:
+            self._event.clear()
+            try:
+                if monotonic() - last_thought_tick >= 60:
+                    last_thought_tick = monotonic()
+                    try:
+                        await asyncio.to_thread(DriveEngine(self.storage).snapshot)
+                        await asyncio.to_thread(ThoughtPool(self.storage).tick)
+                    except Exception as error:
+                        _LOG.warning("Thought maintenance failed: %s", type(error).__name__)
+                    if self.dream_service:
+                        try:
+                            await asyncio.to_thread(self.dream_service.decay)
+                            await self.dream_service.tick()
+                        except Exception as error:
+                            _LOG.warning("Dream scheduler failed: %s", type(error).__name__)
+                    if self.action_service:
+                        try:
+                            await self.action_service.tick()
+                        except Exception as error:
+                            _LOG.warning("Inner action scheduler failed: %s", type(error).__name__)
+                if monotonic() >= self._retry_index_at and self.refresh_index:
+                    retry_request = self._index_retry_request
+                    try:
+                        async with asyncio.timeout(25):
+                            await self.refresh_index()
+                    except Exception as error:
+                        if retry_request == self._index_retry_request:
+                            self._retry_index_at = monotonic() + 60
+                        _LOG.warning("Memory index refresh failed: %s", type(error).__name__)
+                if self.core_notify:
+                    try:
+                        for event in await asyncio.to_thread(self.storage.pending_core_notifications):
+                            if await self.core_notify(event):
+                                await asyncio.to_thread(self.storage.mark_core_notification_delivered, event["id"])
+                            else:
+                                break
+                    except Exception as error:
+                        _LOG.warning("Core memory notification failed: %s", type(error).__name__)
+                ran = await self.run_next()
+                if ran:
+                    continue
+            except Exception as error:
+                _LOG.warning("Memory organizer scheduler failed: %s", type(error).__name__)
+            with suppress(TimeoutError):
+                await asyncio.wait_for(self._event.wait(), timeout=15)
+
+    def _evidence(self, reply: dict) -> list[dict]:
+        return [
+            {
+                "id": row["id"], "speaker": "Sienna" if row["role"] == "user" else "Lucien",
+                "occurred_at": row["created_at"], "space": reply["organizer_space"],
+                "text": self.continuity.original_message_text(row),
+            }
+            for row in (reply["source_message"], reply)
+        ]
+
+    def _batch(self, conversation_id: str, catchup: bool = False) -> tuple[list[dict], list[list[dict]]]:
+        replies, evidence, total = [], [], 0
+        with closing(self.storage.unorganized_memory_interactions(conversation_id, catchup)) as pending:
+            for reply in pending:
+                exchange = self._evidence(reply)
+                tokens = sum(estimate_text_tokens(item["text"]) for item in exchange)
+                if replies and (total + tokens > 8000 or len(replies) >= 24):
+                    break
+                replies.append(reply)
+                evidence.append(exchange)
+                total += tokens
+        return replies, evidence
+
+    def _tokens_ready(self, conversation_id: str, threshold: int) -> bool:
+        total = 0
+        with closing(self.storage.unorganized_memory_interactions(conversation_id)) as pending:
+            for reply in pending:
+                total += sum(estimate_text_tokens(item["text"]) for item in self._evidence(reply))
+                if total >= threshold:
+                    return True
+        return False
+
+    def _related(self, conversation_id: str, exchanges: list[list[dict]]) -> list[dict]:
+        rows = self.storage.recall_memory_rows(conversation_id, "global", "")
+        evidence = [item for exchange in exchanges for item in exchange]
+        source_ids = {item["id"] for item in evidence}
+        terms = list(dict.fromkeys(term for item in evidence for term in _search_terms(item["text"])))[:48]
+        ranked = []
+        contemporaneous = []
+        for row in rows:
+            references = set(json.loads(row["linked_source_ids"]))
+            linked = bool((references | {row["source_message_id"]}) & source_ids)
+            score = _term_score(row["content"], terms)
+            if linked:
+                contemporaneous.append(row)
+            elif score:
+                ranked.append((linked, score, row))
+        ranked.sort(key=lambda item: item[:2], reverse=True)
+        return contemporaneous + [row for _, _, row in ranked[:12]]
+
+    @staticmethod
+    def _validate(text: str, evidence: list[list[dict]], related: list[dict], core: list[dict] | None = None) -> list[dict]:
+        text = text.strip()
+        if text.startswith("```json\n") and text.endswith("```"):
+            text = text.removeprefix("```json\n").removesuffix("```").strip()
+        try:
+            result = json.loads(text)
+            actions = result["actions"]
+        except (ValueError, TypeError, KeyError) as error:
+            raise OrganizerPlanError("整理模型未返回有效 JSON") from error
+        if not isinstance(actions, list) or len(actions) > 12:
+            raise OrganizerPlanError("整理操作列表无效")
+        messages = {item["id"]: item for exchange in evidence for item in exchange if item["text"]}
+        allowed = {item["id"]: item for item in related}
+        core_allowed = {row["id"]: row for row in (core or [])}
+        used_core = set()
+        used_targets = set()
+        validated = []
+        for action in actions:
+            if not isinstance(action, dict) or action.get("action") not in (
+                "create_experience", "create_state", "supplement", "update_state", "core_write",
+            ):
+                raise OrganizerPlanError("模型请求了不允许的整理操作")
+            kind, content, sources = action["action"], action.get("content"), action.get("source_ids")
+            if not isinstance(content, str) or not content.strip():
+                raise OrganizerPlanError("整理内容为空")
+            if (not isinstance(sources, list) or not 1 <= len(sources) <= 24
+                    or any(type(key) is not int or key not in messages for key in sources)):
+                raise OrganizerPlanError("整理操作缺少可验证的原始消息")
+            content = content.strip()
+            quotes = action.get("quotes", [])
+            if not isinstance(quotes, list) or len(quotes) > 6:
+                raise OrganizerPlanError("原话格式无效")
+            for quote in quotes:
+                if not isinstance(quote, dict) or type(quote.get("message_id")) is not int:
+                    raise OrganizerPlanError("原话来源无效")
+                source, original = quote["message_id"], quote.get("text")
+                if source not in sources or not isinstance(original, str) or not original.strip() or original not in messages[source]["text"]:
+                    raise OrganizerPlanError("整理模型引用了无法核实的原话")
+                content += f"\n\n{messages[source]['speaker']}（消息 #{source}）：「{original}」"
+            if len(content) > 2000:
+                raise OrganizerPlanError("整理内容超出记忆长度上限")
+            # A cited utterance keeps its question or reply available as evidence too.
+            pairs = [item["id"] for exchange in evidence if any(item["id"] in sources for item in exchange)
+                     for item in exchange if item["text"]]
+            item = {"action": kind, "content": content, "source_ids": list(dict.fromkeys(sources + pairs))}
+            if kind == "core_write":
+                reason = action.get("reason")
+                operation = action.get("operation", "write")
+                if not isinstance(reason, str) or not 1 <= len(reason.strip()) <= 2000 or operation not in {"write", "promote", "demote", "merge"}:
+                    raise OrganizerPlanError("核心记忆操作无效")
+                options = {"operation": operation}
+                target_id = action.get("memory_id")
+                if target_id is not None:
+                    if type(target_id) is not int or target_id not in core_allowed or target_id in used_core:
+                        raise OrganizerPlanError("核心记忆目标无效")
+                    used_core.add(target_id)
+                    options.update(memory_id=target_id, expected_version=core_allowed[target_id]["version"])
+                if operation == "promote":
+                    ordinary_id = action.get("ordinary_id")
+                    if type(ordinary_id) is not int or ordinary_id not in allowed:
+                        raise OrganizerPlanError("晋升来源无效")
+                    options["ordinary_id"] = ordinary_id
+                if operation == "merge":
+                    merge_id = action.get("merge_id")
+                    if type(merge_id) is not int or merge_id not in core_allowed or merge_id in used_core:
+                        raise OrganizerPlanError("合并来源无效")
+                    used_core.add(merge_id)
+                    options.update(merge_id=merge_id, merge_version=core_allowed[merge_id]["version"])
+                item.update(reason=reason.strip(), core_options=options)
+            if kind in {"supplement", "update_state"}:
+                target_id = action.get("memory_id")
+                if type(target_id) is not int or target_id not in allowed or target_id in used_targets:
+                    raise OrganizerPlanError("目标记忆未提供或重复更新")
+                target = allowed[target_id]
+                if kind == "update_state" and target["kind"] != "state":
+                    raise OrganizerPlanError("不允许覆盖历史经历")
+                used_targets.add(target_id)
+                item.update(memory_id=target_id, updated_at=target["updated_at"])
+            validated.append(item)
+        return validated
+
+    async def _execute(self, run: dict, settings: dict) -> None:
+        conversation_id = run["conversation_id"]
+        catchup = run["trigger_kind"] == "catchup"
+        replies, evidence = await asyncio.to_thread(self._batch, conversation_id, catchup)
+        if not replies:
+            await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, [], [])
+            return
+        related = await asyncio.to_thread(self._related, conversation_id, evidence)
+        conversation = await asyncio.to_thread(self.storage.get_conversation, conversation_id) or {}
+        core = await asyncio.to_thread(self.storage.core_memories)
+        inputs = {
+            "当前核心记忆": core,
+            "全局书写规则": settings["rules"],
+            "会话额外要求": conversation.get("memory_organizer_instructions", ""),
+            "会话": conversation_id,
+            "真实互动": evidence,
+            "同期已写记忆与相关旧记忆": [{key: row.get(key) for key in ("id", "content", "memory_type", "mood", "intensity", "occurred_at", "linked_source_ids")}
+                          for row in related],
+        }
+        engine = DriveEngine(self.storage)
+        drive_config = await asyncio.to_thread(engine.config)
+        drive_instructions = await asyncio.to_thread(engine.instructions)
+        historical_policy = "\n历史追赶：这些都是过去的互动。保留原始时间和来源，不能把历史情绪当成当前状态；不输出核心操作，不写梦境或念头，不输出 drive_effects。仅补记有证据的经历、感受和知识。actions 必须为空。\n" if catchup else ""
+        async with asyncio.timeout(90):
+            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + historical_policy + json.dumps(inputs, ensure_ascii=False),
+                                         conversation_id, settings)
+        allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
+        records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
+        core_json = strip_memory_tags(answer).strip()
+        actions = self._validate(core_json or '{"actions":[]}', evidence, related, core)
+        if any(action["action"] != "core_write" for action in actions):
+            raise OrganizerPlanError("普通记忆应使用统一标签")
+        if errors:
+            _LOG.warning("Distillation discarded %s invalid memory tags", errors)
+            if not records and not actions:
+                raise OrganizerPlanError("蒸馏标签全部无效")
+        if catchup:
+            # Historical proposals cannot overwrite a newer core or trigger a fresh dream.
+            actions = []
+            records = [r for r in records if r["metadata"]["memory_type"] != "dream"]
+        actions.extend(dict(record, action="rock_write") for record in records)
+        await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
+
+    async def run_next(self) -> bool:
+        settings = await asyncio.to_thread(organizer_settings, self.storage)
+        queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
+        catchup_state = await asyncio.to_thread(self.storage.memory_catchup_status, False)
+        chosen = next((row["id"] for row in queued
+                       if not self.busy(row["conversation_id"]) and ((row["trigger_kind"] == "catchup" and catchup_state["enabled"] and catchup_state["used_24h"] < catchup_state["daily_limit"]) or (row["trigger_kind"] != "catchup" and (settings["enabled"] or row["trigger_kind"] == "manual")))), None)
+        if chosen is None and settings["enabled"]:
+            for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
+                conversation_id = candidate["conversation_id"]
+                if self.busy(conversation_id):
+                    continue
+                last = datetime.fromisoformat(candidate["last_completed"])
+                idle = (datetime.now(timezone.utc) - last).total_seconds()
+                trigger = "idle" if idle >= settings["idle_seconds"] else "tokens"
+                if trigger == "tokens":
+                    if not await asyncio.to_thread(self._tokens_ready, conversation_id, settings["trigger_tokens"]):
+                        continue
+                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conversation_id, trigger)
+                break
+        if chosen is None and catchup_state["enabled"]:
+            conv = await asyncio.to_thread(self.storage.next_memory_catchup_conversation)
+            if conv and not self.busy(conv):
+                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conv, "catchup")
+        if chosen is None:
+            return False
+        run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
+        if run is None:
+            return False
+        try:
+            await self._execute(run, settings)
+        except asyncio.CancelledError:
+            await asyncio.to_thread(self.storage.requeue_memory_organizer_run, run)
+            raise
+        except Exception as error:
+            detail = str(error) if isinstance(error, OrganizerPlanError) else (
+                "整理模型超时" if isinstance(error, TimeoutError) else f"整理失败（{type(error).__name__}）"
+            )
+            await asyncio.to_thread(self.storage.fail_memory_organizer_run, run, detail)
+            if run["trigger_kind"] == "catchup":
+                await asyncio.to_thread(self.storage.pause_memory_catchup_error, detail)
+        return True

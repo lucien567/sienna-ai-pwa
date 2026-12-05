@@ -144,7 +144,7 @@ async def _request(
     )
     while True:
         message = await deadline.read(process.stdout)
-        if message.get("id") != request_id:
+        if "method" in message or message.get("id") != request_id:
             pending.append(message)
             continue
         error = message.get("error")
@@ -221,6 +221,8 @@ async def stream_codex_app_server(
     image_paths: list[str] | tuple[str, ...],
     reasoning_summary: str,
     reasoning_effort: str = "",
+    dynamic_tools: list[dict] | None = None,
+    call_dynamic_tool: Callable[[str, dict], Awaitable[str]] | None = None,
     spawn: Callable[..., Awaitable[object]] | None = None,
     total_timeout_seconds: float = CODEX_TURN_TIMEOUT_SECONDS,
     no_progress_timeout_seconds: float = CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
@@ -262,7 +264,8 @@ async def stream_codex_app_server(
                     "name": "aionshome_chat",
                     "title": "AionsHome Chat",
                     "version": "1.0.0",
-                }
+                },
+                **({"capabilities": {"experimentalApi": True}} if dynamic_tools else {}),
             },
             pending,
             deadline,
@@ -279,6 +282,7 @@ async def stream_codex_app_server(
                 "approvalPolicy": "never",
                 "sandbox": "read-only",
                 "ephemeral": True,
+                **({"dynamicTools": dynamic_tools} if dynamic_tools else {}),
             },
             pending,
             deadline,
@@ -320,6 +324,28 @@ async def stream_codex_app_server(
                 message = await deadline.read(process.stdout)
             method = str(message.get("method") or "")
             params = message.get("params") or {}
+
+            if method == "item/tool/call" and "id" in message:
+                success = False
+                output = "此轮无法使用该工具。"
+                if (
+                    call_dynamic_tool is not None and dynamic_tools
+                    and params.get("threadId") == thread_id and params.get("turnId") == turn_id
+                    and params.get("tool") in {tool["name"] for tool in dynamic_tools}
+                    and isinstance(params.get("arguments"), dict)
+                ):
+                    try:
+                        output = await call_dynamic_tool(params["tool"], params["arguments"])
+                        success = True
+                    except (TypeError, ValueError):
+                        output = "记忆工具参数无效，或指定的原始消息不存在。"
+                    except Exception:
+                        output = "记忆工具执行失败。"
+                await _write_json(process.stdin, {"id": message["id"], "result": {
+                    "success": success, "contentItems": [{"type": "inputText", "text": output}],
+                }})
+                yield CodexAppServerEvent("activity")
+                continue
 
             if method == "error":
                 error = params.get("error") or params

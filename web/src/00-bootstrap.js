@@ -24,7 +24,7 @@ const ROUTES = [
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
 ];
-const login = document.querySelector("#login");
+let login;
 const startup = document.querySelector("#startup");
 const app = document.querySelector("#app");
 const messages = document.querySelector("#messages");
@@ -78,7 +78,9 @@ const views = {
 const messageNodes = new Map();
 const messageCache = new Map();
 const SCROLL_THRESHOLD = 160;
-const TIME_GAP_MS = 15 * 60 * 1000;
+const CHAT_TIME_GAP_KEY = 'sienna_chat_time_gap';
+let chatTimeGap = Number(localStorage.getItem(CHAT_TIME_GAP_KEY) ?? 5);
+if (![0,1,5,15,30,60].includes(chatTimeGap)) chatTimeGap=5;
 let conversationId = localStorage.getItem(CONVERSATION_KEY) || "main";
 let agentId = "codex";
 let providerId = "codex";
@@ -90,7 +92,7 @@ let leavingDeleted = false;
 let settingsReturnView = "home";
 let activeSettingsCategory = "";
 const settingsScrollPositions = new Map();
-let memoryTab = "all";
+let memoryTab = "injections";
 let memoryFeed = null;
 let memoryLoadToken = 0;
 let memoryLoading = false;

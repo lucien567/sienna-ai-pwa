@@ -11,47 +11,75 @@ const startupCode = events.slice(events.indexOf("const oldSecret ="), events.las
 
 function element(hidden) {
   const classes = new Set(hidden ? ["hidden"] : []);
-  return { classList: { add: value => classes.add(value), remove: value => classes.delete(value), contains: value => classes.has(value) } };
+  return { classList: { add: value => classes.add(value), remove: value => classes.delete(value), contains: value => classes.has(value) },
+    addEventListener: () => {} };
 }
 
-function start(loadConversation, oldSecret = "", fetch = async () => ({ ok: true })) {
-  const startup = element(false), login = element(true), app = element(true);
+function start(loadConversation, mode, oldSecret = "") {
+  const startup = element(false), dialog = element(true), app = element(true);
+  const retry = element(true), startupStatus = {};
+  let loginMounted = 0;
+  const requests = [];
+  const hashChanges = [];
+  dialog.querySelector = () => element();
+  const template = {
+    content: { firstElementChild: { cloneNode: () => dialog } },
+    after: () => { loginMounted++; },
+  };
   const context = {
-    startup, login, app, loadConversation, fetch, API: "/relay", SECRET_KEY: "secret",
+    startup, login: null, app, loadConversation, API: "/relay", SECRET_KEY: "secret", URL,
+    fetch: async (url, options) => {
+      requests.push({ url, options });
+      return url.endsWith("/access-mode")
+        ? { ok: Boolean(mode), json: async () => ({ mode }) }
+        : { ok: false, status: 401 };
+    },
     localStorage: { getItem: () => oldSecret, removeItem: () => {} },
-    loadAvatars: async () => {}, location: { hash: "#/home" }, window: { history: { replaceState: () => {} } },
+    document: { querySelector: selector => ({
+      "#startupStatus": startupStatus, "#startupRetry": retry, "#externalLoginTemplate": template,
+    })[selector] },
+    loadAvatars: async () => {}, location: { href: "http://127.0.0.1:18788/", hash: "" },
+    window: { history: { replaceState: (_state, _title, hash) => hashChanges.push(hash) } },
     updateHomeTime: () => {}, showView: () => {}, refreshPushButton: async () => {},
+    clearTimeout: () => {}, setTimeout: callback => { context.reconnect = callback; },
   };
   runInNewContext(enterCode + "\n" + startupCode, context);
-  return { startup, login, app };
+  return { startup, dialog, app, startupStatus, retry, requests, hashChanges, context, get loginMounted() { return loginMounted; } };
 }
 
-test("keeps the password form hidden while checking a saved session", async () => {
-  assert.match(html, /id="startup"[^>]*role="status"/);
-  assert.match(html, /id="login" class="login hidden"/);
-  let resolve;
-  const pending = new Promise(done => { resolve = done; });
-  const state = start(() => pending);
-  assert.equal(state.startup.classList.contains("hidden"), false);
-  assert.equal(state.login.classList.contains("hidden"), true);
-  resolve();
+test("local cold start enters chat without mounting a login form or sending a stored password", async () => {
+  assert.match(html, /<template id="externalLoginTemplate">\s*<section id="login"/);
+  const state = start(async () => {}, "mobile", "old-secret");
   await new Promise(setImmediate);
   assert.equal(state.startup.classList.contains("hidden"), true);
-  assert.equal(state.login.classList.contains("hidden"), true);
+  assert.equal(state.app.classList.contains("hidden"), false);
+  assert.equal(state.loginMounted, 0);
+  assert.deepEqual(state.hashChanges, ["#/chat"]);
+  assert.deepEqual(state.requests.map(item => item.url), ["/relay/app/access-mode"]);
+});
+
+test("a local history failure retries without ever offering the password form", async () => {
+  let attempts = 0;
+  const state = start(async () => { if (++attempts === 1) throw new Error("401"); }, "mobile");
+  await new Promise(setImmediate);
+  assert.equal(state.loginMounted, 0);
+  assert.equal(state.retry.classList.contains("hidden"), false);
+  assert.match(state.startupStatus.textContent, /自动重连/);
+  await state.context.reconnect();
+  assert.equal(state.loginMounted, 0);
   assert.equal(state.app.classList.contains("hidden"), false);
 });
 
-test("shows the password form when saved-session entry fails", async () => {
-  const state = start(async () => { throw new Error("401"); });
+test("unknown access mode during a restart stays on the reconnect screen", async () => {
+  const state = start(async () => assert.fail("should not enter"), "");
   await new Promise(setImmediate);
-  assert.equal(state.startup.classList.contains("hidden"), true);
-  assert.equal(state.login.classList.contains("hidden"), false);
-  assert.equal(state.app.classList.contains("hidden"), true);
+  assert.equal(state.loginMounted, 0);
+  assert.equal(state.retry.classList.contains("hidden"), false);
 });
 
-test("shows the password form if old-session migration fails", async () => {
-  const state = start(async () => assert.fail("should not enter"), "old-secret", async () => ({ ok: false }));
+test("only confirmed external mode can mount the existing password form", async () => {
+  const state = start(async () => { throw new Error("401"); }, "external");
   await new Promise(setImmediate);
-  assert.equal(state.startup.classList.contains("hidden"), true);
-  assert.equal(state.login.classList.contains("hidden"), false);
+  assert.equal(state.loginMounted, 1);
+  assert.equal(state.dialog.classList.contains("hidden"), false);
 });

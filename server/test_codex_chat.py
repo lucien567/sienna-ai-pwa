@@ -176,7 +176,9 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        async def fake_stream(message, image_paths, model, reasoning_effort):
+        async def fake_stream(message, image_paths, model, reasoning_effort, *, space_continuity, current_message_id):
+            self.assertTrue(callable(space_continuity.create_memory))
+            self.assertEqual(current_message_id, 7)
             calls.append((message, [Path(path).read_bytes() for path in image_paths], model, reasoning_effort))
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True}

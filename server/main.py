@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException, Query, Request, Response
+from fastapi import FastAPI, HTTPException, Path as ApiPath, Query, Request, Response
 from fastapi.exception_handlers import (
     http_exception_handler,
     request_validation_exception_handler,
@@ -42,20 +42,24 @@ from server.codex_chat import (
 )
 from server.context_projection import SummaryRequest, estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
 from server.events import EventHub
-from server.integrations import LocalExecutor, MemoryService, ProviderError
+from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
 from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
+from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
+from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
+from server.inner_actions import ActionService, archive as inside_archive, reply_receipts, DEFAULTS as ACTION_DEFAULTS
+from server.memory_transfer import MAX_UPLOAD as MEMORY_IMPORT_LIMIT, MemoryTransfer
+from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, recall_settings
 from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
     ModelInput,
-    build_model_input,
     context_items as model_input_context_items,
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
 from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, reading_model_context
 from server.storage import ChatStorage
-from server.space_context import SpaceContinuity
+from server.space_context import SpaceContinuity, strip_legacy_reading_recall
 from server.voice import VoiceService, voice_router
 from server.mobile_notifications import MobileNotifications
 from server.summary_settings import DEFAULT_SUMMARY_RULES
@@ -181,6 +185,7 @@ local_executor = LocalExecutor(
     push_private_key=os.environ.get("VAPID_PRIVATE_KEY", ""),
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
     memory_service=memory_service,
+    space_continuity=space_continuity,
 )
 
 _WORKROOM_PROJECTS_ROOT = os.environ.get("WORKROOM_PROJECTS_ROOT", "").strip()
@@ -204,6 +209,10 @@ if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
     app.router.add_event_handler("shutdown", workroom.shutdown)
 
 
+memory_recall = MemoryRecall(
+    storage, model=local_executor.request_recall_model, index_key=local_executor.recall_index_key,
+)
+space_continuity.memory_recall = memory_recall
 memory_observability = MemoryObservability(storage)
 
 
@@ -220,10 +229,50 @@ async def relay_health() -> dict[str, object]:
     }
 
 
+@app.get("/relay/app/access-mode")
+async def relay_access_mode(response: Response) -> dict[str, str]:
+    response.headers["Cache-Control"] = "no-store"
+    return {"mode": "mobile" if _MOBILE_PORT else "external"}
+
+
 @app.post("/relay/app/session")
 async def create_session(request: Request, response: Response) -> dict[str, bool]:
-    relay_auth.set_session_cookie(response, request)
+    # Older manager processes still probe this endpoint before checking health.
+    if not request.scope.get("sienna.mobile_browser"):
+        relay_auth.set_session_cookie(response, request)
     return {"ok": True}
+
+
+class RecallModelRoute(BaseModel):
+    provider: Literal["openai_compatible", "anthropic_compatible"]
+    profile_id: str = Field(default="", max_length=100)
+    model: str = Field(default="", max_length=200)
+
+
+class MemoryOrganizerSettings(BaseModel):
+    enabled: bool = DEFAULT_ORGANIZER_SETTINGS["enabled"]
+    trigger_tokens: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["trigger_tokens"], ge=128, le=8000)
+    idle_seconds: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["idle_seconds"], ge=30, le=86400)
+    model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible"] = "follow"
+    profile_id: str = Field(default="", max_length=100)
+    model: str = Field(default="", max_length=200)
+    rules: str = Field(default=DEFAULT_ORGANIZER_SETTINGS["rules"], max_length=4000)
+
+
+class OrganizerConversationSettings(BaseModel):
+    instructions: str = Field(default="", max_length=2000)
+
+
+class MemoryRecallSettings(BaseModel):
+    enabled: bool = DEFAULT_RECALL_SETTINGS["enabled"]
+    scope: Literal["global", "space", "conversation"] = DEFAULT_RECALL_SETTINGS["scope"]
+    candidate_count: int = Field(default=DEFAULT_RECALL_SETTINGS["candidate_count"], ge=1, le=50)
+    min_relevance: float = Field(default=DEFAULT_RECALL_SETTINGS["min_relevance"], ge=.1, le=1)
+    token_budget: int = Field(default=DEFAULT_RECALL_SETTINGS["token_budget"], ge=96, le=2400)
+    timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=5000)
+    cooldown_seconds: int = Field(default=DEFAULT_RECALL_SETTINGS["cooldown_seconds"], ge=0, le=1800)
+    embedding: RecallModelRoute | None = None
+    reranker: RecallModelRoute | None = None
 
 
 class ChatRequest(BaseModel):
@@ -280,6 +329,7 @@ class HistoryResend(BaseModel):
 class ConversationMutation(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     provider_id: str | None = Field(default=None, min_length=1, max_length=50)
+    archived: bool | None = None
 
 
 class XinchaoCabinTargetUpdate(BaseModel):
@@ -289,15 +339,19 @@ class XinchaoCabinTargetUpdate(BaseModel):
 class ProviderSettingsUpdate(BaseModel):
     source_profile_id: str = Field(default="", max_length=64)
     profile_id: str = Field(default="", max_length=64)
-    base_url: str = Field(max_length=2_048)
-    api_key: str = Field(max_length=8_192)
-    model: str = Field(max_length=200)
+    base_url: str = Field(default="", max_length=2_048)
+    api_key: str = Field(default="", max_length=8_192)
+    model: str = Field(default="", max_length=200)
+    connection_name: str = Field(default="", max_length=120)
+    display_name: str = Field(default="", max_length=120)
+    purpose: str = Field(default="", max_length=200)
+    model_kind: Literal["llm", "embedding", "reranker"] = "llm"
     vision_enabled: bool = False
     stream_enabled: bool = False
 
 
 class ProviderModelsRequest(BaseModel):
-    profile_id: str = Field(default="", max_length=64)
+    profile_id: str | None = Field(default=None, max_length=64)
     base_url: str = Field(max_length=2_048)
     api_key: str = Field(default="", max_length=8_192)
 
@@ -341,13 +395,18 @@ def _reading_projection_messages(
         return messages
     projected = []
     for item in messages:
+        text = str(item.get("text") or "")
+        if item.get("role") == "user" and (
+            item.get("sender_id") == "co-reading" or _READING_SIENNA_MARKER in text
+        ):
+            text = strip_legacy_reading_recall(text)
+            item = {**item, "text": text}
         if int(item["id"]) == current_message_id:
             text = str(item.get("text") or "")
             if text.startswith("书名：") and "【已读原文开始】" in text:
                 item = {**item, "text": reading_model_context(text)}
             projected.append(item)
             continue
-        text = str(item.get("text") or "")
         if item.get("role") == "assistant":
             action = _reading_ai_action(text)
             if action and action.get("action") == "skip":
@@ -373,8 +432,8 @@ def _reading_projection_messages(
     return projected
 
 
-async def _generate_summary_for_conversation(
-    prompt: str, conversation_id: str, options: dict[str, object],
+async def _generate_isolated_text(
+    prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
 ) -> str:
     """Use a configured model without supplying Lucien's persona or memory tools."""
     provider = str(options["model_provider"])
@@ -388,11 +447,29 @@ async def _generate_summary_for_conversation(
         selected = model or str(
             local_executor.chat_settings(codex_route()["model"])["resolved_model"]
         )
-        return await _generate_context_capsule(prompt, model=selected)
+        if not organizer and not dream:
+            return await _generate_context_capsule(prompt, model=selected)
+        parts = []
+        completed = False
+        policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
+        async for event in _codex_events(
+            prompt, command=build_policy_command(policy, disable_mcp=True), model=selected,
+        ):
+            if event.kind == "text_delta":
+                parts.append(event.text)
+                if sum(map(len, parts)) > 36_000:
+                    raise ValueError("memory action output exceeded the limit")
+            elif event.kind == "completed":
+                completed = True
+        if not completed:
+            raise RuntimeError("memory organizer did not complete")
+        return "".join(parts)
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")
     answer = await local_executor.execute({
         "_summary_only": True,
+        "_organizer_only": organizer or dream,
+        "_dream_only": dream,
         "provider_id": provider,
         "profile_id": profile_id,
         "model": model,
@@ -410,7 +487,7 @@ async def _summarize_for_conversation(
     extra = str(conversation.get("summary_additional_prompt") or "")
     return await summarize_context(
         request, settings=options, additional_prompt=extra,
-        generate=lambda prompt: _generate_summary_for_conversation(prompt, conversation_id, options),
+        generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options),
     )
 
 
@@ -419,50 +496,30 @@ async def prepare_chat_prompt(
     diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     *,
     persist_state: bool = True,
+    automatic_memory_recall: bool = True,
 ) -> ModelInput:
+    def normalize(conversation_id, message_id, messages):
+        messages = _reading_projection_messages(conversation_id, message_id, messages)
+        if daily_chat(conversation_id):
+            return [dict(item, text=dialogue_text(item)) for item in messages]
+        return messages
+
     try:
-        messages, context_state = storage.load_projection_inputs(
-            body.conversation_id,
-            body.current_message_id,
+        continuity = space_continuity
+        if continuity.storage is not storage or continuity.reading is not reading_library:
+            continuity = SpaceContinuity(storage, reading_library)
+        fields = body.model_dump(exclude={"conversation_id", "current_message_id"})
+        fields["_automatic_memory_recall"] = automatic_memory_recall
+        return await continuity.prepare_context(
+            body.conversation_id, body.current_message_id, fields,
+            normalize_messages=normalize, summarize=_summarize_for_conversation,
+            diagnostics_observer=diagnostics_observer, persist_state=persist_state,
         )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
 
-    messages = _reading_projection_messages(
-        body.conversation_id, body.current_message_id, messages,
-    )
-    if daily_chat(body.conversation_id):
-        messages = [dict(item, text=dialogue_text(item)) for item in messages]
-    summary_options = storage.get_summary_settings()
-    projection = await project_context(
-        messages, context_state,
-        lambda request: _summarize_for_conversation(request, body.conversation_id, summary_options),
-        settings=summary_options,
-    )
-    if persist_state and projection.state_to_persist is not None:
-        storage.save_context_state(body.conversation_id, projection.state_to_persist)
-    model_input = build_model_input(
-        projection,
-        {
-            "home_memory": body.home_memory,
-            "ob_memory": body.ob_memory,
-            "xinchao_session": body.xinchao_session,
-            "xinchao_now": body.xinchao_now,
-            "application_context": body.application_context,
-            "quoted_context": body.quoted_context,
-            "space_context": body.space_context,
-        },
-    )
-    if diagnostics_observer:
-        serialized = serialize_model_input(model_input)
-        diagnostics_observer({
-            "projection_mode": projection.mode,
-            "input_chars": len(serialized),
-            "estimated_input_tokens": estimate_text_tokens(serialized),
-        })
-    return model_input
 
 async def collect_codex_reply(
     conversation_id: str,
@@ -500,15 +557,13 @@ async def collect_codex_reply(
             path = Path(directory) / f"{len(image_paths)}{'.gif' if mime == 'image/gif' else '.jpg'}"
             path.write_bytes(data)
             image_paths.append(str(path))
-        events = (
-            stream_chat_events(
-                prompt, image_paths, selected_model, selected_effort,
-                personalization=personalization,
-            )
-            if personalization else stream_chat_events(
-                prompt, image_paths, selected_model, selected_effort,
-            )
-        )
+        options = {}
+        if personalization:
+            options["personalization"] = personalization
+        if external.get("_allow_local_memory", not external.get("_auto_draft")):
+            options["space_continuity"] = space_continuity
+            options["current_message_id"] = message_id
+        events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         async for event in events:
             if event.get("type") == "chunk" and isinstance(event.get("content"), str):
                 delta = str(event["content"])
@@ -563,6 +618,7 @@ async def prepare_provider_prompt(
         ),
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
+        automatic_memory_recall=bool(external.get("_auto_draft") or external.get("_allow_local_memory", True)),
     )
 
 _READING_RECONCILE_POLICY = (
@@ -625,6 +681,11 @@ async def reconcile_reading_auto_comment(
     return None
 
 
+def _record_completed_interaction(conversation_id: str, user_message_id: int, assistant_message_id: int) -> None:
+    space_continuity.record_interaction(conversation_id, user_message_id, assistant_message_id)
+    memory_organizer.wake()
+
+
 reply_coordinator = ReplyCoordinator(
     storage,
     attachment_store,
@@ -635,12 +696,39 @@ reply_coordinator = ReplyCoordinator(
     memory_observability,
     context_prompt=prepare_provider_prompt,
     auto_reconcile=reconcile_reading_auto_comment,
-    space_context=space_continuity.context,
+    record_interaction=_record_completed_interaction,
     present_reply=space_continuity.present_reply,
     settle_reading_action=lambda *args: settle_reading_action(*args),
     voice_service=voice_service,
     mobile_notify=mobile_notifications.notify if mobile_notifications else None,
 )
+
+
+async def _generate_memory_plan(prompt: str, conversation_id: str, options: dict) -> str:
+    return await _generate_isolated_text(prompt, conversation_id, options, organizer=True)
+
+
+async def _notify_core_change(event):
+    if mobile_notifications is None or not mobile_notifications.preferences()["enabled"]:
+        return False
+    error = await mobile_notifications.send(content=f"核心记忆更新 · {event['operation']} · {event['created_at']}\n{event['content']}\n原因：{event['reason']}")
+    return not error
+
+
+async def _generate_dream_text(prompt: str, conversation_id: str, options: dict) -> str:
+    return await _generate_isolated_text(prompt, conversation_id, options, dream=True)
+
+
+dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy)
+action_service = ActionService(storage, _generate_memory_plan, busy=reply_coordinator.is_busy)
+
+memory_organizer = MemoryOrganizer(
+    storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
+    busy=reply_coordinator.is_busy, refresh_index=memory_recall.refresh_index, core_notify=_notify_core_change,
+)
+space_continuity.on_memory_change = memory_organizer.wake
+app.router.add_event_handler("startup", memory_organizer.start)
+app.router.add_event_handler("shutdown", memory_organizer.stop)
 
 
 @app.get("/relay/app/stream")
@@ -752,10 +840,13 @@ async def mutate_reply_conversation(
     conversation_id: str,
     body: ConversationMutation,
 ):
-    if (body.title is None) == (body.provider_id is None):
-        return JSONResponse({"error": "supply title or provider_id"}, status_code=400)
+    if sum(value is not None for value in (body.title, body.provider_id, body.archived)) != 1:
+        return JSONResponse({"error": "supply one of title, provider_id, or archived"}, status_code=400)
     try:
-        if body.provider_id is not None:
+        if body.archived is not None:
+            if conversation_id.startswith("reading-") or not storage.set_conversation_archived(conversation_id, body.archived):
+                return JSONResponse({"error": "conversation not found"}, status_code=404)
+        elif body.provider_id is not None:
             await reply_coordinator.switch_provider(conversation_id, body.provider_id)
         else:
             await reply_coordinator.rename_conversation(conversation_id, body.title or "")
@@ -822,6 +913,414 @@ def _summary_public(conversation_id: str) -> dict[str, object]:
     }
 
 
+async def _memory_model_connections() -> list[dict]:
+    connections = []
+    for provider in await local_executor.settings():
+        if provider["provider_id"] not in {"anthropic_compatible", "openai_compatible"}:
+            continue
+        profiles = provider["profiles"] or [{**provider, "id": ""}]
+        connections.extend(
+            {"provider": provider["provider_id"], "profile_id": profile["id"],
+             "base_url": profile["base_url"], "model": profile["model"],
+             "connection_name": profile.get("connection_name", ""),
+             "display_name": profile.get("display_name", ""),
+             "model_kind": profile.get("model_kind", "llm")}
+            for profile in profiles if profile["base_url"] and profile["api_key_configured"]
+        )
+    return connections
+
+
+def _validate_text_model_selection(settings: dict, previous: dict) -> None:
+    route_fields = ("model_provider", "profile_id", "model")
+    provider, profile_id, model = (settings[field] for field in route_fields)
+    if provider not in {"anthropic_compatible", "openai_compatible"}:
+        return
+    try:
+        if any(settings[field] != previous.get(field) for field in route_fields):
+            local_executor.validate_model_kind(provider, profile_id, "llm")
+        local_executor.resolve_route(provider, profile_id, model)
+    except ProviderError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.get("/relay/app/memory-center/catchup")
+async def get_memory_catchup():
+    return await asyncio.to_thread(storage.memory_catchup_status)
+
+
+@app.post("/relay/app/memory-center/catchup")
+async def control_memory_catchup(body: dict):
+    try:
+        result = await asyncio.to_thread(storage.control_memory_catchup, body.get("action"), body.get("daily_limit"), body.get("conversation_id",""))
+    except (ValueError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    memory_organizer.wake()
+    return result
+
+
+@app.get("/relay/app/settings/memory-organizer")
+async def get_memory_organizer_settings():
+    settings, conversations = await asyncio.gather(
+        asyncio.to_thread(organizer_settings, storage),
+        asyncio.to_thread(storage.list_conversations),
+    )
+    return {"settings": settings, "connections": await _memory_model_connections(),
+            "conversations": [{"id": row["id"], "title": row["title"]} for row in conversations]}
+
+
+@app.put("/relay/app/settings/memory-organizer")
+async def update_memory_organizer_settings(body: MemoryOrganizerSettings):
+    settings = body.model_dump()
+    _validate_text_model_selection(settings, await asyncio.to_thread(organizer_settings, storage))
+    await asyncio.to_thread(storage.save_memory_organizer_settings, settings)
+    memory_organizer.wake()
+    return {"settings": settings}
+
+
+@app.get("/relay/app/conversations/{conversation_id}/memory-organizer")
+async def get_conversation_memory_organizer(conversation_id: str):
+    conversation = await asyncio.to_thread(storage.get_conversation, conversation_id)
+    if conversation is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    return {
+        "instructions": conversation["memory_organizer_instructions"],
+        "runs": await asyncio.to_thread(storage.memory_organizer_runs, conversation_id),
+    }
+
+
+@app.put("/relay/app/conversations/{conversation_id}/memory-organizer")
+async def update_conversation_memory_organizer(conversation_id: str, body: OrganizerConversationSettings):
+    try:
+        await asyncio.to_thread(storage.set_memory_organizer_instructions, conversation_id, body.instructions)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail="会话不存在") from error
+    return {"instructions": body.instructions}
+
+
+@app.post("/relay/app/conversations/{conversation_id}/memory-organizer", status_code=202)
+async def queue_conversation_memory_organizer(conversation_id: str):
+    if await asyncio.to_thread(storage.get_conversation, conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    run_id = await asyncio.to_thread(storage.queue_memory_organizer_run, conversation_id, "manual")
+    memory_organizer.wake()
+    return {"run_id": run_id}
+
+
+def _memory_json_download(snapshot: dict, filename: str) -> Response:
+    return Response(
+        json.dumps(snapshot, ensure_ascii=False), media_type="application/json",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store"},
+    )
+
+
+@app.get("/relay/app/memory-transfer/export")
+def export_memory_library():
+    return _memory_json_download(MemoryTransfer(storage).export(), "sienna-memories.json")
+
+
+@app.get("/relay/app/memory-transfer/imports")
+def list_memory_imports():
+    return {"imports": MemoryTransfer(storage).jobs()}
+
+
+@app.post("/relay/app/memory-transfer/imports", status_code=201)
+async def preview_memory_import(request: Request):
+    data = bytearray()
+    async for chunk in request.stream():
+        if len(data) + len(chunk) > MEMORY_IMPORT_LIMIT:
+            raise HTTPException(status_code=413, detail="导入文件大小上限为 64 MiB")
+        data.extend(chunk)
+    try:
+        return await asyncio.to_thread(MemoryTransfer(storage).preview, data)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+@app.post("/relay/app/memory-transfer/imports/{job_id}/advance")
+async def advance_memory_import(job_id: int):
+    try:
+        job = await asyncio.to_thread(MemoryTransfer(storage).advance, job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    if job["inserted"]:
+        memory_organizer.wake()
+    return job
+
+
+@app.get("/relay/app/memory-transfer/imports/{job_id}/backup")
+def download_memory_import_backup(job_id: int):
+    try:
+        snapshot = MemoryTransfer(storage).backup(job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+    return _memory_json_download(snapshot, f"sienna-memories-before-{job_id}.json")
+
+
+@app.post("/relay/app/memory-transfer/imports/{job_id}/rollback")
+def rollback_memory_import(job_id: int):
+    try:
+        return MemoryTransfer(storage).rollback(job_id)
+    except LookupError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+class LibraryMemoryCreate(BaseModel):
+    content: str = Field(min_length=1, max_length=2000)
+    kind: Literal["experience", "state"] = "experience"
+
+
+class LibraryMemoryEdit(BaseModel):
+    content: str = Field(min_length=1, max_length=MEMORY_IMPORT_LIMIT)
+    edit_version: str = Field(min_length=1, max_length=100)
+
+
+@app.get("/relay/app/memory-center/inside")
+def get_inside_archive(before_id: int = 2**63-1, query: str = ""):
+    rows = inside_archive(storage, before_id, query[:200])
+    return {"items": rows[:50], "next_cursor": rows[49]["id"] if len(rows)>50 else None}
+
+@app.get("/relay/app/memory-center/actions/reply/{message_id}")
+def get_reply_actions(message_id: int):
+    return {"items": reply_receipts(storage, message_id)}
+
+@app.get("/relay/app/memory-center/actions")
+def get_inner_actions():
+    return action_service.list()
+
+@app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
+def cancel_inner_intent(intent_id: int):
+    if not action_service.cancel(intent_id):
+        raise HTTPException(status_code=409, detail="意图已结束或正在执行")
+    return {"cancelled": True}
+
+@app.get("/relay/app/settings/inner-actions")
+def get_inner_action_settings():
+    return {"settings": action_service.settings(), "defaults": ACTION_DEFAULTS}
+
+@app.put("/relay/app/settings/inner-actions")
+def update_inner_action_settings(body: dict):
+    try:
+        result = action_service.save_settings(body)
+        memory_organizer.wake()
+        return {"settings": result}
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@app.get("/relay/app/settings/dreams")
+async def get_dream_settings():
+    return {"settings": await asyncio.to_thread(dream_service.settings), "defaults": DREAM_DEFAULTS,
+            "connections": await _memory_model_connections(), "conversations": await asyncio.to_thread(storage.list_conversations)}
+
+@app.put("/relay/app/settings/dreams")
+async def update_dream_settings(body: dict):
+    from server.dreams import validate_settings
+    from server.drives import DriveEngine
+    try:
+        current = await asyncio.to_thread(dream_service.settings)
+        registry = await asyncio.to_thread(DriveEngine(storage).config)
+        candidate = validate_settings({**current, **body}, registry["drives"])
+        _validate_text_model_selection(candidate, current)
+        result = await asyncio.to_thread(dream_service.save_settings, candidate)
+        memory_organizer.wake()
+        return {"settings": result}
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@app.get("/relay/app/memory-center/dreams/runs")
+def dream_runs():
+    return {"items": dream_service.history()}
+
+@app.post("/relay/app/memory-center/dreams/generate")
+async def generate_dream():
+    result = await dream_service.tick(manual=True)
+    if result["status"] == "not_eligible":
+        raise HTTPException(status_code=409, detail="无可用主会话或正在交流/生成")
+    return result
+
+@app.get("/relay/app/memory-center/drives")
+def read_drive_state():
+    from server.drives import DriveEngine
+    engine = DriveEngine(storage)
+    return {"state": engine.snapshot(), "events": engine.events()}
+
+@app.get("/relay/app/settings/drives")
+def read_drive_registry():
+    from server.drives import DriveEngine, DEFAULTS
+    return {"settings": DriveEngine(storage).config(), "defaults": DEFAULTS}
+
+@app.put("/relay/app/settings/drives")
+def update_drive_registry(body: dict):
+    from server.drives import DriveEngine
+    try:
+        return {"settings": DriveEngine(storage).save_config(body)}
+    except (ValueError, TypeError, KeyError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@app.post("/relay/app/settings/drives/reset")
+def reset_drive_registry():
+    from server.drives import DriveEngine
+    return {"settings": DriveEngine(storage).reset_config()}
+
+@app.get("/relay/app/memory-center/thoughts")
+def list_thought_pool(history: bool = False):
+    from server.thoughts import ThoughtPool
+    return {"items": ThoughtPool(storage).list(history)}
+
+@app.get("/relay/app/memory-center/thoughts/{thought_id}/history")
+def thought_pool_history(thought_id: int):
+    from server.thoughts import ThoughtPool
+    return {"items": ThoughtPool(storage).history(thought_id)}
+
+@app.get("/relay/app/settings/thoughts")
+def read_thought_settings():
+    from server.thoughts import ThoughtPool, DEFAULTS
+    return {"settings": ThoughtPool(storage).settings(), "defaults": DEFAULTS}
+
+@app.put("/relay/app/settings/thoughts")
+def update_thought_settings(body: dict):
+    from server.thoughts import ThoughtPool
+    try:
+        return {"settings": ThoughtPool(storage).save_settings(body)}
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
+@app.get("/relay/app/memory-center/core")
+def list_core_library():
+    return {"items": storage.core_memories(include_inactive=True)}
+
+
+@app.get("/relay/app/memory-center/core/{memory_id}/history")
+def core_library_history(memory_id: int):
+    return {"items": storage.core_memory_history(memory_id)}
+
+
+@app.post("/relay/app/memory-center/core/{memory_id}/restore/{version}")
+def restore_core_library(memory_id: int, version: int, expected_version: int):
+    try:
+        row = storage.write_core_memory("", "用户恢复历史版本", [], memory_id=memory_id,
+            expected_version=expected_version, operation="restore", restore_version=version)
+    except ValueError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    memory_organizer.wake()
+    return row
+
+
+@app.get("/relay/app/memory-center/library")
+def browse_memory_library(
+    query: str = Query(default="", max_length=200),
+    before_id: int = Query(default=2**63 - 1, ge=1, le=2**63 - 1),
+    limit: int = Query(default=24, ge=1, le=50),
+    category: str = "", layer: str = "",
+):
+    if category not in {"", "memory", "feel", "dream", "knowledge"} or layer not in {"", "active", "faded", "sleeping", "pinned", "archived"}:
+        raise HTTPException(status_code=422, detail="无效地层筛选")
+    rows = storage.browse_memories(query.strip(), before_id, limit + 1, category, layer)
+    return {"items": rows[:limit], "next_cursor": rows[limit - 1]["id"] if len(rows) > limit else None}
+
+
+@app.get("/relay/app/memory-center/library/{memory_id}")
+def read_library_memory(memory_id: int = ApiPath(ge=1, le=2**63 - 1)):
+    record = MemoryTransfer(storage).read(memory_id, source_text=space_continuity.original_message_text)
+    if record is None:
+        raise HTTPException(status_code=404, detail="长期记忆不存在")
+    return record
+
+
+@app.patch("/relay/app/memory-center/library/{memory_id}/management")
+def manage_library_memory(memory_id: int, pinned: bool | None = None, archived: bool | None = None):
+    if pinned is None and archived is None:
+        raise HTTPException(status_code=422, detail="请选择钉选或归档操作")
+    result = storage.set_memory_management(memory_id, pinned=pinned, archived=archived)
+    if result is None:
+        raise HTTPException(status_code=404, detail="长期记忆不存在")
+    return result
+
+
+@app.get("/relay/app/memory-center/recent")
+def recent_memory_interactions(space: Literal["all", "chat", "reading"] = "all"):
+    items = []
+    continuity = space_continuity if space_continuity.storage is storage else SpaceContinuity(storage, reading_library)
+    for reply in storage.recent_memory_exchanges(space):
+        conversation_id = reply["conversation_id"]
+        title = reply["conversation_title"]
+        book_id = conversation_id.removeprefix("reading-") if conversation_id.startswith("reading-") else None
+        if book_id:
+            try:
+                title = reading_library.get(book_id, include_content=False)["title"]
+            except (LookupError, ReadingError):
+                pass
+        user = {
+            "id": reply["user_id"], "role": "user", "sender_id": reply["user_sender"],
+            "text": reply["user_text"], "turn_context": reply["user_context"],
+            "created_at": reply["user_created_at"], "conversation_id": conversation_id,
+        }
+        sources = []
+        for message in (user, reply):
+            text = continuity.original_message_text(message)
+            if text and text != "[SKIP]":
+                sources.append({"id": message["id"], "role": message["role"], "created_at": message["created_at"],
+                                "text": text[:8000], "truncated": len(text) > 8000})
+        if any(source["role"] == "assistant" for source in sources):
+            fallback_title = next((" ".join(source["text"].split())[:52] for source in sources
+                                   if source["role"] == "user"), conversation_id)
+            items.append({"id": reply["id"], "space": reply["source_space"], "title": title or fallback_title,
+                          "conversation_id": conversation_id, "book_id": book_id,
+                          "completed_at": reply["settled_at"], "sources": sources})
+    return {"items": items}
+
+
+@app.get("/relay/app/memory-center/index")
+async def memory_index_status():
+    return await memory_recall.index_status()
+
+
+@app.post("/relay/app/memory-center/index/retry", status_code=202)
+async def retry_memory_index():
+    memory_organizer.retry_index()
+    return {"queued": True}
+
+
+@app.post("/relay/app/memory-center/index/rebuild", status_code=202)
+async def rebuild_memory_index():
+    status = await memory_recall.index_status()
+    if status["status"] == "unconfigured":
+        raise HTTPException(status_code=409, detail="请先配置向量模型")
+    await memory_recall.rebuild_index()
+    memory_organizer.retry_index()
+    return {"queued": True}
+
+
+@app.get("/relay/app/settings/memory-recall")
+async def get_memory_recall_settings():
+    return {"memory_recall": await asyncio.to_thread(recall_settings, storage),
+            "connections": await _memory_model_connections()}
+
+
+@app.put("/relay/app/settings/memory-recall")
+async def update_memory_recall_settings(body: MemoryRecallSettings):
+    settings = body.model_dump()
+    previous = await asyncio.to_thread(recall_settings, storage)
+    try:
+        for key in ("candidate_count", "cooldown_seconds"):
+            settings[key] = DEFAULT_RECALL_SETTINGS[key]
+        if "min_relevance" not in body.model_fields_set:
+            settings["min_relevance"] = previous["min_relevance"]
+        if "reranker" not in body.model_fields_set:
+            settings["reranker"] = previous["reranker"]
+        for field, task in (("embedding", "embeddings"), ("reranker", "rerank")):
+            route = settings[field]
+            if route:
+                old_route = previous[field]
+                if not old_route or any(value != old_route.get(key, "") for key, value in route.items()):
+                    local_executor.validate_model_kind(route["provider"], route["profile_id"], field)
+                local_executor._recall_model_route(route, task)
+    except ProviderError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    await asyncio.to_thread(storage.set_memory_recall_settings, settings)
+    memory_organizer.retry_index()
+    return {"memory_recall": settings}
+
+
 @app.get("/relay/app/settings/summary")
 async def get_summary_settings():
     return {"summary": storage.get_summary_settings(), "default_rules": DEFAULT_SUMMARY_RULES}
@@ -833,17 +1332,9 @@ async def update_summary_settings(body: SummarySettingsUpdate):
         raise HTTPException(status_code=422, detail="触发阈值需要大于最近原文与摘要目标之和")
     if not body.base_rules.strip():
         raise HTTPException(status_code=422, detail="基础规则不能为空")
-    if body.model_provider not in {"follow", "codex"}:
-        if body.model_provider == "claude_code_cli":
-            pass
-        else:
-            try:
-                local_executor.resolve_route(
-                    body.model_provider, body.profile_id, body.model,
-                )
-            except ProviderError as error:
-                raise HTTPException(status_code=422, detail=str(error)) from error
-    return {"summary": storage.set_summary_settings(body.model_dump())}
+    settings = body.model_dump()
+    _validate_text_model_selection(settings, storage.get_summary_settings())
+    return {"summary": storage.set_summary_settings(settings)}
 
 
 @app.get("/relay/app/conversations/{conversation_id}/summary")
@@ -985,7 +1476,7 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
 async def list_conversations() -> dict[str, object]:
     target = _xinchao_bridge_conversation_id()
     return {"conversations": [
-        {**item, "xinchao_cabin_target": item["id"] == target}
+        {**item, "archived": bool(item["archived"]), "xinchao_cabin_target": item["id"] == target}
         for item in storage.list_conversations()
         if not str(item["id"]).startswith("reading-")
     ]}
@@ -1281,6 +1772,8 @@ async def update_chat_model_settings(body: ChatModelSettingsUpdate):
         default_model = codex_route()["model"]
         capabilities = list_codex_model_capabilities()
         selected_model = body.model or default_model
+        if "model" not in body.model_fields_set:
+            selected_model = local_executor.chat_settings(default_model)["resolved_model"]
         selected = next((item for item in capabilities if item["id"] == selected_model), None)
         supported = selected.get("supported_reasoning_efforts", []) if selected else []
         if body.reasoning_effort and body.reasoning_effort not in supported:
@@ -1310,7 +1803,7 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
             status_code=409,
         )
     try:
-        return {"claude": await local_executor.update_settings(provider, body.model_dump())}
+        return {"claude": await local_executor.update_settings(provider, body.model_dump(exclude_unset=True))}
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
 
@@ -1703,28 +2196,6 @@ def settle_reading_action(
     }
 
 
-def _reading_related_context(book_id: str, query: str) -> str:
-    storage.initialize()
-    related = reading_library.related(book_id, query)
-    if not related:
-        return ""
-    kinds = {"annotation": "批注", "annotation_reply": "批注回复", "discussion": "共读对话", "passage": "已读原文"}
-    speakers = {"sienna": "Sienna", "lucien": "Lucien", "book": "原文"}
-    lines = []
-    for item in related:
-        source = (
-            f"《{item['book_title']}》 · {kinds[str(item['type'])]} · "
-            f"位置 {item['position']} · 来源 {item['source_id']} · "
-            f"{speakers.get(str(item['speaker']), item['speaker'])}"
-        )
-        lines.append(f"[{source}]\n{item['text']}")
-    return (
-        "\n【按需检索到的跨书共读证据】\n"
-        + "\n\n".join(lines)
-        + "\n【跨书证据结束】\n"
-    )
-
-
 @app.get("/relay/app/reading/books/{book_id}/related")
 async def related_reading_evidence(
     book_id: str, q: str = Query(min_length=2, max_length=1600),
@@ -1816,8 +2287,7 @@ async def reading_talk(book_id: str, body: ReadingTalk):
         raise HTTPException(status_code=409, detail="阅读位置尚未保存")
     _, excerpt = reading_library.excerpt(book_id, body.position)
     reading_library.note_manual_activity(book_id)
-    related = _reading_related_context(book_id, body.text + "\n" + excerpt[-800:])
-    turn_context = _reading_context({**book, "position": body.position}, excerpt) + related
+    turn_context = _reading_context({**book, "position": body.position}, excerpt)
     try:
         message = await reply_coordinator.submit(
             str(book["conversation_id"]), "sienna", body.agent_id, body.provider_id,
@@ -1899,9 +2369,6 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         + "\n【当前批注事件结束】\n"
         if selected_note else ""
     )
-    related = _reading_related_context(
-        book_id, (str(selected_note["note"]) if selected_note else "") + "\n" + excerpt[-800:],
-    )
     # Recent real messages, not synthetic prior auto prompts.
     history, _ = storage.history_page(str(book["conversation_id"]), None, 14)
     dialogue = []
@@ -1934,7 +2401,6 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
     )
     turn_context = (
         _reading_context({**book, "position": body.position}, excerpt, auto=True)
-        + related
         + "\n【最近真实对话】\n" + "\n".join(dialogue[-7:])
         + "\n【Sienna 近期批注】\n" + notes_context + focus
         + (

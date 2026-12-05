@@ -16,10 +16,10 @@ from server.model_input import ModelInput
 from server.replies import (
     ReplyCoordinator,
     ReplyError,
-    _space_action_instructions,
     _split_turn_context,
     recent_reply_diagnostics,
 )
+from server.space_context import space_action_instructions
 from server.storage import ChatStorage
 
 
@@ -200,6 +200,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.executor,
             codex_reply,
             self.memory_observability,
+            legacy_memory=True,
         )
 
     def tearDown(self):
@@ -252,14 +253,14 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             ],
         }, ensure_ascii=False)
 
-        instruction = _space_action_instructions(context)
+        instruction = space_action_instructions(context)
         self.assertIn('"type":"reading_invite"', instruction)
         self.assertIn('"type":"source_quote"', instruction)
         self.assertIn("<home-actions>", instruction)
         self.assertNotIn("不得", instruction)
         self.assertNotIn("只能", instruction)
-        self.assertEqual(_space_action_instructions("{}"), "")
-        self.assertEqual(_space_action_instructions("not-json"), "")
+        self.assertEqual(space_action_instructions("{}"), "")
+        self.assertEqual(space_action_instructions("not-json"), "")
 
     def test_reading_turn_context_separates_application_rules_from_quoted_material(self):
         application, quoted = _split_turn_context(
@@ -315,7 +316,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(job["home_memory"], "")
             self.assertEqual(job["ob_memory"], "")
 
-    async def test_claude_resume_restarts_only_at_projection_rotation(self):
+    async def test_legacy_claude_resume_restarts_only_at_projection_rotation(self):
         modes = iter(("plain", "plain", "incremental"))
 
         async def context_prompt(_conversation_id, message_id, external):
@@ -326,6 +327,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.storage, self.attachments, self.events, self.memory, self.executor,
             self.coordinator.codex_reply, self.memory_observability,
             context_prompt=context_prompt,
+            legacy_memory=True,
         )
         for text in ("第一轮", "第二轮", "第三轮"):
             await coordinator.submit("claude-projection", "sienna", "claude", "claude_code_cli", text, [])
@@ -350,78 +352,83 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(third["xinchao_session"], {})
         self.assertEqual(third["xinchao_now"], {})
 
-    async def test_chat_uses_native_ob_grow_without_old_memory_writer(self):
-        stream = self.events.stream("main")
-        await anext(stream)
+    async def test_chat_writes_private_memory_and_inside_without_external_growth(self):
+        from server.inner_actions import archive, reply_receipts
 
-        user = await self.coordinator.submit(
-            conversation_id="main",
-            sender_id="sienna",
-            requested_agent_id="codex",
-            requested_provider_id="codex",
-            text="记住这个：只由 FastAPI 决策",
-            attachments=[],
-        )
-        user_frame = await anext(stream)
-        await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=1)
-        await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
-        assistant_frame = await anext(stream)
+        async def codex_reply(*_args):
+            return {"text": '可见回复<inside>{"mark":"calm","body":"私密信笺"}</inside>'
+                            '<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}
 
-        self.assertEqual(json.loads(user_frame.removeprefix("data: ")), user)
-        self.assertEqual(json.loads(assistant_frame.removeprefix("data: "))["text"], "CODEX:ok")
-        records = self.storage.list_memory_write_records("", "", 10)
-        self.assertEqual(len(records), 1)
-        self.assertEqual(records[0]["record_kind"], "native_grow")
-        self.assertEqual(records[0]["outcome"], "written")
-        detail = self.memory_observability.write_detail(records[0]["record_id"])
-        self.assertEqual(detail["memory_count"], 1)
-        self.assertEqual(detail["jobs"][0]["receipt"], {
-            "tool": "grow",
-            "success": True,
-            "item_count": 1,
-            "created_count": 1,
-            "merged_count": 0,
-            "batch_id": "g_test123",
-        })
-        self.assertNotIn("private title", json.dumps(detail, ensure_ascii=False))
-        self.assertEqual(len(self.codex_calls), 1)
-        self.assertEqual(len(self.memory.grown), 1)
-        self.assertEqual(self.memory.grown[0]["user_text"], "记住这个：只由 FastAPI 决策")
-        self.assertEqual(self.memory.grown[0]["assistant_text"], "CODEX:ok")
-        external = self.codex_calls[0][2]
-        self.assertEqual(external["home_memory"], "")
-        self.assertEqual(external["ob_memory"], "")
-        self.assertNotIn("shared_memory", external)
-        self.assertEqual(external["xinchao_session"]["text"], "SESSION")
-        self.assertEqual(external["xinchao_now"]["text"], "NOW")
-        self.assertEqual(self.executor.jobs, [])
-        self.assertEqual(
-            [row["text"] for row in self.storage.history("main", 0, 10)],
-            ["记住这个：只由 FastAPI 决策", "CODEX:ok"],
-        )
-        await stream.aclose()
+        self.coordinator.codex_reply = codex_reply
+        user = await self.coordinator.submit("main", "sienna", "codex", "codex", "请记住", [])
+        await self.coordinator.wait_idle("main")
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
+        memory, = self.storage.search_memories("北岸", 10)
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(memory["id"])},
+                         {user["id"], rows[1]["id"]})
+        self.assertEqual(archive(self.storage)[0]["body"], "私密信笺")
+        self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
+        self.assertEqual(self.memory.grown, [])
 
-    async def test_native_grow_error_is_recorded_as_uncertain_without_retry(self):
-        calls = 0
+    async def test_chat_action_reports_feel_and_satisfaction_separately(self):
+        from datetime import datetime, timezone
 
-        async def fail_grow(**_kwargs):
-            nonlocal calls
-            calls += 1
-            raise RuntimeError("private response details")
+        from server.drives import DriveEngine
+        from server.inner_actions import record_reply, reply_receipts
 
-        self.memory.remember_exchange = fail_grow
-        with self.assertLogs("server.replies", level="WARNING") as logs:
-            await self.coordinator.submit(
-                "uncertain-grow", "sienna", "codex", "codex", "请记住", [],
-            )
-            await asyncio.wait_for(self.coordinator.wait_idle("uncertain-grow"), timeout=1)
-            await asyncio.gather(*tuple(self.coordinator._native_growth_tasks))
+        clock = datetime(2026, 1, 1, tzinfo=timezone.utc)
+        drive_clock = patch("server.drives.now_utc", return_value=clock)
+        storage_clock = patch("server.storage.datetime", wraps=datetime)
+        drive_clock.start()
+        storage_clock.start().now.return_value = clock
+        self.addCleanup(drive_clock.stop)
+        self.addCleanup(storage_clock.stop)
 
-        records = self.storage.list_memory_write_records("", "", 10)
-        self.assertEqual(calls, 1)
-        self.assertEqual(records[0]["outcome"], "result_uncertain")
-        self.assertNotIn("private response", records[0]["last_error"])
-        self.assertNotIn("private response", "\n".join(logs.output))
+        async def reply(*_args):
+            return {"text": response}
+
+        self.coordinator.codex_reply = reply
+        engine = DriveEngine(self.storage)
+        response = "普通回复"
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(engine.events(), [])
+
+        response = ('我也想靠近你。<feel>{"mood":"sweet","intensity":8,"body":"我想更靠近她",'
+                    '"drive_effects":{"intimacy":0.1}}</feel>'
+                    '<satisfy>{"level":"medium","drives":["intimacy"]}</satisfy>')
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "抱抱", [])
+        await self.coordinator.wait_idle("main")
+        assistant = self.storage.history("main", 0, 10)[-1]
+        source = f"reply:{assistant['id']}"
+        events = {event["source"]: event["effects"] for event in engine.events()}
+        self.assertEqual(set(events), {f"feel:{source}", f"chat:{source}"})
+        receipts = {row["action"]: row["payload"] for row in reply_receipts(self.storage, assistant["id"])}
+        self.assertEqual(receipts["drive_feel"]["effects"], [events[f"feel:{source}"]])
+        self.assertEqual(receipts["drive"]["effects"], [events[f"chat:{source}"]])
+        self.assertAlmostEqual(events[f"feel:{source}"]["intimacy"], .1)
+        self.assertAlmostEqual(events[f"chat:{source}"]["intimacy"], -.09)
+        engine.complete("chat", source, {"level": "medium", "drives": ["intimacy"]})
+        record_reply(self.storage, assistant, [], [])
+        self.assertEqual(len(engine.events()), 2)
+        self.assertEqual({row["action"]: row["payload"] for row in reply_receipts(self.storage, assistant["id"])}, receipts)
+
+    async def test_private_memory_write_failure_keeps_chat_reply(self):
+        async def codex_reply(*_args):
+            return {"text": '可见回复<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}
+
+        self.coordinator.codex_reply = codex_reply
+        with patch.object(self.storage, "write_rock_records", side_effect=RuntimeError), self.assertLogs(
+            "server.replies", level="WARNING",
+        ) as logs:
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "请记住", [])
+            await self.coordinator.wait_idle("main")
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
+        self.assertEqual(rows[1]["reply_status"], "succeeded")
+        self.assertTrue(any("Private memory write failed" in line for line in logs.output))
+        self.assertEqual(self.storage.search_memories("北岸", 10), [])
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
@@ -1361,29 +1368,17 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(assistant["meta"]["presentation"]["actions"][0]["book_id"], "book-1")
         await stream.aclose()
 
-    async def test_cross_space_query_includes_current_reading_context(self):
-        queries = []
+    async def test_completed_interaction_hook_receives_canonical_message_references(self):
+        from unittest.mock import Mock
 
-        coordinator = ReplyCoordinator(
-            self.storage,
-            self.attachments,
-            self.events,
-            self.memory,
-            self.executor,
-            self.coordinator.codex_reply,
-            self.memory_observability,
-            space_context=lambda _conversation_id, _message_id, query: queries.append(("space", query)) or "",
-        )
-
-        await coordinator.submit(
-            "reading-book", "sienna", "codex", "codex", "你怎么看这段？", [],
-            "书名：窄门\n原文片段：她在爱与自由之间迟疑。",
-        )
-        await coordinator.wait_idle("reading-book")
-
-        self.assertEqual([source for source, _query in queries], ["space"])
-        self.assertIn("她在爱与自由之间迟疑", queries[0][1])
-        self.assertIn("你怎么看这段", queries[0][1])
+        record = Mock()
+        self.coordinator.record_interaction = record
+        conversation = "reading-book"
+        user = await self.coordinator.submit(conversation, "sienna", "codex", "codex", "这段怎么看？", [])
+        await self.coordinator.wait_idle(conversation)
+        reply = self.storage.history(conversation, 0, 10)[-1]
+        self.assertEqual(reply["reply_status"], "succeeded")
+        record.assert_called_once_with(conversation, user["id"], reply["id"])
 
     async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
         started = []

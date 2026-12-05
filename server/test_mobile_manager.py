@@ -18,6 +18,86 @@ from server.mobile_manager import (
 
 
 class MobileManagerSafetyTest(unittest.TestCase):
+    def test_stop_failure_does_not_restore_a_database_before_checkout(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            manager = MobileManager(root / "code", root / "data", root / "data" / "relay.db", root)
+            manager.state["job"] = {"id": "test"}
+            manager._head = Mock(return_value="a" * 40)
+            manager._resolve_target = Mock(return_value="b" * 40)
+            manager._stop_service = Mock(side_effect=RuntimeError("小家服务未能安全停止"))
+            manager._restore = Mock()
+            with patch("server.mobile_manager.checkout_is_clean", return_value=True):
+                manager._deploy("test", {"kind": "pr", "number": 100}, None)
+            manager._restore.assert_not_called()
+            self.assertEqual(manager.state["job"]["phase"], "failed")
+
+    def test_restore_requires_service_to_stop_before_checkout(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._set_phase = Mock()
+        manager._stop_service = Mock(side_effect=RuntimeError("小家服务未能安全停止"))
+        manager._git = Mock()
+        manager._install_dependencies = Mock()
+        manager._start_service = Mock()
+        manager._wait_health = Mock(return_value=True)
+        with self.assertRaisesRegex(RuntimeError, "小家服务未能安全停止"):
+            manager._restore("test", "a" * 40, None)
+        manager._git.assert_not_called()
+
+    def test_unhealthy_deployment_rolls_back_after_stopping_the_new_service(self):
+        from contextlib import closing
+        from unittest.mock import Mock, call, patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "data"
+            data.mkdir()
+            database = data / "relay.db"
+            settings = data / "provider-settings.json"
+            settings.write_bytes(b'{"fixture": true}')
+            with closing(sqlite3.connect(database)) as connection, connection:
+                connection.execute("CREATE TABLE fixture (value TEXT)")
+                connection.execute("INSERT INTO fixture VALUES ('before')")
+
+            previous, target = "a" * 40, "b" * 40
+            manager = MobileManager(root / "code", data, database, root)
+            manager.state["job"] = {"id": "test"}
+            manager._head = Mock(return_value=previous)
+            manager._resolve_target = Mock(return_value=target)
+            lifecycle = Mock()
+            manager._stop_service = lifecycle.stop
+            manager._git = lifecycle.git
+            manager._install_dependencies = lifecycle.install
+            manager._start_service = lifecycle.start
+
+            def check_new_service():
+                with closing(sqlite3.connect(database)) as connection, connection:
+                    connection.execute("UPDATE fixture SET value='after'")
+                return False
+
+            manager._wait_health = Mock(side_effect=[False, True])
+            lifecycle.start.side_effect = [check_new_service, lambda: None]
+            with patch("server.mobile_manager.checkout_is_clean", return_value=True):
+                manager._deploy("test", {"kind": "pr", "number": 100}, None)
+
+            self.assertEqual(lifecycle.mock_calls, [
+                call.stop(), call.git("checkout", "--detach", target, timeout=60),
+                call.install(), call.start(),
+                call.stop(), call.git("checkout", "--detach", previous, timeout=60),
+                call.install(), call.start(),
+            ])
+            self.assertEqual(manager.state["job"]["phase"], "restored")
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone(), ("before",))
+            self.assertEqual(settings.read_bytes(), b'{"fixture": true}')
+
     def test_formal_start_preserves_android_runtime_without_widening_preview_environment(self):
         from unittest.mock import Mock, patch
         from server.mobile_manager import MobileManager
@@ -36,6 +116,27 @@ class MobileManagerSafetyTest(unittest.TestCase):
             env = spawn.call_args.kwargs["env"]
             self.assertEqual(env["ANDROID_ART_ROOT"], "/apex/com.android.art")
             self.assertEqual(env["BOOTCLASSPATH"], "platform.jar")
+
+    def test_formal_service_restarts_against_same_model_library_after_code_switch(self):
+        from unittest.mock import patch
+        from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            data = root / "home" / "data"
+            data.mkdir(parents=True)
+            settings = data / "provider-settings.json"
+            original = b'{"openai_compatible":{"profiles":[{"id":"saved-model"}],"active_profile_id":""}}'
+            settings.write_bytes(original)
+            with patch("server.mobile_manager.subprocess.Popen") as spawn:
+                for version in ("old-code", "new-code"):
+                    checkout = root / version
+                    checkout.mkdir()
+                    manager = MobileManager(checkout, data, data / "relay.db", data.parent)
+                    manager._start_service()
+                    env = spawn.call_args.kwargs["env"]
+                    self.assertEqual(spawn.call_args.kwargs["cwd"], checkout)
+                    self.assertEqual((Path(env["SIENNA_DATA_DIR"]) / settings.name).read_bytes(), original)
 
     def test_importing_router_does_not_open_manager_state(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -408,6 +509,9 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._fetch_main = Mock(return_value="a" * 40)
         manager._is_ancestor = Mock(return_value=False)
         manager._git = Mock()
+        manager._install_dependencies = Mock()
+        manager._start_service = Mock()
+        manager._wait_health = Mock(return_value=True)
         with self.assertRaises(RuntimeError):
             manager.sync_workspace("/example")
         manager._git.assert_not_called()

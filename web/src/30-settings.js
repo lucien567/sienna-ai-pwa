@@ -27,7 +27,7 @@ const REASONING_LABELS = {
 };
 const SETTINGS_TITLES = {
   connections: "连接与服务",
-  model: "对话模型",
+  model: "模型管理",
   memory: "记忆与摘要",
   personalization: "个性化",
   notifications: "通知",
@@ -35,6 +35,11 @@ const SETTINGS_TITLES = {
   advanced: "诊断与高级设置",
   updates: "版本与更新",
 };
+const chatTimeGapSelect = document.querySelector("#chatTimeGap");
+if (chatTimeGapSelect) {
+  chatTimeGapSelect.value = String(chatTimeGap);
+  chatTimeGapSelect.addEventListener("change",()=>{chatTimeGap=Number(chatTimeGapSelect.value);localStorage.setItem(CHAT_TIME_GAP_KEY,String(chatTimeGap));rebuildMessageTimeline();});
+}
 const chatBubbleStyleSelect = document.querySelector("#chatBubbleStyle");
 chatBubbleStyleSelect.value = chatBubbleStyle;
 chatBubbleStyleSelect.addEventListener("change", () => {
@@ -117,7 +122,7 @@ function activeChatModel() {
     provider_id: providerId,
     profile_id: profile?.id || "",
     model: profile?.model || "",
-    display_name: profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
+    display_name: profile?.display_name || profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
     provider_label: route?.[1] || providerId,
     reasoning_effort: "",
   };
@@ -132,6 +137,18 @@ function updateModelPill() {
   document.querySelector("#modelPill").title = label;
 }
 
+function modelConnectionLabel(config, profile) {
+  const connectionId = item => item.connection_id || item.id;
+  const sameAddress = [...new Set(config.profiles
+    .filter(item => item.base_url === profile.base_url).map(connectionId))].sort();
+  const address = sameAddress.length > 1
+    ? `${profile.base_url} · 连接 ${sameAddress.indexOf(connectionId(profile)) + 1}`
+    : profile.base_url;
+  return [profile.connection_name, address].filter(Boolean).join(" · ");
+}
+
+const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
+
 function availableChatModels() {
   const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
@@ -142,8 +159,9 @@ function availableChatModels() {
       provider_label: "Codex",
     };
   });
-  for (const config of settingsData.filter(item => item.ready && !localCliHint(item.provider_id))) {
+  for (const config of settingsData.filter(item => !localCliHint(item.provider_id))) {
     if (config.provider_id === "claude_code_cli") {
+      if (!config.ready) continue;
       items.push({
         provider_id: config.provider_id,
         model: config.model || "",
@@ -153,53 +171,56 @@ function availableChatModels() {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured) continue;
+      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm")) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
         model: profile.model,
-        display_name: profile.model,
+        display_name: profile.display_name || profile.model,
+        purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
+        connection_label: modelConnectionLabel(config, profile),
       });
     }
   }
   return items;
 }
 
-function summaryModelValue(item) {
-  return JSON.stringify({
+function textModelSelection(value) {
+  return value === "follow"
+    ? {model_provider: "follow", model: "", profile_id: ""}
+    : JSON.parse(value);
+}
+
+function renderTextModelSelect(field, settings, followLabel, items = availableChatModels()) {
+  const selection = item => JSON.stringify({
     model_provider: item.provider_id,
-    model: item.model || "",
+    model: item.profile_id ? "" : item.model || "",
     profile_id: item.profile_id || "",
   });
+  field.replaceChildren(new Option(followLabel, "follow"), ...items.map(item =>
+    new Option([item.provider_label, item.display_name, item.connection_label].filter(Boolean).join(" · "), selection(item)),
+  ));
+  const provider = settings.model_provider || "follow";
+  if (provider === "follow") {
+    field.value = "follow";
+    return;
+  }
+  const matched = items.find(item => item.provider_id === provider
+    && (item.profile_id || "") === (settings.profile_id || "")
+    && ((!settings.model && settings.profile_id) || (item.model || "") === (settings.model || "")));
+  const selected = matched ? selection(matched) : JSON.stringify({
+    model_provider: provider, model: settings.model || "", profile_id: settings.profile_id || "",
+  });
+  if (![...field.options].some(option => option.value === selected)) {
+    field.append(new Option(settings.model ? `先前选择 · ${settings.model}` : "先前选择的模型", selected));
+  }
+  field.value = selected;
 }
 
 function renderSummaryModelSettings() {
   const field = document.querySelector("#summaryModelSelect");
-  if (!field) return;
-  const follow = document.createElement("option");
-  follow.value = "follow";
-  follow.textContent = "跟随当前会话模型";
-  const choices = availableChatModels().map(item => {
-    const option = document.createElement("option");
-    option.value = summaryModelValue(item);
-    option.textContent = item.provider_label + " · " + item.display_name;
-    return option;
-  });
-  field.replaceChildren(follow, ...choices);
-  const configured = {
-    model_provider: summarySettingsData.model_provider || "follow",
-    model: summarySettingsData.model || "",
-    profile_id: summarySettingsData.profile_id || "",
-  };
-  const selected = configured.model_provider === "follow" ? "follow" : JSON.stringify(configured);
-  if (![...field.options].some(option => option.value === selected)) {
-    const missing = document.createElement("option");
-    missing.value = selected;
-    missing.textContent = "先前选择的模型（当前未在模型列表）";
-    field.append(missing);
-  }
-  field.value = selected;
+  if (field) renderTextModelSelect(field, summarySettingsData, "跟随当前会话模型");
 }
 
 document.querySelector("#saveSummaryModel").addEventListener("click", async () => {
@@ -209,9 +230,7 @@ document.querySelector("#saveSummaryModel").addEventListener("click", async () =
   button.disabled = true;
   notice.textContent = "正在保存摘要模型…";
   try {
-    const selection = field.value === "follow"
-      ? {model_provider: "follow", model: "", profile_id: ""}
-      : JSON.parse(field.value);
+    const selection = textModelSelection(field.value);
     // Read the latest settings so this selection never overwrites rules
     // saved from the separate memory-summary screen.
     const original = await fetch(`${API}/app/settings/summary`);
@@ -244,7 +263,7 @@ function renderModelSheet(filter = "") {
   const active = activeChatModel();
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
-  const visible = items.filter(item => `${item.display_name} ${item.provider_label}`.toLocaleLowerCase("zh-CN").includes(query));
+  const visible = items.filter(item => `${item.display_name} ${item.model} ${item.provider_label} ${item.connection_label || ""} ${item.purpose || ""}`.toLocaleLowerCase("zh-CN").includes(query));
   const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
   const efforts = capability?.supported_reasoning_efforts || [];
   const signature = JSON.stringify([query, items.length, active, visible, efforts]);
@@ -262,7 +281,7 @@ function renderModelSheet(filter = "") {
     button.setAttribute("aria-selected", String(selected));
     button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
     button.querySelector("strong").textContent = item.display_name;
-    button.querySelector("small").textContent = item.provider_label;
+    button.querySelector("small").textContent = [item.provider_label, item.connection_label].filter(Boolean).join(" · ");
     button.addEventListener("click", () => selectChatModel(item, button));
     return button;
   }));
@@ -297,6 +316,21 @@ function renderModelSheet(filter = "") {
 }
 
 async function switchChatProvider(item) {
+  if (item.provider_id === "codex") {
+    const response = await fetch(`${API}/app/settings/chat-model`, {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: item.model }),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(result.error || "模型切换失败");
+    chatModelSettings = result.chat_model;
+  }
+  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+    const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
+    if (!response.ok) throw new Error("模型配置切换失败。");
+    settingsData = (await response.json()).claude;
+  }
   if (conversationBound && item.provider_id !== providerId) {
     const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
       method: "PATCH",
@@ -305,33 +339,23 @@ async function switchChatProvider(item) {
     });
     if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换模型。" : "聊天通道切换失败。");
   }
-  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
-    const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
-    if (!response.ok) throw new Error("模型配置切换失败。");
-    settingsData = (await response.json()).claude;
-  }
   const nextAgent = ROUTES.find(([id]) => id === item.provider_id)?.[2] || "codex";
   setRoute(nextAgent, item.provider_id, conversationBound);
 }
 
+let modelSwitchPending = false;
+
 async function selectChatModel(item, button) {
+  if (modelSwitchPending) return;
+  modelSwitchPending = true;
   button.disabled = true;
   try {
     await switchChatProvider(item);
-    if (item.provider_id === "codex") {
-      const response = await fetch(`${API}/app/settings/chat-model`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ model: item.model, reasoning_effort: reasoningForModel(item.model) }),
-      });
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || "模型切换失败");
-      chatModelSettings = result.chat_model;
-    }
-    updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
+  } finally {
+    modelSwitchPending = false;
     button.disabled = false;
   }
 }
@@ -343,7 +367,7 @@ async function saveReasoningEffort(effort, button) {
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: chatModelSettings.model || "", reasoning_effort: effort }),
+      body: JSON.stringify({ reasoning_effort: effort }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "思考强度保存失败");
@@ -388,22 +412,95 @@ function showSettingsCategory(category = "") {
     refreshReplyDiagnostics();
   }
   if (category === "updates") loadMobileUpdates();
-  settingsScrollPositions.set(activeSettingsCategory, document.querySelector("#settingsView").scrollTop);
-  activeSettingsCategory = category;
+  if(currentView()==="settings")settleSurfaceTransition();
+  const previous = activeSettingsCategory;
+  const view = document.querySelector("#settingsView");
+  settingsScrollPositions.set(previous, view.scrollTop);
+  const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
   const update = () => {
+    activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
     document.querySelectorAll("[data-settings-category]").forEach(section => {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
-  if (currentView() === "settings") transitionSurface(update);
+  if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
   else update();
-  requestAnimationFrame(() => {
-    document.querySelector("#settingsView").scrollTop = settingsScrollPositions.get(category) || 0;
-  });
 }
+
+const memoryRecallForm = document.querySelector("#memoryRecallForm");
+const recallModelFields = ["embedding", "reranker"];
+const recallNumberFields = ["min_relevance", "token_budget", "timeout_ms"];
+
+document.querySelector("#resetRecallSimilarity")?.addEventListener("click", () => {
+  const field = memoryRecallForm.elements.min_relevance;
+  field.value = field.defaultValue;
+  document.querySelector("#memoryRecallStatus").textContent = "已恢复默认阈值，请保存设置";
+});
+
+async function loadMemoryRecallSettings() {
+  const fieldset = memoryRecallForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryRecallStatus");
+  fieldset.disabled = true;
+  status.textContent = "加载中…";
+  try {
+    const response = await fetch(`${API}/app/settings/memory-recall`);
+    if (!response.ok) throw new Error("读取记忆检索设置失败");
+    const { memory_recall: saved, connections } = await response.json();
+    const fields = memoryRecallForm.elements;
+    fields.enabled.checked = saved.enabled;
+    fields.scope.value = saved.scope;
+    recallNumberFields.forEach(key => { fields[key].value = saved[key]; });
+    for (const key of recallModelFields) {
+      renderRecallModelSelect(fields[key], key, saved[key], connections);
+    }
+    fieldset.disabled = false;
+    status.textContent = "";
+  } catch (error) { status.textContent = error.message; }
+}
+
+function renderRecallModelSelect(field, kind, stored, connections) {
+  const routeValue = (item, model = "") => JSON.stringify({
+    provider: item.provider, profile_id: item.profile_id || "", model,
+  });
+  const choices = connections.filter(connection => connection.model_kind === kind);
+  field.replaceChildren(
+    new Option(kind === "embedding" ? "仅字面检索" : "关闭 · 使用本地排序", ""),
+    ...choices.map(connection => new Option(memoryModelOptionLabel(connection), routeValue(connection))),
+  );
+  if (!stored) return;
+  const match = choices.find(connection => connection.provider === stored.provider
+    && connection.profile_id === (stored.profile_id || "") && (!stored.model || connection.model === stored.model));
+  const value = match ? routeValue(match) : routeValue(stored, stored.model || "");
+  if (!match) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
+  field.value = value;
+}
+
+memoryRecallForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = memoryRecallForm.elements;
+  const fieldset = memoryRecallForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryRecallStatus");
+  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value };
+  for (const key of recallNumberFields) settings[key] = fields[key].valueAsNumber;
+  for (const key of recallModelFields) {
+    settings[key] = fields[key].value ? JSON.parse(fields[key].value) : null;
+  }
+  fieldset.disabled = true;
+  status.textContent = "正在保存…";
+  try {
+    const response = await fetch(`${API}/app/settings/memory-recall`, {
+      method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(settings),
+    });
+    const result = await response.json();
+    if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "保存失败，请检查设置");
+    status.textContent = "已保存";
+  } catch (error) { status.textContent = error.message; }
+  finally { fieldset.disabled = false; }
+});
 
 function renderModelConnectionOverview() {
   const summary = document.querySelector("#modelCurrentSummary");
@@ -415,12 +512,12 @@ function renderModelConnectionOverview() {
   const activeRoute = ROUTES.find(([id]) => id === providerId);
   const activeName = providerId === "codex" ? "Codex 本地"
     : providerId === "claude_code_cli" ? "Claude Code CLI"
-    : activeProfile?.model || "未配置";
+    : activeProfile ? modelConnectionLabel(activeConfig, activeProfile) : activeConfig?.base_url || "未配置";
   summary.replaceChildren();
   for (const [label, value] of [
     ["接入类型", activeRoute?.[1] || providerId],
-    ["当前配置", activeName],
-    ["当前模型", localCliHint(providerId) || active.model || "默认模型"],
+    ["当前连接", activeName],
+    ["当前模型", localCliHint(providerId) || (active.model && active.display_name) || "默认模型"],
   ]) {
     const field = document.createElement("div");
     field.className = "model-current-field";
@@ -439,10 +536,11 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        const connectionId = profile.connection_id || profile.id;
-        connections.set(connectionId, profile.base_url);
+        const connectionId = id + ":" + (profile.connection_id || profile.id);
+        connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
-          name: profile.model || "未命名模型",
+          name: profile.display_name || profile.model || "未命名模型",
+          sub: [MODEL_KIND_LABELS[profile.model_kind || "llm"], profile.display_name && profile.model, profile.purpose].filter(Boolean).join(" · "),
           current: providerId === id && saved.active_profile_id === profile.id });
       }
     } else {
@@ -480,12 +578,9 @@ function renderModelConnectionOverview() {
       button.append(status);
     }
     button.addEventListener("click", () => {
+      if (settingsProvider.disabled) return;
       settingsProvider.value = profile.provider;
-      showProviderFields();
-      if (profile.id) {
-        document.querySelector("#settingsProfile").value = profile.id;
-        showProfileFields();
-      }
+      showProviderFields(profile.id);
       settingsMessage.textContent = "";
       document.querySelector("#modelProfilesDrawer").open = false;
       document.querySelector("#modelEditDrawer").open = true;
@@ -507,7 +602,11 @@ function renderModelConnectionOverview() {
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
   add.setAttribute("aria-pressed", String(isNew));
-  document.querySelector("#useProvider").disabled = isNew || Boolean(localCliHint(selectedProvider));
+  const selected = settingsData.find(item => item.provider_id === selectedProvider)
+    ?.profiles?.find(profile => profile.id === selectedProfile);
+  const useButton = document.querySelector("#useProvider");
+  useButton.classList.toggle("hidden", Boolean(selected?.model_kind && selected.model_kind !== "llm"));
+  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
 }
 
 function showSettingsProviders() {
@@ -566,7 +665,7 @@ function showChatModelSettings(preferredModel = chatModelSettings.model || "") {
   }
 }
 
-function showProviderFields() {
+function showProviderFields(profileId) {
   apiKey.value = "";
   const provider = settingsProvider.value;
   const api = ["anthropic_compatible", "openai_compatible"].includes(provider);
@@ -589,10 +688,9 @@ function showProviderFields() {
   newOption.value = "";
   newOption.textContent = "＋ 新配置";
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
-  document.querySelector("#settingsProfile").value = config?.active_profile_id || "";
+  document.querySelector("#settingsProfile").value = profileId ?? config?.active_profile_id ?? "";
   showProfileFields();
   settingsMessage.textContent = "";
-  renderModelConnectionOverview();
 }
 
 let sourceModelProfileId = "";
@@ -606,8 +704,20 @@ function showProfileFields() {
   const profile = config?.profiles?.find(item => item.id === document.querySelector("#settingsProfile").value);
   const baseUrl = document.querySelector("#baseUrl");
   baseUrl.value = profile?.base_url || "";
+  document.querySelector("#apiConnectionName").value = profile?.connection_name || "";
+  document.querySelector("#apiModelName").value = profile?.display_name || "";
+  document.querySelector("#apiModelPurpose").value = profile?.purpose || "";
+  document.querySelector("#apiModelKind").value = profile?.model_kind || "llm";
+  document.querySelector("#saveApiConnection").classList.toggle("hidden", !profile);
+  document.querySelector("#saveSettings").textContent = profile ? "保存模型配置" : "保存连接和首个模型";
   baseUrl.readOnly = false;
   apiKey.disabled = false;
+  document.querySelector("#apiConnectionFields").open = !profile;
+  document.querySelector("#apiConnectionFields").classList.remove("hidden");
+  document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(profile) || !isExternalProvider(settingsProvider.value));
+  document.querySelector("#modelEditTitle").textContent = profile ? `编辑模型 · ${profile.display_name || profile.model}`
+    : isExternalProvider(settingsProvider.value) ? "新建 API 连接" : "本机接入设置";
+  document.querySelector("#modelConnectionInfo").textContent = profile ? modelConnectionLabel(config, profile) : "";
   apiModelId.value = profile?.model || "";
   addConnectionModel.classList.toggle("hidden", !profile);
   const model = document.querySelector("#apiModel");
@@ -643,7 +753,6 @@ function isExternalProvider(provider) {
 async function loadSettings() {
   document.querySelector("#useProvider").disabled = true;
   document.querySelector("#saveSettings").disabled = true;
-  document.querySelector("#saveChatModel").disabled = true;
   settingsProvider.disabled = true;
   settingsMessage.textContent = "加载中…";
   loadAvatars().catch(error => {
@@ -669,7 +778,6 @@ async function loadSettings() {
     renderSummaryModelSettings();
     document.querySelector("#useProvider").disabled = false;
     document.querySelector("#saveSettings").disabled = false;
-    document.querySelector("#saveChatModel").disabled = false;
     settingsProvider.disabled = false;
     renderModelConnectionOverview();
   } catch (error) { settingsMessage.textContent = error.message; }
@@ -1272,15 +1380,14 @@ document.querySelector("#manageModels").addEventListener("click", () => {
   closeSurfaceDialog(modelSheet);
   openSettings("chat", "model");
 });
-settingsProvider.addEventListener("change", showProviderFields);
+settingsProvider.addEventListener("change", () => showProviderFields(""));
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
 document.querySelector("#modelNewConfig").addEventListener("click", () => {
+  if (settingsProvider.disabled) return;
   const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
     ? settingsProvider.value : "openai_compatible";
   settingsProvider.value = preferred;
-  showProviderFields();
-  document.querySelector("#settingsProfile").value = "";
-  showProfileFields();
+  showProviderFields("");
   document.querySelector("#modelProfilesDrawer").open = false;
   document.querySelector("#modelEditDrawer").open = true;
   document.querySelector("#baseUrl").focus();
@@ -1312,9 +1419,18 @@ addConnectionModel.addEventListener("click", () => {
   sourceModelProfileId = document.querySelector("#settingsProfile").value;
   document.querySelector("#settingsProfile").value = "";
   document.querySelector("#baseUrl").readOnly = true;
+  document.querySelector("#apiConnectionFields").classList.add("hidden");
+  document.querySelector("#modelEditTitle").textContent = "为此连接添加模型";
+  apiKey.value = "";
   apiKey.disabled = true;
   apiKey.placeholder = "沿用此连接的 Key";
   apiModelId.value = "";
+  document.querySelector("#apiModelName").value = "";
+  document.querySelector("#apiModelPurpose").value = "";
+  document.querySelector("#apiModelKind").value = "llm";
+  document.querySelector("#visionEnabled").checked = false;
+  document.querySelector("#apiStreamEnabled").checked = false;
+  document.querySelector("#saveSettings").textContent = "保存新模型";
   document.querySelector("#apiModel").selectedIndex = -1;
   addConnectionModel.classList.add("hidden");
   settingsMessage.textContent = "选择或输入要添加的模型 ID，保存后可在聊天中切换。";
@@ -1332,15 +1448,16 @@ document.querySelector("#loadModels").addEventListener("click", async () => {
   button.disabled = true;
   const provider = settingsProvider.value;
   const profileId = sourceModelProfileId || document.querySelector("#settingsProfile").value;
-  const baseUrl = document.querySelector("#baseUrl").value;
+  const baseUrl = profileId ? "" : document.querySelector("#baseUrl").value;
+  const requestedKey = profileId ? "" : apiKey.value;
   const stillEditing = () => provider === settingsProvider.value
     && profileId === (sourceModelProfileId || document.querySelector("#settingsProfile").value)
-    && baseUrl === document.querySelector("#baseUrl").value;
+    && (profileId || (baseUrl === document.querySelector("#baseUrl").value && requestedKey === apiKey.value));
   settingsMessage.textContent = "正在获取模型…";
   try {
     const response = await fetch(`${API}/app/settings/claude/${provider}/models`, {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: apiKey.value }),
+      body: JSON.stringify({ profile_id: profileId, base_url: baseUrl, api_key: requestedKey }),
     });
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "获取模型失败");
@@ -1370,9 +1487,7 @@ document.querySelector("#codexStreamEnabled").addEventListener("change", async e
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: chatModelSettings.model || "",
         stream_enabled: checkbox.checked,
-        claude_stream_enabled: chatModelSettings.claude_stream_enabled === true,
       }),
     });
     const result = await response.json();
@@ -1393,8 +1508,6 @@ document.querySelector("#claudeStreamEnabled").addEventListener("change", async 
     const response = await fetch(`${API}/app/settings/chat-model`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        model: chatModelSettings.model || "",
-        stream_enabled: chatModelSettings.stream_enabled === true,
         claude_stream_enabled: checkbox.checked,
       }),
     });
@@ -1548,86 +1661,220 @@ document.querySelector("#detailLoggingToggle").addEventListener("change", async 
     document.querySelector("#usageSettingsStatus").textContent = error.message;
   } finally { element.disabled = false; }
 });
-document.querySelector("#settingsForm").addEventListener("submit", async event => {
+document.querySelector("#settingsForm").addEventListener("submit", event => {
   event.preventDefault();
+  saveModelSettings();
+});
+document.querySelector("#saveApiConnection").addEventListener("click", () => saveModelSettings(true));
+
+async function saveModelSettings(connectionOnly = false) {
+  if (settingsProvider.disabled || modelSwitchPending || !isExternalProvider(settingsProvider.value)) return;
   const save = document.querySelector("#saveSettings");
-  const saveChatModel = document.querySelector("#saveChatModel");
   save.disabled = true;
-  saveChatModel.disabled = true;
   settingsProvider.disabled = true;
   document.querySelector("#useProvider").disabled = true;
   try {
-    if (settingsProvider.value === "codex") {
-      const response = await fetch(`${API}/app/settings/chat-model`, {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          model: currentChatModel(),
-          reasoning_effort: reasoningForModel(currentChatModel() || chatModelSettings.default_model),
-          stream_enabled: document.querySelector("#codexStreamEnabled")?.checked === true,
-          claude_stream_enabled: document.querySelector("#claudeStreamEnabled")?.checked === true,
-        }),
+    const profileId = document.querySelector("#settingsProfile").value;
+    const newConnection = !profileId && !sourceModelProfileId;
+    const body = { profile_id: profileId, source_profile_id: sourceModelProfileId };
+    if (newConnection || connectionOnly) {
+      const name = document.querySelector("#apiConnectionName");
+      if (newConnection && !name.value.trim()) throw new Error("请填写连接名称。");
+      Object.assign(body, {
+        connection_name: name.value.trim(),
+        base_url: document.querySelector("#baseUrl").value,
+        api_key: apiKey.value,
       });
-      const result = await response.json();
-      if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
-      chatModelSettings = result.chat_model;
-      showChatModelSettings();
-      updateModelPill();
-      renderModelConnectionOverview();
-      settingsMessage.textContent = "模型设置已保存。";
-      return;
+    }
+    if (!connectionOnly) {
+      Object.assign(body, {
+        model: apiModelId.value.trim(),
+        display_name: document.querySelector("#apiModelName").value.trim(),
+        purpose: document.querySelector("#apiModelPurpose").value.trim(),
+        model_kind: document.querySelector("#apiModelKind").value,
+        vision_enabled: document.querySelector("#visionEnabled").checked,
+        stream_enabled: document.querySelector("#apiStreamEnabled").checked,
+      });
     }
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ profile_id: document.querySelector("#settingsProfile").value, source_profile_id: sourceModelProfileId, base_url: document.querySelector("#baseUrl").value, api_key: apiKey.value, model: apiModelId.value.trim(), vision_enabled: document.querySelector("#visionEnabled").checked, stream_enabled: document.querySelector("#apiStreamEnabled").checked }),
+      body: JSON.stringify(body),
     });
-    apiKey.value = "";
+    if ("api_key" in body) apiKey.value = "";
     const response = await request;
     const result = await response.json();
     if (!response.ok) throw new Error(response.status === 409 ? "请等回复结束后再修改配置。" : result.error);
     settingsData = result.claude;
     const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
-    const savedId = savedConfig?.profiles?.at(-1)?.id || document.querySelector("#settingsProfile").value;
-    showProviderFields();
-    if (savedId) {
-      document.querySelector("#settingsProfile").value = savedId;
-      showProfileFields();
+    const savedId = profileId || savedConfig?.profiles?.at(-1)?.id || "";
+    if (profileId) {
+      const saved = savedConfig.profiles.find(profile => profile.id === profileId);
+      document.querySelector("#modelConnectionInfo").textContent = modelConnectionLabel(savedConfig, saved);
+      document.querySelector("#modelEditTitle").textContent = `编辑模型 · ${saved.display_name || saved.model}`;
+    } else {
+      showProviderFields(savedId);
     }
-    settingsMessage.textContent = "配置已保存。";
+    updateModelPill();
+    renderSummaryModelSettings();
+    settingsMessage.textContent = connectionOnly ? "连接设置已保存。" : "模型配置已保存。";
   } catch (error) { settingsMessage.textContent = `保存失败：${error.message}`; }
   finally {
-    apiKey.value = "";
     save.disabled = false;
-    saveChatModel.disabled = false;
     settingsProvider.disabled = false;
     document.querySelector("#useProvider").disabled = false;
     renderModelConnectionOverview();
   }
-});
+}
 document.querySelector("#useProvider").addEventListener("click", async () => {
+  if (settingsProvider.disabled || modelSwitchPending) return;
   const nextProvider = settingsProvider.value;
-  const nextAgent = ROUTES.find(([id]) => id === nextProvider)?.[2] || "codex";
+  const profileId = document.querySelector("#settingsProfile").value;
+  modelSwitchPending = true;
+  renderModelConnectionOverview();
   try {
     const unavailable = localCliHint(nextProvider);
     if (unavailable) throw new Error(unavailable);
-    const profileId = document.querySelector("#settingsProfile").value;
-    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && !profileId) {
-      throw new Error("请先保存新配置。");
-    }
-    if (["anthropic_compatible", "openai_compatible"].includes(nextProvider) && profileId) {
-      const profileResponse = await fetch(`${API}/app/settings/claude/${nextProvider}/profiles/${profileId}/use`, { method: "POST" });
-      if (!profileResponse.ok) throw new Error("配置切换失败，请稍后重试。");
-      settingsData = (await profileResponse.json()).claude;
-    }
-    if (conversationBound) {
-      const response = await fetch(`${API}/app/conversations/${encodeURIComponent(conversationId)}`, {
-        method: "PATCH", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ provider_id: nextProvider }),
-      });
-      if (!response.ok) throw new Error(response.status === 409 ? "正在回复，请稍后再切换。" : "切换失败，请稍后重试。");
-    }
-    setRoute(nextAgent, nextProvider, conversationBound);
+    if (isExternalProvider(nextProvider) && !profileId) throw new Error("请先保存新配置。");
+    await switchChatProvider({
+      provider_id: nextProvider, profile_id: profileId,
+      model: nextProvider === "codex" ? currentChatModel() : undefined,
+    });
+    settingsMessage.textContent = "已切换对话模型，下一条回复生效。";
+  } catch (error) {
+    settingsMessage.textContent = error.message;
+  } finally {
+    modelSwitchPending = false;
     renderModelConnectionOverview();
-    settingsMessage.textContent = "已设为当前使用，下一条回复生效。";
-  } catch (error) { settingsMessage.textContent = error.message; }
+  }
 });
 
+
+const memoryOrganizerForm = document.querySelector("#memoryOrganizerForm");
+const conversationOrganizerForm = document.querySelector("#conversationOrganizerForm");
+const organizerPath = "/app/settings/memory-organizer";
+
+async function organizerRequest(path, method = "GET", body) {
+  const response = await fetch(API + path, {
+    method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  const data = await response.json();
+  if (!response.ok) throw new Error(typeof data.detail === "string" ? data.detail : "操作失败，请检查设置");
+  return data;
+}
+
+function memoryModelOptionLabel(connection) {
+  return [connection.display_name || connection.model, connection.connection_name, connection.base_url]
+    .filter(Boolean).join(" · ");
+}
+
+async function loadMemoryOrganizerSettings() {
+  const fields = memoryOrganizerForm.elements;
+  const fieldset = memoryOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryOrganizerStatus");
+  const picker = conversationOrganizerForm.elements.conversation;
+  fieldset.disabled = picker.disabled = true;
+  conversationOrganizerForm.querySelector("fieldset").disabled = true;
+  status.textContent = "加载中…";
+  try {
+    const [{ settings, conversations }] = await Promise.all([
+      organizerRequest(organizerPath), refreshModelPickerSettings(),
+    ]);
+    fields.enabled.checked = settings.enabled;
+    for (const key of ["trigger_tokens", "idle_seconds", "rules"]) fields[key].value = settings[key];
+    const items = availableChatModels();
+    if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
+    renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
+    const selected = picker.value;
+    picker.replaceChildren(...conversations.map(row => new Option(row.title, row.id)));
+    if (conversations.some(row => row.id === selected)) picker.value = selected;
+    fieldset.disabled = false;
+    status.textContent = "";
+    const scope = document.querySelector("#catchupScope");
+    if(scope){const selectedScope=scope.value;scope.replaceChildren(new Option("全部会话",""),...conversations.map(row=>new Option(row.title,row.id)));if(conversations.some(row=>row.id===selectedScope))scope.value=selectedScope;}
+    await updateConversationOrganizer();
+    void loadCatchupStatus(true);
+  } catch (error) { status.textContent = error.message; }
+}
+
+memoryOrganizerForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = memoryOrganizerForm.elements;
+  const fieldset = memoryOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#memoryOrganizerStatus");
+  const selection = textModelSelection(fields.route.value);
+  fieldset.disabled = true;
+  status.textContent = "正在保存…";
+  try {
+    await organizerRequest(organizerPath, "PUT", {
+      enabled: fields.enabled.checked, ...selection,
+      trigger_tokens: fields.trigger_tokens.valueAsNumber, idle_seconds: fields.idle_seconds.valueAsNumber,
+      rules: fields.rules.value,
+    });
+    status.textContent = "已保存";
+  } catch (error) { status.textContent = error.message; }
+  finally { fieldset.disabled = false; }
+});
+
+async function updateConversationOrganizer(method = "GET") {
+  const fields = conversationOrganizerForm.elements;
+  const fieldset = conversationOrganizerForm.querySelector("fieldset");
+  const status = document.querySelector("#conversationOrganizerStatus");
+  const list = document.querySelector("#memoryOrganizerRuns");
+  const id = fields.conversation.value;
+  fieldset.disabled = true;
+  list.replaceChildren();
+  if (!id) {
+    status.textContent = "暂无可整理的会话";
+    return;
+  }
+  fields.conversation.disabled = true;
+  status.textContent = "处理中…";
+  const path = "/app/conversations/" + encodeURIComponent(id) + "/memory-organizer";
+  try {
+    if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
+    if (method === "POST") await organizerRequest(path, method);
+    const { instructions, runs } = await organizerRequest(path);
+    if (method !== "POST") fields.instructions.value = instructions;
+    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败" };
+    for (const run of runs) {
+      const item = document.createElement("li");
+      const time = new Date(run.finished_at || run.started_at || run.queued_at).toLocaleString();
+      item.textContent = time + " · " + (labels[run.status] || run.status);
+      if (run.status === "succeeded") item.textContent += " · " + run.processed_count + " 轮对话，" + run.changed_count + " 条记忆变更";
+      if (run.error) item.textContent += " · " + run.error;
+      list.append(item);
+    }
+    status.textContent = method === "PUT" ? "已保存" : method === "POST" ? "已提交整理请求" : runs.length ? "" : "暂无整理记录";
+  } catch (error) {
+    status.textContent = error.message;
+    if (method === "GET") fields.instructions.value = "";
+  } finally {
+    fieldset.disabled = false;
+    fields.conversation.disabled = false;
+  }
+}
+
+conversationOrganizerForm?.elements.conversation.addEventListener("change", () => updateConversationOrganizer());
+conversationOrganizerForm?.elements.refresh.addEventListener("click", () => updateConversationOrganizer());
+conversationOrganizerForm?.elements.run.addEventListener("click", () => updateConversationOrganizer("POST"));
+conversationOrganizerForm?.addEventListener("submit", event => {
+  event.preventDefault();
+  updateConversationOrganizer("PUT");
+});
+
+async function loadCatchupStatus(loadLimit=false,action=""){
+  const status=document.querySelector("#catchupStatus"),limit=document.querySelector("#catchupLimit"),progress=document.querySelector("#catchupProgress");if(!status||!limit)return;
+  const controls=["catchupStart","catchupPause","catchupResume","catchupRefresh"].map(id=>document.querySelector("#"+id));
+  if(action)controls.forEach(b=>b.disabled=true);
+  try{
+    const r=await fetch(API+"/app/memory-center/catchup",{method:action?"POST":"GET",headers:{"Content-Type":"application/json"},...(action?{body:JSON.stringify({action,...(action==="pause"?{}:{daily_limit:limit.valueAsNumber}),conversation_id:document.querySelector("#catchupScope").value})}:{})});
+    const data=await r.json();if(!r.ok)throw Error(data.detail||"无法读取追赶状态");
+    if(loadLimit)limit.value=data.daily_limit;
+    progress.max=Math.max(1,data.total);progress.value=data.done;
+    status.textContent=(data.running?"正在整理一批":data.pending===0?(data.started?"已完成当前范围":"尚未开始"):!data.enabled?"已暂停":data.used_24h>=data.daily_limit?"已达到24小时额度":"等待 / 追赶中")+" · "+data.done+"/"+data.total+"轮 · 未纳入 "+data.available+"轮 · 24小时 "+data.used_24h+"/"+data.daily_limit+"批"+(data.error?" · "+data.error:"");
+    controls[1].disabled=!data.enabled;controls[2].disabled=!data.started||data.enabled||!data.pending;controls[0].disabled=false;controls[3].disabled=false;
+  }catch(e){status.textContent=e.message;controls.forEach(b=>b.disabled=false);}
+}
+for(const [id,action] of [["catchupStart","start"],["catchupPause","pause"],["catchupResume","resume"],["catchupRefresh",""]]){
+  document.querySelector("#"+id)?.addEventListener("click",()=>loadCatchupStatus(!action,action));
+}

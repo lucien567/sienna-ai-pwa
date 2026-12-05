@@ -7,7 +7,7 @@ STATE="$HOME_DIR/run"
 mkdir -p "$STATE"
 chmod 700 "$HOME_DIR" "$STATE"
 exec 9>"$STATE/service.lock"
-flock -n 9 || { echo "Sienna Home is already running" >&2; exit 1; }
+flock -w 10 9 || { echo "Sienna Home is already running" >&2; exit 1; }
 exec >>"$STATE/supervisor.log" 2>&1
 
 # Optional shell configuration is kept outside the checkout.
@@ -91,13 +91,16 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 0' HUP INT TERM
 printf '%s\n' "$$" >"$STATE/supervisor.pid"
-"$PYTHON" -c 'import os; from server.reading import ReadingLibrary; from server.reading_mcp import create_app; p=os.environ["SIENNA_DB_PATH"]; create_app(p, os.environ["READING_MCP_TOKEN"]); ReadingLibrary(p).initialize()'
-"$PYTHON" -m uvicorn server.main:app --host 127.0.0.1 --port "$SIENNA_MOBILE_LOCAL_PORT" --no-proxy-headers >"$STATE/web.log" 2>&1 &
+# The supervisor owns the lifecycle lock; launched services must not inherit it.
+"$PYTHON" -c 'import os; from server.reading import ReadingLibrary; from server.reading_mcp import create_app; p=os.environ["SIENNA_DB_PATH"]; create_app(p, os.environ["READING_MCP_TOKEN"]); ReadingLibrary(p).initialize()' 9>&-
+# Allow active requests to drain while leaving time for cleanup within the stop script's 10-second lock wait.
+"$PYTHON" -m uvicorn server.main:app --host 127.0.0.1 --port "$SIENNA_MOBILE_LOCAL_PORT" \
+    --no-proxy-headers --timeout-graceful-shutdown 5 >"$STATE/web.log" 2>&1 9>&- &
 web_pid=$!
-"$PYTHON" -m server.reading_mcp >"$STATE/mcp.log" 2>&1 &
+"$PYTHON" -m server.reading_mcp >"$STATE/mcp.log" 2>&1 9>&- &
 mcp_pid=$!
 while kill -0 "$web_pid" 2>/dev/null && kill -0 "$mcp_pid" 2>/dev/null; do
-    sleep 1
+    sleep 1 9>&-
 done
 echo "A service exited; check $STATE/web.log and mcp.log"
 exit 1
