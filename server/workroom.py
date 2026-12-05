@@ -345,11 +345,11 @@ class Workroom:
         session["pending_approval"] = (
             {"id": run.approval_id, "command": run.command, "purpose": command_purpose(run.command),
              "can_remember": session_command(run.command) is not None}
-            if run and run.command and not run.stop.is_set() else None
+            if run and run.command and not run.approval.done() and not run.stop.is_set() else None
         )
         session["pending_question"] = (
             {"id": run.approval_id, "questions": run.questions}
-            if run and run.questions and not run.stop.is_set() else None
+            if run and run.questions and not run.approval.done() and not run.stop.is_set() else None
         )
         session["events"] = self._events(session_id, after)
         return session
@@ -501,6 +501,10 @@ class Workroom:
             try:
                 with self.db() as db:
                     self._append(db, session_id, kind, payload)
+                # An approval may be requested while the user is away. Keep it
+                # pending until the user decides or the run is stopped.
+                if kind == "approval":
+                    return await run.approval
                 return await asyncio.wait_for(run.approval, timeout=90)
             except TimeoutError:
                 return None

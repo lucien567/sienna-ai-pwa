@@ -8,6 +8,8 @@ const script = await readFile(new URL("./workroom/workroom.js", import.meta.url)
 function workroom(initialPreference) {
   let preference = initialPreference;
   const nodes = new Map();
+  const pageEvents = {};
+  const documentEvents = {};
   const element = () => ({
     hidden: true, open: false, dataset: {}, children: [], listeners: {},
     addEventListener(name, callback) { this.listeners[name] = callback; },
@@ -29,6 +31,8 @@ function workroom(initialPreference) {
     URLSearchParams,
     location: { search: "" },
     document: {
+      hidden: false,
+      addEventListener(name, callback) { documentEvents[name] = callback; },
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, element());
         return nodes.get(id);
@@ -40,7 +44,10 @@ function workroom(initialPreference) {
       getItem: () => preference,
       setItem: (_key, value) => { preference = value; },
     },
-    window: { getSelection: () => "", confirm: () => false },
+    window: {
+      getSelection: () => "", confirm: () => false,
+      addEventListener(name, callback) { pageEvents[name] = callback; },
+    },
     clearTimeout() {},
     setTimeout: callback => { callback(); return 1; },
     matchMedia: () => ({ matches: true }),
@@ -52,7 +59,7 @@ function workroom(initialPreference) {
   node("history").dataset.drawerSide = "left";
   node("tools-menu").dataset.drawerSide = "right";
   node("workspace").hidden = false;
-  return { realm, node, getPreference: () => preference };
+  return { realm, node, pageEvents, documentEvents, getPreference: () => preference };
 }
 
 test("tool permission is on by default and stores a user's decision to turn it off", () => {
@@ -153,4 +160,48 @@ test("each turn replays a collapsed development process with visible replies and
   assert.match(processes[0].children[1].children[2].textContent, /working tree clean/);
   assert.equal(transcript.find(element => element.dataset.role === "assistant").children[0].textContent, "Pi");
   assert.equal(transcript.find(element => element.className === "workroom-blocker").textContent, "无法运行");
+});
+
+test("returning to the workroom restores a pending approval and then catches up to completion", async () => {
+  const { realm, node, documentEvents, pageEvents } = workroom();
+  const calls = [], streams = [];
+  const approval = { id: "approval-1", command: "git status --short" };
+  const details = [
+    { status: "running", events: [{ id: 2, type: "approval", text: approval.command }], pending_approval: approval },
+    { status: "completed", events: [{ id: 3, type: "approval_result" }, { id: 4, type: "status", text: "completed" }],
+      pending_approval: null },
+  ];
+  realm.fetch = async (url, options) => {
+    calls.push([url, options]);
+    const payload = options.method === "GET" ? details.shift() : { ok: true };
+    return { ok: true, json: async () => payload };
+  };
+  realm.EventSource = class {
+    constructor(url) { this.url = url; streams.push(this); }
+    close() { this.closed = true; }
+  };
+  runInNewContext(`cursor = 1; config = { sessions: [], projects: [], channels: {} };
+    current = { id: "session", agent: "pi", status: "running" };
+    connectStream(current.id); bindWorkroomLifecycle();`, realm);
+  realm.document.hidden = true;
+  documentEvents.visibilitychange();
+  assert.equal(streams[0].closed, true);
+  assert.equal(calls.length, 0);
+
+  realm.document.hidden = false;
+  await documentEvents.visibilitychange();
+  assert.equal(calls[0][0], "/relay/workroom/sessions/session?after=1");
+  assert.equal(streams[1].url, "/relay/workroom/sessions/session/events?after=2");
+  assert.equal(node("approval").hidden, false);
+  assert.equal(node("approval-command").textContent, approval.command);
+  await node("approve").listeners.click();
+  assert.deepEqual(JSON.parse(calls[1][1].body), { allow: true, remember: false, id: approval.id });
+
+  pageEvents.pagehide();
+  await pageEvents.pageshow({ persisted: true });
+  assert.equal(calls[2][0], "/relay/workroom/sessions/session?after=2");
+  assert.equal(streams[1].closed, true);
+  assert.equal(streams.length, 2);
+  assert.equal(node("approval").hidden, true);
+  assert.equal(node("task-result").hidden, false);
 });

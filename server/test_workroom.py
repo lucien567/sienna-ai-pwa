@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI
 
 from server.test_auth import asgi_request
-from server.workroom import Workroom, workroom_router
+from server.workroom import Approval, Prompt, SessionCreate, Workroom, workroom_router
 from server.workroom_agents import _codex, _codex_thread_params
 from server.integrations import ProviderError
 
@@ -371,6 +371,39 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             history = await client("GET", session + "/events")
             self.assertIn('"text": "completed"', history.text)
             self.assertNotIn("test-private-answer", history.text)
+
+    async def test_run_can_continue_and_request_approval_after_event_stream_closes(self):
+        background, waiting = asyncio.Event(), asyncio.Event()
+        workroom = Workroom(self.state, None, single_project=self.project)
+        session = await workroom.create(SessionCreate(project=self.project.name, model="test"))
+        session_id = session["id"]
+
+        async def runner(session, project, prompt, tools, models, emit, stop, state_dir, approve):
+            await background.wait()
+            await emit("log", "ran while disconnected")
+            waiting.set()
+            approved = await approve("git status --short")
+            await emit("assistant", "finished" if approved else "denied")
+
+        with patch("server.workroom.run_agent", runner):
+            await workroom.prompt(session_id, Prompt(text="check status", allow_tools=True))
+            try:
+                stream = workroom.stream(session_id, 0)
+                self.assertIn("id: 1", await anext(stream))
+                await stream.aclose()
+                background.set()
+                await asyncio.wait_for(waiting.wait(), 1)
+
+                resumed = workroom.detail(session_id, after=1)
+                self.assertEqual(resumed["status"], "running")
+                self.assertEqual([event["type"] for event in resumed["events"]], ["log", "approval"])
+                approval = resumed["pending_approval"]
+                workroom.approve(session_id, Approval(id=approval["id"], allow=True))
+                events = [event async for event in workroom.stream(session_id, resumed["cursor"])]
+                self.assertIn('"text": "finished"', "".join(events))
+                self.assertEqual(workroom.detail(session_id)["status"], "completed")
+            finally:
+                await workroom.shutdown()
 
     async def test_approval_can_only_grant_the_current_command(self):
         waiting = asyncio.Event()

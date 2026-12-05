@@ -23,6 +23,7 @@ const statusLabels = {
 };
 const channelLabels = { official: "Codex 官方账号", responses: "第三方 Responses API" };
 const terminalStates = new Set(["completed", "failed", "stopped", "idle"]);
+const sessionPreference = "sienna-workroom-session";
 
 let config;
 let responseModels = [];
@@ -30,6 +31,7 @@ let current;
 let selection = 0;
 let pending = false;
 let stream;
+let connectionRevision = 0;
 let retry;
 let cursor = 0;
 let lastMessage;
@@ -541,6 +543,8 @@ async function resolveInteraction(id, eventId, type) {
 }
 
 function disconnectStream() {
+  ++connectionRevision;
+  interactionEventId = undefined;
   stream?.close();
   stream = undefined;
   clearTimeout(retry);
@@ -548,6 +552,7 @@ function disconnectStream() {
 
 function connectStream(id) {
   disconnectStream();
+  if (document.hidden) return;
   const source = new EventSource(`/relay/workroom${sessionPath(id)}/events?after=${cursor}`);
   stream = source;
   source.onmessage = event => {
@@ -581,19 +586,35 @@ function connectStream(id) {
 }
 
 async function refreshAndConnect(id) {
+  disconnectStream();
   const revision = selection;
+  const connection = connectionRevision;
   try {
     const detail = await api(`${sessionPath(id)}?after=${cursor}`);
-    if (selection !== revision || current?.id !== id) return;
+    if (selection !== revision || connection !== connectionRevision || current?.id !== id) return;
     applyDetail(detail, false);
-    if (current.status === "completed") clearReplyError();
-    if (!terminalStates.has(current.status)) connectStream(id);
-    else showTaskResult(current.status === "completed");
+    clearReplyError();
+    if (!terminalStates.has(current.status)) {
+      connectStream(id);
+    } else {
+      showTaskResult(current.status === "completed" && detail.events.length > 0);
+    }
   } catch (error) {
-    if (selection !== revision || current?.id !== id) return;
+    if (selection !== revision || connection !== connectionRevision || current?.id !== id) return;
     displayError(error, error.status === 401, true);
     if (error.status !== 401 && error.status !== 404) retry = setTimeout(() => refreshAndConnect(id), 3500);
   }
+}
+
+function bindWorkroomLifecycle() {
+  const restore = () => {
+    if (current && !document.hidden) return refreshAndConnect(current.id);
+  };
+  document.addEventListener("visibilitychange", () => document.hidden ? disconnectStream() : restore());
+  window.addEventListener("pagehide", disconnectStream);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) return restore();
+  });
 }
 
 function resetFiles() {
@@ -767,6 +788,7 @@ async function openSession(id) {
   const url = new URL(location.href);
   url.searchParams.set("session", id);
   history.replaceState(null, "", url);
+  try { sessionStorage.setItem(sessionPreference, id); } catch { /* The URL still identifies the session. */ }
 }
 
 function newSession() {
@@ -1416,6 +1438,7 @@ function updateResponsesSettings(settings) {
 }
 
 async function boot() {
+  bindWorkroomLifecycle();
   try {
     try {
       config = await api("/bootstrap");
@@ -1435,7 +1458,12 @@ async function boot() {
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
     newSession();
-    const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
+    let remembered;
+    try { remembered = sessionStorage.getItem(sessionPreference); } catch { /* Storage can be disabled. */ }
+    const recent = config.sessions.find(item => item.id === id)
+      ?? config.sessions.find(item => !terminalStates.has(item.status))
+      ?? config.sessions.find(item => item.id === remembered)
+      ?? config.sessions[0];
     if (recent) await openSession(recent.id);
     else if (!config.channels.official && !config.channels.responses) {
       displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));
