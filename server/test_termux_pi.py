@@ -6,8 +6,8 @@ from unittest.mock import patch
 import httpx
 
 from server.integrations import LocalExecutor
-from server.workroom_agents import pi_model_options
-from server.workroom_pi_transport import pi_api_transport
+from server.termux_pi import pi_model_options
+from server.termux_pi_transport import pi_api_transport
 
 
 class StandalonePiTest(unittest.IsolatedAsyncioTestCase):
@@ -20,7 +20,7 @@ class StandalonePiTest(unittest.IsolatedAsyncioTestCase):
                     "model": "fixture-chat",
                 },
             })
-            models = await pi_model_options(executor, prefer_active=True)
+            models = await pi_model_options(executor)
         self.assertEqual([model["model"] for model in models], ["fixture-chat"])
 
 
@@ -60,3 +60,15 @@ class PiApiTransportTest(unittest.IsolatedAsyncioTestCase):
                 else:
                     self.assertEqual(upstream[0].url.path, "/v1/chat/completions")
                 self.assertNotEqual(token, "upstream-secret")
+
+class PiStreamCompatibilityTest(unittest.TestCase):
+    def test_splits_independent_packets_but_preserves_multiline_json(self):
+        from server.termux_pi_transport import _normalize_event
+
+        adjacent_packets = [b'data: {"choices":[]}\r\n', b'data: {"choices":[{}]}\r\n', b'\r\n']
+        multiline_json = [b'data: {\n', b'data: "choices":[]\n', b'data: }\n', b'\n']
+        self.assertEqual(
+            _normalize_event(adjacent_packets),
+            b'data: {"choices":[]}\n\ndata: {"choices":[{}]}\n\n',
+        )
+        self.assertEqual(_normalize_event(multiline_json), b"".join(multiline_json))

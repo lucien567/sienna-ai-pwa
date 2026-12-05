@@ -115,38 +115,28 @@ proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-readi
 
 ## 开发工作间
 
-手机首页的「开发工作间」使用每个项目自己的开发会话。默认项目目录是 Debian 的
-`~/.local/share/sienna-home/projects/`，其直接子目录会显示在项目选择器中。
-把需要编辑的仓库检出到其中一个子目录。可以用私有的 `config` 文件设置
-`WORKROOM_PROJECTS_ROOT` 来更换这个目录。正式运行的代码、模型配置和数据
-应保持在项目目录之外。
+手机首页的「开发工作间」使用 Codex App Server，与 Termux 原生 Codex 共用实际的
+`/data/data/com.termux/files/home/sienna-home-dev` Git 工作树。手机启动脚本从
+Termux 安装路径推导该目录。路径有变化时，在服务的私有 `config` 里设置
+`WORKROOM_PROJECT_ROOT` 为实际 `sienna-home-dev` 的绝对路径。正式运行检出、
+预览和数据目录各自隔离。开始新任务前获取最新的 `origin/main`，并检查分支和本地修改。
 
-在 Termux 安装官方 Pi Coding Agent。需要 Node.js 22.19 或更高版本：
+新会话可选择「官方账号」或「第三方 Responses API」。官方账号使用 Termux 已登录的
+Codex 配置。第三方渠道从服务的私有 `config` 读取 `WORKROOM_RESPONSES_BASE_URL`
+和 `WORKROOM_RESPONSES_API_KEY`，更改配置后重启网页服务。Base URL 指向提供
+`/v1/models` 与 `/v1/responses` 的服务，例如 `https://provider.example/v1`。
+在工作间选择该渠道后点「获取模型」，再选择模型与思考强度。已有 Codex 会话可在原渠道
+切换模型和思考强度。此前的 Pi 会话保留为历史记录，可查看对话和图片。
 
-```sh
-npm install --prefix "$HOME/.local/share/sienna-pi" @earendil-works/pi-coding-agent@1.7.0
-```
-
-重新启动小家，Pi 会读取小家已保存的兼容 API 模型配置。若安装在别处，
-可在小家的私有配置文件里设置 `PI_BIN`。Codex 可使用之前登录的 Termux
-配置。工作间的任务、会话和工具日志单独保存。
-
-可在手机服务的本机 `config` 中设置 `WORKROOM_PROJECT_ROOT`，指定
-`WORKROOM_PROJECTS_ROOT` 下一个实际项目目录的绝对路径。重启网页服务后，
-Codex 和 Pi 新会话会默认选中该项目，已有会话沿用各自的项目。开始新任务前，
-获取最新的 `origin/main` 并检查项目分支和本地修改。
-
-开发工具需在每轮任务中主动启用。Pi 的文件工具限定于当前项目，命令会显示
-原文并要求逐条确认。Codex 的可写沙箱根为当前项目，原生 Shell 保持关闭；
-命令仍通过工作间逐条审批。批准的命令以手机上 Termux 的普通权限执行，只批准你
-理解和信任的命令。内置网页预览用于静态 HTML，隔离脚本和外部网络。
+开发工具从每轮的工具开关启用。Codex 的可写沙箱根为当前工作树，原生 Shell 保持关闭。
+命令通过工作间逐条审批，以手机上 Termux 的普通权限执行。内置静态 HTML 预览隔离脚本
+和外部网络。
 
 Git 面板的提交、推送和新建草稿 PR 要分别操作。推送与 PR 需要开发进程具有
 对应 GitHub 仓库的授权。小家会保留已有 Git 配置，不要求把凭据填入网页。
 
 手机启动脚本会在 Termux 的 `~/.config/gh` 存在时将它作为 `GH_CONFIG_DIR` 传给
 Debian 中受控的 `gh`/Git 子进程，不会复制令牌，也不会开放整个 Termux HOME。
-Codex CLI 和 Pi 可在本轮勾选工具后写入当前项目；Codex 写沙箱的可写根仅为当前项目。
 Shell 仍须逐条批准，网络/GitHub 写入也只在批准的命令或确认的 Git 面板操作中进行。
 若授权检查失败，请回到 Termux 执行
 `gh auth login --hostname github.com --web`，按提示完成授权并重启小家；不要在网页粘贴令牌。

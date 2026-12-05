@@ -95,7 +95,7 @@ def _private_path(path):
                 ".obsidian", "user_uploads",
                 "provider-settings", "provider_settings",
             }
-            or part in PRIVATE_NAMES
+            or part.endswith(".git") or part in PRIVATE_NAMES
             or PRIVATE_FILE.search(part)
             or part == ".env" or part.startswith(".env.")
             or part.startswith(("provider-settings.", "provider_settings."))

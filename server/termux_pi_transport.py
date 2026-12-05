@@ -55,10 +55,6 @@ class _TurnRelay(uvicorn.Server):
         return nullcontext()
 
 
-def pi_openai_transport(base_url, api_key):
-    return pi_api_transport(base_url, api_key)
-
-
 @asynccontextmanager
 async def pi_api_transport(base_url, api_key, *, anthropic=False):
     import httpx

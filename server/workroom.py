@@ -22,7 +22,8 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
 from server.attachments import AttachmentStore
-from server.workroom_agents import PiRunError, agent_options, run_agent
+from server.integrations import ProviderError
+from server.workroom_agents import agent_options, responses_config, run_agent
 from server.workroom_tools import command_purpose
 
 
@@ -50,7 +51,8 @@ SECRET_TEXT = re.compile(
 
 class SessionCreate(BaseModel):
     project: str = Field(min_length=1, max_length=100)
-    agent: Literal["codex", "pi"]
+    agent: Literal["codex"] = "codex"
+    channel: Literal["official", "responses"] = "official"
     model: str = Field(default="", max_length=250)
     reasoning: REASONING = ""
 
@@ -82,24 +84,41 @@ class ActiveRun:
 
 
 def _private_name(name: str) -> bool:
-    return name.startswith(".") or name.casefold() in PRIVATE_NAMES or bool(PRIVATE_FILE.search(name))
+    return (name.startswith(".") or name.casefold().endswith(".git")
+            or name.casefold() in PRIVATE_NAMES or bool(PRIVATE_FILE.search(name)))
 
 
 def _unavailable() -> HTTPException:
     return HTTPException(404, "Project path unavailable")
 
 
+def development_project(value, protected=()) -> Path | None:
+    if not value:
+        return None
+    candidate = Path(value)
+    path = candidate.resolve()
+    if not candidate.is_absolute() or candidate.is_symlink() or path.name != "sienna-home-dev":
+        return None
+    if not ((path / ".git" / "HEAD").is_file() or (path / ".git").is_file()):
+        return None
+    for item in protected:
+        blocked = Path(item).resolve()
+        if path.is_relative_to(blocked) or blocked.is_relative_to(path):
+            return None
+    return path
+
+
 class Workroom:
-    def __init__(self, state_dir: Path, projects_root: Path | None, executor, *,
+    def __init__(self, state_dir: Path, executor, *,
                  single_project: Path | None = None, private_paths=()):
         self.state_dir = state_dir.resolve()
-        self.projects_root = projects_root.resolve() if projects_root else None
-        self.single_project = single_project.resolve() if single_project else None
+        self.single_project = single_project
         self.executor = executor
         self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
         self.active = {}
         self.image_stores = {}
         self.mutation_lock = Lock()
+        self._init_lock = Lock()
         self._initialized = False
 
     @contextmanager
@@ -107,38 +126,34 @@ class Workroom:
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         with closing(sqlite3.connect(self.state_dir / "workroom.sqlite3")) as db, db:
             db.row_factory = sqlite3.Row
-            if not self._initialized:
-                db.executescript("""
-                    CREATE TABLE IF NOT EXISTS workroom_session (
-                        id TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL,
-                        model TEXT NOT NULL, reasoning TEXT NOT NULL, title TEXT NOT NULL,
-                        status TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
-                    );
-                    CREATE TABLE IF NOT EXISTS workroom_event (
-                        session_id TEXT NOT NULL, id INTEGER NOT NULL, type TEXT NOT NULL,
-                        text TEXT NOT NULL, PRIMARY KEY(session_id, id)
-                    );
-                """)
-                db.execute("UPDATE workroom_session SET status = 'stopped' WHERE status = 'running'")
-                db.commit()
-                self._initialized = True
+            with self._init_lock:
+                if not self._initialized:
+                    db.executescript("""
+                        CREATE TABLE IF NOT EXISTS workroom_session (
+                            id TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL,
+                            model TEXT NOT NULL, reasoning TEXT NOT NULL, title TEXT NOT NULL,
+                            status TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0,
+                            channel TEXT NOT NULL DEFAULT 'official'
+                        );
+                        CREATE TABLE IF NOT EXISTS workroom_event (
+                            session_id TEXT NOT NULL, id INTEGER NOT NULL, type TEXT NOT NULL,
+                            text TEXT NOT NULL, PRIMARY KEY(session_id, id)
+                        );
+                    """)
+                    columns = {row["name"] for row in db.execute("PRAGMA table_info(workroom_session)")}
+                    if "channel" not in columns:
+                        db.execute("ALTER TABLE workroom_session ADD COLUMN channel TEXT NOT NULL DEFAULT 'official'")
+                    db.execute("UPDATE workroom_session SET status = 'stopped' WHERE status = 'running'")
+                    db.commit()
+                    self._initialized = True
             yield db
 
     def is_private(self, path: Path) -> bool:
         return any(path.is_relative_to(private) for private in self.private_paths)
 
     def projects(self) -> dict[str, Path]:
-        if self.projects_root and self.projects_root.is_dir():
-            candidates = self.projects_root.iterdir()
-        elif self.single_project:
-            candidates = (self.single_project,)
-        else:
-            candidates = ()
-        return {
-            path.name: path for path in candidates
-            if 0 < len(path.name) <= 100 and path.name.isprintable() and not _private_name(path.name)
-            and not path.is_symlink() and path.is_dir() and not self.is_private(path)
-        }
+        path = development_project(self.single_project, self.private_paths)
+        return {path.name: path} if path else {}
 
     def _project(self, project_id: str) -> Path:
         path = self.projects().get(project_id)
@@ -147,7 +162,9 @@ class Workroom:
         return path
 
     def project(self, session_id: str) -> Path:
-        return self._project(self.session(session_id)["project"])
+        session = self.session(session_id)
+        self._require_codex(session)
+        return self._project(session["project"])
 
     def session(self, session_id: str) -> dict:
         with self.db() as db:
@@ -157,7 +174,7 @@ class Workroom:
         return dict(row)
 
     async def bootstrap(self) -> dict:
-        agents, models = await agent_options(self.executor)
+        channels, models = await agent_options()
         with self.db() as db:
             sessions = [dict(row) for row in db.execute(
                 "SELECT * FROM workroom_session ORDER BY rowid DESC LIMIT 200"
@@ -167,39 +184,63 @@ class Workroom:
         return {
             "projects": [{"id": item, "name": item} for item in sorted(projects, key=str.casefold)],
             "default_project": default_project,
-            "agents": agents,
-            "models": [{key: model[key] for key in ("id", "label", "agent", "reasoning", "vision_enabled") if key in model}
+            "channels": channels,
+            "models": [{key: model[key] for key in ("id", "label")}
                        for model in models],
             "sessions": sessions,
         }
 
+    async def response_models(self) -> list[dict]:
+        connection = responses_config()
+        if connection is None:
+            raise HTTPException(503, "请先配置工作间 Responses API")
+        try:
+            ids = await self.executor.list_models(
+                "openai_compatible", *connection, profile_id="", follow_redirects=False,
+            )
+        except ProviderError:
+            raise HTTPException(502, "无法获取 Responses API 模型，请检查地址、密钥或服务状态") from None
+        key = connection[1]
+        return [{"id": model, "label": model} for model in ids
+                if len(model) <= 250 and model.isprintable() and key not in model]
+
     @staticmethod
-    def _select_model(agent, model, agents, models) -> str:
-        if not agents.get(agent):
-            raise HTTPException(503, "Workroom agent unavailable")
-        for option in models:
-            if option["agent"] == agent and (not model or option["id"] == model):
-                return option["id"]
-        raise HTTPException(422, "Workroom model unavailable")
+    def _select_model(channel, model, channels, models) -> str:
+        if not channels.get(channel):
+            raise HTTPException(503, "Codex 渠道当前不可用")
+        if channel == "responses":
+            if model and model.isprintable() and model == model.strip():
+                return model
+        else:
+            for option in models:
+                if not model or option["id"] == model:
+                    return option["id"]
+        raise HTTPException(422, "请选择可用的工作间模型")
+
+    @staticmethod
+    def _require_codex(session):
+        if session["agent"] != "codex":
+            raise HTTPException(409, "此 Pi 会话仅供查阅，请新建 Codex 会话")
 
     async def create(self, request: SessionCreate) -> dict:
         self._project(request.project)
-        agents, models = await agent_options(self.executor)
-        model = self._select_model(request.agent, request.model, agents, models)
+        channels, models = await agent_options()
+        model = self._select_model(request.channel, request.model, channels, models)
         session_id = uuid.uuid4().hex
         with self.db() as db:
             db.execute(
-                "INSERT INTO workroom_session (id, project, agent, model, reasoning, title, status)"
-                " VALUES (?, ?, ?, ?, ?, ?, 'idle')",
-                (session_id, request.project, request.agent, model, request.reasoning, request.project),
+                "INSERT INTO workroom_session (id, project, agent, model, reasoning, title, status, channel)"
+                " VALUES (?, ?, 'codex', ?, ?, ?, 'idle', ?)",
+                (session_id, request.project, model, request.reasoning, request.project, request.channel),
             )
         return self.session(session_id)
 
     async def update(self, session_id: str, request: SessionUpdate) -> dict:
         session = self.session(session_id)
+        self._require_codex(session)
         if request.model is not None:
-            agents, models = await agent_options(self.executor)
-            model = self._select_model(session["agent"], request.model, agents, models)
+            channels, models = await agent_options()
+            model = self._select_model(session["channel"], request.model, channels, models)
         if session_id in self.active:
             raise HTTPException(409, "Workroom session is running")
         session = self.session(session_id)
@@ -287,17 +328,15 @@ class Workroom:
 
     async def prompt(self, session_id: str, request: Prompt) -> dict:
         session = self.session(session_id)
+        self._require_codex(session)
         project = self._project(session["project"])
         prompt = request.text.strip()
         if not prompt and not request.images:
             raise HTTPException(422, "Workroom prompt is empty")
-        agents, models = await agent_options(self.executor)
-        session = self.session(session_id)
-        self._select_model(session["agent"], session["model"], agents, models)
-        selected = next(item for item in models if item["id"] == session["model"] and item["agent"] == session["agent"])
-        if request.images and selected["agent"] == "pi" and not selected.get("vision_enabled"):
-            raise HTTPException(422, "当前 Pi 模型未启用图片输入")
+        channels, models = await agent_options()
         images = await asyncio.to_thread(self.resolve_images, session_id, request.images)
+        session = self.session(session_id)
+        self._select_model(session["channel"], session["model"], channels, models)
         if not self.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
         try:
@@ -403,10 +442,10 @@ class Workroom:
         except asyncio.CancelledError:
             status = "stopped"
             raise
-        except PiRunError as exc:
-            await emit("error", str(exc))
         except Exception:
-            await emit("error", "The workroom agent could not complete this turn.")
+            hint = ("请检查 Responses API 连接、额度及模型。" if session["channel"] == "responses"
+                    else "请检查 Codex 登录、模型及工作区权限。")
+            await emit("error", f"Codex 未能完成任务。{hint}")
         finally:
             for kind, suffix in buffered.items():
                 store(kind, "[redacted]" if len(suffix) >= 4 else suffix)
@@ -528,6 +567,10 @@ def workroom_router(workroom: Workroom) -> APIRouter:
     async def bootstrap():
         return await workroom.bootstrap()
 
+    @router.get("/responses/models")
+    async def response_models():
+        return await workroom.response_models()
+
     @router.post("/sessions")
     async def create(request: SessionCreate):
         return await workroom.create(request)
@@ -546,6 +589,7 @@ def workroom_router(workroom: Workroom) -> APIRouter:
 
     @router.post("/sessions/{session_id}/images/chunk")
     async def upload_image(session_id: str, request: Request):
+        workroom.project(session_id)
         store = workroom.image_store(session_id)
         content = bytearray()
         async for chunk in request.stream():

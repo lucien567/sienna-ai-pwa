@@ -4,7 +4,7 @@ const byId = id => document.getElementById(id);
 const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
 byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
 const project = byId("project");
-const agent = byId("agent");
+const channel = byId("channel");
 const model = byId("model");
 const reasoning = byId("reasoning");
 const title = byId("title");
@@ -19,10 +19,11 @@ const statusLabels = {
   idle: "就绪", running: "运行中", completed: "已完成",
   failed: "运行失败", stopped: "已停止", stopping: "正在停止"
 };
-const agentLabels = { codex: "Codex", pi: "Pi" };
+const channelLabels = { official: "Codex 官方账号", responses: "第三方 Responses API" };
 const terminalStates = new Set(["completed", "failed", "stopped", "idle"]);
 
 let config;
+let responseModels = [];
 let current;
 let selection = 0;
 let pending = false;
@@ -93,21 +94,27 @@ function options(select, entries, value) {
   if (entries.some(item => item.id === value)) select.value = value;
 }
 
+function isArchived(session = current) {
+  return !!session && (session.agent !== "codex" || !config.projects.some(item => item.id === session.project));
+}
+
 function updateModels(value) {
-  const models = config.models.filter(item => item.agent === agent.value);
-  options(model, models, value);
-  if (!models.length) model.append(new Option("暂无可用模型", ""));
-  for (const option of reasoning.options) {
-    option.hidden = option.disabled = !!option.dataset.agent && option.dataset.agent !== agent.value;
+  options(model, channel.value === "responses" ? responseModels : config.models, value);
+  if (value && ![...model.options].some(item => item.value === value)) {
+    model.append(new Option(value, value));
+    model.value = value;
   }
-  if (reasoning.selectedOptions[0]?.disabled) reasoning.value = "";
+  if (!model.options.length) {
+    model.append(new Option(channel.value === "responses" ? "请先获取模型" : "暂无可用模型", ""));
+  }
 }
 
 function updateControls() {
   const running = !!current && !terminalStates.has(current.status);
-  const connected = !!current && config.agents[current.agent] !== false;
+  const archived = isArchived();
+  const connected = !!current && !archived && config.channels[current.channel];
   const statusKey = current?.status ?? "idle";
-  const label = statusLabels[statusKey] || (running ? "运行中" : statusKey);
+  const label = archived ? "历史会话 · 只读" : statusLabels[statusKey] || (running ? "运行中" : statusKey);
   if (status.textContent !== label) status.textContent = label;
   status.dataset.running = running;
   byId("send").disabled = pending || running || !connected;
@@ -117,14 +124,15 @@ function updateControls() {
   }
   byId("stop").hidden = !running;
   byId("stop").disabled = pending || statusKey === "stopping";
-  byId("save-session").disabled = pending || running || (!current && (!project.value || !agent.value || !model.value));
+  byId("save-session").disabled = pending || running || archived || (!current && (!project.value || !model.value));
   byId("new-session").disabled = pending;
-  model.disabled = pending || running;
+  model.disabled = pending || running || archived;
   project.disabled = pending || !!current;
-  agent.disabled = pending || !!current;
-  const modelInfo = config.models.find(item => item.agent === agent.value && item.id === model.value);
-  reasoning.disabled = pending || running || modelInfo?.reasoning === false;
-  title.disabled = pending || running;
+  channel.disabled = pending || !!current;
+  byId("refresh-models").hidden = archived || channel.value !== "responses";
+  byId("refresh-models").disabled = pending || running || !config.channels.responses;
+  reasoning.disabled = pending || running || archived;
+  title.disabled = pending || running || archived;
   approval.hidden = !current || !pendingApproval?.id || !running;
   byId("approve").disabled = pending;
   byId("deny").disabled = pending;
@@ -137,9 +145,9 @@ function updateControls() {
 function updateHeading() {
   byId("heading").textContent = current?.title || "新会话";
   const projectName = config.projects.find(item => item.id === current?.project)?.name || current?.project;
-  const modelName = config.models.find(item => item.agent === current?.agent && item.id === current?.model)?.label || current?.model;
-  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent]].filter(Boolean).join(" · ") : "";
-  byId("model-summary").textContent = current ? modelName : "";
+  const source = current?.agent === "pi" ? "Pi 历史" : channelLabels[current?.channel];
+  byId("session-meta").textContent = current ? [projectName, source].filter(Boolean).join(" · ") : "";
+  byId("model-summary").textContent = current?.model || "";
 }
 
 function row(list, label, action) {
@@ -239,7 +247,7 @@ function appendMessage(role, text, delta) {
   element.className = "message";
   element.dataset.role = role;
   label.className = "message-label";
-  label.textContent = role === "user" ? "你" : agentLabels[current.agent];
+  label.textContent = role === "user" ? "你" : (current.agent === "pi" ? "Pi" : "Codex");
   body.className = "message-text";
   element.append(label, body);
   empty.hidden = true;
@@ -340,7 +348,7 @@ function showTaskResult(refresh = false) {
   if (actions.parentNode !== host) host.append(actions);
   if (!visible) taskResult.open = false;
   if (scrollToResult) transcript.scrollTop = transcript.scrollHeight;
-  if (visible && refresh) loadGit();
+  if (visible && refresh && !isArchived()) loadGit();
 }
 
 function applyDetail(detail, fresh) {
@@ -509,12 +517,7 @@ function appendUserImages(names) {
   lastMessage.body.append(list);
 }
 
-function modelAllowsImages() {
-  return current?.agent !== "pi" || config.models.find(item => item.agent === "pi" && item.id === current.model)?.vision_enabled === true;
-}
-
 byId("add-images").addEventListener("click", () => {
-  if (!modelAllowsImages()) { displayError(new Error("当前 Pi 模型未启用图片输入，请更换模型或开启图片输入。")); return; }
   byId("pick-images").click();
 });
 
@@ -589,20 +592,17 @@ async function openSession(id) {
   selectedImages = imageDrafts.get(id) || [];
   renderImageDrafts();
   project.value = detail.project;
-  agent.value = detail.agent;
+  channel.value = detail.channel;
   updateModels(detail.model);
-  if (![...model.options].some(item => item.value === detail.model)) model.append(new Option(detail.model, detail.model));
-  model.value = detail.model;
-  const effort = detail.reasoning === "none" ? "off" : detail.reasoning;
-  reasoning.value = [...reasoning.options].some(option => option.value === effort && !option.disabled) ? effort : "";
+  const effort = detail.reasoning === "off" ? "none" : detail.reasoning;
+  reasoning.value = [...reasoning.options].some(option => option.value === effort) ? effort : "";
   title.value = detail.title || "";
   project.disabled = true;
-  agent.disabled = true;
   byId("title-field").hidden = false;
   byId("save-session").textContent = "保存设置";
-  byId("composer").hidden = false;
+  byId("composer").hidden = isArchived();
   byId("activity").hidden = false;
-  byId("files").hidden = false;
+  byId("files").hidden = isArchived();
   byId("empty-tools").hidden = true;
   resetGit(false);
   byId("activity").open = false;
@@ -632,9 +632,10 @@ function newSession() {
   renderImageDrafts();
   project.disabled = false;
   if (config.default_project) project.value = config.default_project;
-  agent.disabled = false;
-  if (agent.selectedOptions[0]?.disabled) agent.value = "";
-  updateModels(model.value);
+  if (!config.channels[channel.value]) {
+    channel.value = [...channel.options].find(option => !option.disabled)?.value || "";
+  }
+  updateModels();
   title.value = "";
   byId("title-field").hidden = true;
   byId("save-session").textContent = "创建会话";
@@ -673,10 +674,11 @@ async function perform(action) {
 
 byId("setup").addEventListener("submit", event => {
   event.preventDefault();
+  if (byId("save-session").disabled) return;
   const settings = { model: model.value, reasoning: reasoning.value };
   perform(async () => {
     if (!current) {
-      const session = await api("/sessions", "POST", { ...settings, project: project.value, agent: agent.value });
+      const session = await api("/sessions", "POST", { ...settings, project: project.value, channel: channel.value });
       config.sessions.unshift(session);
       renderHistory();
       await openSession(session.id);
@@ -701,7 +703,6 @@ byId("composer").addEventListener("submit", event => {
   event.preventDefault();
   const text = prompt.value.trim();
   if ((!text && !selectedImages.length) || byId("send").disabled) return;
-  if (selectedImages.length && !modelAllowsImages()) { displayError(new Error("当前模型未启用图片输入")); return; }
   const id = current.id;
   const files = [...selectedImages];
   perform(async () => {
@@ -961,10 +962,14 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", resize);
   resize();
 }
-agent.addEventListener("change", () => {
+channel.addEventListener("change", () => {
   updateModels();
   updateControls();
 });
+byId("refresh-models").addEventListener("click", () => perform(async () => {
+  responseModels = await api("/responses/models");
+  if (channel.value === "responses" && !isArchived()) updateModels(model.value);
+}));
 project.addEventListener("change", updateControls);
 model.addEventListener("change", updateControls);
 
@@ -1083,6 +1088,7 @@ function resetGit(hidden) {
 }
 
 async function loadGit() {
+  if (!current || isArchived()) return;
   const revision = ++gitRevision;
   const output = byId("git-status");
   output.textContent = "正在读取 Git 状态…";
@@ -1142,6 +1148,7 @@ function appendPull(list, pull) {
 }
 
 async function loadPulls() {
+  if (!current || isArchived()) return;
   const id = current.id;
   byId("git-status").textContent = "正在读取 Pull Requests…";
   try {
@@ -1249,17 +1256,18 @@ async function boot() {
     }
     const id = new URLSearchParams(location.search).get("session");
     options(project, config.projects.map(item => ({ id: item.id, label: item.name })));
-    if (!config.projects.length) project.append(new Option("暂无可用项目", ""));
-    for (const option of agent.options) {
-      if (config.agents[option.value] === false) option.disabled = true;
-    }
-    agent.value = [...agent.options].find(option => !option.disabled)?.value || "";
+    if (!config.projects.length) project.append(new Option("未找到 sienna-home-dev", ""));
+    for (const option of channel.options) option.disabled = !config.channels[option.value];
+    channel.value = [...channel.options].find(option => !option.disabled)?.value || "";
     byId("workspace").hidden = false;
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
     newSession();
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);
+    else if (!config.channels.official && !config.channels.responses) {
+      displayError(new Error("请登录 Codex 官方账号，或配置工作间 Responses API。"));
+    }
     if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {
     status.textContent = "连接失败";

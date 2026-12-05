@@ -17,7 +17,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
 from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
@@ -81,12 +81,19 @@ def _connection_error(error: URLError | OSError) -> ProviderError:
     return ProviderError("无法连接服务商，请检查 Base URL、手机网络和 HTTPS 证书")
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
 async def request_json(
     url: str,
     method: str = "GET",
     body: dict[str, object] | None = None,
     headers: dict[str, str] | None = None,
     timeout: float = 8,
+    *,
+    follow_redirects: bool = True,
 ) -> dict[str, object]:
     def send() -> dict[str, object]:
         # Xinchao 3.3.9 concatenates incoming request chunks as strings. ASCII
@@ -101,7 +108,8 @@ async def request_json(
                 **(headers or {}),
             },
         )
-        with urlopen(request, timeout=timeout) as response:
+        open_request = urlopen if follow_redirects else build_opener(_NoRedirect()).open
+        with open_request(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8") or "{}")
         if not isinstance(result, dict):
             raise RuntimeError("internal service returned invalid JSON")
@@ -1185,6 +1193,8 @@ class LocalExecutor:
         base_url: str,
         api_key: str,
         profile_id: str | None = None,
+        *,
+        follow_redirects: bool = True,
     ) -> list[str]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
@@ -1219,7 +1229,8 @@ class LocalExecutor:
         if provider == "anthropic_compatible":
             headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         try:
-            result = await self.request(endpoint, headers=headers, timeout=30)
+            request_options = {} if follow_redirects else {"follow_redirects": False}
+            result = await self.request(endpoint, headers=headers, timeout=30, **request_options)
         except HTTPError as error:
             raise _http_error(error, "model endpoint") from error
         except (URLError, OSError) as error:

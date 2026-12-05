@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from server.workroom_git import _git, _github_auth_error, _push_args
+from server.workroom_git import _git, _github_auth_error, _private_path, _push_args
 
 
 class WorkroomGitAuthTest(unittest.TestCase):
@@ -33,3 +33,7 @@ class WorkroomGitAuthTest(unittest.TestCase):
         self.assertIn("gh auth login --hostname github.com --web", error.detail)
         self.assertNotIn("token", error.detail.lower())
 
+    def test_nested_bare_repository_is_private(self):
+        self.assertTrue(_private_path("projects/sienna-ai-pwa.git/config"))
+        self.assertTrue(_private_path("projects/sienna-ai-pwa.git/objects/pack/fixture.pack"))
+        self.assertFalse(_private_path("server/workroom_git.py"))

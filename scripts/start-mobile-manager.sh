@@ -21,6 +21,7 @@ termux_info=$(command -v termux-info || true)
 case "$termux_info" in
     */files/usr/bin/termux-info)
         termux_home="${termux_info%/usr/bin/termux-info}/home"
+        WORKROOM_PROJECT_ROOT=${WORKROOM_PROJECT_ROOT:-"$termux_home/sienna-home-dev"}
         if [ -z "$GH_CONFIG_DIR" ] && [ -d "$termux_home/.config/gh" ]; then
             GH_CONFIG_DIR="$termux_home/.config/gh"
         fi
@@ -30,7 +31,7 @@ export SIENNA_MANAGER_APP_ROOT="$ROOT" SIENNA_MOBILE_HOME="$HOME_DIR"
 export SIENNA_DATA_DIR=${SIENNA_DATA_DIR:-"$HOME_DIR/data"}
 export SIENNA_DB_PATH=${SIENNA_DB_PATH:-"$SIENNA_DATA_DIR/relay.db"}
 export SIENNA_MOBILE_LOCAL_PORT="$PORT"
-export WORKROOM_PROJECTS_ROOT=${WORKROOM_PROJECTS_ROOT:-"$HOME_DIR/projects"}
+export WORKROOM_PROJECT_ROOT=${WORKROOM_PROJECT_ROOT:-}
 export GH_CONFIG_DIR
 cd "$ROOT"
 # If another detached manager session is already serving, leave it alone.
@@ -59,7 +60,7 @@ printf '%s\n' "$$" >"$STATE/manager.pid"
 exec env -i PATH="$PATH" HOME="${HOME:-/}" LANG="${LANG:-C.UTF-8}" \
     SIENNA_MANAGER_APP_ROOT="$ROOT" SIENNA_MOBILE_HOME="$HOME_DIR" \
     SIENNA_DATA_DIR="$SIENNA_DATA_DIR" SIENNA_DB_PATH="$SIENNA_DB_PATH" \
-    SIENNA_MOBILE_LOCAL_PORT="$PORT" WORKROOM_PROJECTS_ROOT="$WORKROOM_PROJECTS_ROOT" \
+    SIENNA_MOBILE_LOCAL_PORT="$PORT" WORKROOM_PROJECT_ROOT="$WORKROOM_PROJECT_ROOT" \
     GH_CONFIG_DIR="$GH_CONFIG_DIR" \
     ANDROID_ROOT="${ANDROID_ROOT:-}" ANDROID_DATA="${ANDROID_DATA:-}" \
     ANDROID_ART_ROOT="${ANDROID_ART_ROOT:-}" ANDROID_I18N_ROOT="${ANDROID_I18N_ROOT:-}" \

@@ -1,14 +1,48 @@
 """Serve Home API profiles to the standalone Termux Pi process."""
 
 import asyncio
+import hashlib
 from contextlib import AsyncExitStack
 import os
 from pathlib import Path
 import sys
+from urllib.parse import urlsplit
 
 from server.integrations import LocalExecutor, ProviderError
-from server.workroom_agents import _pi_base, _write_private, pi_model_options
-from server.workroom_pi_transport import pi_api_transport
+from server.workroom_agents import _write_private
+from server.termux_pi_transport import pi_api_transport
+
+
+async def pi_model_options(executor):
+    models = []
+    for provider in await executor.settings():
+        kind = provider["provider_id"]
+        if kind not in {"openai_compatible", "anthropic_compatible"}:
+            continue
+        candidates = provider["profiles"] or ([provider] if provider["ready"] else [])
+        candidates = sorted(candidates, key=lambda profile: profile.get("id") != provider["active_profile_id"])
+        for profile in candidates:
+            config = executor._config(kind, profile.get("id", "")) or {}
+            if not (config.get("api_key") and config.get("model")):
+                continue
+            model_id = str(config["model"])
+            suffix = hashlib.sha256(f"{kind}:{profile.get('id', '')}".encode()).hexdigest()[:24]
+            hostname = urlsplit(config["base_url"]).hostname or "API"
+            models.append({
+                "id": f"pi-{suffix}", "label": f"{model_id} · {hostname}",
+                "model": model_id, "provider": kind,
+                "base_url": config["base_url"], "api_key": config["api_key"],
+                "vision_enabled": config.get("vision_enabled") is True,
+            })
+    return models
+
+
+def _pi_base(config):
+    base = config["base_url"].rstrip("/")
+    if config["provider"] == "anthropic_compatible":
+        return base.removesuffix("/messages").removesuffix("/v1")
+    base = base.removesuffix("/chat/completions")
+    return base if base.endswith("/v1") else f"{base}/v1"
 
 
 def _api_environment():
@@ -25,7 +59,7 @@ def _api_environment():
 
 async def serve(settings_path, profiles):
     executor = LocalExecutor(None, Path(settings_path), _api_environment())
-    models = await pi_model_options(executor, prefer_active=True)
+    models = await pi_model_options(executor)
     if not models:
         print("小家没有可用的兼容 API 模型，请先在小家设置中保存连接与模型。", file=sys.stderr)
         return 1

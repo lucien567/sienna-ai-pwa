@@ -228,7 +228,7 @@ def build_preview_environment(source, preview_root, data_root, port, relay_secre
         "HOME": str(isolated_home), "SIENNA_MANAGER_APP_ROOT": str(root / "code"),
         "SIENNA_MOBILE_HOME": str(root), "SIENNA_DATA_DIR": str(data_root),
         "SIENNA_DB_PATH": str(Path(data_root) / "relay.db"),
-        "SIENNA_MOBILE_LOCAL_PORT": str(port), "WORKROOM_PROJECTS_ROOT": str(root / "projects"),
+        "SIENNA_MOBILE_LOCAL_PORT": str(port),
         "RELAY_SECRET": relay_secret, "READING_MCP_TOKEN": reading_token,
         "SIENNA_PREVIEW_ACTIVITY_FILE": str(activity),
     }
@@ -291,7 +291,7 @@ class RollbackRequest(BaseModel):
 
 class MobileManager:
     def __init__(self, app_root, data_dir, db_path, home_dir, *, port=18788, python=None,
-                 projects_root=None, command_runner=subprocess.run, service_timeout=40):
+                 project_root=None, command_runner=subprocess.run, service_timeout=40):
         self.root, self.data_dir, self.db_path = _validate_data_paths(app_root, data_dir, db_path)
         self.home = Path(home_dir).resolve()
         self.state_dir = self.home / "run"
@@ -300,7 +300,7 @@ class MobileManager:
         self.state_path = self.state_dir / "deployment-state.json"
         self.port = int(port)
         self.python = str(python or (self.root / ".venv-reading" / "bin" / "python"))
-        self.projects_root = Path(projects_root).resolve() if projects_root else (self.home / "projects").resolve()
+        self.project_root = project_root
         self.command_runner = command_runner
         self.service_timeout = service_timeout
         self.lock = threading.RLock()
@@ -788,11 +788,12 @@ class MobileManager:
     def local_source(self, source_path):
         candidate = Path(source_path)
         source = candidate.resolve()
-        if candidate.is_symlink() or source.parent != self.projects_root or not source.is_dir():
-            raise ValueError("本地项目必须是配置的工作间项目目录")
         protected = (self.root, self.data_dir, (self.home / "previews").resolve())
         if any(_inside(source, path) or _inside(path, source) for path in protected):
             raise ValueError("工作间项目与正式运行目录、数据目录或预览目录重叠")
+        from server.workroom import development_project
+        if development_project(candidate, protected) != source or development_project(self.project_root, protected) != source:
+            raise ValueError("本地项目必须是配置的 sienna-home-dev 工作树")
         return source
 
     def _local_deploy_base(self, previous, source):
@@ -1065,11 +1066,11 @@ def _manager_from_environment():
     home = Path(os.environ.get("SIENNA_MOBILE_HOME") or Path.home() / ".local/share/sienna-home")
     data = Path(os.environ.get("SIENNA_DATA_DIR") or home / "data")
     db_path = Path(os.environ.get("SIENNA_DB_PATH") or data / "relay.db")
-    projects = Path(os.environ.get("WORKROOM_PROJECTS_ROOT") or home / "projects")
+    project = os.environ.get("WORKROOM_PROJECT_ROOT", "").strip()
     return MobileManager(root, data, db_path, home,
                          port=int(os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "18788")),
                          python=os.environ.get("SIENNA_MANAGER_PYTHON") or root / ".venv-reading/bin/python",
-                         projects_root=projects)
+                         project_root=project)
 
 
 manager: MobileManager | None = None

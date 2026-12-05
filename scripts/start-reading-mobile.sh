@@ -34,20 +34,14 @@ termux_info=$(command -v termux-info || true)
 case "$termux_info" in
     */files/usr/bin/termux-info)
         termux_home="${termux_info%/usr/bin/termux-info}/home"
+        WORKROOM_PROJECT_ROOT=${WORKROOM_PROJECT_ROOT:-"$termux_home/sienna-home-dev"}
         if [ -z "${GH_CONFIG_DIR:-}" ] && [ -d "$termux_home/.config/gh" ]; then
             GH_CONFIG_DIR="$termux_home/.config/gh"
             export GH_CONFIG_DIR
         fi
-        bundled_pi="$termux_home/.local/share/sienna-pi/node_modules/.bin/pi"
-        if [ -z "${PI_BIN:-}" ] && [ -x "$bundled_pi" ]; then
-            PI_BIN="$bundled_pi"
-            export PI_BIN
-        fi
         ;;
 esac
-WORKROOM_PROJECTS_ROOT=${WORKROOM_PROJECTS_ROOT:-"$HOME_DIR/projects"}
-mkdir -p "$WORKROOM_PROJECTS_ROOT"
-export WORKROOM_PROJECTS_ROOT
+export WORKROOM_PROJECT_ROOT=${WORKROOM_PROJECT_ROOT:-}
 
 SIENNA_DATA_DIR=${SIENNA_DATA_DIR:-"$HOME_DIR/data"}
 SIENNA_DB_PATH=${SIENNA_DB_PATH:-"$SIENNA_DATA_DIR/relay.db"}

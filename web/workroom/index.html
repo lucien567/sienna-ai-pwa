@@ -7,7 +7,7 @@
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
   <link rel="stylesheet" href="/workroom/workroom.css?v=11">
-  <script type="module" src="/workroom/workroom.js?v=12"></script>
+  <script type="module" src="/workroom/workroom.js?v=13"></script>
 </head>
 <body>
   <main class="workroom">
@@ -107,14 +107,15 @@
           <summary>项目与模型 <span id="model-summary"></span></summary>
           <form class="panel-body fields" id="setup">
             <label>项目 <select id="project" required></select></label>
-            <label>代理 <select id="agent" required>
-              <option value="codex">Codex</option>
-              <option value="pi">Pi</option>
+            <label>Codex 渠道 <select id="channel" required>
+              <option value="official">官方账号</option>
+              <option value="responses">第三方 Responses API</option>
             </select></label>
             <label>模型 <select id="model" required></select></label>
+            <button type="button" id="refresh-models" hidden>获取模型</button>
             <label>思考强度 <select id="reasoning">
               <option value="">默认</option>
-              <option value="off" data-agent="pi">关闭</option>
+              <option value="none">关闭</option>
               <option value="minimal">最少</option>
               <option value="low">低</option>
               <option value="medium">中</option>
@@ -126,7 +127,7 @@
           </form>
         </details>
         <div id="transcript" class="transcript" role="region" aria-label="对话记录" tabindex="0">
-          <p id="empty" class="empty">选择项目和代理，开始协作。</p>
+          <p id="empty" class="empty">选择 Codex 渠道和模型，开始协作。</p>
           <details id="task-result" class="task-result panel" hidden>
             <summary>任务结果</summary>
             <div class="panel-body">
