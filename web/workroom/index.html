@@ -7,7 +7,7 @@
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
   <link rel="stylesheet" href="/workroom/workroom.css?v=11">
-  <script type="module" src="/workroom/workroom.js?v=13"></script>
+  <script type="module" src="/workroom/workroom.js?v=14"></script>
 </head>
 <body>
   <main class="workroom">
@@ -111,8 +111,16 @@
               <option value="official">官方账号</option>
               <option value="responses">第三方 Responses API</option>
             </select></label>
+            <fieldset id="responses-settings" class="fields" hidden>
+              <legend>Responses API 连接</legend>
+              <small class="muted">此连接用于所有第三方 Responses API 会话。</small>
+              <label>API 地址 <input id="responses-base-url" type="text" inputmode="url" maxlength="2048"
+                                    placeholder="https://provider.example/v1" spellcheck="false"></label>
+              <label>API 密钥 <input id="responses-api-key" type="password" maxlength="8192"
+                                    autocomplete="new-password"></label>
+              <button type="button" id="refresh-models">保存并获取模型</button>
+            </fieldset>
             <label>模型 <select id="model" required></select></label>
-            <button type="button" id="refresh-models" hidden>获取模型</button>
             <label>思考强度 <select id="reasoning">
               <option value="">默认</option>
               <option value="none">关闭</option>

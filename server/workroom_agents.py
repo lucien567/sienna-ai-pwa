@@ -28,13 +28,14 @@ _APPROVAL_METHODS = {
 }
 
 
-def responses_config():
-    base = os.environ.get("WORKROOM_RESPONSES_BASE_URL", "").strip().rstrip("/")
-    key = os.environ.get("WORKROOM_RESPONSES_API_KEY", "").strip()
+def responses_config(base_url, api_key):
+    base = base_url.strip().rstrip("/")
+    key = api_key.strip()
     try:
         url = urlsplit(base)
         local = url.hostname in {"localhost", "127.0.0.1", "::1"}
-        if (not key or not url.hostname or url.username or url.password or "?" in base or "#" in base
+        if (not base.isprintable() or " " in base or not key or not key.isascii() or not key.isprintable()
+                or not url.hostname or url.username or url.password or "?" in base or "#" in base
                 or (url.scheme != "https" and not (local and url.scheme == "http"))):
             return None
         url.port  # Validate malformed ports before passing the URL to either client.
@@ -44,17 +45,32 @@ def responses_config():
     return (base if base.endswith("/v1") else f"{base}/v1", key)
 
 
-async def agent_options():
+def responses_ca_file():
+    configured = os.environ.get("CODEX_CA_CERTIFICATE", "").strip()
+    if configured:
+        return configured
+    termux_info = shutil.which("termux-info")
+    if termux_info:
+        bundle = Path(termux_info).resolve().parent.parent / "etc/tls/cert.pem"
+        if bundle.is_file():
+            return str(bundle)
+    return None
+
+
+def responses_available(connection):
+    return bool(connection and shutil.which(os.environ.get("CODEX_BIN") or "codex"))
+
+
+async def agent_options(connection):
     official = await codex_cli_status() == "ready"
-    responses = bool(responses_config() and shutil.which(os.environ.get("CODEX_BIN") or "codex"))
     models = [
         {"id": model, "label": model}
         for model in dict.fromkeys([codex_route()["model"], *list_codex_models()])
     ] if official else []
-    return {"official": official, "responses": responses}, models
+    return {"official": official, "responses": responses_available(connection)}, models
 
 
-def _write_private(path, data):
+def write_private_json(path, data):
     temporary = path.with_suffix(".tmp")
     with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as file:
         json.dump(data, file, ensure_ascii=False)
@@ -127,7 +143,7 @@ async def _emit_test_result(emit, test, exit_code):
         await emit("test_result", json.dumps({"tool": test, "passed": exit_code == 0}))
 
 
-async def _codex(session, project, prompt, tools, model, emit, stop, directory, approve, images=()):
+async def _codex(session, project, prompt, tools, model, emit, stop, directory, approve, images=(), *, connection=None):
     executable = os.environ.get("CODEX_BIN") or "codex"
     reasoning = session.get("reasoning", "medium")
     env = build_chat_environment()
@@ -135,12 +151,13 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
     provider = "openai"
     provider_options = []
     if session.get("channel") == "responses":
-        connection = responses_config()
         if connection is None:
             raise RuntimeError("Responses API connection unavailable")
         base, key = connection
         provider = "sienna_responses"
         env[key_name] = key
+        if ca_file := responses_ca_file():
+            env["CODEX_CA_CERTIFICATE"] = ca_file
         provider_options = [
             "-c", f'model_providers.{provider}.name="Workroom Responses API"',
             "-c", f"model_providers.{provider}.base_url={json.dumps(base)}",
@@ -195,7 +212,7 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
         thread = str((created.get("thread") or {}).get("id") or "")
         if not thread:
             raise RuntimeError("Codex 未返回开发会话")
-        _write_private(thread_file, thread)
+        write_private_json(thread_file, thread)
         turn = {"threadId": thread, "input": [{"type": "text", "text": prompt},
                 *({"type": "localImage", "path": item["path"]} for item in images)]}
         if reasoning in _CODEX_REASONING:
@@ -263,6 +280,6 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
                 turn_id = str(((record.get("result") or {}).get("turn") or {}).get("id") or "")
 
 
-async def run_agent(session, project, prompt, allow_tools, models, emit, stop, state_dir, *, approve=None, images=()):
+async def run_agent(session, project, prompt, allow_tools, models, emit, stop, state_dir, *, approve=None, images=(), connection=None):
     await _codex(session, project, prompt, allow_tools, session["model"], emit, stop,
-                 Path(state_dir), approve, images)
+                 Path(state_dir), approve, images, connection=connection)

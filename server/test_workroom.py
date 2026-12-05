@@ -211,12 +211,13 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         with patch.dict(os.environ, {
             "WORKROOM_RESPONSES_BASE_URL": "https://responses.example/v1/responses",
             "WORKROOM_RESPONSES_API_KEY": "private-responses-key",
+            "CODEX_CA_CERTIFICATE": "/fixtures/termux-ca.pem",
         }):
             discovered = await client("GET", path)
             self.assertEqual(discovered.json(), [{"id": name, "label": name} for name in ("first", "second")])
             executor.list_models.assert_awaited_once_with(
                 "openai_compatible", "https://responses.example/v1", "private-responses-key", profile_id="",
-                follow_redirects=False,
+                follow_redirects=False, ca_file="/fixtures/termux-ca.pem",
             )
             created = await client("POST", "/relay/workroom/sessions", {
                 "project": self.project.name, "channel": "responses", "model": "first",
@@ -231,6 +232,52 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             failed = await client("GET", path)
             self.assertEqual(failed.status_code, 502)
             self.assertNotIn("private-responses-key", failed.text)
+
+    async def test_workroom_saves_responses_credentials_without_disclosing_them(self):
+        key = "saved-responses-secret"
+        base = "https://responses.example/v1"
+        executor = SimpleNamespace(list_models=AsyncMock(return_value=["available-model", key]))
+        client = self.client(executor)
+        path = "/relay/workroom/responses/models"
+        with patch.dict(os.environ, {"WORKROOM_RESPONSES_BASE_URL": "", "WORKROOM_RESPONSES_API_KEY": ""}):
+            saved = await client("POST", path, {"base_url": base + "/responses", "api_key": key})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["models"], [{"id": "available-model", "label": "available-model"}])
+            self.assertNotIn(key, saved.text)
+            credentials = self.state / "responses-credentials.json"
+            self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
+
+            reopened = self.client(executor)
+            bootstrap = await reopened("GET", "/relay/workroom/bootstrap")
+            self.assertEqual(bootstrap.json()["responses"], {"base_url": base, "configured": True})
+            self.assertNotIn(key, bootstrap.text)
+            self.assertEqual((await reopened("POST", path, {"base_url": base})).status_code, 200)
+
+            executor.list_models.reset_mock()
+            invalid = await reopened("POST", path, {"base_url": "https://another.example/v1"})
+            self.assertEqual(invalid.status_code, 422)
+            executor.list_models.assert_not_called()
+            executor.list_models.side_effect = ProviderError(key)
+            failed = await reopened("POST", path, {"base_url": base, "api_key": "new-key"})
+            self.assertEqual(failed.status_code, 502)
+            self.assertNotIn(key, failed.text)
+            self.assertEqual(json.loads(credentials.read_text())["api_key"], key)
+
+            async def runner(session, project, prompt, tools, models, emit, stop, state_dir, *, approve, connection):
+                self.assertEqual(connection, (base, key))
+                await emit("assistant", "Reply containing " + key)
+
+            with patch("server.workroom.run_agent", runner):
+                created = await reopened("POST", "/relay/workroom/sessions", {
+                    "project": self.project.name, "channel": "responses", "model": "available-model",
+                })
+                self.assertEqual(created.status_code, 200, created.text)
+                session = f"/relay/workroom/sessions/{created.json()['id']}"
+                prompted = await reopened("POST", session + "/prompt", {"text": "Hello"})
+                self.assertEqual(prompted.status_code, 200, prompted.text)
+                history = await reopened("GET", session + "/events")
+                self.assertIn("Reply containing [redacted]", history.text)
+                self.assertNotIn(key, history.text)
 
     async def test_approval_can_only_grant_the_current_command(self):
         waiting = asyncio.Event()
@@ -311,6 +358,7 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                     if channel == "responses":
                         self.assertIn('model_providers.sienna_responses.wire_api="responses"', command)
                         self.assertEqual(environment["WORKROOM_RESPONSES_API_KEY"], "private-responses-key")
+                        self.assertEqual(environment["CODEX_CA_CERTIFICATE"], "/fixtures/termux-ca.pem")
                     else:
                         self.assertNotIn("WORKROOM_RESPONSES_API_KEY", environment)
                     yield object()
@@ -332,11 +380,11 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                 with patch("server.workroom_agents._agent_process", process), \
                      patch("server.workroom_agents._send", send), \
                      patch("server.workroom_agents._next", receive), \
-                     patch.dict(os.environ, {"WORKROOM_RESPONSES_BASE_URL": "https://responses.example/v1",
-                                             "WORKROOM_RESPONSES_API_KEY": "private-responses-key"}):
+                     patch("server.workroom_agents.responses_ca_file", return_value="/fixtures/termux-ca.pem"):
                     await _codex({"id": "f" * 32, "reasoning": "low", "channel": channel}, project, "task", True,
                                  "gpt-test", emit, asyncio.Event(), state, None,
-                                 [{"path": str(state / "screen.png"), "mime": "image/png"}])
+                                 [{"path": str(state / "screen.png"), "mime": "image/png"}],
+                                 connection=("https://responses.example/v1", "private-responses-key"))
                 turn = next(item for item in sent if item.get("method") == "turn/start")
                 self.assertEqual(turn["params"]["effort"], "low")
                 self.assertEqual(turn["params"]["input"][1], {"type": "localImage", "path": str(state / "screen.png")})

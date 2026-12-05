@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import os
+import ssl
 import subprocess
 import time
 import uuid
@@ -17,7 +18,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
+from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
 from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
@@ -94,6 +95,7 @@ async def request_json(
     timeout: float = 8,
     *,
     follow_redirects: bool = True,
+    ca_file: str | None = None,
 ) -> dict[str, object]:
     def send() -> dict[str, object]:
         # Xinchao 3.3.9 concatenates incoming request chunks as strings. ASCII
@@ -108,7 +110,12 @@ async def request_json(
                 **(headers or {}),
             },
         )
-        open_request = urlopen if follow_redirects else build_opener(_NoRedirect()).open
+        handlers = [] if follow_redirects else [_NoRedirect()]
+        if ca_file and url.startswith("https:"):
+            context = ssl.create_default_context()
+            context.load_verify_locations(cafile=ca_file)
+            handlers.append(HTTPSHandler(context=context))
+        open_request = build_opener(*handlers).open if handlers else urlopen
         with open_request(request, timeout=timeout) as response:
             result = json.loads(response.read().decode("utf-8") or "{}")
         if not isinstance(result, dict):
@@ -1052,7 +1059,7 @@ class LocalExecutor:
             raise ProviderError("provider unavailable") from error
 
     async def settings(self) -> list[dict[str, object]]:
-        recall = self.storage.get_memory_recall_settings() if self.storage is not None else {}
+        recall = self.storage.get_memory_recall_settings()
         result = []
         for provider in _PROVIDERS:
             config = {**self.configs.get(provider, {}), **self._profile(provider)}
@@ -1195,6 +1202,7 @@ class LocalExecutor:
         profile_id: str | None = None,
         *,
         follow_redirects: bool = True,
+        ca_file: str | None = None,
     ) -> list[str]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
@@ -1230,6 +1238,8 @@ class LocalExecutor:
             headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         try:
             request_options = {} if follow_redirects else {"follow_redirects": False}
+            if ca_file:
+                request_options["ca_file"] = ca_file
             result = await self.request(endpoint, headers=headers, timeout=30, **request_options)
         except HTTPError as error:
             raise _http_error(error, "model endpoint") from error

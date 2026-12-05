@@ -5,6 +5,8 @@ const returnView = new URLSearchParams(location.search).get("return") === "chat"
 byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
 const project = byId("project");
 const channel = byId("channel");
+const responsesBase = byId("responses-base-url");
+const responsesKey = byId("responses-api-key");
 const model = byId("model");
 const reasoning = byId("reasoning");
 const title = byId("title");
@@ -124,13 +126,14 @@ function updateControls() {
   }
   byId("stop").hidden = !running;
   byId("stop").disabled = pending || statusKey === "stopping";
-  byId("save-session").disabled = pending || running || archived || (!current && (!project.value || !model.value));
+  byId("save-session").disabled = pending || running || archived || (!current && (!project.value || !model.value || !config.channels[channel.value]));
   byId("new-session").disabled = pending;
   model.disabled = pending || running || archived;
   project.disabled = pending || !!current;
   channel.disabled = pending || !!current;
-  byId("refresh-models").hidden = archived || channel.value !== "responses";
-  byId("refresh-models").disabled = pending || running || !config.channels.responses;
+  const connection = byId("responses-settings");
+  connection.hidden = archived || channel.value !== "responses";
+  connection.disabled = pending || running || connection.hidden;
   reasoning.disabled = pending || running || archived;
   title.disabled = pending || running || archived;
   approval.hidden = !current || !pendingApproval?.id || !running;
@@ -632,8 +635,8 @@ function newSession() {
   renderImageDrafts();
   project.disabled = false;
   if (config.default_project) project.value = config.default_project;
-  if (!config.channels[channel.value]) {
-    channel.value = [...channel.options].find(option => !option.disabled)?.value || "";
+  if (!channel.value || channel.selectedOptions[0]?.disabled) {
+    channel.value = config.channels.official ? "official" : "responses";
   }
   updateModels();
   title.value = "";
@@ -967,8 +970,16 @@ channel.addEventListener("change", () => {
   updateControls();
 });
 byId("refresh-models").addEventListener("click", () => perform(async () => {
-  responseModels = await api("/responses/models");
-  if (channel.value === "responses" && !isArchived()) updateModels(model.value);
+  const result = await api("/responses/models", "POST", {
+    base_url: responsesBase.value.trim(), api_key: responsesKey.value,
+  });
+  config.channels.responses = result.available;
+  responseModels = result.models;
+  updateResponsesSettings(result.responses);
+  if (channel.value === "responses" && !isArchived()) {
+    const selected = responseModels.some(item => item.id === model.value) ? model.value : "";
+    updateModels(selected);
+  }
 }));
 project.addEventListener("change", updateControls);
 model.addEventListener("change", updateControls);
@@ -1244,6 +1255,12 @@ byId("workroomVersions").addEventListener("click", event => {
   location.href = "/?" + query + "#/settings";
 });
 
+function updateResponsesSettings(settings) {
+  responsesBase.value = settings.base_url;
+  responsesKey.value = "";
+  responsesKey.placeholder = settings.configured ? "已保存，留空沿用" : "";
+}
+
 async function boot() {
   try {
     try {
@@ -1257,8 +1274,9 @@ async function boot() {
     const id = new URLSearchParams(location.search).get("session");
     options(project, config.projects.map(item => ({ id: item.id, label: item.name })));
     if (!config.projects.length) project.append(new Option("未找到 sienna-home-dev", ""));
-    for (const option of channel.options) option.disabled = !config.channels[option.value];
-    channel.value = [...channel.options].find(option => !option.disabled)?.value || "";
+    channel.options[0].disabled = !config.channels.official;
+    channel.value = config.channels.official ? "official" : "responses";
+    updateResponsesSettings(config.responses);
     byId("workspace").hidden = false;
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
@@ -1266,7 +1284,7 @@ async function boot() {
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);
     else if (!config.channels.official && !config.channels.responses) {
-      displayError(new Error("请登录 Codex 官方账号，或配置工作间 Responses API。"));
+      displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));
     }
     if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {

@@ -19,11 +19,13 @@ from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, SecretStr
 
 from server.attachments import AttachmentStore
 from server.integrations import ProviderError
-from server.workroom_agents import agent_options, responses_config, run_agent
+from server.workroom_agents import (
+    agent_options, responses_available, responses_ca_file, responses_config, run_agent, write_private_json,
+)
 from server.workroom_tools import command_purpose
 
 
@@ -47,6 +49,11 @@ SECRET_TEXT = re.compile(
     r"(?im)(\bBearer\s+)[\w.~-]{8,}"
     r"|((?:api[_-]?(?:key|token)|password|secret|access[_-]?token)\s*[:=]\s*)[^\s,;]{8,}"
 )
+
+
+class ResponsesSettings(BaseModel):
+    base_url: str = Field(max_length=2048)
+    api_key: SecretStr = Field(default=SecretStr(""), max_length=8192)
 
 
 class SessionCreate(BaseModel):
@@ -114,6 +121,7 @@ class Workroom:
         self.state_dir = state_dir.resolve()
         self.single_project = single_project
         self.executor = executor
+        self.responses_path = self.state_dir / "responses-credentials.json"
         self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
         self.active = {}
         self.image_stores = {}
@@ -173,8 +181,25 @@ class Workroom:
             raise HTTPException(404, "Workroom session unavailable")
         return dict(row)
 
+    def _responses_connection(self):
+        try:
+            saved = json.loads(self.responses_path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return responses_config(os.environ.get("WORKROOM_RESPONSES_BASE_URL", ""),
+                                    os.environ.get("WORKROOM_RESPONSES_API_KEY", ""))
+        except (OSError, ValueError):
+            return None
+        if isinstance(saved, dict) and all(isinstance(saved.get(field), str) for field in ("base_url", "api_key")):
+            return responses_config(saved["base_url"], saved["api_key"])
+        return None
+
+    @staticmethod
+    def _public_responses(connection):
+        return {"base_url": connection[0] if connection else "", "configured": connection is not None}
+
     async def bootstrap(self) -> dict:
-        channels, models = await agent_options()
+        connection = self._responses_connection()
+        channels, models = await agent_options(connection)
         with self.db() as db:
             sessions = [dict(row) for row in db.execute(
                 "SELECT * FROM workroom_session ORDER BY rowid DESC LIMIT 200"
@@ -185,24 +210,46 @@ class Workroom:
             "projects": [{"id": item, "name": item} for item in sorted(projects, key=str.casefold)],
             "default_project": default_project,
             "channels": channels,
+            "responses": self._public_responses(connection),
             "models": [{key: model[key] for key in ("id", "label")}
                        for model in models],
             "sessions": sessions,
         }
 
-    async def response_models(self) -> list[dict]:
-        connection = responses_config()
+    async def _fetch_response_models(self, connection) -> list[dict]:
         if connection is None:
             raise HTTPException(503, "请先配置工作间 Responses API")
         try:
             ids = await self.executor.list_models(
-                "openai_compatible", *connection, profile_id="", follow_redirects=False,
+                "openai_compatible", *connection, profile_id="", follow_redirects=False, ca_file=responses_ca_file(),
             )
         except ProviderError:
-            raise HTTPException(502, "无法获取 Responses API 模型，请检查地址、密钥或服务状态") from None
+            raise HTTPException(502, "无法获取 Responses API 模型，请检查地址、密钥、TLS 证书或服务状态") from None
         key = connection[1]
         return [{"id": model, "label": model} for model in ids
                 if len(model) <= 250 and model.isprintable() and key not in model]
+
+    async def response_models(self) -> list[dict]:
+        return await self._fetch_response_models(self._responses_connection())
+
+    async def save_responses(self, request: ResponsesSettings) -> dict:
+        previous = self._responses_connection()
+        key = request.api_key.get_secret_value().strip()
+        connection = responses_config(request.base_url, key or (previous[1] if previous else ""))
+        if connection is None:
+            raise HTTPException(422, "请填写有效的 Responses API 地址和密钥")
+        if not key and connection != previous:
+            raise HTTPException(422, "更换 Responses API 地址时请重新填写密钥")
+        models = await self._fetch_response_models(connection)
+        if not models:
+            raise HTTPException(502, "服务商没有返回可选的模型")
+        if self._responses_connection() != previous:
+            raise HTTPException(409, "连接配置已修改，请刷新后重试")
+        if connection != previous:
+            self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self.responses_path, {"base_url": connection[0], "api_key": connection[1]})
+        return {"models": models, "responses": self._public_responses(connection),
+                "available": responses_available(connection)}
 
     @staticmethod
     def _select_model(channel, model, channels, models) -> str:
@@ -224,7 +271,7 @@ class Workroom:
 
     async def create(self, request: SessionCreate) -> dict:
         self._project(request.project)
-        channels, models = await agent_options()
+        channels, models = await agent_options(self._responses_connection())
         model = self._select_model(request.channel, request.model, channels, models)
         session_id = uuid.uuid4().hex
         with self.db() as db:
@@ -239,7 +286,7 @@ class Workroom:
         session = self.session(session_id)
         self._require_codex(session)
         if request.model is not None:
-            channels, models = await agent_options()
+            channels, models = await agent_options(self._responses_connection())
             model = self._select_model(session["channel"], request.model, channels, models)
         if session_id in self.active:
             raise HTTPException(409, "Workroom session is running")
@@ -333,10 +380,13 @@ class Workroom:
         prompt = request.text.strip()
         if not prompt and not request.images:
             raise HTTPException(422, "Workroom prompt is empty")
-        channels, models = await agent_options()
+        connection = self._responses_connection()
+        channels, models = await agent_options(connection)
         images = await asyncio.to_thread(self.resolve_images, session_id, request.images)
         session = self.session(session_id)
         self._select_model(session["channel"], session["model"], channels, models)
+        if session["channel"] == "responses" and self._responses_connection() != connection:
+            raise HTTPException(409, "Responses API 连接已修改，请重试")
         if not self.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
         try:
@@ -349,18 +399,20 @@ class Workroom:
                 """, (session_id, session["project"]))
                 if not updated.rowcount:
                     raise HTTPException(409, "Workroom project is running")
-                redact, _ = self._redactor(models)
+                redact, _ = self._redactor(models, connection)
                 self._append(db, session_id, "user", redact(prompt))
                 if images:
                     self._append(db, session_id, "user_images", json.dumps([item["name"] for item in images]))
             run = self.active[session_id] = ActiveRun(stop=asyncio.Event())
-            run.task = asyncio.create_task(self._run(run, session, project, prompt or "请查看图片。", request.allow_tools, models, images))
+            run.task = asyncio.create_task(self._run(
+                run, session, project, prompt or "请查看图片。", request.allow_tools, models, images, connection,
+            ))
             return {"status": "running"}
         finally:
             self.mutation_lock.release()
 
     @staticmethod
-    def _redactor(models):
+    def _redactor(models, connection):
         fields = {"api_key", "apiKey", "token", "secret", "password"}
         secrets = {
             value for model in models for key, value in model.items()
@@ -368,6 +420,8 @@ class Workroom:
         }
         secrets.update(value for key, value in os.environ.items()
                        if value and len(value) >= 8 and key.endswith(("_KEY", "_TOKEN", "_SECRET", "_PASSWORD")))
+        if connection:
+            secrets.add(connection[1])
         ordered = sorted(secrets, key=len, reverse=True)
 
         def redact(text):
@@ -386,9 +440,9 @@ class Workroom:
 
         return redact, partial_suffix
 
-    async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models, images=()):
+    async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models, images, connection):
         session_id = session["id"]
-        redact, partial_suffix = self._redactor(models)
+        redact, partial_suffix = self._redactor(models, connection)
         remaining = TURN_CHARS
         buffered = {}
 
@@ -436,8 +490,11 @@ class Workroom:
             runner_state = self.state_dir / "agents" / session_id
             runner_state.mkdir(parents=True, mode=0o700, exist_ok=True)
             if not run.stop.is_set():
+                options = {"images": images} if images else {}
+                if session["channel"] == "responses":
+                    options["connection"] = connection
                 await run_agent(session, project, prompt, allow_tools, models, emit, run.stop, runner_state,
-                                approve=approve, **({"images": images} if images else {}))
+                                approve=approve, **options)
             status = "completed"
         except asyncio.CancelledError:
             status = "stopped"
@@ -570,6 +627,10 @@ def workroom_router(workroom: Workroom) -> APIRouter:
     @router.get("/responses/models")
     async def response_models():
         return await workroom.response_models()
+
+    @router.post("/responses/models")
+    async def save_responses(request: ResponsesSettings):
+        return await workroom.save_responses(request)
 
     @router.post("/sessions")
     async def create(request: SessionCreate):
