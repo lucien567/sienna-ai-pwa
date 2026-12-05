@@ -79,18 +79,11 @@ class MemoryOrganizer:
         self._task = None
         self._loop = None
         self._event = None
-        self._retry_index_at = 0.0
-        self._index_retry_request = 0
 
     def wake(self) -> None:
         if self._loop is not None and self._event is not None:
             with suppress(RuntimeError):
                 self._loop.call_soon_threadsafe(self._event.set)
-
-    def retry_index(self) -> None:
-        self._index_retry_request += 1
-        self._retry_index_at = 0.0
-        self.wake()
 
     async def start(self) -> None:
         if self._task is None:
@@ -129,14 +122,10 @@ class MemoryOrganizer:
                             await self.action_service.tick()
                         except Exception as error:
                             _LOG.warning("Inner action scheduler failed: %s", type(error).__name__)
-                if monotonic() >= self._retry_index_at and self.refresh_index:
-                    retry_request = self._index_retry_request
+                if self.refresh_index:
                     try:
-                        async with asyncio.timeout(25):
-                            await self.refresh_index()
+                        await self.refresh_index()
                     except Exception as error:
-                        if retry_request == self._index_retry_request:
-                            self._retry_index_at = monotonic() + 60
                         _LOG.warning("Memory index refresh failed: %s", type(error).__name__)
                 if self.core_notify:
                     try:

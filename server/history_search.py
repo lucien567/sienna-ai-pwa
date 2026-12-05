@@ -104,14 +104,14 @@ def _fts_checkpoint(db, table, fields, index, alias, column):
     return last
 
 
-def fts_filter(db, table, fields, alias, terms):
+def fts_filter(db, table, fields, alias, terms, *, read_only=False):
     """Search indexed records and scan short terms or records awaiting backfill."""
     if not terms:
         return "0", []
     index = table + "_recall_fts"
     column = " || char(10) || ".join(f"COALESCE({alias}.{field},'')" for field in fields)
     terms = list(dict.fromkeys(terms))
-    phrases = [term for term in terms if len(term) >= 3]
+    phrases = [] if read_only else [term for term in terms if len(term) >= 3]
     conditions = []
     if phrases:
         try:

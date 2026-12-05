@@ -410,10 +410,11 @@ test("model management returns to the memory configuration it opened from", () =
   const callbacks = new Map();
   const location = { hash: "#/memory" };
   const context = {
-    location, drawerFunctionOrigin: "home", memoryPage: "recall",
+    location, drawerFunctionOrigin: "home", memoryPage: "recall", modelManagerKind: "llm",
     document: {
       querySelector: selector => ({ addEventListener: (_, handler) => callbacks.set(selector, handler) }),
-      querySelectorAll: selector => [{ addEventListener: (_, handler) => callbacks.set(selector, handler) }],
+      querySelectorAll: selector => [{ dataset: { memoryConnections: "embedding" },
+        addEventListener: (_, handler) => callbacks.set(selector, handler) }],
     },
     showSettingsCategory(category) { context.activeSettingsCategory = category; },
   };
@@ -423,6 +424,7 @@ test("model management returns to the memory configuration it opened from", () =
     callbacks.get("[data-memory-connections]")();
     assert.equal(location.hash, "#/settings");
     assert.equal(context.activeSettingsCategory, "model");
+    assert.equal(context.modelManagerKind, "embedding");
     callbacks.get("#settingsHome")();
     assert.equal(location.hash, "#/memory");
     assert.equal(context.memoryPage, page);
@@ -458,6 +460,7 @@ test("connection and model saves send independent fields for an existing profile
     settingsProvider: { value: "openai_compatible" }, sourceModelProfileId: "",
     isExternalProvider: provider => provider === "openai_compatible",
     settingsData: [], settingsMessage: status, apiKey, apiModelId: fields.get("#apiModelId"), modelSwitchPending: false,
+    modelManagerKind: "llm",
     modelConnectionLabel: () => "Work",
     renderModelConnectionOverview() {}, renderSummaryModelSettings() {}, updateModelPill() {},
     async fetch(_url, request) {

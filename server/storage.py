@@ -282,9 +282,35 @@ class ChatStorage:
             """, (index_key,)).fetchone()
         return {**dict(row), "pending": row["total"] - row["indexed"]}
 
+    @staticmethod
+    def _index_listing(db, sql, params, page, *, order="id DESC"):
+        db.execute("BEGIN")
+        total = db.execute(f"SELECT count(*) FROM ({sql})", params).fetchone()[0]
+        pages = max(1, (total + 5) // 6)
+        page = min(pages, page)
+        rows = db.execute(f"SELECT * FROM ({sql}) ORDER BY {order} LIMIT 6 OFFSET ?",
+                          (*params, (page - 1) * 6))
+        return {"items": [dict(row) for row in rows], "total": total, "page": page, "pages": pages}
+
+    def memory_index_listing(self, index_key, configured, query, status, page):
+        self.initialize()
+        with self._database() as db:
+            return self._index_listing(db, """
+                SELECT * FROM (
+                    SELECT m.id,m.title,m.content,m.memory_type,m.source_space,m.source_conversation_id,
+                           m.source_message_id,m.occurred_at,m.archived,
+                           CASE WHEN v.index_key=? THEN 'indexed' WHEN v.index_key IS NOT NULL THEN 'stale'
+                                ELSE ? END AS status, json_array_length(v.vector) AS dimensions
+                    FROM long_term_memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id
+                    WHERE ?='' OR instr(lower(m.content),lower(?))>0 OR instr(lower(COALESCE(m.title,'')),lower(?))>0
+                ) WHERE ?='' OR status=?
+            """, (index_key, "pending" if configured else "unconfigured", query, query, query, status, status), page)
+
     def refresh_history_segments(self, limit: int = 4) -> None:
         self.initialize()
         with self._database() as db:
+            if not db.execute("SELECT 1 FROM history_index_dirty LIMIT 1").fetchone():
+                return
             db.execute("BEGIN IMMEDIATE")
             conversations = db.execute(
                 "SELECT conversation_id,first_reply_id FROM history_index_dirty ORDER BY rowid LIMIT ?", (limit,),
@@ -367,6 +393,31 @@ class ChatStorage:
             preparing = db.execute("SELECT count(*) FROM history_index_dirty").fetchone()[0]
         return {"total": total, "indexed": indexed, "pending": total - indexed, "preparing": preparing}
 
+    def history_index_listing(self, index_key, configured, conversation_id, page):
+        self.initialize()
+        with self._database() as db:
+            scope = self._history_scope(db)
+            if not conversation_id:
+                return self._index_listing(db, f"""
+                    SELECT s.conversation_id AS id, COALESCE(NULLIF(c.title,''), (
+                        SELECT substr(replace(m.text, char(10), ' '), 1, 60) FROM messages m
+                        WHERE m.conversation_id=s.conversation_id AND m.role='user' AND m.sender_id='sienna'
+                        ORDER BY m.id LIMIT 1
+                    ),s.conversation_id) AS title,
+                           count(*) AS total, count(v.segment_id) AS indexed, max(s.completed_at) AS completed_at
+                    FROM history_segments s LEFT JOIN conversations c ON c.id=s.conversation_id
+                    LEFT JOIN history_vectors v ON v.segment_id=s.id AND v.index_key=?
+                    WHERE {scope} GROUP BY s.conversation_id
+                """, (index_key,), page, order="completed_at DESC, id")
+            return self._index_listing(db, f"""
+                SELECT s.id,s.conversation_id,s.content,s.annotation_id,s.reply_ids,s.completed_at,
+                       CASE WHEN v.index_key=? THEN 'indexed' WHEN v.index_key IS NOT NULL THEN 'stale'
+                            ELSE ? END AS status, json_array_length(v.vector) AS dimensions
+                FROM history_segments s LEFT JOIN history_vectors v ON v.segment_id=s.id
+                WHERE s.conversation_id=? AND {scope}
+            """, (index_key, "pending" if configured else "unconfigured", conversation_id), page,
+                order="completed_at DESC, id DESC")
+
     def pending_history_vectors(self, index_key: str, limit: int) -> list[dict]:
         self.refresh_history_segments()
         with self._database() as db:
@@ -391,43 +442,57 @@ class ChatStorage:
             """, [(index_key, json.dumps(vector), row["id"], row["content"], row["reply_ids"])
                   for row, vector in entries])
 
-    def history_vector_rows(self, index_key, generation, current_message_id):
+    def history_vector_rows(self, index_key, generation, current_message_id, *, as_of=None):
         self.initialize()
         with self._database() as db:
             if self._memory_index_generation(db) != generation:
                 return []
-            current = db.execute("SELECT conversation_id,turn_context,text,created_at FROM messages WHERE id=?",
-                                 (current_message_id,)).fetchone()
-            if current is None:
-                return []
-            match = (history_search.READING_POSITION.search(current["turn_context"])
-                     or history_search.READING_POSITION.search(current["text"]))
-            position = int(match[1]) if match and current["conversation_id"].startswith("reading-") else None
+            position, conversation_id = None, ""
+            if as_of is not None:
+                current_message_id = 2**63 - 1
+            else:
+                current = db.execute("SELECT conversation_id,turn_context,text,created_at FROM messages WHERE id=?",
+                                     (current_message_id,)).fetchone()
+                if current is None:
+                    return []
+                match = (history_search.READING_POSITION.search(current["turn_context"])
+                         or history_search.READING_POSITION.search(current["text"]))
+                conversation_id, as_of = current["conversation_id"], current["created_at"]
+                if match and conversation_id.startswith("reading-"):
+                    position = int(match[1])
             return [dict(row) for row in db.execute(f"""
                 SELECT s.id,s.reply_ids,v.vector FROM history_segments s
                 JOIN history_vectors v ON v.segment_id=s.id AND v.index_key=?
                 WHERE {self._history_scope(db)} AND s.last_message_id<? AND s.completed_at<=?
                   AND (? IS NULL OR s.conversation_id<>? OR s.reading_position<=?)
-            """, (index_key, current_message_id, current["created_at"],
-                  position, current["conversation_id"], position))]
+            """, (index_key, current_message_id, as_of, position, conversation_id, position))]
 
-    def search_history_exchanges(self, current_message_id, terms, semantic_ids=(), *, recent_cutoff=None):
+    def search_history_exchanges(self, current_message_id, terms, semantic_ids=(), *, recent_cutoff=None, as_of=None,
+                                 conversation_id=""):
         self.initialize()
         with self._database() as db:
+            if as_of is None:
+                current = db.execute("SELECT conversation_id,created_at FROM messages WHERE id=?", (current_message_id,)).fetchone()
+                if current is None:
+                    return []
+                conversation_id = current["conversation_id"]
+                cutoff = current["created_at"]
+            else:
+                current_message_id = 2**63 - 1
+                cutoff = as_of
             sql = history_search.EXCHANGES + """
                 AND reply.id < ? AND source.id < ?
                 AND max(COALESCE(completed.completed_at, reply.created_at),
-                        COALESCE(reply.reply_completed_at, reply.created_at)) <=
-                    (SELECT created_at FROM messages WHERE id=?)
+                        COALESCE(reply.reply_completed_at, reply.created_at)) <= ?
             """
-            params = [current_message_id] * 3
+            params = [current_message_id, current_message_id, cutoff]
             if recent_cutoff is not None:
-                sql += " AND reply.conversation_id<>(SELECT conversation_id FROM messages WHERE id=?)"
+                sql += " AND reply.conversation_id<>?"
                 sql += " AND julianday(max(COALESCE(completed.completed_at,reply.created_at),COALESCE(reply.reply_completed_at,reply.created_at))) >= julianday(?)"
-                params.extend((current_message_id, recent_cutoff))
+                params.extend((conversation_id, recent_cutoff))
                 sql += " ORDER BY completed_at DESC, reply.id DESC"
             else:
-                predicate, values = history_search.fts_filter(db, "messages", ("text",), "m", terms)
+                predicate, values = history_search.fts_filter(db, "messages", ("text",), "m", terms, read_only=as_of is not None)
                 sql = f"WITH matches AS (SELECT m.id FROM messages m WHERE {predicate}) " + sql
                 params = values + params
                 filters = "reply.id IN matches OR source.id IN matches"
@@ -454,11 +519,19 @@ class ChatStorage:
                  for memory_id, updated_at, content, vector in entries],
             )
 
-    def breath_lexical_hits(self, terms):
+    def breath_lexical_hits(self, terms, *, read_only=False):
         self.initialize()
         if not terms:
             return {}
+        phrases = list(dict.fromkeys(terms + [a + b[-1] for a,b in zip(terms,terms[1:]) if len(a)==len(b)==2 and a[-1]==b[0]]))
+        phrases = [term for term in phrases if len(term) >= 3]
         with self._database() as db:
+            if read_only:
+                return {row[0]: 1 for row in db.execute("""
+                    SELECT id FROM long_term_memories m WHERE m.archived=0 AND EXISTS (
+                        SELECT 1 FROM json_each(?) WHERE instr(lower(m.content), value)>0
+                    )
+                """, (json.dumps(phrases),))}
             # Older SQLite builds may lack FTS; recall also runs an independent keyword search.
             try:
                 db.execute("CREATE VIRTUAL TABLE IF NOT EXISTS breath_fts USING fts5(content, tokenize='trigram')")
@@ -466,8 +539,7 @@ class ChatStorage:
                 db.execute("CREATE TRIGGER IF NOT EXISTS breath_fts_update AFTER UPDATE OF content ON long_term_memories BEGIN DELETE FROM breath_fts WHERE rowid=old.id; INSERT INTO breath_fts(rowid,content) VALUES(new.id,new.content); END")
                 db.execute("CREATE TRIGGER IF NOT EXISTS breath_fts_delete AFTER DELETE ON long_term_memories BEGIN DELETE FROM breath_fts WHERE rowid=old.id; END")
                 db.execute("INSERT INTO breath_fts(rowid,content) SELECT id,content FROM long_term_memories WHERE id NOT IN (SELECT rowid FROM breath_fts)")
-                phrases = list(dict.fromkeys(terms + [a + b[-1] for a,b in zip(terms,terms[1:]) if len(a)==len(b)==2 and a[-1]==b[0]]))
-                match = " OR ".join('"' + term.replace('"','""') + '"' for term in phrases if len(term)>=3)
+                match = " OR ".join('"' + term.replace('"','""') + '"' for term in phrases)
                 full = {row[0] for row in db.execute("SELECT rowid FROM breath_fts WHERE breath_fts MATCH ?", (match,))} if match else set()
             except sqlite3.OperationalError:
                 full = set()

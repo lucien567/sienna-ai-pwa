@@ -63,6 +63,8 @@ chatBubbleStyleSelect.addEventListener("change", () => {
 });
 let modelSheetSignature = null;
 let localCliStatus = null;
+let modelManagerKind = "llm";
+let memoryRecallSettingsData = {};
 
 function localCliHint(provider) {
   const status = localCliStatus?.[provider];
@@ -78,6 +80,7 @@ function applySettingsPayload(result) {
   localCliStatus = result.local_cli ?? null;
   chatModelSettings = result.chat_model || chatModelSettings;
   summarySettingsData = result.summary_settings || summarySettingsData;
+  memoryRecallSettingsData = result.memory_recall || memoryRecallSettingsData;
   codexModels = (result.codex_models || codexModels).filter(model => typeof model === "string" && model);
   codexModelCapabilities = Array.isArray(result.codex_model_capabilities)
     ? result.codex_model_capabilities
@@ -421,7 +424,8 @@ function showSettingsCategory(category = "") {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
     document.querySelectorAll("[data-settings-category]").forEach(section => {
-      section.classList.toggle("hidden", section.dataset.settingsCategory !== category);
+      section.classList.toggle("hidden", section.dataset.settingsCategory !== category
+        || (section.id === "summaryModelSettings" && modelManagerKind !== "llm"));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
     document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
@@ -450,6 +454,7 @@ async function loadMemoryRecallSettings() {
     const response = await fetch(`${API}/app/settings/memory-recall`);
     if (!response.ok) throw new Error("读取记忆检索设置失败");
     const { memory_recall: saved, connections } = await response.json();
+    memoryRecallSettingsData = saved;
     const fields = memoryRecallForm.elements;
     fields.enabled.checked = saved.enabled;
     fields.scope.value = saved.scope;
@@ -497,6 +502,7 @@ memoryRecallForm?.addEventListener("submit", async event => {
     });
     const result = await response.json();
     if (!response.ok) throw new Error(typeof result.detail === "string" ? result.detail : "保存失败，请检查设置");
+    memoryRecallSettingsData = result.memory_recall;
     status.textContent = "已保存";
   } catch (error) { status.textContent = error.message; }
   finally { fieldset.disabled = false; }
@@ -513,12 +519,29 @@ function renderModelConnectionOverview() {
   const activeName = providerId === "codex" ? "Codex 本地"
     : providerId === "claude_code_cli" ? "Claude Code CLI"
     : activeProfile ? modelConnectionLabel(activeConfig, activeProfile) : activeConfig?.base_url || "未配置";
-  summary.replaceChildren();
-  for (const [label, value] of [
+  const currentRecall = memoryRecallSettingsData[modelManagerKind];
+  const recallConfig = settingsData.find(item => item.provider_id === currentRecall?.provider);
+  const recallProfile = recallConfig?.profiles?.find(item => item.id === currentRecall.profile_id);
+  const recallModel = currentRecall?.model || recallProfile?.model;
+  document.querySelector("#modelCurrentTitle").textContent = `当前${MODEL_KIND_LABELS[modelManagerKind]}使用`;
+  document.querySelector("#summaryModelSettings").classList.toggle("hidden", activeSettingsCategory !== "model" || modelManagerKind !== "llm");
+  const disable = document.querySelector("#disableRecallModel");
+  disable.classList.toggle("hidden", !currentRecall);
+  disable.disabled = modelSwitchPending;
+  document.querySelectorAll("[data-model-kind]").forEach(button => {
+    button.setAttribute("aria-pressed", String(button.dataset.modelKind === modelManagerKind));
+  });
+  const fields = modelManagerKind === "llm" ? [
     ["接入类型", activeRoute?.[1] || providerId],
     ["当前连接", activeName],
     ["当前模型", localCliHint(providerId) || (active.model && active.display_name) || "默认模型"],
-  ]) {
+  ] : [
+    ["当前模型", recallModel || (currentRecall ? "先前保存的配置" : "未启用")],
+    ["当前连接", recallProfile ? modelConnectionLabel(recallConfig, recallProfile) :
+      ROUTES.find(([id]) => id === currentRecall?.provider)?.[1]],
+  ];
+  summary.replaceChildren();
+  for (const [label, value] of fields.filter(([, value]) => value)) {
     const field = document.createElement("div");
     field.className = "model-current-field";
     const caption = document.createElement("small");
@@ -536,14 +559,16 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
+        if ((profile.model_kind || "llm") !== modelManagerKind) continue;
         const connectionId = id + ":" + (profile.connection_id || profile.id);
         connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
           name: profile.display_name || profile.model || "未命名模型",
           sub: [MODEL_KIND_LABELS[profile.model_kind || "llm"], profile.display_name && profile.model, profile.purpose].filter(Boolean).join(" · "),
-          current: providerId === id && saved.active_profile_id === profile.id });
+          current: modelManagerKind === "llm" ? providerId === id && saved.active_profile_id === profile.id
+            : currentRecall?.provider === id && recallProfile?.id === profile.id && (!currentRecall.model || currentRecall.model === profile.model) });
       }
-    } else {
+    } else if (modelManagerKind === "llm") {
       const hint = localCliHint(id);
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
@@ -599,13 +624,22 @@ function renderModelConnectionOverview() {
     groups.get(groupId).grid.append(button);
   }
   cards.replaceChildren(...Array.from(groups.values(), item => item.group));
+  if (!profiles.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted";
+    empty.textContent = "暂无此用途的模型";
+    cards.append(empty);
+  }
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
+  add.textContent = `＋ 添加${MODEL_KIND_LABELS[modelManagerKind]}模型`;
   add.setAttribute("aria-pressed", String(isNew));
   const selected = settingsData.find(item => item.provider_id === selectedProvider)
     ?.profiles?.find(profile => profile.id === selectedProfile);
   const useButton = document.querySelector("#useProvider");
-  useButton.classList.toggle("hidden", Boolean(selected?.model_kind && selected.model_kind !== "llm"));
+  useButton.classList.toggle("hidden", isNew);
+  useButton.textContent = selected?.model_kind && selected.model_kind !== "llm"
+    ? `设为${MODEL_KIND_LABELS[selected.model_kind]}模型` : "切换对话到此模型";
   useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
 }
 
@@ -696,6 +730,36 @@ function showProviderFields(profileId) {
 let sourceModelProfileId = "";
 const apiModelId = document.querySelector("#apiModelId");
 const addConnectionModel = document.querySelector("#addConnectionModel");
+const sharedModelConnection = document.querySelector("#apiSharedConnection");
+
+function modelConnectionOptions() {
+  const connections = new Map();
+  for (const config of settingsData) {
+    if (!isExternalProvider(config.provider_id)) continue;
+    for (const profile of config.profiles || []) {
+      if (!profile.api_key_configured || !profile.base_url) continue;
+      const value = `${config.provider_id}:${profile.connection_id || profile.id}`;
+      if (!connections.has(value)) connections.set(value, {config, profile});
+    }
+  }
+  return connections;
+}
+
+function selectSharedModelConnection(value) {
+  const shared = modelConnectionOptions().get(value);
+  sourceModelProfileId = shared?.profile.id || "";
+  if (shared) settingsProvider.value = shared.config.provider_id;
+  const baseUrl = document.querySelector("#baseUrl");
+  baseUrl.value = shared?.profile.base_url || "";
+  baseUrl.readOnly = Boolean(shared);
+  document.querySelector("#apiConnectionName").value = shared?.profile.connection_name || "";
+  document.querySelector("#apiConnectionFields").classList.toggle("hidden", Boolean(shared));
+  document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(shared));
+  document.querySelector("#modelConnectionInfo").textContent = shared ? modelConnectionLabel(shared.config, shared.profile) : "";
+  document.querySelector("#saveSettings").textContent = shared ? "保存新模型" : "保存连接和模型";
+  apiKey.value = "";
+  apiKey.disabled = Boolean(shared);
+}
 
 function showProfileFields() {
   sourceModelProfileId = "";
@@ -707,7 +771,13 @@ function showProfileFields() {
   document.querySelector("#apiConnectionName").value = profile?.connection_name || "";
   document.querySelector("#apiModelName").value = profile?.display_name || "";
   document.querySelector("#apiModelPurpose").value = profile?.purpose || "";
-  document.querySelector("#apiModelKind").value = profile?.model_kind || "llm";
+  document.querySelector("#apiModelKind").value = profile?.model_kind || modelManagerKind;
+  document.querySelector("#apiSharedConnectionRow").classList.toggle("hidden", Boolean(profile));
+  if (!profile && isExternalProvider(settingsProvider.value)) {
+    sharedModelConnection.replaceChildren(new Option("单独配置 URL 和密钥", ""),
+      ...Array.from(modelConnectionOptions(), ([value, {config, profile}]) =>
+        new Option(`共用 · ${modelConnectionLabel(config, profile)}`, value)));
+  }
   document.querySelector("#saveApiConnection").classList.toggle("hidden", !profile);
   document.querySelector("#saveSettings").textContent = profile ? "保存模型配置" : "保存连接和首个模型";
   baseUrl.readOnly = false;
@@ -766,6 +836,7 @@ async function loadSettings() {
     localCliStatus = result.local_cli ?? null;
     chatModelSettings = result.chat_model || {};
     summarySettingsData = result.summary_settings || {};
+    memoryRecallSettingsData = result.memory_recall || {};
     const codexStreamToggle = document.querySelector("#codexStreamEnabled");
     if (codexStreamToggle) codexStreamToggle.checked = chatModelSettings.stream_enabled === true;
     document.querySelector("#claudeStreamEnabled").checked = chatModelSettings.claude_stream_enabled === true;
@@ -1489,6 +1560,14 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", () => showProviderFields(""));
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelectorAll("[data-model-kind]").forEach(button => button.addEventListener("click", () => {
+  if (settingsProvider.disabled || modelSwitchPending) return;
+  modelManagerKind = button.dataset.modelKind;
+  document.querySelector("#modelProfilesDrawer").open = true;
+  document.querySelector("#modelEditDrawer").open = false;
+  renderModelConnectionOverview();
+}));
+sharedModelConnection.addEventListener("change", () => selectSharedModelConnection(sharedModelConnection.value));
 document.querySelector("#modelNewConfig").addEventListener("click", () => {
   if (settingsProvider.disabled) return;
   const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
@@ -1523,25 +1602,13 @@ document.querySelector("#toggleChatModelInput").addEventListener("click", () => 
   showChatModelInput(manual, currentChatModel());
 });
 addConnectionModel.addEventListener("click", () => {
-  sourceModelProfileId = document.querySelector("#settingsProfile").value;
-  document.querySelector("#settingsProfile").value = "";
-  document.querySelector("#baseUrl").readOnly = true;
-  document.querySelector("#apiConnectionFields").classList.add("hidden");
-  document.querySelector("#modelEditTitle").textContent = "为此连接添加模型";
-  apiKey.value = "";
-  apiKey.disabled = true;
-  apiKey.placeholder = "沿用此连接的 Key";
-  apiModelId.value = "";
-  document.querySelector("#apiModelName").value = "";
-  document.querySelector("#apiModelPurpose").value = "";
-  document.querySelector("#apiModelKind").value = "llm";
-  document.querySelector("#visionEnabled").checked = false;
-  document.querySelector("#apiStreamEnabled").checked = false;
-  document.querySelector("#saveSettings").textContent = "保存新模型";
-  document.querySelector("#apiModel").selectedIndex = -1;
-  addConnectionModel.classList.add("hidden");
-  settingsMessage.textContent = "选择或输入要添加的模型 ID，保存后可在聊天中切换。";
-  renderModelConnectionOverview();
+  const config = settingsData.find(item => item.provider_id === settingsProvider.value);
+  const profile = config?.profiles?.find(item => item.id === document.querySelector("#settingsProfile").value);
+  if (!profile) return;
+  const value = `${config.provider_id}:${profile.connection_id || profile.id}`;
+  showProviderFields("");
+  sharedModelConnection.value = value;
+  selectSharedModelConnection(sharedModelConnection.value);
   apiModelId.focus();
 });
 document.querySelector("#apiModel").addEventListener("change", event => {
@@ -1845,6 +1912,7 @@ async function saveModelSettings(connectionOnly = false) {
     settingsData = result.claude;
     const savedConfig = settingsData.find(item => item.provider_id === settingsProvider.value);
     const savedId = profileId || savedConfig?.profiles?.at(-1)?.id || "";
+    if (!connectionOnly) modelManagerKind = body.model_kind;
     if (profileId) {
       const saved = savedConfig.profiles.find(profile => profile.id === profileId);
       document.querySelector("#modelConnectionInfo").textContent = modelConnectionLabel(savedConfig, saved);
@@ -1873,6 +1941,11 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
     const unavailable = localCliHint(nextProvider);
     if (unavailable) throw new Error(unavailable);
     if (isExternalProvider(nextProvider) && !profileId) throw new Error("请先保存新配置。");
+    const profile = settingsData.find(item => item.provider_id === nextProvider)?.profiles?.find(item => item.id === profileId);
+    if (recallModelFields.includes(profile?.model_kind)) {
+      await saveRecallModelSelection(profile.model_kind, {provider: nextProvider, profile_id: profileId, model: ""});
+      return;
+    }
     await switchChatProvider({
       provider_id: nextProvider, profile_id: profileId,
       model: nextProvider === "codex" ? currentChatModel() : undefined,
@@ -1886,6 +1959,26 @@ document.querySelector("#useProvider").addEventListener("click", async () => {
   }
 });
 
+async function saveRecallModelSelection(kind, route) {
+  const response = await fetch(`${API}/app/settings/memory-recall`, {
+    method: "PUT", headers: {"Content-Type": "application/json"},
+    body: JSON.stringify({[kind]: route}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "检索模型保存失败");
+  memoryRecallSettingsData = result.memory_recall;
+  settingsMessage.textContent = `${MODEL_KIND_LABELS[kind]}模型已${route ? "启用" : "停用"}。`;
+  document.querySelector("#modelSelectionStatus").textContent = settingsMessage.textContent;
+}
+
+document.querySelector("#disableRecallModel").addEventListener("click", async () => {
+  if (modelSwitchPending || !memoryRecallSettingsData[modelManagerKind]) return;
+  modelSwitchPending = true;
+  renderModelConnectionOverview();
+  try { await saveRecallModelSelection(modelManagerKind, null); }
+  catch (error) { document.querySelector("#modelSelectionStatus").textContent = error.message; }
+  finally { modelSwitchPending = false; renderModelConnectionOverview(); }
+});
 
 const memoryOrganizerForm = document.querySelector("#memoryOrganizerForm");
 const conversationOrganizerForm = document.querySelector("#conversationOrganizerForm");

@@ -785,7 +785,7 @@ class ReadingLibrary:
     def related(
         self, current_book_id: str | None, query: str, *, limit: int = 6, include_discussion: bool = True,
         include_current_notes: bool = False, current_position: int | None = None,
-        as_of: str | None = None, semantic: dict[str, float] | None = None,
+        as_of: str | None = None, semantic: dict[str, float] | None = None, read_only: bool = False,
     ) -> list[dict[str, object]]:
         """Retrieve traceable cross-book evidence from this SQLite file only."""
         if current_book_id:
@@ -803,7 +803,7 @@ class ReadingLibrary:
                 AND (? IS NULL OR a.book_id<>? OR a.end_offset<=?)
             """
             scope = (excluded, excluded, include_current_notes, current_position, excluded, current_position)
-            predicate, values = fts_filter(db, "reading_annotations", ("quote", "note"), "a", terms)
+            predicate, values = fts_filter(db, "reading_annotations", ("quote", "note"), "a", terms, read_only=read_only)
             annotation_rows = db.execute(
                 "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at "
                 "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
@@ -823,7 +823,7 @@ class ReadingLibrary:
                         "speaker": row["author"], "created_at": row["created_at"],
                         "text": text[:700], "score": score + 2,
                     })
-            predicate, values = fts_filter(db, "reading_annotation_replies", ("text",), "r", terms)
+            predicate, values = fts_filter(db, "reading_annotation_replies", ("text",), "r", terms, read_only=read_only)
             reply_rows = db.execute(
                 "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at "
                 "FROM reading_annotation_replies r "
@@ -851,7 +851,7 @@ class ReadingLibrary:
                     "COALESCE(source.turn_context,source.text,m.turn_context,m.text)"
                     if "turn_context" in message_columns else "COALESCE(source.text,m.text)"
                 )
-                predicate, values = fts_filter(db, "messages", ("text",), "m", terms)
+                predicate, values = fts_filter(db, "messages", ("text",), "m", terms, read_only=read_only)
                 succeeded = "m.reply_status='succeeded'" if "reply_status" in message_columns else "1"
                 message_rows = db.execute(
                     "SELECT m.id,m.role,m.sender_id,m.text,m.reply_to_message_id,b.id AS book_id,b.title,b.position,"

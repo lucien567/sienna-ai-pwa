@@ -2148,6 +2148,9 @@ body { background:linear-gradient(145deg,#fbf4ed,#f6eade); color:var(--home-ink)
 .model-settings > h2 { margin: 0 0 2px; color: #504336; }
 .model-manager-panel { padding: 16px; background: #fefdf9; border: 1px solid #e6cab2; border-radius: 16px; }
 .model-manager-panel > h3, .model-manager-heading > h3 { margin: 0 0 12px; font-size: .98rem; color: #504336; }
+.model-settings .memory-tabs button[aria-pressed="true"] { background: #fffdfa; color: #4e392d; box-shadow: 0 5px 14px #655b4d16; }
+#modelSelectionStatus:empty { display: none; }
+#disableRecallModel { margin-top: 10px; }
 .model-manager-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .model-manager-heading > h3 { margin: 0; }
 .model-manager-heading .secondary-button { margin: 0; flex: 0 0 auto; }
@@ -2891,6 +2894,18 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 #memoryView .memory-panel-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
 #memoryView .memory-panel-actions select { margin-inline-start: 6px; }
 #memoryView #memoryIndexProgress { width: 100%; height: 12px; accent-color: #61879a; }
+#memoryView .memory-index-controls, #memoryRecallTestForm { display: grid; gap: 10px; }
+#memoryView .memory-index-controls label, #memoryRecallTestForm label { display: grid; gap: 5px; }
+#memoryView .memory-index-controls :is(input,select), #memoryRecallTestForm :is(input,select) { width: 100%; min-width: 0; }
+.memory-index-list { display: grid; gap: 8px; }
+.memory-index-record, .memory-index-group { background: var(--mind-paper); border: 1px solid var(--mind-line); border-radius: 14px; color: var(--mind-ink); overflow-wrap: anywhere; }
+.memory-index-record summary, .memory-index-group { padding: 10px 12px; cursor: pointer; }
+.memory-index-group { display: block; text-align: left; width: 100%; }
+.memory-index-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; white-space: pre-line; margin: 5px 0; }
+.memory-index-record[open] .memory-index-preview { display: none; }
+.memory-index-facts { display: block; color: var(--mind-muted); margin-top: 3px; }
+.memory-index-text { padding: 0 12px 10px; margin: 0; white-space: pre-wrap; }
+.memory-index-pages { justify-content: center; align-items: center; }
 #memoryView .memory-panel h2 { font-size: 1.05rem; }
 
 .memory-library-detail, .memory-library-editor, .memory-library-editor label { display: grid; gap: 12px; min-width: 0; }

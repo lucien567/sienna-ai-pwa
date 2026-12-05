@@ -299,7 +299,8 @@ document.querySelector("#settingsHome").addEventListener("click", () => {
   else returnFromDrawerFunction(settingsReturnView);
 });
 document.querySelector("#memoryBack").addEventListener("click", () => {
-  if (memoryPage !== "overview") showMemoryPage("overview", {direction:"back"});
+  if (["index-breath", "index-history", "recall-test"].includes(memoryPage)) showMemoryPage("index", {direction:"back"});
+  else if (memoryPage !== "overview") showMemoryPage("overview", {direction:"back"});
   else returnFromDrawerFunction(memoryReturnView);
 });
 document.querySelectorAll("[data-memory-target]").forEach(button => {
@@ -309,7 +310,10 @@ document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
   button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {
-  button.addEventListener("click", () => openSettings("memory", "model"));
+  button.addEventListener("click", () => {
+    modelManagerKind = button.dataset.memoryConnections || "embedding";
+    openSettings("memory", "model");
+  });
 });
 document.querySelector("#readingReturn").addEventListener("click", event => {
   if (!drawerFunctionOrigin) return;
