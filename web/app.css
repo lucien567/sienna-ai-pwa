@@ -3126,3 +3126,11 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #memoryView #memoryImportFile::file-selector-button {
   font:inherit; color:var(--mind-ink); background:#fbfcfc; border:1px solid #c6d5de; border-radius:9px; padding:9px 10px; margin-inline-end:8px; cursor:pointer;
 }
+
+#deploymentProgressBar { width: 100%; height: .65rem; accent-color: #8b9b83; }
+.deployment-stages { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .35rem; font-size: .83rem; overflow-wrap: anywhere; }
+.deployment-stages [data-status="waiting"] { color: #816653; }
+.deployment-stages [data-status="running"] { color: #65567b; }
+.deployment-stages [data-status="completed"] { color: #4d6850; }
+.deployment-stages [data-status="failed"] { color: #914b4b; }
+#maintenanceStatus:empty { display: none; }
