@@ -1,5 +1,6 @@
 import asyncio
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
@@ -106,6 +107,73 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.continuity.list_core_memories()[0]["content"], "北岸灯塔明天闭馆")
         self.assertEqual(self.continuity.read_core_memory_history(old["id"])[-1]["content"], "北岸灯塔开放")
 
+    async def test_organizer_examples_include_integer_source_ids(self):
+        user, _ = self.exchange()
+
+        async def generate(prompt, *_):
+            example = json.loads(re.search(r"<memory>(\{[^\n]*?\})</memory>", prompt)[1])
+            if type(example.get("source_ids", [None])[0]) is int:
+                example["source_ids"] = [user["id"]]
+            example.update(body="我和 Sienna 去了北岸灯塔。", mood="calm")
+            return f"<memory>{json.dumps(example)}</memory>"
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        records = self.continuity.search_memories("北岸")
+        self.assertEqual(len(records), 1)
+        self.assertEqual(self.continuity.read_memory_sources(records[0]["id"])[0]["message_id"], user["id"])
+
+    async def test_invalid_tags_report_fields_without_exposing_model_text(self):
+        self.exchange()
+
+        async def generate(*_):
+            return '<memory>{"body":"私密正文","mood":"calm","source_ids":[999]}</memory>\n{"actions":[]}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("source_ids", run["error"])
+        self.assertNotIn("私密正文", run["error"])
+        self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
+    async def test_empty_or_unclosed_output_leaves_exchange_available_for_retry(self):
+        self.exchange()
+        for output, detail in [("   ", "空内容"), ('<memory>{"body":"内容"}', "未闭合")]:
+            with self.subTest(output=output):
+                async def generate(*_):
+                    return output
+
+                organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+                self.storage.queue_memory_organizer_run("main", "manual")
+                await organizer.run_next()
+                run = self.storage.memory_organizer_runs("main")[0]
+                self.assertEqual(run["status"], "failed")
+                self.assertIn(detail, run["error"])
+                self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
+    async def test_write_error_rolls_back_records_and_reports_sqlite_cause(self):
+        user, _ = self.exchange()
+        with self.storage._database() as db:
+            db.execute("""CREATE TRIGGER reject_organization BEFORE INSERT ON memory_organized_interactions
+                           BEGIN SELECT RAISE(ABORT, 'private data'); END""")
+
+        async def generate(*_):
+            return f'<memory>{{"body":"北岸灯塔","mood":"calm","source_ids":[{user["id"]}]}}</memory>'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["status"], "failed")
+        self.assertIn("写入记忆失败", run["error"])
+        self.assertIn("SQLITE_CONSTRAINT_TRIGGER", run["error"])
+        self.assertNotIn("private data", run["error"])
+        self.assertEqual(self.continuity.search_memories("北岸"), [])
+        self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
     async def test_idle_organizer_uses_original_exchange_and_preserves_summary_settings(self):
         user, _ = self.exchange()
         self.storage.bind_conversation("main", "codex", "codex")
@@ -147,20 +215,34 @@ class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):
                 calls.append(prompt)
                 self.assertIn("历史追赶", prompt)
                 self.assertIn("2025-01-01", prompt)
-                return '<feel>' + json.dumps({"body":"我记得那天灯塔边很安静。","mood":"calm","intensity":5,"source_ids":[user["id"],reply["id"]]}) + '</feel>\n{"actions":[]}'
+                self.assertNotIn("<dream>", prompt)
+                self.assertNotIn("drive_effects", prompt)
+                self.assertNotIn("core_write", prompt)
+                record = {"body": "我记得那天灯塔边很安静。", "mood": "calm", "intensity": 5}
+                if len(calls) == 1:
+                    return f"<feel>{json.dumps(record)}</feel>"
+                record["source_ids"] = [user["id"], reply["id"]]
+                return f"```xml\n<feel>{json.dumps(record)}</feel>\n```"
             organizer = MemoryOrganizer(storage, continuity, generate)
             self.assertEqual(storage.memory_catchup_status()["available"], 1)
             self.assertEqual(list(storage.unorganized_memory_interactions("old-window")), [])
-            storage.control_memory_catchup("start", 1)
+            storage.control_memory_catchup("start", 2)
             storage.control_memory_catchup("pause")
             self.assertFalse(await organizer.run_next())
             self.assertEqual(calls, [])
+            storage.control_memory_catchup("resume")
+            self.assertTrue(await organizer.run_next())
+            failed = storage.memory_catchup_status()
+            self.assertFalse(failed["enabled"])
+            self.assertIn("source_ids", failed["error"])
+            self.assertEqual(failed["pending"], 1)
             storage.control_memory_catchup("resume")
             self.assertTrue(await organizer.run_next())
             self.assertEqual(storage.memory_catchup_status()["done"], 1)
             records = continuity.search_memories("灯塔")
             self.assertEqual(len(records),1)
             self.assertEqual(records[0]["occurred_at"],"2025-01-01T12:00:00Z")
+            self.assertEqual(DriveEngine(storage).events(), [])
             storage.control_memory_catchup("start", 1)
             self.assertFalse(await organizer.run_next())
-            self.assertEqual(len(calls), 1)
+            self.assertEqual(len(calls), 2)

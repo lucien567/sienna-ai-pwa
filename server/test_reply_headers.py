@@ -24,6 +24,21 @@ class ReplyHeaderTest(unittest.TestCase):
         stream = ReplyHeaderFilter()
         self.assertEqual("".join(stream.feed(char) for char in raw) + stream.finish(), expected)
 
+    def test_echoed_decision_stamp_and_joined_fields_are_filtered(self):
+        joined = "[message_id=7_sender_id=sienna]"
+        stamped = "[message_id=18 sender_id=lucien decided_at=2026-12-04T09:00:00Z]"
+        raw = f"{joined}\n正文 {stamped}继续。\n`{joined}`"
+        expected = f"正文 继续。\n`{joined}`"
+
+        self.assertEqual(strip_reply_headers(raw), expected)
+        stream = ReplyHeaderFilter()
+        self.assertEqual("".join(stream.feed(char) for char in raw) + stream.finish(), expected)
+        user_row = {
+            "id": 32, "role": "user", "sender_id": "sienna", "conversation_id": "main",
+            "created_at": "now", "text": raw,
+        }
+        self.assertEqual(public_message(user_row)["text"], raw)
+
     def test_legacy_body_is_clean_but_real_serialized_headers_and_user_text_remain(self):
         row = {
             "id": 32, "sender_id": "lucien", "role": "assistant", "conversation_id": "main",

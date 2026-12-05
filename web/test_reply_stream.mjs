@@ -4,6 +4,8 @@ import test from "node:test";
 import vm from "node:vm";
 import { chatMessageSegments } from "./markdown.js";
 
+const sourceMessageId = 10;
+const replyMessageId = 11;
 const sources = ["50-message-rendering.js", "60-chat-history.js"]
   .map(name => readFileSync(new URL("./src/" + name, import.meta.url), "utf8"))
   .join("\n");
@@ -86,13 +88,18 @@ function fixture() {
   vm.runInContext(sources, context);
   vm.runInContext("rebuildMessageTimeline = () => {};", context);
   context.connectStream();
+  const reply = text => ({
+    id: replyMessageId, from: "ai", kind: "reply", text, ts: "2026-11-15T01:00:00Z",
+    meta: { conversation_id: "main", reply_status: "succeeded", reply_to_message_id: sourceMessageId },
+  });
   return {
     context, messages, timers, splits: () => splits,
-    delta: (sequence, delta, message_id = 11) => stream.emit("reply_delta", { sequence, delta, message_id }),
-    done: text => stream.emit("message", {
-      id: 11, from: "ai", kind: "reply", text, ts: "2026-11-15T01:00:00Z",
-      meta: { conversation_id: "main", reply_status: "succeeded" },
-    }),
+    delta: (sequence, delta, message_id = sourceMessageId) => stream.emit("reply_delta", { sequence, delta, message_id }),
+    done: text => stream.emit("message", reply(text)),
+    history: text => {
+      context.fetch = async () => ({ ok: true, json: async () => ({ messages: [reply(text)] }) });
+      return context.history();
+    },
     advance(ms) {
       const end = now + ms;
       for (;;) {
@@ -131,7 +138,7 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(ui.timers.size, 1);
   ui.done("第一段\n\n第二段！");
   assert.equal(ui.timers.size, 0);
-  assert.equal(ui.context.messageNodes.get(11), preview);
+  assert.equal(ui.context.messageNodes.get(replyMessageId), preview);
   assert.equal(preview.id, "");
   assert.equal(preview.dataset.text, undefined);
   const after = preview.querySelector(".message-content").children;
@@ -141,6 +148,42 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(after.length, 4); // Two bubbles, the action footer, and the toolbar.
   ui.advance(100);
   assert.equal(after[1].textContent, "第二段！");
+});
+
+test("history sync settles the preview keyed to the user message", async () => {
+  const ui = fixture();
+  ui.delta(1, "局部");
+  const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
+  await ui.history("完整回复");
+  assert.equal(ui.messages.children.length, 1);
+  assert.equal(ui.messages.children[0], preview);
+  assert.equal(preview.id, "");
+  assert.equal(preview.querySelector(".message-content").children[0].textContent, "完整回复");
+});
+
+test("deltas queued before history sync cannot duplicate a saved reply", async () => {
+  const ui = fixture();
+  await ui.history("完整回复");
+  const saved = ui.context.messageNodes.get(replyMessageId);
+  ui.delta(1, "局部");
+  assert.equal(ui.messages.children.length, 1);
+  assert.equal(ui.messages.children[0], saved);
+});
+
+test("an inferred legacy source stays available without settling an active reply", () => {
+  const ui = fixture();
+  ui.context.render({
+    id: sourceMessageId, from: "human", text: "这一轮", meta: { conversation_id: "main" },
+  });
+  ui.context.render({
+    id: replyMessageId, from: "ai", kind: "reply", text: "旧回复",
+    meta: { conversation_id: "main", reply_status: "succeeded" },
+  });
+  const cached = ui.context.messageCache.get(replyMessageId).message;
+  assert.equal(cached.meta.reply_to_message_id, sourceMessageId);
+  ui.context.render(cached);
+  ui.delta(1, "局部");
+  assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
 });
 
 test("sequence gaps discard the preview and cancel delayed paints", () => {

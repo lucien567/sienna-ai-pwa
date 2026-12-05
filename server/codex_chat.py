@@ -15,7 +15,7 @@ from server.codex_app_server import (
     build_codex_app_server_command,
     stream_codex_app_server,
 )
-from server.context_projection import ProjectionResult, SummaryRequest, estimate_text_tokens, capsule_as_text
+from server.context_projection import ProjectionResult, SummaryProblem, SummaryRequest, estimate_text_tokens, capsule_as_text
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
@@ -366,7 +366,7 @@ async def summarize_context(
 
     partials = await asyncio.gather(*(compress_chunk(chunk) for chunk in chunks))
     if any(not partial.strip() for partial in partials):
-        raise ValueError("empty partial summary")
+        raise SummaryProblem("validation_failed", "摘要内容校验失败：分段摘要为空")
     merged_input = "\n\n".join(
         f"Chronological section {index + 1}:\n{partial}"
         for index, partial in enumerate(partials)

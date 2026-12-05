@@ -16,6 +16,37 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_isolated_summary_uses_configured_stream_without_publishing_deltas(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            async def request(*args, **kwargs):
+                self.fail("An isolated summary ignored the configured streaming transport")
+
+            executor = LocalExecutor(ChatStorage(root / "home.db"), root / "providers.json", {}, request=request)
+            providers = await executor.update_settings("openai_compatible", {
+                "base_url": "https://models.test/v1", "api_key": "fake-key", "model": "chat",
+                "stream_enabled": True,
+            })
+            api = next(item for item in providers if item["provider_id"] == "openai_compatible")
+            await executor.use_profile("openai_compatible", api["profiles"][0]["id"])
+
+            def open_stream(request, timeout):
+                self.assertEqual(request.headers["Accept"], "text/event-stream")
+                body = json.loads(request.data)
+                self.assertIs(body["stream"], True)
+                self.assertNotIn("tools", body)
+                return io.BytesIO(
+                    b'data: {"choices":[{"delta":{"content":"summary"}}]}\n\n'
+                    b'data: [DONE]\n\n'
+                )
+
+            with patch("server.integrations.urlopen", side_effect=open_stream):
+                result = await executor.execute({
+                    "provider_id": "openai_compatible", "_summary_only": True, "text": "summarize",
+                })
+            self.assertEqual(result["text"], "summary")
+
     async def test_api_chat_can_write_core_memory_without_an_upstream(self):
         with tempfile.TemporaryDirectory() as directory:
             storage = ChatStorage(Path(directory) / "home.db")
@@ -62,7 +93,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 calls.append((url, kwargs))
                 return {}
 
-            executor = LocalExecutor(ChatStorage(path / "home.db"), path / "providers.json", {}, request=request)
+            storage = ChatStorage(path / "home.db")
+            executor = LocalExecutor(storage, path / "providers.json", {}, request=request)
             executor.saved["openai_compatible"] = {"profiles": [
                 {"id": "local", "base_url": "http://127.0.0.1:8123/v1",
                  "api_key": "local-fixture", "model": "embedding-default"},
@@ -71,13 +103,57 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             ], "active_profile_id": "local"}
             local = {"provider": "openai_compatible", "profile_id": "local", "model": ""}
             cloud = {"provider": "openai_compatible", "profile_id": "cloud", "model": "custom-rank"}
+            alternate = {**local, "model": "different"}
+            storage.set_memory_recall_settings({"reranker": cloud, "embedding": alternate})
             await executor.request_recall_model(local, "embeddings", {"input": ["text"]}, .4)
             await executor.request_recall_model(cloud, "rerank", {"query": "text", "documents": ["text"]}, .5)
             self.assertEqual([url for url, _ in calls],
                              ["http://127.0.0.1:8123/v1/embeddings", "https://models.example/rerank"])
             self.assertEqual([request["body"]["model"] for _, request in calls],
                              ["embedding-default", "custom-rank"])
-            self.assertNotEqual(executor.recall_index_key(local), executor.recall_index_key({**local, "model": "different"}))
+            self.assertNotEqual(executor.recall_index_key(local), executor.recall_index_key(alternate))
+
+    async def test_invocations_reject_models_of_the_wrong_kind_on_a_shared_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = "openai_compatible"
+            calls = []
+
+            async def request(url, **kwargs):
+                calls.append((url, kwargs["body"]["model"]))
+                return {"choices": [{"message": {"content": "ok"}}]}
+
+            storage = ChatStorage(root / "home.db")
+            executor = LocalExecutor(storage, root / "providers.json", {}, request=request)
+            profiles = {}
+            for model, kind in (("chat", "llm"), ("vectors", "embedding"), ("ranking", "reranker")):
+                connection = ({"source_profile_id": profiles["chat"]} if profiles else {
+                    "profile_id": "", "base_url": "https://models.test/v1", "api_key": "key",
+                })
+                saved = await executor.update_settings(provider, {**connection, "model": model, "model_kind": kind})
+                profiles[model] = next(item for item in saved if item["provider_id"] == provider)["profiles"][-1]["id"]
+            await executor.use_profile(provider, profiles["chat"])
+            chat_job = {"provider_id": provider, "text": "hi", "_summary_only": True}
+            with self.assertRaisesRegex(ProviderError, "对话"):
+                await executor.execute({**chat_job, "profile_id": profiles["vectors"]})
+            with self.assertRaisesRegex(ProviderError, "对话"):
+                await executor.execute({**chat_job, "model": "vectors"})
+            embedding = {"provider": provider, "profile_id": profiles["vectors"], "model": ""}
+            reranker = {"provider": provider, "profile_id": profiles["ranking"], "model": ""}
+            with self.assertRaisesRegex(ProviderError, "重排"):
+                await executor.request_recall_model(embedding, "rerank", {}, .5)
+            with self.assertRaisesRegex(ProviderError, "向量"):
+                await executor.request_recall_model({**embedding, "model": "ranking"}, "embeddings", {}, .5)
+            self.assertEqual(calls, [])
+
+            await executor.execute(chat_job)
+            await executor.request_recall_model(embedding, "embeddings", {}, .5)
+            await executor.request_recall_model(reranker, "rerank", {}, .5)
+            self.assertEqual(calls, [
+                ("https://models.test/v1/chat/completions", "chat"),
+                ("https://models.test/v1/embeddings", "vectors"),
+                ("https://models.test/v1/rerank", "ranking"),
+            ])
 
     async def test_internal_json_request_is_ascii_safe_across_chunk_boundaries(self):
         seen = []

@@ -43,6 +43,14 @@ class ProjectionResult:
     tail: list[dict[str, object]]
     state_to_persist: dict[str, object] | None
     mode: Literal["plain", "incremental", "rebuild", "fallback"]
+    summary_status: str = "not_needed"
+    summary_detail: str = ""
+
+
+class SummaryProblem(Exception):
+    def __init__(self, status: str, detail: str):
+        super().__init__(detail)
+        self.status = status
 
 
 def estimate_text_tokens(text: str) -> int:
@@ -214,12 +222,14 @@ def _select_tail(messages: list[dict[str, object]], budget: int) -> list[dict[st
     return messages[start:]
 
 
-def _fallback(
+def fallback_context(
     messages: list[dict[str, object]],
     valid_state: dict[str, object] | None,
+    status: str = "not_needed",
+    detail: str = "",
 ) -> ProjectionResult:
     if valid_state is None:
-        return ProjectionResult(None, messages, None, "fallback")
+        return ProjectionResult(None, messages, None, "fallback", status, detail)
     covered = int(valid_state["covered_through_message_id"])
     uncovered = [item for item in messages if int(item["id"]) > covered]
     return ProjectionResult(
@@ -229,7 +239,41 @@ def _fallback(
         uncovered,
         None,
         "fallback",
+        status,
+        detail,
     )
+
+
+async def generate_summary(
+    request: SummaryRequest,
+    summarize: Callable[[SummaryRequest], Awaitable[str]],
+    messages_by_id: dict[int, dict[str, object]],
+    conversation_id: str,
+) -> dict[str, object]:
+    try:
+        async with asyncio.timeout(_SUMMARY_TIMEOUT_SECONDS):
+            raw = await summarize(request)
+    except SummaryProblem:
+        raise
+    except TimeoutError as error:
+        raise SummaryProblem("model_failed", "摘要模型调用失败：请求超时") from error
+    except Exception as error:
+        _LOG.warning("Summary model call failed: %s", type(error).__name__)
+        raise SummaryProblem("model_failed", "摘要模型调用失败，请检查摘要模型和连接设置") from error
+
+    if not isinstance(raw, str) or not raw.strip():
+        raise SummaryProblem("validation_failed", "摘要内容校验失败：模型返回了空内容")
+    try:
+        candidate = json.loads(raw) if raw.lstrip().startswith("{") else {"text": raw.strip()}
+        checked = _valid_capsule(
+            candidate, messages_by_id, conversation_id,
+            request.proposed_covered_through_message_id, target_tokens=request.target_tokens,
+        )
+    except (ValueError, TypeError) as error:
+        raise SummaryProblem("validation_failed", "摘要内容校验失败：返回格式无效") from error
+    if checked is None:
+        raise SummaryProblem("validation_failed", "摘要内容校验失败：内容、长度或消息引用无效")
+    return checked
 
 
 async def project_context(
@@ -258,14 +302,16 @@ async def project_context(
     working_tokens = _messages_tokens(uncovered)
     if current_capsule:
         working_tokens += _capsule_tokens(current_capsule)
-    if not force and (not options["enabled"] or working_tokens < options["trigger_tokens"]):
+    if not force and not options["enabled"]:
+        return ProjectionResult(current_capsule, uncovered, None, "plain", "disabled")
+    if not force and working_tokens < options["trigger_tokens"]:
         return ProjectionResult(current_capsule, uncovered, None, "plain")
 
     tail = _select_tail(uncovered, int(options["recent_tokens"]))
     tail_start = int(tail[0]["id"])
     incremental_messages = [item for item in uncovered if int(item["id"]) < tail_start]
     if not incremental_messages:
-        return ProjectionResult(current_capsule, uncovered, None, "plain") if force else _fallback(messages, current_state)
+        return ProjectionResult(current_capsule, uncovered, None, "plain") if force else fallback_context(messages, current_state)
 
     rebuild = bool(current_state and int(current_state["rotations_since_rebuild"]) >= 3)
     summary_messages = (
@@ -275,7 +321,7 @@ async def project_context(
     )
     if rebuild and _messages_tokens(summary_messages) > _MAX_REBUILD_TOKENS:
         _LOG.warning("Context projection rebuild skipped: input exceeds token limit")
-        return _fallback(messages, current_state)
+        return fallback_context(messages, current_state, "input_too_large", "摘要重建所需的原始聊天超过输入上限")
 
     proposed_covered = int(summary_messages[-1]["id"])
     request = SummaryRequest(
@@ -294,25 +340,10 @@ async def project_context(
     )
     mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
     try:
-        async with asyncio.timeout(_SUMMARY_TIMEOUT_SECONDS):
-            raw_candidate = await summarize(request)
-        # V1 JSON results are still accepted for older callers/tests.
-        # The new summarizer returns ordinary, unnumbered prose.
-        if not isinstance(raw_candidate, str) or not raw_candidate.strip():
-            raise ValueError("empty summary")
-        if raw_candidate.lstrip().startswith("{"):
-            parsed_candidate = json.loads(raw_candidate)
-        else:
-            parsed_candidate = {"text": raw_candidate.strip()}
-        validated_capsule = _valid_capsule(
-            parsed_candidate, messages_by_id, conversation_id, proposed_covered,
-            target_tokens=int(options["target_tokens"]),
-        )
-        if validated_capsule is None:
-            raise ValueError("invalid capsule")
-    except Exception as error:
-        _LOG.warning("Context projection %s failed: %s", mode, type(error).__name__)
-        return _fallback(messages, current_state)
+        validated_capsule = await generate_summary(request, summarize, messages_by_id, conversation_id)
+    except SummaryProblem as error:
+        _LOG.warning("Context projection %s failed: %s", mode, error.status)
+        return fallback_context(messages, current_state, error.status, str(error))
 
     next_state = {
         "version": 2 if "text" in validated_capsule else 1,
@@ -326,4 +357,4 @@ async def project_context(
     if request.manual_revision is not None:
         next_state["manual_revision"] = request.manual_revision
         next_state["manually_edited"] = True
-    return ProjectionResult(validated_capsule, tail, next_state, mode)
+    return ProjectionResult(validated_capsule, tail, next_state, mode, "generated")

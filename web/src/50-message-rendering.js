@@ -405,17 +405,20 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const previous = messageCache.get(message.id);
   const isHuman = message.from === "human";
   const isBridge = message.from === "bridge";
+  // Cached rows may carry an inferred source for the legacy message actions.
+  const replyTo = previous?.message === message ? previous.replyTo : message.meta?.reply_to_message_id;
   const sourceMessage = isHuman || isBridge
     ? null
     : messageCache.get(message.meta?.reply_to_message_id || previous?.message?.meta?.reply_to_message_id)?.message
       || lastHumanMessage;
   if (message.from === "ai" && !message.meta?.reply_to_message_id && sourceMessage?.id) {
-    message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
+    message = { ...message, meta: { ...message.meta, reply_to_message_id: sourceMessage.id } };
   }
-  messageCache.set(message.id, { message });
+  messageCache.set(message.id, { message, replyTo });
   // Turn the streamed preview into the saved message without replacing its DOM node.
   const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
-  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  const livePreview = preview?.dataset.sourceMessageId === String(replyTo) && message.meta?.reply_status !== "retrying"
+    ? preview : null;
   if (livePreview) cancelLiveReplyPaint();
   const previewContent = livePreview?.querySelector(".message-content");
   const previewBubbles = previewContent ? [...previewContent.children] : [];
@@ -440,6 +443,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
+    delete group.dataset.sourceMessageId;
     delete group.dataset.text;
     delete group.dataset.sequence;
   }

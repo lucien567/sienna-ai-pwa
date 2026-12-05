@@ -879,6 +879,7 @@ class LocalExecutor:
             raise ProviderError("model is required")
         if provider == "claude_code_cli" and not selected_model:
             raise ProviderError("claude_code_cli model is required")
+        self._validate_invoked_model(provider, config, selected_model, "llm")
         destination = str(config.get("base_url") or provider).rstrip("/")
         return RouteSnapshot(
             provider,
@@ -961,7 +962,35 @@ class LocalExecutor:
 
     def validate_model_kind(self, provider: str, profile_id: str, expected: str) -> None:
         config = self._config(provider, profile_id, require=True) or {}
-        if _model_kind(config, provider, self.storage.get_memory_recall_settings()) != expected:
+        self._validate_invoked_model(provider, config, config.get("model", ""), expected)
+
+    def _validate_invoked_model(
+        self, provider: str, config: dict, model: str, expected: str, legacy_route: dict | None = None,
+    ) -> None:
+        if provider not in _API_PROVIDERS:
+            return
+        selected = config
+        if model != config.get("model"):
+            connection = config.get("connection_id") or config.get("id")
+            profiles = self.saved.get(provider, {}).get("profiles", [])
+            selected = next(
+                (item for item in profiles if connection and (item.get("connection_id") or item["id"]) == connection
+                 and item.get("model") == model),
+                None,
+            )
+        if selected and selected.get("model_kind") == expected:
+            return
+        recall = self.storage.get_memory_recall_settings() if self.storage is not None else {}
+        if selected is None:
+            if expected == "llm" and _model_kind(config, provider, recall) == "llm":
+                selected = {"model": model}
+            # The old recall form let a saved route override the model on its connection.
+            stored = recall.get(expected)
+            if legacy_route and isinstance(stored, dict) and all(
+                stored.get(field, "") == legacy_route.get(field, "") for field in ("provider", "profile_id", "model")
+            ):
+                return
+        if selected is None or _model_kind(selected, provider, recall) != expected:
             raise ProviderError(f"请选择模型库中用途为「{_MODEL_KINDS[expected]}」的模型")
 
     def _recall_model_route(self, route: dict, task: str) -> tuple[str, str, dict]:
@@ -970,6 +999,10 @@ class LocalExecutor:
             raise ProviderError("unsupported recall provider")
         config = self._config(provider, route.get("profile_id", ""), require=True)
         model = route.get("model") or config["model"]
+        kind = {"embeddings": "embedding", "rerank": "reranker"}.get(task)
+        if kind is None:
+            raise ProviderError("unsupported recall task")
+        self._validate_invoked_model(provider, config, model, kind, legacy_route=route)
         base = config["base_url"].rstrip("/")
         endpoint = base if base.endswith(f"/{task}") else ""
         if not endpoint:
@@ -1029,6 +1062,7 @@ class LocalExecutor:
         model = str(job.get("model") or config.get("model") or "").strip()
         if len(model) > 200 or "\r" in model or "\n" in model:
             raise ProviderError("invalid model")
+        self._validate_invoked_model(provider, config, model, "llm")
         config = {**config, "model": model}
         destination = str(config.get("base_url") or provider).rstrip("/")
         image_count = sum(
@@ -1341,7 +1375,8 @@ class LocalExecutor:
                         usage.update(item["usage"])
                 if isinstance(text, str) and text:
                     chunks.append(text)
-                    on_delta(text)
+                    if on_delta is not None:
+                        on_delta(text)
 
             for raw_line in response:
                 line = raw_line.decode("utf-8", errors="replace").rstrip("\r\n")
@@ -1356,7 +1391,7 @@ class LocalExecutor:
                     data_lines.append(line[5:].lstrip())
             if data_lines:
                 consume()
-        if not completed or not "".join(chunks).strip():
+        if not completed:
             raise ProviderError("provider streaming reply ended without completion")
         return "".join(chunks), usage
 
@@ -1717,11 +1752,15 @@ class LocalExecutor:
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        streaming = config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer"))
+        summary_request = job.get("_summary_only") is True and not (
+            job.get("_organizer_only") or job.get("_dream_only")
+        )
+        callback = job.get("_reply_delta_observer")
+        streaming = config.get("stream_enabled") is True and (callable(callback) or summary_request)
         on_delta = None
-        if streaming:
+        if streaming and callable(callback):
             loop = asyncio.get_running_loop()
-            callback = job["_reply_delta_observer"]
+
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
         try:
@@ -1737,15 +1776,13 @@ class LocalExecutor:
         if native_result is not None:
             result = native_result
         elif streaming:
-            loop = asyncio.get_running_loop()
-            callback = job["_reply_delta_observer"]
-            def emit(delta: str) -> None:
-                loop.call_soon_threadsafe(callback, delta)
             try:
                 stream_body = {**body, "stream": True}
                 reply, raw_usage = await asyncio.to_thread(
-                    self._stream_api_response, endpoint, headers, stream_body, anthropic, emit,
+                    self._stream_api_response, endpoint, headers, stream_body, anthropic, on_delta,
                 )
+                if not reply.strip() and not summary_request:
+                    raise ProviderError("provider streaming reply ended without completion")
             except HTTPError as error:
                 raise _http_error(error, provider) from error
             except (URLError, OSError) as error:
@@ -1790,7 +1827,7 @@ class LocalExecutor:
             first = choices[0] if isinstance(choices, list) and choices else {}
             message = first.get("message") if isinstance(first, dict) else {}
             reply = str(message.get("content") or "") if isinstance(message, dict) else ""
-        if not reply.strip():
+        if not reply.strip() and not summary_request:
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
         raw_usage = result.get("usage") if isinstance(result.get("usage"), dict) else {}

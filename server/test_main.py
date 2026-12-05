@@ -1381,6 +1381,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(legacy_update["memory_recall"]["reranker"]["profile_id"], profiles["rank"])
             disabled = await update_memory_recall_settings(MemoryRecallSettings(reranker=None))
             self.assertIsNone(disabled["memory_recall"]["reranker"])
+            self.assertEqual(disabled["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
             self.assertEqual(legacy_update["memory_recall"]["min_relevance"], .92)
             restored = await update_memory_recall_settings(MemoryRecallSettings(min_relevance=.75))
             self.assertEqual(restored["memory_recall"]["min_relevance"], .75)
@@ -1441,6 +1442,66 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 await compress_conversation_summary("main")
         self.assertEqual(error.exception.status_code, 409)
         self.assertEqual(json.loads(self.storage.get_conversation("main")["context_state"]), {"edited": "newer"})
+
+    async def test_manual_summary_distinguishes_no_work_provider_validation_and_save(self):
+        import sqlite3
+        from server.main import compress_conversation_summary
+        from server.integrations import ProviderError
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.save_message("main", "sienna", "codex", "user", "你好", [])
+        with patch("server.main._summarize_for_conversation", new_callable=AsyncMock) as summarize:
+            result = await compress_conversation_summary("main")
+        self.assertFalse(result["changed"])
+        self.assertEqual(result["summary_status"], "not_needed")
+        summarize.assert_not_awaited()
+
+        self.save_long_history()
+        for response, expected, message in (
+            (ProviderError("provider unavailable"), 502, "模型调用失败"),
+            ("引用【消息#999999】", 422, "内容校验失败"),
+        ):
+            summarize = AsyncMock(side_effect=response) if isinstance(response, Exception) else AsyncMock(return_value=response)
+            with patch("server.main._summarize_for_conversation", new=summarize):
+                with self.assertRaises(HTTPException) as error:
+                    await compress_conversation_summary("main")
+            self.assertEqual(error.exception.status_code, expected)
+            self.assertIn(message, error.exception.detail)
+
+        with (
+            patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="有效摘要")),
+            patch.object(self.storage, "save_context_state_if_unchanged", side_effect=sqlite3.OperationalError("disk full")),
+        ):
+            with self.assertRaises(HTTPException) as error:
+                await compress_conversation_summary("main")
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertIn("保存失败", error.exception.detail)
+
+    async def test_automatic_summary_save_failure_preserves_history_and_reports_failure(self):
+        import sqlite3
+
+        messages = self.save_long_history()
+        diagnostics = []
+        with (
+            patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="有效摘要")),
+            patch.object(self.storage, "save_context_state_if_unchanged", side_effect=sqlite3.OperationalError("disk full")),
+        ):
+            model_input = await prepare_chat_prompt(
+                ChatRequest(conversation_id="main", current_message_id=messages[-1]["id"]),
+                diagnostics.append, automatic_memory_recall=False,
+            )
+        self.assertEqual(diagnostics[0]["summary_status"], "save_failed")
+        self.assertEqual(diagnostics[0]["projection_mode"], "fallback")
+        self.assertIn("raw-1-", serialize_model_input(model_input))
+        self.assertFalse(self.storage.get_conversation("main")["context_state"])
+        from server.main import get_conversation_summary
+
+        with patch("server.main.recent_reply_diagnostics", return_value=[
+            {"conversation_id": "another", "summary_status": "model_failed", "summary_detail": "另一个会话"},
+            {"conversation_id": "main", **diagnostics[0]},
+        ]):
+            result = await get_conversation_summary("main")
+        self.assertIn("保存失败", result["automatic_summary_error"])
 
     async def test_regeneration_previews_original_messages_without_overwriting_until_confirmed(self):
         from server.main import (

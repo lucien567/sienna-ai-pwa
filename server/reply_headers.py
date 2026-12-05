@@ -5,8 +5,9 @@ import re
 
 _PREFIX = "[message_id="
 _HEADER = re.compile(
-    r"\[message_id=\d+ (?:role=(?:assistant|user) )?sender_id=[\w-]*"
-    r"(?: (?:source_type|bridge_reason|response_mode)=[\w-]+| created_at=[0-9TtZz:+.\-]+)*\]"
+    r"\[message_id=\d+(?: (?:role=(?:assistant|user) )?|_)sender_id=[\w-]*"
+    r"(?: (?:source_type|bridge_reason|response_mode)=[\w-]+"
+    r"| (?:created_at|decided_at)=[0-9TtZz:+.\-]+)*\]"
 )
 _SPECIAL = re.compile(r"[\[\x60~\\]")
 _MAX_HEADER = 256

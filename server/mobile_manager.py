@@ -99,6 +99,14 @@ def _reconcile_job(value: dict) -> dict:
     return result
 
 
+def _interrupt_cleanup_rows(feedback):
+    for branch in feedback.get("branches", ()):
+        status = branch["status"]
+        if status in {"waiting", "running"}:
+            branch["status"] = "interrupted"
+            branch.setdefault("message", "清理结果待核对" if status == "running" else "未执行清理")
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -312,7 +320,7 @@ class RollbackRequest(BaseModel):
 
 class MobileManager:
     def __init__(self, app_root, data_dir, db_path, home_dir, *, port=18788, python=None,
-                 project_root=None, command_runner=subprocess.run, service_timeout=90):
+                 project_root=None, command_runner=subprocess.run, service_timeout=90, reload_manager=False):
         self.root, self.data_dir, self.db_path = _validate_data_paths(app_root, data_dir, db_path)
         self.home = Path(home_dir).resolve()
         self.state_dir = self.home / "run"
@@ -324,6 +332,8 @@ class MobileManager:
         self.project_root = project_root
         self.command_runner = command_runner
         self.service_timeout = service_timeout
+        self.reload_manager = reload_manager
+        self.manager_digest = self._manager_digest() if reload_manager else None
         self.lock = threading.RLock()
         self.job_lock = threading.RLock()
         self.maintenance_active = False
@@ -345,10 +355,7 @@ class MobileManager:
         interrupted = self.state.get("maintenance")
         if interrupted and interrupted.get("status") == "running":
             interrupted.update(status="interrupted", message="管理进程已重启，请刷新并确认操作结果。")
-            for branch in interrupted.get("branches", []):
-                if branch["status"] == "running":
-                    branch["status"] = "interrupted"
-                    branch.setdefault("message", "管理进程重启，分支结果待确认")
+            _interrupt_cleanup_rows(interrupted)
             if interrupted.get("cleanup_id"):
                 self.state["cleanup"] = interrupted
             self._save_state()
@@ -630,8 +637,8 @@ class MobileManager:
         result = self._git("symbolic-ref", "--quiet", "--short", "HEAD", allow_failure=True)
         return result.stdout.decode("utf-8", errors="replace").strip() if result.returncode == 0 else "(detached)"
 
-    def _remote_branches(self):
-        result = self._git("ls-remote", "--heads", "origin", timeout=30)
+    def _remote_branches(self, *, timeout=30):
+        result = self._git("ls-remote", "--heads", "origin", timeout=timeout)
         names = []
         main_commit = None
         for line in result.stdout.decode("utf-8", errors="replace").splitlines():
@@ -666,16 +673,28 @@ class MobileManager:
         }
 
     def targets(self):
+        def read_github(read):
+            # Both reads share the relay's response window. Bound the retry per read.
+            deadline = time.monotonic() + 30
+            try:
+                return read(timeout=20)
+            except RuntimeError:
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise
+                return read(timeout=remaining)
+
         targets = {"branches": [], "pull_requests": [], "target_errors": []}
         try:
-            targets["branches"], targets["main_commit"] = self._remote_branches()
+            targets["branches"], targets["main_commit"] = read_github(self._remote_branches)
         except RuntimeError as error:
             targets["target_errors"].append(f"GitHub 分支读取失败：{error}")
         try:
-            result = self._run([
+            args = [
                 "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
                 "--json", "number,title,state,headRefName,headRefOid,baseRefName,isDraft,url", "--limit", "50",
-            ], timeout=30)
+            ]
+            result = read_github(lambda *, timeout: self._run(args, timeout=timeout))
             prs = json.loads(result.stdout)
             if not isinstance(prs, list):
                 raise ValueError("Invalid GitHub PR response")
@@ -694,9 +713,13 @@ class MobileManager:
             raise RuntimeError("应用仓库没有有效的 GitHub origin")
         return match.group(1).removesuffix(".git")
 
+    @staticmethod
+    def _deploy_busy(job):
+        return job.get("status") == "running" or (job.get("manager_update") or {}).get("status") == "restarting"
+
     def _begin_maintenance(self, label, **fields):
         with self.job_lock:
-            if self.maintenance_active or (self.state.get("job") or {}).get("status") == "running":
+            if self.maintenance_active or self._deploy_busy(self.state.get("job") or {}):
                 raise RuntimeError("已有版本管理任务正在运行，请稍后重试")
             feedback = {"status": "running", "message": f"正在{label}…", **fields}
             self.state["maintenance"] = feedback
@@ -722,6 +745,7 @@ class MobileManager:
             feedback["status"] = feedback["result"]
         except Exception as error:
             feedback.update(status="failed", message=f"{label}失败：{error}" if isinstance(error, RuntimeError) else f"{label}失败")
+            _interrupt_cleanup_rows(feedback)
             raise
         finally:
             with self.job_lock:
@@ -896,10 +920,10 @@ class MobileManager:
                     or (ref in local and not self._is_ancestor(source, local[ref], main))):
                 continue
             candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref)}
-        return source, sorted(candidates.values(), key=lambda item: item["name"])
+        return source, sorted(candidates.values(), key=lambda item: item["name"]), local.keys() | remote.keys()
 
     def plan_cleanup(self, source_path):
-        source, branches = self._cleanup_candidates(source_path)
+        source, branches, _ = self._cleanup_candidates(source_path)
         plan = {"plan_id": uuid.uuid4().hex, "branches": branches}
         with self.job_lock:
             self.cleanup_confirmation = (source, time.monotonic() + 300, plan)
@@ -927,7 +951,7 @@ class MobileManager:
     def _cleanup_confirmed(self, source_path, confirmed, feedback):
         try:
             with self._version_maintenance("清理已合并分支", feedback=feedback):
-                source, eligible = self._cleanup_candidates(source_path)
+                source, eligible, existing_refs = self._cleanup_candidates(source_path)
                 current = {item["name"]: item for item in eligible}
                 completed = 0
                 for reviewed, row in zip(confirmed, feedback["branches"]):
@@ -935,31 +959,35 @@ class MobileManager:
                     row["status"] = "running"
                     feedback["message"] = f"正在清理 {name}…"
                     self._save_state()
+                    outcomes = []
                     try:
-                        if current.get(name) != reviewed:
-                            raise RuntimeError("分支状态已改变或已不符合清理条件")
                         ref = f"refs/heads/{name}"
-                        deleted = []
-                        if reviewed["remote"]:
-                            self._git("push", f"--force-with-lease={ref}:{reviewed['remote']}", "origin",
+                        remaining = current.get(name) if ref in existing_refs else {"local": None, "remote": None}
+                        if remaining is None or any(remaining[side] not in (None, reviewed[side]) for side in ("local", "remote")):
+                            raise RuntimeError("分支状态已改变或已不符合清理条件")
+                        if reviewed["remote"] and not remaining["remote"]:
+                            outcomes.append("远程分支已不存在")
+                        if remaining["remote"]:
+                            self._git("push", f"--force-with-lease={ref}:{remaining['remote']}", "origin",
                                       f":{ref}", cwd=source, timeout=60)
-                            deleted.append("远程")
-                            row["message"] = "已删除远程分支"
+                            outcomes.append("已删除远程分支")
+                            row["message"] = outcomes[-1]
                             self._save_state()
-                        if reviewed["local"]:
+                        if reviewed["local"] and not remaining["local"]:
+                            outcomes.append("本地分支已不存在")
+                        if remaining["local"]:
                             actual = self._git("rev-parse", "--verify", ref, cwd=source).stdout.decode().strip()
-                            if actual != reviewed["local"]:
+                            if actual != remaining["local"]:
                                 raise RuntimeError("本地分支提交已变化")
                             # Use the checked-out main as Git's merge reference.
                             # A stale tracking branch can otherwise block safe deletion.
                             self._git("-c", f"branch.{name}.remote=sienna-cleanup-no-upstream",
                                       "branch", "-d", "--", name, cwd=source)
-                            deleted.append("本地")
-                        row.update(status="completed", message=f"已删除{'、'.join(deleted)}分支")
+                            outcomes.append("已删除本地分支")
+                        row.update(status="completed", message="；".join(outcomes))
                         completed += 1
                     except RuntimeError as error:
-                        prefix = f"{row['message']}。 " if row.get("message") else ""
-                        row.update(status="failed", message=f"{prefix}{error}")
+                        row.update(status="failed", message="；".join([*outcomes, str(error)]))
                     self._save_state()
                 failed = len(confirmed) - completed
                 feedback.update(result="failed" if failed else "completed",
@@ -975,11 +1003,21 @@ class MobileManager:
         task.add_done_callback(lambda _: executor.shutdown(wait=False))
         return task
 
+    def _track_deployment(self, task, job_id):
+        self.tasks.add(task)
+
+        def on_finished(finished):
+            self.tasks.discard(finished)
+            if not finished.cancelled() and finished.exception() is None:
+                self._reload_after_deploy(job_id)
+
+        task.add_done_callback(on_finished)
+
     def enqueue(self, target: dict):
         normalized = validate_target(target)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or current.get("status") == "running":
+            if self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
             job = {
                 "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
@@ -991,8 +1029,7 @@ class MobileManager:
             self.state["job"] = job
             self._save_state()
             task = self._schedule_deployment(self._deploy, job["id"], normalized, None)
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._track_deployment(task, job["id"])
             return dict(job)
 
     def local_source(self, source_path):
@@ -1024,7 +1061,7 @@ class MobileManager:
         source = self.local_source(source_path)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or current.get("status") == "running":
+            if self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
             job = {
                 "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
@@ -1036,8 +1073,7 @@ class MobileManager:
             self.state["job"] = job
             self._save_state()
             task = self._schedule_deployment(self._deploy, job["id"], normalized, source)
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._track_deployment(task, job["id"])
             return dict(job)
 
     def _update_job(self, job_id, **changes):
@@ -1176,9 +1212,71 @@ class MobileManager:
         entry = {key: job.get(key) for key in (
             "id", "status", "target", "previous_commit", "deployed_commit", "database_backup", "local_base_commit",
             "started_at", "updated_at", "message", "stages", "stage_labels", "failed_stage", "failure",
+            "manager_update",
         ) if job.get(key) is not None}
         self.history.append(entry)
         self._save_history()
+
+    def _manager_digest(self):
+        source = self.root / "server" / "mobile_manager.py"
+        return hashlib.sha256(source.read_bytes()).hexdigest()
+
+    def _prepare_manager_update(self):
+        if not self.reload_manager:
+            return None
+        try:
+            digest = self._manager_digest()
+            if digest == self.manager_digest:
+                return None
+            # Imports don't start the app or open its persisted state.
+            self._run([
+                self.python, "-B", "-c",
+                "from server.mobile_manager import MobileManager; "
+                "assert callable(MobileManager._finish_manager_update)",
+            ], timeout=15)
+        except (OSError, RuntimeError):
+            return {"status": "failed", "message": "新版版本管理服务未通过启动前检查，当前服务仍在线。"}
+        return {"status": "restarting", "digest": digest, "message": "正在更新版本管理服务…"}
+
+    def _set_manager_update_result(self, job, status, message):
+        result = {"status": status, "message": message}
+        job["manager_update"] = result
+        if self.history and self.history[-1]["id"] == job["id"]:
+            self.history[-1]["manager_update"] = result
+            self._save_history()
+        self._save_state()
+
+    def _finish_manager_update(self):
+        job = self.state.get("job") or {}
+        update = job.get("manager_update") or {}
+        if update.get("status") != "restarting":
+            return
+        if self.manager_digest and update.get("digest") == self.manager_digest:
+            self._set_manager_update_result(job, "completed", "版本管理服务已更新。")
+        else:
+            self._set_manager_update_result(job, "failed", "版本管理服务未加载预期版本。")
+
+    def _reload_after_deploy(self, job_id):
+        with self.job_lock:
+            job = self.state.get("job") or {}
+            if (
+                job.get("id") != job_id or job.get("status") != "completed"
+                or (job.get("manager_update") or {}).get("status") != "restarting"
+            ):
+                return
+            if not self.lock.acquire(blocking=False):
+                self._set_manager_update_result(job, "failed", "预览操作仍在运行，版本管理服务暂未更新。")
+                return
+            try:
+                # Keep the PID and the PRoot session that owns the PWA supervisor.
+                os.execv(self.python, [
+                    self.python, "-m", "uvicorn", "server.mobile_manager:app",
+                    "--host", "127.0.0.1", "--port", str(MANAGER_PORT), "--no-proxy-headers",
+                ])
+            except OSError:
+                self._set_manager_update_result(job, "failed", "版本管理服务重启失败，当前服务仍在线。")
+            finally:
+                self.lock.release()
 
     def _restore(self, job_id, previous, backup):
         self._set_phase(job_id, "restoring", "部署失败，正在恢复之前的代码版本。")
@@ -1236,13 +1334,17 @@ class MobileManager:
             if not self._wait_health():
                 raise RuntimeError(f"新版本在 {self.service_timeout} 秒内未通过健康检查")
             self._set_phase(job_id, "complete", "部署完成。")
+            update = self._prepare_manager_update()
             job = self.state["job"]
+            if update:
+                job["manager_update"] = update
             job.update(status="completed", phase="complete", message="部署完成。",
                        deployed_commit=target_commit, updated_at=_now())
             self._record_history(job)
             self._save_state()
         except Exception as error:
             job = self.state.get("job") or {}
+            job.pop("manager_update", None)
             safe_message = str(error) if isinstance(error, RuntimeError) else "部署过程遇到未预期错误"
             self._update_job(job_id, failed_stage=stage, failure=safe_message,
                              stages={**job.get("stages", {}), stage: "failed"})
@@ -1275,7 +1377,7 @@ class MobileManager:
     def _enqueue_commit(self, commit):
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or current.get("status") == "running":
+            if self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
             job = {"id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                    "message": "版本回退任务已排队。", "target": {"kind": "rollback", "commit": commit},
@@ -1285,8 +1387,7 @@ class MobileManager:
             self.state["job"] = job
             self._save_state()
             task = self._schedule_deployment(self._deploy_commit, job["id"], commit)
-            self.tasks.add(task)
-            task.add_done_callback(self.tasks.discard)
+            self._track_deployment(task, job["id"])
             return dict(job)
 
     def _deploy_commit(self, job_id, commit):
@@ -1311,7 +1412,7 @@ def _manager_from_environment():
     return MobileManager(root, data, db_path, home,
                          port=int(os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "18788")),
                          python=os.environ.get("SIENNA_MANAGER_PYTHON") or root / ".venv-reading/bin/python",
-                         project_root=project)
+                         project_root=project, reload_manager=bool(os.environ.get("SIENNA_MANAGER_APP_ROOT")))
 
 
 manager: MobileManager | None = None
@@ -1337,6 +1438,7 @@ async def require_manager_token(request, call_next):
 async def recover_if_needed():
     global manager
     manager = _manager_from_environment()
+    manager._finish_manager_update()
     job = manager.state.get("job") or {}
     if job.get("status") != "recovery_required":
         return

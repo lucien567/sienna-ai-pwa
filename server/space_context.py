@@ -8,9 +8,12 @@ from datetime import datetime, timedelta
 import json
 import logging
 import re
+import sqlite3
 from time import monotonic
 
-from server.context_projection import SummaryRequest, estimate_text_tokens, project_context
+from server.context_projection import (
+    SummaryRequest, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
+)
 from server.model_input import ModelInput, build_model_input, serialize_model_input
 from server.memory_recall import recall_diagnostic, recall_settings
 from server import history_search
@@ -315,14 +318,30 @@ class SpaceContinuity:
         diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> ModelInput:
         """Project the local conversation and attach separately selected cross-space evidence."""
+        previous = self.storage.get_conversation(conversation_id) if persist_state else None
+        expected_raw = str((previous or {}).get("context_state") or "")
         messages, state = self.storage.load_projection_inputs(conversation_id, current_message_id)
         messages = normalize_messages(conversation_id, current_message_id, messages)
         settings = self.storage.get_summary_settings()
         projection = await project_context(
             messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
         )
+        summary_status = projection.summary_status
         if persist_state and projection.state_to_persist is not None:
-            self.storage.save_context_state(conversation_id, projection.state_to_persist)
+            try:
+                saved = self.storage.save_context_state_if_unchanged(
+                    conversation_id, expected_raw, projection.state_to_persist,
+                )
+                detail = "" if saved else "摘要保存失败：会话摘要已被其他操作更新"
+            except (sqlite3.Error, OSError) as error:
+                saved = False
+                detail = "摘要保存失败：无法写入数据库"
+                _LOG.warning("Automatic summary save failed: %s", type(error).__name__)
+            summary_status = "saved" if saved else "save_failed"
+            if not saved:
+                projection = fallback_context(
+                    messages, validated_summary_state(messages, state), summary_status, detail,
+                )
 
         cross_space = str(external.get("space_context") or "")
         current = messages[-1]
@@ -430,6 +449,8 @@ class SpaceContinuity:
             serialized = serialize_model_input(model_input)
             diagnostics_observer({
                 "projection_mode": projection.mode,
+                "summary_status": summary_status,
+                "summary_detail": projection.summary_detail,
                 "input_chars": len(serialized),
                 "estimated_input_tokens": estimate_text_tokens(serialized),
             })

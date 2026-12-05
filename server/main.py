@@ -9,6 +9,7 @@ import hmac
 import json
 import io
 import re
+import sqlite3
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -40,7 +41,10 @@ from server.codex_chat import (
     stream_chat_events,
     summarize_context,
 )
-from server.context_projection import SummaryRequest, estimate_text_tokens, project_context, validated_summary_state, _valid_capsule, capsule_as_text
+from server.context_projection import (
+    SummaryProblem, SummaryRequest, _valid_capsule, capsule_as_text, estimate_text_tokens,
+    generate_summary, project_context, validated_summary_state,
+)
 from server.events import EventHub
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
 from server.image_input import prepare_image
@@ -1296,25 +1300,18 @@ async def get_memory_recall_settings():
 
 @app.put("/relay/app/settings/memory-recall")
 async def update_memory_recall_settings(body: MemoryRecallSettings):
-    settings = body.model_dump()
-    previous = await asyncio.to_thread(recall_settings, storage)
+    previous = recall_settings(storage)
+    settings = {**previous, **body.model_dump(exclude_unset=True)}
     try:
         for key in ("candidate_count", "cooldown_seconds"):
             settings[key] = DEFAULT_RECALL_SETTINGS[key]
-        if "min_relevance" not in body.model_fields_set:
-            settings["min_relevance"] = previous["min_relevance"]
-        if "reranker" not in body.model_fields_set:
-            settings["reranker"] = previous["reranker"]
         for field, task in (("embedding", "embeddings"), ("reranker", "rerank")):
             route = settings[field]
-            if route:
-                old_route = previous[field]
-                if not old_route or any(value != old_route.get(key, "") for key, value in route.items()):
-                    local_executor.validate_model_kind(route["provider"], route["profile_id"], field)
+            if route and route != previous[field]:
                 local_executor._recall_model_route(route, task)
     except ProviderError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
-    await asyncio.to_thread(storage.set_memory_recall_settings, settings)
+    storage.set_memory_recall_settings(settings)
     memory_organizer.retry_index()
     return {"memory_recall": settings}
 
@@ -1337,7 +1334,12 @@ async def update_summary_settings(body: SummarySettingsUpdate):
 
 @app.get("/relay/app/conversations/{conversation_id}/summary")
 async def get_conversation_summary(conversation_id: str):
-    return _summary_public(conversation_id)
+    summary = _summary_public(conversation_id)
+    automatic = next((
+        item for item in recent_reply_diagnostics()
+        if item.get("conversation_id") == conversation_id and item.get("summary_status")
+    ), {})
+    return {**summary, "automatic_summary_error": automatic.get("summary_detail") or ""}
 
 
 @app.put("/relay/app/conversations/{conversation_id}/summary/preferences")
@@ -1358,18 +1360,30 @@ async def update_conversation_summary_preferences(
     return {"additional_prompt": additional}
 
 
+def _save_summary(conversation_id: str, expected_raw: str, state: dict[str, object]) -> None:
+    try:
+        saved = storage.save_context_state_if_unchanged(conversation_id, expected_raw, state)
+    except (sqlite3.Error, OSError) as error:
+        raise HTTPException(status_code=503, detail="摘要保存失败：无法写入数据库，请稍后重试") from error
+    if not saved:
+        raise HTTPException(status_code=409, detail="摘要保存失败：原摘要已更新，请刷新后重试")
+
+
 @app.post("/relay/app/conversations/{conversation_id}/summary/compress")
 async def compress_conversation_summary(conversation_id: str):
     if reply_coordinator.is_busy(conversation_id):
         raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
-    if storage.get_conversation(conversation_id) is None:
+    conversation = storage.get_conversation(conversation_id)
+    if conversation is None:
         raise HTTPException(status_code=404, detail="会话不存在")
     latest_id = storage.latest_user_message_id(conversation_id)
     if latest_id is None:
-        raise HTTPException(status_code=409, detail="这段会话还没有可整理的聊天")
+        return {"changed": False, "summary_status": "not_needed", **_summary_public(conversation_id)}
+    expected_raw = str(conversation.get("context_state") or "")
     messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
-    original = storage.get_conversation(conversation_id)
-    expected_raw = str(original.get("context_state") or "") if original else ""
+    messages = _reading_projection_messages(conversation_id, latest_id, messages)
+    if daily_chat(conversation_id):
+        messages = [dict(item, text=dialogue_text(item)) for item in messages]
     options = storage.get_summary_settings()
     projected = await project_context(
         messages, prior,
@@ -1377,14 +1391,14 @@ async def compress_conversation_summary(conversation_id: str):
         force=True, settings=options,
     )
     if projected.state_to_persist is None:
-        return {"changed": False, **_summary_public(conversation_id)}
+        if projected.summary_status != "not_needed":
+            code = 502 if projected.summary_status == "model_failed" else 422
+            raise HTTPException(status_code=code, detail=projected.summary_detail)
+        return {"changed": False, "summary_status": "not_needed", **_summary_public(conversation_id)}
     if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="会话状态已变化，请重试")
-    if not storage.save_context_state_if_unchanged(
-        conversation_id, expected_raw, projected.state_to_persist,
-    ):
-        raise HTTPException(status_code=409, detail="摘要已被更新，请重试")
-    return {"changed": True, **_summary_public(conversation_id)}
+        raise HTTPException(status_code=409, detail="摘要保存失败：会话状态已变化，请重试")
+    _save_summary(conversation_id, expected_raw, projected.state_to_persist)
+    return {"changed": True, "summary_status": "saved", **_summary_public(conversation_id)}
 
 
 @app.post("/relay/app/conversations/{conversation_id}/summary/regenerate-preview")
@@ -1411,23 +1425,16 @@ async def regenerate_conversation_summary_preview(conversation_id: str):
         target_tokens=int(options["target_tokens"]),
     )
     try:
-        async with asyncio.timeout(180):
-            raw = await _summarize_for_conversation(request, conversation_id, options)
-        if not isinstance(raw, str) or not raw.strip():
-            raise ValueError("empty summary")
-        candidate = json.loads(raw) if raw.lstrip().startswith("{") else {"text": raw.strip()}
-        checked = _valid_capsule(
-            candidate, {int(row["id"]): row for row in all_messages},
-            conversation_id, covered_id,
-            target_tokens=int(options["target_tokens"]),
+        checked = await generate_summary(
+            request, lambda request: _summarize_for_conversation(request, conversation_id, options),
+            {int(row["id"]): row for row in all_messages}, conversation_id,
         )
-        if checked is None:
-            raise ValueError("invalid summary")
-        text = capsule_as_text(checked)
-        if len(text) > 40_000:
-            raise ValueError("summary too long for editor")
-    except (ValueError, TypeError, asyncio.TimeoutError) as error:
-        raise HTTPException(status_code=422, detail="重新生成失败，请调整摘要规则或模型后重试") from error
+    except SummaryProblem as error:
+        code = 502 if error.status == "model_failed" else 422
+        raise HTTPException(status_code=code, detail=str(error)) from error
+    text = capsule_as_text(checked)
+    if len(text) > 40_000:
+        raise HTTPException(status_code=422, detail="摘要内容校验失败：超过编辑长度上限")
     if reply_coordinator.is_busy(conversation_id):
         raise HTTPException(status_code=409, detail="会话状态发生变化，请重试")
     current = storage.get_conversation(conversation_id)
@@ -1465,8 +1472,7 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
         "manual_revision": capsule,
         "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
-    if not storage.save_context_state_if_unchanged(conversation_id, expected_raw, new_state):
-        raise HTTPException(status_code=409, detail="摘要刚刚更新，请刷新后重试")
+    _save_summary(conversation_id, expected_raw, new_state)
     return _summary_public(conversation_id)
 
 

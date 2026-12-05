@@ -1,4 +1,4 @@
-import { createSummaryUi } from "./summary-ui.js?v=6";
+import { createSummaryUi } from "./summary-ui.js?v=7";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
 import { createReadingRoom } from "./reading.js?v=73";
