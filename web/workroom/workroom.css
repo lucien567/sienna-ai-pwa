@@ -206,3 +206,16 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 #workroomVersions span { color:var(--accent); font-size:1.25rem; line-height:1; }
 #workroomVersions:active { background:#f3c8a9; }
 .drawer-header h2[tabindex="-1"]:focus { outline:none; }
+
+
+/* Workroom request images stay separate from project files. */
+.workroom-image-add { flex:none; width:42px; min-width:42px; padding:0; font-size:1.4rem; }
+.workroom-image-drafts, .workroom-message-images { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:6px; }
+.workroom-image-drafts[hidden] { display:none; }
+.workroom-message-images { margin:8px 0 0; }
+.workroom-image-item { position:relative; }
+.workroom-image-button { display:block; padding:0; width:78px; height:78px; overflow:hidden; background:var(--card); border-radius:12px; }
+.workroom-image-button img { display:block; width:100%; height:100%; object-fit:contain; }
+.workroom-image-remove { position:absolute; right:2px; top:2px; min-width:26px; min-height:26px; padding:0; border-radius:999px; background:var(--card); }
+.workroom-image-viewer { overflow:auto; }
+.workroom-image-viewer > img { display:block; max-width:100%; height:auto; margin:auto; }

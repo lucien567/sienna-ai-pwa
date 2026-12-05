@@ -61,6 +61,40 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(response.status_code, 200, response.text)
         return f"/relay/workroom/sessions/{response.json()['id']}"
 
+    async def test_images_stay_in_session_and_reach_agent(self):
+        import base64
+        import io
+        from PIL import Image
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 8), "white").save(buffer, format="PNG")
+        data = buffer.getvalue()
+        started = asyncio.Event()
+        async def runner(session, project, prompt, allow_tools, models, emit, stop, state_dir, approve, images):
+            self.assertEqual(prompt, "请查看图片。")
+            self.assertEqual(Path(images[0]["path"]).read_bytes(), data)
+            self.assertTrue(Path(images[0]["path"]).is_relative_to(self.state))
+            self.assertFalse(Path(images[0]["path"]).is_relative_to(project))
+            await emit("assistant", "image received")
+            started.set()
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            other = await self.create(client)
+            response = await client("POST", session + "/images/chunk", {
+                "id": "a" * 32, "offset": 0, "total": len(data), "name": "screen.png",
+                "type": "image/png", "data": base64.b64encode(data).decode(),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            name = response.json()["name"]
+            invalid = await client("POST", other + "/prompt", {"images": [name]})
+            self.assertEqual(invalid.status_code, 404)
+            accepted = await client("POST", session + "/prompt", {"images": [name]})
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            await asyncio.wait_for(started.wait(), 1)
+            detail = (await client("GET", session)).json()
+            self.assertEqual(json.loads(next(event["text"] for event in detail["events"]
+                                             if event["type"] == "user_images")), [name])
+
     async def test_prompt_history_is_durable_and_stop_finishes_stream(self):
         started = asyncio.Event()
 
@@ -228,7 +262,10 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                      patch("server.workroom_agents._send", send), \
                      patch("server.workroom_agents._next", receive):
                     await _codex({"id": "f" * 32, "reasoning": "low"}, project, "task", True,
-                                 "gpt-test", emit, asyncio.Event(), state, None)
+                                 "gpt-test", emit, asyncio.Event(), state, None,
+                                 [{"path": str(state / "screen.png"), "mime": "image/png"}])
+                turn = next(item for item in sent if item.get("method") == "turn/start")
+                self.assertEqual(turn["params"]["input"][1], {"type": "localImage", "path": str(state / "screen.png")})
 
                 method = "thread/resume" if saved else "thread/start"
                 request = next(item for item in sent if item.get("method") == method)

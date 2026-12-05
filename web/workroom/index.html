@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#FFF1E4">
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/workroom/workroom.css?v=10">
-  <script type="module" src="/workroom/workroom.js?v=11"></script>
+  <link rel="stylesheet" href="/workroom/workroom.css?v=11">
+  <script type="module" src="/workroom/workroom.js?v=12"></script>
 </head>
 <body>
   <main class="workroom">
@@ -153,8 +153,11 @@
           </div>
         </section>
         <form id="composer" class="composer" hidden>
+          <div id="image-drafts" class="workroom-image-drafts" hidden></div>
           <div class="composer-row">
-            <textarea id="prompt" rows="1" maxlength="16000" aria-label="给代理的消息" placeholder="给代理留言…" required></textarea>
+            <input id="pick-images" type="file" accept="image/jpeg,image/png,image/webp" multiple hidden>
+            <button id="add-images" type="button" class="workroom-image-add" aria-label="添加图片" title="添加图片">+</button>
+            <textarea id="prompt" rows="1" maxlength="16000" aria-label="给代理的消息" placeholder="给代理留言…"></textarea>
             <button id="stop" type="button" hidden>停止</button>
             <button id="send" type="submit" class="primary">发送</button>
           </div>
@@ -166,6 +169,10 @@
       </section>
     </div>
   </main>
+  <dialog id="image-viewer" class="viewer workroom-image-viewer" aria-label="图片预览">
+    <div class="viewer-header"><h2>图片预览</h2><form method="dialog"><button type="submit">关闭</button></form></div>
+    <img id="full-image" alt="需求图片">
+  </dialog>
   <dialog id="viewer" class="viewer" aria-labelledby="file-name">
     <div class="viewer-header">
       <h2 id="file-name"></h2>

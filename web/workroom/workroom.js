@@ -41,6 +41,10 @@ let replyErrorVisible = false;
 const allowTools = byId("allow-tools");
 const taskResult = byId("task-result");
 const drafts = new Map();
+const imageDrafts = new Map();
+let selectedImages = [];
+let imagePreviewUrls = [];
+const uploadedImages = new WeakMap();
 
 async function api(path, method = "GET", payload) {
   const options = { method, cache: "no-store" };
@@ -51,7 +55,7 @@ async function api(path, method = "GET", payload) {
   const response = await fetch(`/relay/workroom${path}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    const error = new Error(typeof body.detail === "string" ? body.detail : `请求失败（${response.status}）`);
+    const error = new Error(typeof body.detail === "string" ? body.detail : (body.error || `请求失败（${response.status}）`));
     error.status = response.status;
     throw error;
   }
@@ -107,6 +111,10 @@ function updateControls() {
   if (status.textContent !== label) status.textContent = label;
   status.dataset.running = running;
   byId("send").disabled = pending || running || !connected;
+  byId("add-images").disabled = pending || running || !connected;
+  for (const button of byId("image-drafts").children) {
+    if (button.lastElementChild) button.lastElementChild.disabled = pending || running;
+  }
   byId("stop").hidden = !running;
   byId("stop").disabled = pending || statusKey === "stopping";
   byId("save-session").disabled = pending || running || (!current && (!project.value || !agent.value || !model.value));
@@ -178,6 +186,7 @@ function deleteSession(session) {
     if (current?.id === session.id) newSession();
     else renderHistory();
     drafts.delete(session.id);
+    imageDrafts.delete(session.id);
   });
 }
 
@@ -246,6 +255,9 @@ function appendEvent(event, historical = false) {
     case "user":
       resetTaskTests();
       appendMessage("user", message, false);
+      break;
+    case "user_images":
+      try { appendUserImages(JSON.parse(message)); } catch { /* Ignore malformed history. */ }
       break;
     case "assistant":
       if (message.trim() && !historical) clearReplyError();
@@ -435,7 +447,132 @@ function resetFiles() {
 }
 
 function rememberDraft() {
-  if (current) drafts.set(current.id, prompt.value);
+  if (current) {
+    drafts.set(current.id, prompt.value);
+    imageDrafts.set(current.id, selectedImages);
+  }
+}
+
+function showImage(url) {
+  byId("full-image").src = url;
+  byId("image-viewer").showModal();
+}
+
+byId("image-viewer").addEventListener("close", () => byId("full-image").removeAttribute("src"));
+
+function imageButton(url, name) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "workroom-image-button";
+  const image = document.createElement("img");
+  image.src = url;
+  image.alt = name;
+  button.append(image);
+  button.addEventListener("click", () => showImage(url));
+  return button;
+}
+
+function renderImageDrafts() {
+  imagePreviewUrls.forEach(url => URL.revokeObjectURL(url));
+  imagePreviewUrls = [];
+  const host = byId("image-drafts");
+  host.replaceChildren();
+  host.hidden = !selectedImages.length;
+  selectedImages.forEach((file, index) => {
+    const url = URL.createObjectURL(file);
+    imagePreviewUrls.push(url);
+    const item = document.createElement("div");
+    item.className = "workroom-image-item";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "workroom-image-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "移除 " + file.name);
+    remove.addEventListener("click", () => {
+      if (pending || !terminalStates.has(current?.status)) return;
+      selectedImages.splice(index, 1);
+      renderImageDrafts();
+    });
+    item.append(imageButton(url, file.name), remove);
+    host.append(item);
+  });
+}
+
+function appendUserImages(names) {
+  if (lastMessage?.role !== "user" || !Array.isArray(names)) return;
+  const list = document.createElement("div");
+  list.className = "workroom-message-images";
+  for (const name of names) {
+    if (typeof name !== "string" || !/^[a-f0-9-]+\.(?:png|jpg|jpeg|webp)$/i.test(name)) continue;
+    list.append(imageButton("/relay/workroom" + sessionPath() + "/images/" + encodeURIComponent(name), "需求图片"));
+  }
+  lastMessage.body.append(list);
+}
+
+function modelAllowsImages() {
+  return current?.agent !== "pi" || config.models.find(item => item.agent === "pi" && item.id === current.model)?.vision_enabled === true;
+}
+
+byId("add-images").addEventListener("click", () => {
+  if (!modelAllowsImages()) { displayError(new Error("当前 Pi 模型未启用图片输入，请更换模型或开启图片输入。")); return; }
+  byId("pick-images").click();
+});
+
+byId("pick-images").addEventListener("change", async () => {
+  const id = current?.id;
+  const picker = byId("pick-images");
+  const files = Array.from(picker.files || []);
+  picker.value = "";
+  for (const file of files) {
+    if (current?.id !== id || pending || !terminalStates.has(current?.status)) break;
+    const type = file.type.toLowerCase() || ({jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp"})[file.name.split(".").pop().toLowerCase()];
+    if (!["image/jpeg","image/png","image/webp"].includes(type)) { displayError(new Error("请选择 JPEG、PNG 或 WebP 图片")); continue; }
+    if (selectedImages.length >= 8 || file.size > 8 * 1024 * 1024 ||
+        selectedImages.reduce((sum, image) => sum + image.size, 0) + file.size > 16 * 1024 * 1024) {
+      displayError(new Error("一次最多 8 张图片，单张 8 MB、合计 16 MB")); break;
+    }
+    try {
+      const bytes = await file.arrayBuffer();
+      if (current?.id !== id || pending || !terminalStates.has(current?.status)) break;
+      selectedImages.push(new File([bytes], file.name, {type, lastModified:file.lastModified}));
+    } catch { displayError(new Error("无法读取图片，请重新选择")); }
+  }
+  if (current?.id === id) renderImageDrafts();
+});
+
+// Same 128 KiB chunk protocol as home chat; keep screenshot pixels intact.
+async function uploadWorkroomImage(id, file) {
+  const saved = uploadedImages.get(file);
+  if (saved?.session === id) return saved.name;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const uploadId = crypto.randomUUID().replaceAll("-", "");
+  const endpoint = sessionPath(id) + "/images/chunk";
+  try {
+    for (let offset = 0; offset < bytes.length; offset += 128 * 1024) {
+      const chunk = bytes.subarray(offset, offset + 128 * 1024);
+      let binary = "";
+      for (let i = 0; i < chunk.length; i += 8192) binary += String.fromCharCode(...chunk.subarray(i, i + 8192));
+      const payload = {id:uploadId, offset, total:bytes.length, name:Array.from(file.name).slice(0,120).join(""), type:file.type, data:btoa(binary)};
+      let result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { result = await api(endpoint, "POST", payload); break; }
+        catch (error) {
+          if (error.status || attempt === 2) throw error;
+          await new Promise(resolve => setTimeout(resolve, 750 * (attempt + 1)));
+        }
+      }
+      const received = offset + chunk.length;
+      if (received === bytes.length && result?.name) {
+        uploadedImages.set(file, {session:id, name:result.name});
+        return result.name;
+      }
+      if (received >= bytes.length || result?.received !== received) throw new Error("图片上传不完整，请重试");
+    }
+    throw new Error("图片为空");
+  } catch (error) {
+    api(endpoint + "/" + uploadId, "DELETE").catch(() => {});
+    throw error;
+  }
 }
 
 async function openSession(id) {
@@ -449,6 +586,8 @@ async function openSession(id) {
   resetFiles();
   current = { ...detail };
   prompt.value = drafts.get(id) || "";
+  selectedImages = imageDrafts.get(id) || [];
+  renderImageDrafts();
   project.value = detail.project;
   agent.value = detail.agent;
   updateModels(detail.model);
@@ -489,6 +628,8 @@ function newSession() {
   resetFiles();
   clearError();
   prompt.value = "";
+  selectedImages = [];
+  renderImageDrafts();
   project.disabled = false;
   if (config.default_project) project.value = config.default_project;
   agent.disabled = false;
@@ -559,13 +700,21 @@ byId("setup").addEventListener("submit", event => {
 byId("composer").addEventListener("submit", event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (!text || byId("send").disabled) return;
+  if ((!text && !selectedImages.length) || byId("send").disabled) return;
+  if (selectedImages.length && !modelAllowsImages()) { displayError(new Error("当前模型未启用图片输入")); return; }
   const id = current.id;
+  const files = [...selectedImages];
   perform(async () => {
+    const images = [];
+    for (const file of files) images.push(await uploadWorkroomImage(id, file));
     const accepted = await api(`${sessionPath(id)}/prompt`, "POST", {
-      text, allow_tools: allowTools.checked
+      text, allow_tools: allowTools.checked, images
     });
+    if (current?.id !== id) return;
     if (prompt.value.trim() === text) prompt.value = "";
+    selectedImages = selectedImages.filter(file => !files.includes(file));
+    imageDrafts.set(id, selectedImages);
+    renderImageDrafts();
     current.status = accepted?.status || "running";
     showTaskResult();
     byId("activity").open = false;

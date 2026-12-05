@@ -1,6 +1,9 @@
 """Mobile-only developer sessions and project previews."""
 
 import asyncio
+import base64
+import binascii
+import shutil
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from itertools import islice
@@ -14,10 +17,11 @@ from threading import Lock
 import uuid
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from server.attachments import AttachmentStore
 from server.workroom_agents import PiRunError, agent_options, run_agent
 from server.workroom_tools import command_purpose
 
@@ -25,6 +29,9 @@ from server.workroom_tools import command_purpose
 PREVIEW_BYTES = 128 * 1024
 HISTORY_EVENTS = 4000
 TURN_CHARS = 200_000
+IMAGE_LIMIT = 8 * 1024 * 1024
+IMAGE_TOTAL_LIMIT = 16 * 1024 * 1024
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 REASONING = Literal["", "default", "off", "none", "minimal", "low", "medium", "high", "xhigh", "max"]
 PRIVATE_NAMES = {
     "uploads", "provider-settings.json", "tts-settings.json",
@@ -55,8 +62,9 @@ class SessionUpdate(BaseModel):
 
 
 class Prompt(BaseModel):
-    text: str = Field(min_length=1, max_length=16000)
+    text: str = Field(default="", max_length=16000)
     allow_tools: bool = False
+    images: list[str] = Field(default_factory=list, max_length=8)
 
 
 class Approval(BaseModel):
@@ -90,6 +98,7 @@ class Workroom:
         self.executor = executor
         self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
         self.active = {}
+        self.image_stores = {}
         self.mutation_lock = Lock()
         self._initialized = False
 
@@ -159,7 +168,7 @@ class Workroom:
             "projects": [{"id": item, "name": item} for item in sorted(projects, key=str.casefold)],
             "default_project": default_project,
             "agents": agents,
-            "models": [{key: model[key] for key in ("id", "label", "agent", "reasoning") if key in model}
+            "models": [{key: model[key] for key in ("id", "label", "agent", "reasoning", "vision_enabled") if key in model}
                        for model in models],
             "sessions": sessions,
         }
@@ -214,6 +223,8 @@ class Workroom:
                 raise HTTPException(409, "Workroom session is running")
             db.execute("DELETE FROM workroom_event WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM workroom_session WHERE id = ?", (session_id,))
+        self.image_stores.pop(session_id, None)
+        shutil.rmtree(self.state_dir / "images" / session_id, ignore_errors=True)
         return {"ok": True}
 
     def _append(self, db, session_id: str, kind: str, text: str):
@@ -243,15 +254,50 @@ class Workroom:
         session["events"] = self._events(session_id, 0)
         return session
 
+    def image_store(self, session_id):
+        self.session(session_id)
+        if session_id not in self.image_stores:
+            self.image_stores[session_id] = AttachmentStore(self.state_dir / "images" / session_id, IMAGE_LIMIT)
+        return self.image_stores[session_id]
+
+    def resolve_images(self, session_id, names):
+        if not names:
+            return []
+        from PIL import Image, UnidentifiedImageError
+
+        store = self.image_store(session_id)
+        images = []
+        total = 0
+        for name in dict.fromkeys(names):
+            path, mime = store.read(name)
+            if mime not in IMAGE_TYPES:
+                raise HTTPException(422, "仅支持 JPEG、PNG、WebP 图片")
+            total += path.stat().st_size
+            if total > IMAGE_TOTAL_LIMIT:
+                raise HTTPException(413, "一轮图片总大小不能超过 16 MB")
+            try:
+                with Image.open(path) as image:
+                    if Image.MIME.get(image.format) != mime:
+                        raise ValueError("Image format mismatch")
+                    image.verify()
+            except (OSError, ValueError, UnidentifiedImageError, Image.DecompressionBombError):
+                raise HTTPException(422, "图片无法读取，请重新选择") from None
+            images.append({"name": name, "path": str(path), "mime": mime})
+        return images
+
     async def prompt(self, session_id: str, request: Prompt) -> dict:
         session = self.session(session_id)
         project = self._project(session["project"])
         prompt = request.text.strip()
-        if not prompt:
+        if not prompt and not request.images:
             raise HTTPException(422, "Workroom prompt is empty")
         agents, models = await agent_options(self.executor)
         session = self.session(session_id)
         self._select_model(session["agent"], session["model"], agents, models)
+        selected = next(item for item in models if item["id"] == session["model"] and item["agent"] == session["agent"])
+        if request.images and selected["agent"] == "pi" and not selected.get("vision_enabled"):
+            raise HTTPException(422, "当前 Pi 模型未启用图片输入")
+        images = await asyncio.to_thread(self.resolve_images, session_id, request.images)
         if not self.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
         try:
@@ -266,8 +312,10 @@ class Workroom:
                     raise HTTPException(409, "Workroom project is running")
                 redact, _ = self._redactor(models)
                 self._append(db, session_id, "user", redact(prompt))
+                if images:
+                    self._append(db, session_id, "user_images", json.dumps([item["name"] for item in images]))
             run = self.active[session_id] = ActiveRun(stop=asyncio.Event())
-            run.task = asyncio.create_task(self._run(run, session, project, prompt, request.allow_tools, models))
+            run.task = asyncio.create_task(self._run(run, session, project, prompt or "请查看图片。", request.allow_tools, models, images))
             return {"status": "running"}
         finally:
             self.mutation_lock.release()
@@ -299,7 +347,7 @@ class Workroom:
 
         return redact, partial_suffix
 
-    async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models):
+    async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models, images=()):
         session_id = session["id"]
         redact, partial_suffix = self._redactor(models)
         remaining = TURN_CHARS
@@ -349,7 +397,8 @@ class Workroom:
             runner_state = self.state_dir / "agents" / session_id
             runner_state.mkdir(parents=True, mode=0o700, exist_ok=True)
             if not run.stop.is_set():
-                await run_agent(session, project, prompt, allow_tools, models, emit, run.stop, runner_state, approve=approve)
+                await run_agent(session, project, prompt, allow_tools, models, emit, run.stop, runner_state,
+                                approve=approve, **({"images": images} if images else {}))
             status = "completed"
         except asyncio.CancelledError:
             status = "stopped"
@@ -494,6 +543,41 @@ def workroom_router(workroom: Workroom) -> APIRouter:
     @router.delete("/sessions/{session_id}")
     async def delete(session_id: str):
         return workroom.delete(session_id)
+
+    @router.post("/sessions/{session_id}/images/chunk")
+    async def upload_image(session_id: str, request: Request):
+        store = workroom.image_store(session_id)
+        content = bytearray()
+        async for chunk in request.stream():
+            if len(content) + len(chunk) > 180_000:
+                raise HTTPException(413, "图片分块过大")
+            content.extend(chunk)
+        try:
+            payload = json.loads(content)
+            if payload["type"] not in IMAGE_TYPES:
+                raise ValueError("Unsupported image type")
+            data = base64.b64decode(payload["data"], validate=True)
+            result = store.upload_image_chunk(payload["id"], payload["offset"], payload["total"],
+                                              payload["name"], payload["type"], data)
+            asyncio.get_running_loop().call_later(600, store.expire_image_chunk, payload["id"])
+            if "url" in result:
+                return {"name": result["url"].rsplit("/", 1)[-1]}
+            return result
+        except (ValueError, TypeError, KeyError, binascii.Error):
+            raise HTTPException(400, "无效的图片分块") from None
+
+    @router.delete("/sessions/{session_id}/images/chunk/{upload_id}", status_code=204)
+    async def cancel_image_upload(session_id: str, upload_id: str):
+        workroom.image_store(session_id).pending_images.pop(upload_id, None)
+        return Response(status_code=204)
+
+    @router.get("/sessions/{session_id}/images/{name}")
+    def read_image(session_id: str, name: str):
+        path, mime = workroom.image_store(session_id).read(name)
+        if mime not in IMAGE_TYPES:
+            raise HTTPException(404, "图片不存在")
+        return FileResponse(path, media_type=mime, headers={"Cache-Control": "private, no-store",
+                                                           "X-Content-Type-Options": "nosniff"})
 
     @router.post("/sessions/{session_id}/prompt")
     async def prompt(session_id: str, request: Prompt):
