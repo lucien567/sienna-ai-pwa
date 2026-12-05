@@ -129,6 +129,7 @@ class Workroom:
             path.name: path for path in candidates
             if 0 < len(path.name) <= 100 and path.name.isprintable() and not _private_name(path.name)
             and not path.is_symlink() and path.is_dir() and not self.is_private(path)
+            and (path / ".git").exists()
         }
 
     def _project(self, project_id: str) -> Path:
