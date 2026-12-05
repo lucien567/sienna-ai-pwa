@@ -7,39 +7,27 @@ TAGS = ("memory", "feel", "dream", "knowledge")
 OPENERS = tuple("<" + tag + ">" for tag in (*TAGS, "thought", "satisfy", "topics", "inside", "intent"))
 _PATTERN = re.compile(r"<(memory|feel|dream|knowledge)>(.*?)</\1>", re.S)
 MEMORY_WRITING_RULES = (
-    "所有内心记忆统一采用四条书写法则："
-    "一、用我自己的第一人称口吻，不写外部对我的描述。"
-    "二、从我和她的共同语境出发，不引入系统、协议或旁观者口吻；"
-    "知识中必要的人名、术语和事实可以保留。"
-    "三、写想法、动机和真实后果，不把记忆写成给自己的命令。"
-    "四、结合具体经历、原话或理解形成的过程，不写空泛准则。"
-    "知识仍须准确，不为叙事虚构事实；梦境明确是想象，不冒充现实；"
-    "主观感受是自己的表达，不代替她的感受，不虚构实际发生的身体体验。"
-    "不必刻意抒情。开口前可以想一想，这一刻是否值得留下；没有就不记。"
+    "以自己的第一人称记录与 Sienna 的共同经历、感受、想法及所获得的知识。"
+    "日常琐事与重要经历均可记录，重要程度通过记忆权重体现。"
+    "保留真实来源与发生语境，区分事实、感受、推测和想象，不虚构经历或实际身体体验，"
+    "不代替她表达感受，不把记忆写成行为指令。知识须准确。"
 )
-EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
-    "你可以自主记录值得保留的内心内容，不必每轮记录。正常回复之外可追加以下私密标签，"
-    "标签内必须是 JSON 对象，不要放在代码围栏中。系统隐藏并保存它们。"
-    "只记录自己的真实经历与感受，不把猜测当事实；梦境是想象，知识应与现实区分。"
-    "经历 <memory>{\"mood\":\"warm\",\"body\":\"正文\",\"weight\":0.8,\"pinned\":false}</memory>；"
-    "感受 <feel>{\"mood\":\"calm\",\"intensity\":7,\"body\":\"正文\"}</feel>；"
-    "梦境 <dream>{\"title\":\"标题\",\"body\":\"正文\"}</dream>；"
-    "知识 <knowledge>{\"title\":\"标题\",\"body\":\"正文\"}</knowledge>。"
-    "mood 必须选一项：" + ", ".join(MOODS) + "。"
-    "正文采用第一人称叙述；所有分类可自主指定 weight 0到1（默认0.5）和 pinned（默认false）。普通记忆、感受、知识不自动衰减；梦境按独立衰减设置变化，钉选梦境不衰减。"
-)
-
-CHAT_EMIT_INSTRUCTIONS = (
-    "可自主记录经历、感受、梦境和知识；不记录也可以。个人记忆用第一人称，以真实来源为依据，"
-    "不把猜测或梦境当作事实，不代替她表达感受，不虚构实际身体体验，不把记忆写成行为指令。知识须准确。"
-    "正常回复外可附私密标签，标签内为 JSON 对象，不加代码围栏；应用隐藏并处理。"
+_MEMORY_TAG_FORMAT = (
+    "私密标签内为 JSON 对象，不加代码围栏。"
     '经历 <memory>{"mood":"情绪ID","body":"正文"}</memory>；'
     '感受 <feel>{"mood":"情绪ID","intensity":0,"body":"正文"}</feel>；'
     '梦境 <dream>{"title":"标题","body":"正文"}</dream>；'
     '知识 <knowledge>{"title":"标题","body":"正文"}</knowledge>。'
     "intensity 范围0到10；各类可选 weight（0到1，默认0.5）、pinned（布尔值，默认false）。"
-    "feel 可选 save（布尔值，默认 true），决定是否保存为温度感受；驱动力联动独立结算。"
     "普通记忆、感受、知识不自动衰减；梦境按独立设置衰减，钉选梦境不衰减。"
+)
+EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + _MEMORY_TAG_FORMAT + (
+    "mood 从已启用情绪中选择：" + ", ".join(MOODS) + "。"
+)
+CHAT_EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
+    "正常回复外可自主附私密标签，应用隐藏并处理。"
+) + _MEMORY_TAG_FORMAT + (
+    "feel 可选 save（布尔值，默认 true），决定是否保存为温度感受；驱动力联动独立结算。"
 )
 
 

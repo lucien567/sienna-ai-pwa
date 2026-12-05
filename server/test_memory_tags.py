@@ -11,7 +11,14 @@ class MemoryTagTests(unittest.TestCase):
         self.assertNotIn("四条书写法则", prompt)
         self.assertNotIn("开口前", prompt)
         self.assertNotIn("relief", emit_instructions(("relief",), chat=True, include_moods=False))
-        self.assertIn("四条书写法则", emit_instructions(("relief",)))
+        background = emit_instructions(("relief",))
+        for instructions in (prompt, background):
+            self.assertIn("日常琐事与重要经历均可记录", instructions)
+            self.assertIn("重要程度通过记忆权重体现", instructions)
+            self.assertIn("真实来源", instructions)
+            self.assertNotIn("四条书写法则", instructions)
+            self.assertNotIn("开口前", instructions)
+        self.assertNotIn("feel 可选 save", background)
 
     def test_transient_feel_persistence_is_explicit_and_chat_only(self):
         tag = '<feel>{"mood":"warm","intensity":5,"body":"当下感受","save":false,"drive_effects":{"intimacy":0.05}}</feel>'

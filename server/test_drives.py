@@ -43,6 +43,13 @@ class DriveTests(unittest.TestCase):
         self.assertIn("<satisfy>", prompt)
         self.assertNotIn("普通技术交流无需记录", prompt)
         self.assertNotIn("尴尬想解释", prompt)
+        background = self.engine.instructions()
+        self.assertIn("上限0.15", background)
+        self.assertIn("上限0.25", background)
+        self.assertIn("后台整理不使用 satisfy", background)
+        self.assertNotIn("<satisfy>", background)
+        self.assertNotIn("普通技术交流无需记录", background)
+        self.assertNotIn("尴尬想解释", background)
 
     def test_effect_bounds_and_receipt(self):
         t=datetime(2026,1,1,12,tzinfo=timezone.utc)

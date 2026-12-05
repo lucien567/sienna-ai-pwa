@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from server.memory_organizer import MemoryOrganizer
+from server.memory_organizer import MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
 
@@ -24,6 +24,14 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         )
         self.continuity.record_interaction(conversation_id, user["id"], reply["id"])
         return user, reply
+
+    def test_saved_default_rules_upgrade_without_overwriting_custom_rules(self):
+        self.storage.save_memory_organizer_settings({"rules": _PREVIOUS_DEFAULT_ORGANIZER_RULES, "enabled": True})
+        settings = organizer_settings(self.storage)
+        self.assertEqual(settings["rules"], DEFAULT_ORGANIZER_RULES)
+        self.assertTrue(settings["enabled"])
+        self.storage.save_memory_organizer_settings({"rules": "我自定义的整理要求"})
+        self.assertEqual(organizer_settings(self.storage)["rules"], "我自定义的整理要求")
 
     async def test_dream_failure_does_not_skip_actions_or_memory_organizer(self):
         from unittest.mock import AsyncMock, Mock
@@ -109,6 +117,10 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         async def generate(prompt, *_):
             self.assertIn(user["text"], prompt)
             self.assertIn("整理专用指令", prompt)
+            self.assertIn("日常琐事与重要经历均可记录", prompt)
+            self.assertNotIn("四条书写法则", prompt)
+            self.assertNotIn("普通技术交流无需记录", prompt)
+            self.assertIn("只保存具有长期影响的认知", prompt)
             self.assertNotIn("仅用于会话摘要的指令", prompt)
             return '{"actions":[]}'
 

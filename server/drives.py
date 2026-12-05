@@ -380,14 +380,18 @@ class DriveEngine:
                 + "level 可选 light/medium/full（轻度/中度/充分），drives 为已启用驱动力标识，"
                 + f"最多{c['max_dimensions']}个。只结算实际发生的交流，不重复结算同一感受，不评价未完成行动。"
             )
-        return ("情绪联动：feel 可附 drive_effects 对象，键只能是已启用驱动力或 fatigue，值为正负变化。"
-                "按真实语境判断，不必联动；明确不联动写空对象，遗漏则轻度兜底。"
-                "普通技术交流无需记录；不要因持续同一感受重复写入。每轮最多三个感受参与联动，单维度默认最多0.20，总绝对变化默认不超过0.30。"
-                '示例 <feel>{"mood":"flutter","intensity":8,"body":"这一刻让我想靠近她。","drive_effects":{"intimacy":0.12,"possess":0.05}}</feel>。'
-                "参考关系（不是强制映射）："+json.dumps({k:{"label":v["label"],"links":v["links"]} for k,v in c["moods"].items() if v["enabled"]},ensure_ascii=False)
-                +"；驱动力："+json.dumps({k:v["label"] for k,v in c["drives"].items() if v["enabled"]},ensure_ascii=False)
-                +"。例：尴尬想解释可增加 social，尴尬于亲昵可增加 intimacy；愉快交流可降低 anger。"
-                +'若实际交流使某些驱动力获得明显满足，可追加一次 <satisfy>{"level":"light","drives":["social"]}</satisfy>；等级 light/medium/full，最多三个当前启用维度。仅评价已经发生的真实交流，不评价想象或未完成行动；没有则不输出。后台整理不使用 satisfy。 ')
+        return (
+            "感受可附 drive_effects 对象，键为已启用驱动力标识或 fatigue，值为正负变化；"
+            "空对象表示不联动，省略则使用配置中的默认联动。"
+            f"当前限制：最多{c['max_feels']}个感受参与联动，每个感受最多{c['max_dimensions']}个维度，"
+            f"单维度绝对变化上限{c['max_effect']:g}，总绝对变化上限{c['round_effect']:g}。"
+            "仅近期且尚未结算的来源可参与联动；后台整理不使用 satisfy。"
+            "参考关系（不是强制映射）："
+            + json.dumps({k: {"label": v["label"], "links": v["links"]} for k, v in c["moods"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
+            + "；驱动力："
+            + json.dumps({k: v["label"] for k, v in c["drives"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
+            + "。"
+        )
 
 
 def complete_action(db, action, source, now, degree=None):
