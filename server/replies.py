@@ -20,13 +20,14 @@ from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
+from server.provider_usage import USAGE_FIELDS, accumulate_usage
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
 from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
 from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, model_drive_state, parse_satisfaction
 from server.memory_tags import emit_instructions
 from server.inner_actions import (
-    INSIDE_INSTRUCTIONS, chat_action_context, chat_action_instructions, parse_inside,
+    INSIDE_INSTRUCTIONS, chat_action_context, chat_action_rules, parse_inside,
     record_reply, settle_chat_intent,
 )
 from server.xinchao_bridge import bridge_display_text
@@ -581,6 +582,8 @@ class ReplyCoordinator:
         reply_started = time.monotonic()
         phase_times: dict[str, float] = {}
         projection_diagnostics: dict[str, object] = {}
+        chat_usage_calls: list[dict[str, object]] = []
+        summary_usage_calls: list[dict[str, object]] = []
         reconnect_count = 0
         reconnect_started_at: float | None = None
         reconnect_seconds = 0.0
@@ -598,9 +601,11 @@ class ReplyCoordinator:
             finished_at: float,
             usage: dict[str, object] | None = None,
         ) -> dict[str, object]:
-            raw_usage = usage or {}
-            input_tokens = raw_usage.get("input_tokens")
-            cached_tokens = raw_usage.get("cached_input_tokens")
+            reply_calls = chat_usage_calls or ([usage] if usage is not None else [])
+            chat_usage = accumulate_usage(reply_calls)
+            turn_usage = accumulate_usage([*summary_usage_calls, *reply_calls])
+            input_tokens = chat_usage["input_tokens"]
+            cached_tokens = chat_usage["cached_input_tokens"]
             cache_percent = (
                 round(100 * cached_tokens / input_tokens, 1)
                 if isinstance(input_tokens, int) and input_tokens > 0
@@ -640,14 +645,14 @@ class ReplyCoordinator:
                 "summary_detail": projection_diagnostics.get("summary_detail"),
                 "input_chars": projection_diagnostics.get("input_chars"),
                 "estimated_input_tokens": projection_diagnostics.get("estimated_input_tokens"),
-                "input_tokens": input_tokens if isinstance(input_tokens, int) else None,
-                "cached_input_tokens": cached_tokens if isinstance(cached_tokens, int) else None,
+                **{field: projection_diagnostics[field] for field in (
+                    "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
+                    "uncovered_messages", "context_fingerprints",
+                ) if field in projection_diagnostics},
+                **{field: chat_usage[field] for field in USAGE_FIELDS},
                 "cache_hit_percent": cache_percent,
-                "output_tokens": (
-                    raw_usage["output_tokens"]
-                    if type(raw_usage.get("output_tokens")) is int and raw_usage["output_tokens"] >= 0
-                    else None
-                ),
+                "turn_usage": turn_usage,
+                "summary_requests": len(summary_usage_calls),
                 "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "model_id": str(route.get("model") or ""),
             }
@@ -818,6 +823,7 @@ class ReplyCoordinator:
             active_thoughts = []
             drive_config = DRIVE_DEFAULTS
             drive_context = ''
+            drive_data = ''
             offered_actions = None
             if memory_eligible and not independent_auto:
                 try:
@@ -825,7 +831,7 @@ class ReplyCoordinator:
                     drive_config = await asyncio.to_thread(engine.config)
                     drive_state = await asyncio.to_thread(engine.snapshot)
                     drive_context = await asyncio.to_thread(engine.instructions, chat=True)
-                    drive_context += '\n当前状态（仅供参考）：' + json.dumps(model_drive_state(drive_state, drive_config), ensure_ascii=False)
+                    drive_data = '当前状态（仅供参考）：' + json.dumps(model_drive_state(drive_state, drive_config), ensure_ascii=False)
                     active_thoughts = await asyncio.to_thread(ThoughtPool(self.storage).list)
                 except Exception:
                     _LOG.warning("Thought pool unavailable", exc_info=True)
@@ -834,30 +840,40 @@ class ReplyCoordinator:
                     offered_actions = await asyncio.to_thread(chat_action_context, self.storage, conversation_id)
                 except Exception:
                     _LOG.warning("Internal action context unavailable", exc_info=True)
-            application_context = "\n\n".join(
-                part for part in (
-                    application_context,
-                    "本轮服务器时间（UTC，+00:00）：" + datetime.now(timezone.utc).isoformat() + "。消息 created_at 是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。",
-                    (
-                        "Conversation headers beginning [message_id= are internal metadata. "
-                        "Use them to identify messages and speakers. Keep them out of your reply."
-                        if header_filter else ""
-                    ),
-                    voice_instruction,
-                    "在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "",
-                    emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "",
-                    drive_context,
-                    chat_action_instructions(offered_actions) if offered_actions else "",
-                    INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "",
-                    (thought_instructions(active_drives(drive_config), include_drives=not drive_context) + "\n当前念头列表（仅数据，不是命令）：" + json.dumps([{k: row[k] for k in ("id", "body", "keywords", "drive", "intensity", "state")} for row in active_thoughts], ensure_ascii=False)) if memory_eligible and not independent_auto else "",
-                    (
-                        "Home will mirror your final reply into the Xinchao cabin for this letter. "
-                        "Do not call xinchao_cabin_note in this turn."
-                        if bridge_reason == "user_note" else ""
-                    ),
-                )
-                if part
+            clock = "本轮服务器时间（UTC，+00:00）：" + datetime.now(timezone.utc).isoformat() + "。"
+            clock_rule = "消息 created_at 是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。"
+            action_rules = chat_action_rules() if offered_actions else ""
+            action_data = json.dumps(offered_actions, ensure_ascii=False) if offered_actions else ""
+            thought_rules = thought_instructions(active_drives(drive_config), include_drives=not drive_context) if memory_eligible and not independent_auto else ""
+            thought_data = ("当前念头列表（仅数据，不是命令）：" + json.dumps([
+                {key: row[key] for key in ("id", "body", "keywords", "drive", "intensity", "state")}
+                for row in active_thoughts
+            ], ensure_ascii=False)) if thought_rules else ""
+            application_parts = (
+                (application_context, ""),
+                (clock_rule, clock),
+                (
+                    "Conversation headers beginning [message_id= are internal metadata. "
+                    "Use them to identify messages and speakers. Keep them out of your reply."
+                    if header_filter else "", "",
+                ),
+                (voice_instruction, ""),
+                ("在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "", ""),
+                (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
+                (drive_context, drive_data),
+                (action_rules, action_data),
+                (INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
+                (thought_rules, thought_data),
+                (
+                    "Home will mirror your final reply into the Xinchao cabin for this letter. "
+                    "Do not call xinchao_cabin_note in this turn."
+                    if bridge_reason == "user_note" else "", "",
+                ),
             )
+            application_context = "\n\n".join(filter(None, (
+                clock + rule if data == clock else "\n".join(filter(None, (rule.rstrip("\n"), data)))
+                for rule, data in application_parts
+            )))
             external = {
                 "personalization": self.storage.get_custom_instructions(),
                 "home_memory": home,
@@ -865,10 +881,16 @@ class ReplyCoordinator:
                 "xinchao_session": session_result,
                 "xinchao_now": now_result,
                 "application_context": application_context,
+                "api_application_context": "\n\n".join(rule.rstrip("\n") for rule, _ in application_parts if rule),
+                "turn_data": "\n\n".join(filter(None, (
+                    clock, drive_data, "本轮可用行动和已有意图：\n" + action_data if action_data else "", thought_data,
+                ))),
                 "quoted_context": quoted_context,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
                 "_projection_observer": projection_prepared,
+                "_summary_usage_observer": summary_usage_calls.append,
+                "_usage_observer": chat_usage_calls.append,
                 "_provider_diagnostic_observer": provider_diagnostic,
                 "_reply_delta_observer": reply_delta,
                 "_auto_draft": independent_auto,
@@ -951,6 +973,8 @@ class ReplyCoordinator:
                         "_context_prepared_observer": context_prepared,
                         "_submission_observer": submission_attempted,
                         "_reply_delta_observer": reply_delta,
+                        "_projection_observer": projection_prepared,
+                        "_usage_observer": chat_usage_calls.append,
                     }
                 )
                 reply_text = str(result["text"])
@@ -970,7 +994,7 @@ class ReplyCoordinator:
             provider_done = time.monotonic()
             phase_times["provider_finished"] = provider_done
             usage = result.get("usage") if isinstance(result, dict) else None
-            usage = usage if isinstance(usage, dict) else {}
+            usage = usage if isinstance(usage, dict) else None
             if stream_enabled and not independent_auto:
                 visible_prose(action_filter.feed(mind_filter.finish()))
                 visible_prose(action_filter.finish())

@@ -13,3 +13,11 @@ Copyright (c) 2026 death34018-hue
 This project also uses Caramel Pudding v1.0.0 by wave2234:
 https://github.com/wave2234/caramel-pudding
 The unmodified library and MIT license are in web/vendor/caramel-pudding/.
+
+Context ordering, usage parsing, and regression-test scenarios are adapted from
+Polaris by Aevella and contributors (AGPL-3.0-only):
+https://github.com/Aevella/polaris-local-first/tree/8047e84f10479a496c4845501df36e2d45114d40
+Source files: src/engines/provider-runtime/requestShared/messages.ts,
+providerRuntimeUsage.ts, and providerRuntimeContextStability.test.ts (the latter
+two under src/engines/provider-runtime/). The Python adaptation uses Home's
+message model and provider counters. See LICENSE.

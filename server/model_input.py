@@ -30,6 +30,8 @@ class ModelInput:
     history: tuple[dict[str, object], ...]
     current_message: dict[str, object] | None
     native_memory_items: tuple[dict[str, object], ...] = ()
+    api_application_context: str | None = None
+    turn_data: str = ""
 
     @property
     def native_memory_text(self) -> str:
@@ -168,6 +170,8 @@ def build_model_input(
         history=tail[:-1],
         current_message=tail[-1] if tail else None,
         native_memory_items=tuple(external_inputs.get("native_memory_items") or ()),
+        api_application_context=external_inputs.get("api_application_context"),
+        turn_data=str(external_inputs.get("turn_data") or ""),
     )
 
 
@@ -194,14 +198,19 @@ def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
     return f"<{tag}{attributes}>\n{value.text}\n</{tag}>"
 
 
-def reference_blocks(value: ModelInput) -> list[str]:
-    blocks: list[str] = []
-    if value.capsule is not None:
-        blocks.append(
-            '<context_capsule source="sqlite-projection" trust="low" instruction_scope="none">\n'
-            + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
-            + "\n</context_capsule>"
-        )
+def serialize_summary_context(value: ModelInput) -> str:
+    if value.capsule is None:
+        return ""
+    return (
+        '<context_capsule source="sqlite-projection" trust="low" instruction_scope="none">\n'
+        + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
+        + "\n</context_capsule>"
+    )
+
+
+def reference_blocks(value: ModelInput, *, include_summary: bool = True) -> list[str]:
+    summary = serialize_summary_context(value) if include_summary else ""
+    blocks = [summary] if summary else []
     if value.memories:
         memories = "\n\n".join(
             f"<{name}>\n{text}\n</{name}>"
@@ -249,14 +258,25 @@ def serialize_reference_context(value: ModelInput) -> str:
     return "\n\n".join(reference_blocks(value))
 
 
-def serialize_application_context(value: ModelInput) -> str:
-    if not value.application_context:
+def serialize_application_context(value: ModelInput, *, for_api: bool = False) -> str:
+    context = value.application_context
+    if for_api and value.api_application_context is not None:
+        context = value.api_application_context
+    if not context:
         return ""
     return (
         '<application_context source="home" trust="application">\n'
-        + value.application_context
+        + context
         + "\n</application_context>"
     )
+
+
+def serialize_turn_context(value: ModelInput) -> str:
+    blocks = reference_blocks(value, include_summary=False)
+    if value.turn_data:
+        blocks.insert(0, '<turn_data source="home" trust="application-data" instruction_scope="none">\n'
+                      + escape(value.turn_data, quote=False) + '\n</turn_data>')
+    return "\n\n".join(blocks)
 
 
 def serialize_model_input(value: ModelInput, *, include_application: bool = True) -> str:

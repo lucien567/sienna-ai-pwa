@@ -15,7 +15,10 @@ from server.codex_app_server import (
     build_codex_app_server_command,
     stream_codex_app_server,
 )
-from server.context_projection import ProjectionResult, SummaryProblem, SummaryRequest, estimate_text_tokens, capsule_as_text
+from server.context_projection import (
+    ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
+)
+from server.provider_usage import normalize_codex_usage
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
@@ -290,18 +293,25 @@ def _summary_rules(base_rules: str = "", target_tokens: int = 2_000, additional_
     )
 
 
-async def _generate_context_capsule(prompt: str, *, model: str = "") -> str:
+async def _generate_context_capsule(prompt: str, *, model: str = "", usage_observer=None) -> str:
     collected = ""
     completed = False
-    async for event in _codex_events(
-        prompt,
-        command=build_context_summary_command(),
-        model=model,
-    ):
-        if event.kind == "text_delta" and event.text:
-            collected += event.text
-        elif event.kind == "completed":
-            completed = True
+    usage = {}
+    try:
+        async for event in _codex_events(
+            prompt,
+            command=build_context_summary_command(),
+            model=model,
+        ):
+            if event.kind == "text_delta" and event.text:
+                collected += event.text
+            elif event.kind == "usage":
+                usage = event.turn_usage or event.usage or usage
+            elif event.kind == "completed":
+                completed = True
+    finally:
+        if usage_observer is not None:
+            usage_observer(normalize_codex_usage(usage))
     if not completed:
         raise RuntimeError("context summary did not complete")
     return collected.strip()
@@ -312,12 +322,12 @@ def _split_summary_evidence(messages: list[dict[str, object]]) -> list[list[dict
     chunks: list[list[dict[str, object]]] = []
     current: list[dict[str, object]] = []
     tokens = 0
-    for message in messages:
-        size = estimate_text_tokens(str(message.get("text") or "")) + 8
+    for unit in conversation_units(messages):
+        size = sum(estimate_text_tokens(str(message.get("text") or "")) + 8 for message in unit)
         if current and tokens + size > _SUMMARY_CHUNK_ESTIMATED_TOKENS:
             chunks.append(current)
             current, tokens = [], 0
-        current.append(message)
+        current.extend(unit)
         tokens += size
     if current:
         chunks.append(current)
@@ -408,8 +418,8 @@ async def stream_chat_events(
                 yield {"type": "provider_diagnostic", "phase": event.kind}
             elif event.kind == "mcp_board_post":
                 _LOG.warning("codex_mcp_board_post event=%s", event.text)
-            elif event.kind == "usage" and isinstance(event.usage, dict):
-                yield {"type": "usage", "usage": event.usage}
+            elif event.kind == "usage":
+                yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
             elif event.kind == "completed":
                 yield {"type": "done", "ok": True}
     except CodexTurnTimeout:

@@ -242,25 +242,41 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(requests[0].messages[0]["id"], 1)
         self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 0)
 
-    async def test_oversized_rebuild_uses_existing_capsule_fallback_without_calling_model(self):
+    async def test_oversized_rebuild_advances_using_one_incremental_call(self):
         messages = history(count=45, chars=5_000)
         previous = state(1, rotations=3)
-        calls = 0
+        calls = []
 
-        async def summarize(_request):
-            nonlocal calls
-            calls += 1
+        async def summarize(request):
+            calls.append(request)
             return candidate(3)
 
-        with self.assertLogs("server.context_projection", level="WARNING") as logs:
-            result = await project_context(messages, previous, summarize)
+        result = await project_context(messages, previous, summarize)
 
-        self.assertEqual(result.mode, "fallback")
-        self.assertEqual(result.capsule, previous["capsule"])
-        self.assertTrue(all(row["id"] > previous["covered_through_message_id"] for row in result.tail))
-        self.assertIsNone(result.state_to_persist)
-        self.assertEqual(calls, 0)
-        self.assertNotIn("keep this", "\n".join(logs.output))
+        self.assertEqual(result.mode, "incremental")
+        self.assertEqual(len(calls), 1)
+        self.assertFalse(calls[0].rebuild)
+        self.assertEqual(calls[0].previous_capsule, previous["capsule"])
+        self.assertEqual(calls[0].messages[0]["id"], 2)
+        self.assertEqual(result.state_to_persist["covered_through_message_id"], result.tail[0]["id"] - 1)
+
+    async def test_late_reply_keeps_linked_turns_together_at_both_boundaries(self):
+        from server.codex_chat import _split_summary_evidence
+
+        messages = history(count=9, chars=2_000)
+        messages[7]["reply_to_message_id"] = 5
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            return "summary"
+
+        result = await project_context(messages, None, summarize, force=True, settings={"recent_tokens": 5000})
+        self.assertEqual([row["id"] for row in requests[0].messages], [1, 2, 3, 4])
+        self.assertEqual([row["id"] for row in result.tail], [5, 6, 7, 8, 9])
+        with patch("server.codex_chat._SUMMARY_CHUNK_ESTIMATED_TOKENS", 13_000):
+            chunks = _split_summary_evidence(messages)
+        self.assertEqual([[row["id"] for row in chunk] for chunk in chunks], [[1, 2, 3, 4], [5, 6, 7, 8, 9]])
 
     async def test_summary_failures_fall_back_without_persisting(self):
         messages = history()
