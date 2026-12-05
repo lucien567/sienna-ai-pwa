@@ -71,82 +71,35 @@ proot-distro login debian -- sh /root/sienna-ai-pwa/scripts/stop-reading-mobile.
 正式变更进入 `main` 后，先停服务，从 Debian 仓库目录执行 `git switch main`，再运行 `sh scripts/update-reading-mobile.sh`。更新沿用禁止覆盖忽略文件的快进方式，安装依赖后由使用者重新启动服务。数据库和配置位于检出目录之外。
 
 
-## Termux 独立 Pi
-
-已安装 Pi 和小家的 Debian 环境，并且 Termux 有 `python3` 后，从小家的 Termux 开发检出目录运行：
-
-```sh
-sh scripts/start-termux-pi.sh
-```
-
-如果小家检出在 `~/sienna-ai-pwa`，可在 Termux 的 `~/.bashrc` 中加入下面一行。
-Bash 会用小家的独立入口处理 `pi`。如已有旧的 `pi()` 定义，替换那段定义即可。
-
-```sh
-[ ! -r "$HOME/sienna-ai-pwa/scripts/termux-pi-shortcut.sh" ] || . "$HOME/sienna-ai-pwa/scripts/termux-pi-shortcut.sh"
-```
-
-重新打开 Bash 后，在任意目录输入 `pi`，也可以使用 `pi --resume` 等原生参数。
-
-也可以从任意目录通过脚本的绝对路径启动，例如
-`sh "$HOME/sienna-ai-pwa/scripts/start-termux-pi.sh"`。Pi 默认进入脚本所在的小家开发检出目录。
-
-启动器直接读取小家保存的兼容 API 连接与模型，通过仅绑定本机的临时转发传递请求。
-Pi 在 Termux 中运行，Debian 只运行转发进程。网页和版本管理服务停机时也可以启动 Pi。
-API Key 只在转发进程中使用。Pi 继续使用原生的 `/model`、`/thinking`、
-`/new`、`/resume` 和 `/compact`。服务商和模型支持的推理档位可能不同。
-同一 API 类型下，优先选择小家当前启用的配置。连接变更后重新启动 Pi 即可读取最新配置。
-也可以给脚本传入 Pi 参数，例如 `--continue`、`--resume` 或 `--list-models`。
-
-独立会话保存在 Termux 的 `~/.local/share/sienna-pi-terminal/sessions/`。
-小家网页工作间仍使用自己的会话与工具权限。Termux 入口可以读写项目文件、执行命令，
-并使用 Termux 已有的 Git、GitHub CLI 登录和 SSH 配置。新任务按仓库规则从最新
-`origin/main` 建临时分支，先提交 PR，再按授权部署。该入口使用所选 API 服务商的账号和额度。
-
-小家离线时，也可以在独立 Pi 中检查和修复开发检出目录。需要恢复正式服务时，
-在 Pi 的命令工具或 Termux 中运行已有的启动命令：
-
-```sh
-proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-mobile-manager.sh
-proot-distro login --detach debian -- sh /root/sienna-ai-pwa/scripts/start-reading-mobile.sh
-```
-
-正式运行目录与开发检出目录分开，修复提交仍走现有的验收和部署流程。
-
 ## 开发工作间
 
-手机首页的「开发工作间」使用每个项目自己的开发会话。默认项目目录是 Debian 的
-`~/.local/share/sienna-home/projects/`，其直接子目录会显示在项目选择器中。
-把需要编辑的仓库检出到其中一个子目录。可以用私有的 `config` 文件设置
-`WORKROOM_PROJECTS_ROOT` 来更换这个目录。正式运行的代码、模型配置和数据
-应保持在项目目录之外。
+手机首页的「开发工作间」使用 Codex App Server，与 Termux 原生 Codex 共用实际的
+`/data/data/com.termux/files/home/sienna-home-dev` Git 工作树。手机启动脚本从
+Termux 安装路径推导该目录。路径有变化时，在服务的私有 `config` 里设置
+`WORKROOM_PROJECT_ROOT` 为实际 `sienna-home-dev` 的绝对路径。正式运行检出、
+预览和数据目录各自隔离。开始新任务前获取最新的 `origin/main`，并检查分支和本地修改。
 
-在 Termux 安装官方 Pi Coding Agent。需要 Node.js 22.19 或更高版本：
+新会话可选择「官方账号」或「第三方 Responses API」。官方账号使用 Termux 已登录的
+Codex 配置。选择第三方渠道后，填写 API 地址和密钥，点击「保存并获取模型」，
+再选择模型和思考强度。地址示例为 `https://provider.example/v1`，服务需提供
+`/v1/models` 和 `/v1/responses`。已有密钥可以留空沿用，更换地址时需重新填写。
+连接保存在手机服务私有数据目录，供该渠道的所有工作间会话使用。此前通过
+`WORKROOM_RESPONSES_BASE_URL` 和 `WORKROOM_RESPONSES_API_KEY` 配置的连接可继续读取，
+直到在网页保存新配置。
 
-```sh
-npm install --prefix "$HOME/.local/share/sienna-pi" @earendil-works/pi-coding-agent@1.7.0
-```
+在 Termux 中，模型获取和 Codex 请求会将 Termux CA 证书包加入信任链。自定义
+CA 可通过手机服务私有 `config` 的 `CODEX_CA_CERTIFICATE` 指定 PEM 文件。
+已有 Codex 会话可在原渠道切换模型和思考强度。此前的 Pi 会话仍可查阅对话和图片。
 
-重新启动小家，Pi 会读取小家已保存的兼容 API 模型配置。若安装在别处，
-可在小家的私有配置文件里设置 `PI_BIN`。Codex 可使用之前登录的 Termux
-配置。工作间的任务、会话和工具日志单独保存。
-
-可在手机服务的本机 `config` 中设置 `WORKROOM_PROJECT_ROOT`，指定
-`WORKROOM_PROJECTS_ROOT` 下一个实际项目目录的绝对路径。重启网页服务后，
-Codex 和 Pi 新会话会默认选中该项目，已有会话沿用各自的项目。开始新任务前，
-获取最新的 `origin/main` 并检查项目分支和本地修改。
-
-开发工具需在每轮任务中主动启用。Pi 的文件工具限定于当前项目，命令会显示
-原文并要求逐条确认。Codex 的可写沙箱根为当前项目，原生 Shell 保持关闭；
-命令仍通过工作间逐条审批。批准的命令以手机上 Termux 的普通权限执行，只批准你
-理解和信任的命令。内置网页预览用于静态 HTML，隔离脚本和外部网络。
+开发工具从每轮的工具开关启用。Codex 的可写沙箱根为当前工作树，原生 Shell 保持关闭。
+命令通过工作间逐条审批，以手机上 Termux 的普通权限执行。内置静态 HTML 预览隔离脚本
+和外部网络。
 
 Git 面板的提交、推送和新建草稿 PR 要分别操作。推送与 PR 需要开发进程具有
 对应 GitHub 仓库的授权。小家会保留已有 Git 配置，不要求把凭据填入网页。
 
 手机启动脚本会在 Termux 的 `~/.config/gh` 存在时将它作为 `GH_CONFIG_DIR` 传给
 Debian 中受控的 `gh`/Git 子进程，不会复制令牌，也不会开放整个 Termux HOME。
-Codex CLI 和 Pi 可在本轮勾选工具后写入当前项目；Codex 写沙箱的可写根仅为当前项目。
 Shell 仍须逐条批准，网络/GitHub 写入也只在批准的命令或确认的 Git 面板操作中进行。
 若授权检查失败，请回到 Termux 执行
 `gh auth login --hostname github.com --web`，按提示完成授权并重启小家；不要在网页粘贴令牌。

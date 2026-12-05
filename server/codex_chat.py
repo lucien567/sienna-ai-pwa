@@ -146,6 +146,7 @@ def build_chat_environment() -> dict[str, str]:
         "CODEX_SESSION_ID",
         "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
         "CODEX_PERMISSION_PROFILE",
+        "WORKROOM_RESPONSES_API_KEY",
     }
     environment = {key: value for key, value in os.environ.items() if key not in excluded}
     profile_root = str(_CHAT_HOME.parent)

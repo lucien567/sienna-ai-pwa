@@ -462,7 +462,7 @@ class LocalDeploymentBaseTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             manager = MobileManager.__new__(MobileManager)
-            manager.home = manager.projects_root = Path(directory)
+            manager.home = Path(directory)
             manager.root = manager.home / "formal"
             manager.data_dir = manager.home / "data"
             for path in (manager.root, manager.data_dir, manager.home / "previews"):

@@ -1,8 +1,12 @@
 import asyncio
 import json
+import os
+import sqlite3
 import tempfile
 import unittest
+from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlencode
 from unittest.mock import AsyncMock, patch
 
@@ -10,7 +14,8 @@ from fastapi import FastAPI
 
 from server.test_auth import asgi_request
 from server.workroom import Workroom, workroom_router
-from server.workroom_agents import _codex, _codex_thread_params, _pi_error
+from server.workroom_agents import _codex, _codex_thread_params
+from server.integrations import ProviderError
 
 
 class WorkroomTest(unittest.IsolatedAsyncioTestCase):
@@ -18,29 +23,32 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.root = Path(self.directory.name)
-        self.project = self.root / "projects" / "example"
-        self.project.mkdir(parents=True)
+        self.project = self.root / "projects" / "sienna-home-dev"
+        (self.project / ".git").mkdir(parents=True)
+        (self.project / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
         self.state = self.root / "state"
         self.options = patch("server.workroom.agent_options", new_callable=AsyncMock, return_value=(
-            {"codex": True, "pi": False},
-            [{"id": "test", "label": "Test model", "agent": "codex", "api_key": "private-test-value"}],
+            {"official": True, "responses": True},
+            [{"id": "test", "label": "Test model", "api_key": "private-test-value"}],
         ))
         self.options.start()
         self.addCleanup(self.options.stop)
 
-    async def test_configured_baseline_is_default_and_old_projects_stay_accessible(self):
-        baseline = self.project.parent / "new-baseline"
-        baseline.mkdir()
-        workroom = Workroom(self.state, self.project.parent, None, single_project=baseline)
-
+    async def test_workroom_has_one_development_worktree(self):
+        formal = self.project.parent / "formal"
+        formal.mkdir()
+        workroom = Workroom(self.state, None, single_project=self.project)
         config = await workroom.bootstrap()
+        self.assertEqual(config["default_project"], self.project.name)
+        self.assertEqual(workroom.projects(), {self.project.name: self.project})
+        unsafe = Workroom(self.state, None, single_project=self.project, private_paths=(self.project.parent,))
+        self.assertEqual(unsafe.projects(), {})
+        wrong = Workroom(self.state, None, single_project=formal)
+        self.assertEqual(wrong.projects(), {})
 
-        self.assertEqual(config["default_project"], baseline.name)
-        self.assertEqual(workroom.projects()[self.project.name], self.project)
-
-    def client(self):
+    def client(self, executor=None):
         app = FastAPI()
-        app.include_router(workroom_router(Workroom(self.state, self.project.parent, None)))
+        app.include_router(workroom_router(Workroom(self.state, executor, single_project=self.project)))
 
         async def request(method, path, payload=None):
             async def asgi(scope, receive, send):
@@ -56,10 +64,81 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
 
     async def create(self, client):
         response = await client("POST", "/relay/workroom/sessions", {
-            "project": "example", "agent": "codex", "model": "test", "reasoning": "low",
+            "project": self.project.name, "agent": "codex", "model": "test", "reasoning": "low",
         })
         self.assertEqual(response.status_code, 200, response.text)
         return f"/relay/workroom/sessions/{response.json()['id']}"
+
+    async def test_images_stay_in_session_and_reach_agent(self):
+        import base64
+        import io
+        from PIL import Image
+        buffer = io.BytesIO()
+        Image.new("RGB", (4, 8), "white").save(buffer, format="PNG")
+        data = buffer.getvalue()
+        started = asyncio.Event()
+        async def runner(session, project, prompt, allow_tools, models, emit, stop, state_dir, approve, images):
+            self.assertEqual(prompt, "请查看图片。")
+            self.assertEqual(Path(images[0]["path"]).read_bytes(), data)
+            self.assertTrue(Path(images[0]["path"]).is_relative_to(self.state))
+            self.assertFalse(Path(images[0]["path"]).is_relative_to(project))
+            await emit("assistant", "image received")
+            started.set()
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            other = await self.create(client)
+            response = await client("POST", session + "/images/chunk", {
+                "id": "a" * 32, "offset": 0, "total": len(data), "name": "screen.png",
+                "type": "image/png", "data": base64.b64encode(data).decode(),
+            })
+            self.assertEqual(response.status_code, 200, response.text)
+            name = response.json()["name"]
+            invalid = await client("POST", other + "/prompt", {"images": [name]})
+            self.assertEqual(invalid.status_code, 404)
+            accepted = await client("POST", session + "/prompt", {"images": [name]})
+            self.assertEqual(accepted.status_code, 200, accepted.text)
+            await asyncio.wait_for(started.wait(), 1)
+            detail = (await client("GET", session)).json()
+            self.assertEqual(json.loads(next(event["text"] for event in detail["events"]
+                                             if event["type"] == "user_images")), [name])
+
+    async def test_codex_is_default_and_legacy_pi_history_is_preserved(self):
+        client = self.client()
+        self.state.mkdir()
+        with closing(sqlite3.connect(self.state / "workroom.sqlite3")) as db, db:
+            db.executescript("""
+                CREATE TABLE workroom_session (
+                    id TEXT PRIMARY KEY, project TEXT NOT NULL, agent TEXT NOT NULL,
+                    model TEXT NOT NULL, reasoning TEXT NOT NULL, title TEXT NOT NULL,
+                    status TEXT NOT NULL, cursor INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE workroom_event (
+                    session_id TEXT NOT NULL, id INTEGER NOT NULL, type TEXT NOT NULL,
+                    text TEXT NOT NULL, PRIMARY KEY(session_id, id)
+                );
+            """)
+            db.execute("INSERT INTO workroom_session VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       ("legacy", "former-project", "pi", "old-model", "off", "Previous task", "completed", 1))
+            db.execute("INSERT INTO workroom_session VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                       ("codex-old", self.project.name, "codex", "test", "low", "Codex task", "idle", 0))
+            db.execute("INSERT INTO workroom_event VALUES (?, ?, ?, ?)",
+                       ("legacy", 1, "assistant", "Previous reply"))
+
+        sessions = "/relay/workroom/sessions"
+        legacy = sessions + "/legacy"
+        created = await client("POST", sessions, {"project": self.project.name})
+        self.assertEqual(created.status_code, 200, created.text)
+        self.assertEqual(created.json()["agent"], "codex")
+        self.assertEqual(created.json()["channel"], "official")
+        self.assertEqual((await client("GET", sessions + "/codex-old")).json()["channel"], "official")
+        self.assertEqual((await client("POST", sessions, {"project": self.project.name, "agent": "pi"})).status_code, 422)
+        self.assertEqual((await client("POST", legacy + "/prompt", {"text": "continue"})).status_code, 409)
+        self.assertEqual((await client("PATCH", legacy, {"model": "test"})).status_code, 409)
+        detail = (await client("GET", legacy)).json()
+        self.assertEqual(detail["agent"], "pi")
+        self.assertEqual(detail["model"], "old-model")
+        self.assertEqual([event["text"] for event in detail["events"]], ["Previous reply"])
 
     async def test_prompt_history_is_durable_and_stop_finishes_stream(self):
         started = asyncio.Event()
@@ -120,19 +199,85 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await client("DELETE", session)).status_code, 404)
         self.assertEqual((await client("GET", other)).status_code, 200)
         self.assertEqual((renamed / marker.name).read_text(), "keep project")
-        workroom = Workroom(self.state, self.project.parent, None)
+        workroom = Workroom(self.state, None, single_project=self.project)
         self.assertEqual(workroom._events(session.rsplit("/", 1)[-1], 0), [])
         config = (await client("GET", "/relay/workroom/bootstrap")).json()
         self.assertEqual([item["id"] for item in config["sessions"]], [other.rsplit("/", 1)[-1]])
 
-    async def test_pi_failure_is_actionable_and_does_not_echo_provider_details(self):
-        self.assertEqual(str(_pi_error("HTTP 403 Provider rejected the request")),
-                         "模型服务返回 HTTP 403：服务商拒绝访问，请检查账号权限、来源限制或套餐状态")
-        self.assertEqual(str(_pi_error("Error reading response: malformed server-sent event JSON.")),
-                         "Pi 收到的 SSE 流格式异常；请检查服务商的流式接口兼容性")
-        failure = _pi_error("HTTP 401 https://private.example/v1?token=must-not-leak")
-        self.assertNotIn("private.example", str(failure))
-        self.assertNotIn("must-not-leak", str(failure))
+    async def test_responses_model_discovery_and_selection(self):
+        executor = SimpleNamespace(list_models=AsyncMock(return_value=["first", "second"]))
+        client = self.client(executor)
+        path = "/relay/workroom/responses/models"
+        with patch.dict(os.environ, {
+            "WORKROOM_RESPONSES_BASE_URL": "https://responses.example/v1/responses",
+            "WORKROOM_RESPONSES_API_KEY": "private-responses-key",
+            "CODEX_CA_CERTIFICATE": "/fixtures/termux-ca.pem",
+        }):
+            discovered = await client("GET", path)
+            self.assertEqual(discovered.json(), [{"id": name, "label": name} for name in ("first", "second")])
+            executor.list_models.assert_awaited_once_with(
+                "openai_compatible", "https://responses.example/v1", "private-responses-key", profile_id="",
+                follow_redirects=False, ca_file="/fixtures/termux-ca.pem",
+            )
+            created = await client("POST", "/relay/workroom/sessions", {
+                "project": self.project.name, "channel": "responses", "model": "first",
+            })
+            self.assertEqual(created.status_code, 200, created.text)
+            self.assertEqual(created.json()["channel"], "responses")
+            updated = await client("PATCH", f"/relay/workroom/sessions/{created.json()['id']}", {
+                "model": "second", "reasoning": "high",
+            })
+            self.assertEqual((updated.json()["model"], updated.json()["reasoning"]), ("second", "high"))
+            executor.list_models.side_effect = ProviderError("private-responses-key")
+            failed = await client("GET", path)
+            self.assertEqual(failed.status_code, 502)
+            self.assertNotIn("private-responses-key", failed.text)
+
+    async def test_workroom_saves_responses_credentials_without_disclosing_them(self):
+        key = "saved-responses-secret"
+        base = "https://responses.example/v1"
+        executor = SimpleNamespace(list_models=AsyncMock(return_value=["available-model", key]))
+        client = self.client(executor)
+        path = "/relay/workroom/responses/models"
+        with patch.dict(os.environ, {"WORKROOM_RESPONSES_BASE_URL": "", "WORKROOM_RESPONSES_API_KEY": ""}):
+            saved = await client("POST", path, {"base_url": base + "/responses", "api_key": key})
+            self.assertEqual(saved.status_code, 200, saved.text)
+            self.assertEqual(saved.json()["models"], [{"id": "available-model", "label": "available-model"}])
+            self.assertNotIn(key, saved.text)
+            credentials = self.state / "responses-credentials.json"
+            self.assertEqual(credentials.stat().st_mode & 0o777, 0o600)
+
+            reopened = self.client(executor)
+            bootstrap = await reopened("GET", "/relay/workroom/bootstrap")
+            self.assertEqual(bootstrap.json()["responses"], {"base_url": base, "configured": True})
+            self.assertNotIn(key, bootstrap.text)
+            self.assertEqual((await reopened("POST", path, {"base_url": base})).status_code, 200)
+
+            executor.list_models.reset_mock()
+            invalid = await reopened("POST", path, {"base_url": "https://another.example/v1"})
+            self.assertEqual(invalid.status_code, 422)
+            executor.list_models.assert_not_called()
+            executor.list_models.side_effect = ProviderError(key)
+            failed = await reopened("POST", path, {"base_url": base, "api_key": "new-key"})
+            self.assertEqual(failed.status_code, 502)
+            self.assertNotIn(key, failed.text)
+            self.assertEqual(json.loads(credentials.read_text())["api_key"], key)
+
+            async def runner(session, project, prompt, tools, models, emit, stop, state_dir, *, approve, connection):
+                self.assertEqual(connection, (base, key))
+                await emit("assistant", "Reply containing " + key)
+
+            with patch("server.workroom.run_agent", runner):
+                created = await reopened("POST", "/relay/workroom/sessions", {
+                    "project": self.project.name, "channel": "responses", "model": "available-model",
+                })
+                self.assertEqual(created.status_code, 200, created.text)
+                session = f"/relay/workroom/sessions/{created.json()['id']}"
+                prompted = await reopened("POST", session + "/prompt", {"text": "Hello"})
+                self.assertEqual(prompted.status_code, 200, prompted.text)
+                history = await reopened("GET", session + "/events")
+                self.assertIn("Reply containing [redacted]", history.text)
+                self.assertNotIn(key, history.text)
 
     async def test_approval_can_only_grant_the_current_command(self):
         waiting = asyncio.Event()
@@ -178,12 +323,12 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             response = await client("GET", session + "/file?" + urlencode({"path": path}))
             self.assertEqual(response.status_code, 404, path)
 
-    async def test_only_configured_project_children_can_start_sessions(self):
+    async def test_only_shared_worktree_can_start_sessions(self):
         (self.project.parent / "link").symlink_to(self.root, target_is_directory=True)
         (self.project.parent / ".hidden").mkdir()
         client = self.client()
         response = await client("GET", "/relay/workroom/bootstrap")
-        self.assertEqual(response.json()["projects"], [{"id": "example", "name": "example"}])
+        self.assertEqual(response.json()["projects"], [{"id": self.project.name, "name": self.project.name}])
         escaped = await client("POST", "/relay/workroom/sessions", {
             "project": "link", "agent": "codex", "model": "test",
         })
@@ -194,8 +339,8 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
     async def test_codex_start_and_resume_use_supported_scoped_sandbox_protocol(self):
         from contextlib import asynccontextmanager
 
-        for saved in (False, True):
-            with self.subTest(saved=saved), tempfile.TemporaryDirectory() as temporary:
+        for saved, channel in ((False, "official"), (True, "responses")):
+            with self.subTest(saved=saved, channel=channel), tempfile.TemporaryDirectory() as temporary:
                 root = Path(temporary)
                 project = root / "project"
                 project.mkdir()
@@ -207,7 +352,15 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                 incoming = asyncio.Queue()
 
                 @asynccontextmanager
-                async def process(*args, **kwargs):
+                async def process(command, directory, environment):
+                    self.assertEqual(directory, project)
+                    self.assertNotIn("private-responses-key", " ".join(command))
+                    if channel == "responses":
+                        self.assertIn('model_providers.sienna_responses.wire_api="responses"', command)
+                        self.assertEqual(environment["WORKROOM_RESPONSES_API_KEY"], "private-responses-key")
+                        self.assertEqual(environment["CODEX_CA_CERTIFICATE"], "/fixtures/termux-ca.pem")
+                    else:
+                        self.assertNotIn("WORKROOM_RESPONSES_API_KEY", environment)
                     yield object()
 
                 async def send(_process, value):
@@ -226,12 +379,20 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
 
                 with patch("server.workroom_agents._agent_process", process), \
                      patch("server.workroom_agents._send", send), \
-                     patch("server.workroom_agents._next", receive):
-                    await _codex({"id": "f" * 32, "reasoning": "low"}, project, "task", True,
-                                 "gpt-test", emit, asyncio.Event(), state, None)
+                     patch("server.workroom_agents._next", receive), \
+                     patch("server.workroom_agents.responses_ca_file", return_value="/fixtures/termux-ca.pem"):
+                    await _codex({"id": "f" * 32, "reasoning": "low", "channel": channel}, project, "task", True,
+                                 "gpt-test", emit, asyncio.Event(), state, None,
+                                 [{"path": str(state / "screen.png"), "mime": "image/png"}],
+                                 connection=("https://responses.example/v1", "private-responses-key"))
+                turn = next(item for item in sent if item.get("method") == "turn/start")
+                self.assertEqual(turn["params"]["effort"], "low")
+                self.assertEqual(turn["params"]["input"][1], {"type": "localImage", "path": str(state / "screen.png")})
 
                 method = "thread/resume" if saved else "thread/start"
                 request = next(item for item in sent if item.get("method") == method)
+                self.assertEqual(request["params"]["modelProvider"], "openai" if channel == "official" else "sienna_responses")
+                self.assertEqual(request["params"]["model"], "gpt-test")
                 self.assertEqual(request["params"]["sandbox"], "workspace-write")
                 self.assertEqual(request["params"]["runtimeWorkspaceRoots"], [str(project.resolve())])
                 self.assertEqual("dynamicTools" in request["params"], not saved)
@@ -281,23 +442,10 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
 
         with tempfile.TemporaryDirectory() as directory:
             project = Path(directory)
-            for path in ("../outside.txt", "/tmp/outside.txt", ".env", "backend/settings.json"):
+            for path in ("../outside.txt", "/tmp/outside.txt", ".env", "backend/settings.json", "mirror.git/config"):
                 with self.subTest(path=path):
                     self.assertFalse(file_tool(project, {"operation": "write", "path": path, "text": "fixture"})[0])
             (project / "linked").symlink_to("/tmp")
             self.assertFalse(file_tool(project, {"operation": "write", "path": "linked/outside.txt", "text": "fixture"})[0])
             self.assertTrue(file_tool(project, {"operation": "write", "path": "fixture.txt", "text": "fixture"})[0])
             self.assertEqual(file_tool(project, {"operation": "read", "path": "fixture.txt"}), (True, "fixture"))
-
-
-class PiStreamCompatibilityTest(unittest.TestCase):
-    def test_splits_independent_packets_but_preserves_multiline_json(self):
-        from server.workroom_pi_transport import _normalize_event
-
-        adjacent_packets = [b'data: {"choices":[]}\r\n', b'data: {"choices":[{}]}\r\n', b'\r\n']
-        multiline_json = [b'data: {\n', b'data: "choices":[]\n', b'data: }\n', b'\n']
-        self.assertEqual(
-            _normalize_event(adjacent_packets),
-            b'data: {"choices":[]}\n\ndata: {"choices":[{}]}\n\n',
-        )
-        self.assertEqual(_normalize_event(multiline_json), b"".join(multiline_json))

@@ -4,7 +4,9 @@ const byId = id => document.getElementById(id);
 const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
 byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
 const project = byId("project");
-const agent = byId("agent");
+const channel = byId("channel");
+const responsesBase = byId("responses-base-url");
+const responsesKey = byId("responses-api-key");
 const model = byId("model");
 const reasoning = byId("reasoning");
 const title = byId("title");
@@ -19,10 +21,11 @@ const statusLabels = {
   idle: "就绪", running: "运行中", completed: "已完成",
   failed: "运行失败", stopped: "已停止", stopping: "正在停止"
 };
-const agentLabels = { codex: "Codex", pi: "Pi" };
+const channelLabels = { official: "Codex 官方账号", responses: "第三方 Responses API" };
 const terminalStates = new Set(["completed", "failed", "stopped", "idle"]);
 
 let config;
+let responseModels = [];
 let current;
 let selection = 0;
 let pending = false;
@@ -41,6 +44,10 @@ let replyErrorVisible = false;
 const allowTools = byId("allow-tools");
 const taskResult = byId("task-result");
 const drafts = new Map();
+const imageDrafts = new Map();
+let selectedImages = [];
+let imagePreviewUrls = [];
+const uploadedImages = new WeakMap();
 
 async function api(path, method = "GET", payload) {
   const options = { method, cache: "no-store" };
@@ -51,7 +58,7 @@ async function api(path, method = "GET", payload) {
   const response = await fetch(`/relay/workroom${path}`, options);
   if (!response.ok) {
     const body = await response.json().catch(() => ({}));
-    const error = new Error(typeof body.detail === "string" ? body.detail : `请求失败（${response.status}）`);
+    const error = new Error(typeof body.detail === "string" ? body.detail : (body.error || `请求失败（${response.status}）`));
     error.status = response.status;
     throw error;
   }
@@ -89,34 +96,46 @@ function options(select, entries, value) {
   if (entries.some(item => item.id === value)) select.value = value;
 }
 
+function isArchived(session = current) {
+  return !!session && (session.agent !== "codex" || !config.projects.some(item => item.id === session.project));
+}
+
 function updateModels(value) {
-  const models = config.models.filter(item => item.agent === agent.value);
-  options(model, models, value);
-  if (!models.length) model.append(new Option("暂无可用模型", ""));
-  for (const option of reasoning.options) {
-    option.hidden = option.disabled = !!option.dataset.agent && option.dataset.agent !== agent.value;
+  options(model, channel.value === "responses" ? responseModels : config.models, value);
+  if (value && ![...model.options].some(item => item.value === value)) {
+    model.append(new Option(value, value));
+    model.value = value;
   }
-  if (reasoning.selectedOptions[0]?.disabled) reasoning.value = "";
+  if (!model.options.length) {
+    model.append(new Option(channel.value === "responses" ? "请先获取模型" : "暂无可用模型", ""));
+  }
 }
 
 function updateControls() {
   const running = !!current && !terminalStates.has(current.status);
-  const connected = !!current && config.agents[current.agent] !== false;
+  const archived = isArchived();
+  const connected = !!current && !archived && config.channels[current.channel];
   const statusKey = current?.status ?? "idle";
-  const label = statusLabels[statusKey] || (running ? "运行中" : statusKey);
+  const label = archived ? "历史会话 · 只读" : statusLabels[statusKey] || (running ? "运行中" : statusKey);
   if (status.textContent !== label) status.textContent = label;
   status.dataset.running = running;
   byId("send").disabled = pending || running || !connected;
+  byId("add-images").disabled = pending || running || !connected;
+  for (const button of byId("image-drafts").children) {
+    if (button.lastElementChild) button.lastElementChild.disabled = pending || running;
+  }
   byId("stop").hidden = !running;
   byId("stop").disabled = pending || statusKey === "stopping";
-  byId("save-session").disabled = pending || running || (!current && (!project.value || !agent.value || !model.value));
+  byId("save-session").disabled = pending || running || archived || (!current && (!project.value || !model.value || !config.channels[channel.value]));
   byId("new-session").disabled = pending;
-  model.disabled = pending || running;
+  model.disabled = pending || running || archived;
   project.disabled = pending || !!current;
-  agent.disabled = pending || !!current;
-  const modelInfo = config.models.find(item => item.agent === agent.value && item.id === model.value);
-  reasoning.disabled = pending || running || modelInfo?.reasoning === false;
-  title.disabled = pending || running;
+  channel.disabled = pending || !!current;
+  const connection = byId("responses-settings");
+  connection.hidden = archived || channel.value !== "responses";
+  connection.disabled = pending || running || connection.hidden;
+  reasoning.disabled = pending || running || archived;
+  title.disabled = pending || running || archived;
   approval.hidden = !current || !pendingApproval?.id || !running;
   byId("approve").disabled = pending;
   byId("deny").disabled = pending;
@@ -129,9 +148,9 @@ function updateControls() {
 function updateHeading() {
   byId("heading").textContent = current?.title || "新会话";
   const projectName = config.projects.find(item => item.id === current?.project)?.name || current?.project;
-  const modelName = config.models.find(item => item.agent === current?.agent && item.id === current?.model)?.label || current?.model;
-  byId("session-meta").textContent = current ? [projectName, agentLabels[current.agent]].filter(Boolean).join(" · ") : "";
-  byId("model-summary").textContent = current ? modelName : "";
+  const source = current?.agent === "pi" ? "Pi 历史" : channelLabels[current?.channel];
+  byId("session-meta").textContent = current ? [projectName, source].filter(Boolean).join(" · ") : "";
+  byId("model-summary").textContent = current?.model || "";
 }
 
 function row(list, label, action) {
@@ -178,6 +197,7 @@ function deleteSession(session) {
     if (current?.id === session.id) newSession();
     else renderHistory();
     drafts.delete(session.id);
+    imageDrafts.delete(session.id);
   });
 }
 
@@ -230,7 +250,7 @@ function appendMessage(role, text, delta) {
   element.className = "message";
   element.dataset.role = role;
   label.className = "message-label";
-  label.textContent = role === "user" ? "你" : agentLabels[current.agent];
+  label.textContent = role === "user" ? "你" : (current.agent === "pi" ? "Pi" : "Codex");
   body.className = "message-text";
   element.append(label, body);
   empty.hidden = true;
@@ -246,6 +266,9 @@ function appendEvent(event, historical = false) {
     case "user":
       resetTaskTests();
       appendMessage("user", message, false);
+      break;
+    case "user_images":
+      try { appendUserImages(JSON.parse(message)); } catch { /* Ignore malformed history. */ }
       break;
     case "assistant":
       if (message.trim() && !historical) clearReplyError();
@@ -328,7 +351,7 @@ function showTaskResult(refresh = false) {
   if (actions.parentNode !== host) host.append(actions);
   if (!visible) taskResult.open = false;
   if (scrollToResult) transcript.scrollTop = transcript.scrollHeight;
-  if (visible && refresh) loadGit();
+  if (visible && refresh && !isArchived()) loadGit();
 }
 
 function applyDetail(detail, fresh) {
@@ -435,7 +458,127 @@ function resetFiles() {
 }
 
 function rememberDraft() {
-  if (current) drafts.set(current.id, prompt.value);
+  if (current) {
+    drafts.set(current.id, prompt.value);
+    imageDrafts.set(current.id, selectedImages);
+  }
+}
+
+function showImage(url) {
+  byId("full-image").src = url;
+  byId("image-viewer").showModal();
+}
+
+byId("image-viewer").addEventListener("close", () => byId("full-image").removeAttribute("src"));
+
+function imageButton(url, name) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "workroom-image-button";
+  const image = document.createElement("img");
+  image.src = url;
+  image.alt = name;
+  button.append(image);
+  button.addEventListener("click", () => showImage(url));
+  return button;
+}
+
+function renderImageDrafts() {
+  imagePreviewUrls.forEach(url => URL.revokeObjectURL(url));
+  imagePreviewUrls = [];
+  const host = byId("image-drafts");
+  host.replaceChildren();
+  host.hidden = !selectedImages.length;
+  selectedImages.forEach((file, index) => {
+    const url = URL.createObjectURL(file);
+    imagePreviewUrls.push(url);
+    const item = document.createElement("div");
+    item.className = "workroom-image-item";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "workroom-image-remove";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", "移除 " + file.name);
+    remove.addEventListener("click", () => {
+      if (pending || !terminalStates.has(current?.status)) return;
+      selectedImages.splice(index, 1);
+      renderImageDrafts();
+    });
+    item.append(imageButton(url, file.name), remove);
+    host.append(item);
+  });
+}
+
+function appendUserImages(names) {
+  if (lastMessage?.role !== "user" || !Array.isArray(names)) return;
+  const list = document.createElement("div");
+  list.className = "workroom-message-images";
+  for (const name of names) {
+    if (typeof name !== "string" || !/^[a-f0-9-]+\.(?:png|jpg|jpeg|webp)$/i.test(name)) continue;
+    list.append(imageButton("/relay/workroom" + sessionPath() + "/images/" + encodeURIComponent(name), "需求图片"));
+  }
+  lastMessage.body.append(list);
+}
+
+byId("add-images").addEventListener("click", () => {
+  byId("pick-images").click();
+});
+
+byId("pick-images").addEventListener("change", async () => {
+  const id = current?.id;
+  const picker = byId("pick-images");
+  const files = Array.from(picker.files || []);
+  picker.value = "";
+  for (const file of files) {
+    if (current?.id !== id || pending || !terminalStates.has(current?.status)) break;
+    const type = file.type.toLowerCase() || ({jpg:"image/jpeg",jpeg:"image/jpeg",png:"image/png",webp:"image/webp"})[file.name.split(".").pop().toLowerCase()];
+    if (!["image/jpeg","image/png","image/webp"].includes(type)) { displayError(new Error("请选择 JPEG、PNG 或 WebP 图片")); continue; }
+    if (selectedImages.length >= 8 || file.size > 8 * 1024 * 1024 ||
+        selectedImages.reduce((sum, image) => sum + image.size, 0) + file.size > 16 * 1024 * 1024) {
+      displayError(new Error("一次最多 8 张图片，单张 8 MB、合计 16 MB")); break;
+    }
+    try {
+      const bytes = await file.arrayBuffer();
+      if (current?.id !== id || pending || !terminalStates.has(current?.status)) break;
+      selectedImages.push(new File([bytes], file.name, {type, lastModified:file.lastModified}));
+    } catch { displayError(new Error("无法读取图片，请重新选择")); }
+  }
+  if (current?.id === id) renderImageDrafts();
+});
+
+// Same 128 KiB chunk protocol as home chat; keep screenshot pixels intact.
+async function uploadWorkroomImage(id, file) {
+  const saved = uploadedImages.get(file);
+  if (saved?.session === id) return saved.name;
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const uploadId = crypto.randomUUID().replaceAll("-", "");
+  const endpoint = sessionPath(id) + "/images/chunk";
+  try {
+    for (let offset = 0; offset < bytes.length; offset += 128 * 1024) {
+      const chunk = bytes.subarray(offset, offset + 128 * 1024);
+      let binary = "";
+      for (let i = 0; i < chunk.length; i += 8192) binary += String.fromCharCode(...chunk.subarray(i, i + 8192));
+      const payload = {id:uploadId, offset, total:bytes.length, name:Array.from(file.name).slice(0,120).join(""), type:file.type, data:btoa(binary)};
+      let result;
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try { result = await api(endpoint, "POST", payload); break; }
+        catch (error) {
+          if (error.status || attempt === 2) throw error;
+          await new Promise(resolve => setTimeout(resolve, 750 * (attempt + 1)));
+        }
+      }
+      const received = offset + chunk.length;
+      if (received === bytes.length && result?.name) {
+        uploadedImages.set(file, {session:id, name:result.name});
+        return result.name;
+      }
+      if (received >= bytes.length || result?.received !== received) throw new Error("图片上传不完整，请重试");
+    }
+    throw new Error("图片为空");
+  } catch (error) {
+    api(endpoint + "/" + uploadId, "DELETE").catch(() => {});
+    throw error;
+  }
 }
 
 async function openSession(id) {
@@ -449,21 +592,20 @@ async function openSession(id) {
   resetFiles();
   current = { ...detail };
   prompt.value = drafts.get(id) || "";
+  selectedImages = imageDrafts.get(id) || [];
+  renderImageDrafts();
   project.value = detail.project;
-  agent.value = detail.agent;
+  channel.value = detail.channel;
   updateModels(detail.model);
-  if (![...model.options].some(item => item.value === detail.model)) model.append(new Option(detail.model, detail.model));
-  model.value = detail.model;
-  const effort = detail.reasoning === "none" ? "off" : detail.reasoning;
-  reasoning.value = [...reasoning.options].some(option => option.value === effort && !option.disabled) ? effort : "";
+  const effort = detail.reasoning === "off" ? "none" : detail.reasoning;
+  reasoning.value = [...reasoning.options].some(option => option.value === effort) ? effort : "";
   title.value = detail.title || "";
   project.disabled = true;
-  agent.disabled = true;
   byId("title-field").hidden = false;
   byId("save-session").textContent = "保存设置";
-  byId("composer").hidden = false;
+  byId("composer").hidden = isArchived();
   byId("activity").hidden = false;
-  byId("files").hidden = false;
+  byId("files").hidden = isArchived();
   byId("empty-tools").hidden = true;
   resetGit(false);
   byId("activity").open = false;
@@ -489,11 +631,14 @@ function newSession() {
   resetFiles();
   clearError();
   prompt.value = "";
+  selectedImages = [];
+  renderImageDrafts();
   project.disabled = false;
   if (config.default_project) project.value = config.default_project;
-  agent.disabled = false;
-  if (agent.selectedOptions[0]?.disabled) agent.value = "";
-  updateModels(model.value);
+  if (!channel.value || channel.selectedOptions[0]?.disabled) {
+    channel.value = config.channels.official ? "official" : "responses";
+  }
+  updateModels();
   title.value = "";
   byId("title-field").hidden = true;
   byId("save-session").textContent = "创建会话";
@@ -532,10 +677,11 @@ async function perform(action) {
 
 byId("setup").addEventListener("submit", event => {
   event.preventDefault();
+  if (byId("save-session").disabled) return;
   const settings = { model: model.value, reasoning: reasoning.value };
   perform(async () => {
     if (!current) {
-      const session = await api("/sessions", "POST", { ...settings, project: project.value, agent: agent.value });
+      const session = await api("/sessions", "POST", { ...settings, project: project.value, channel: channel.value });
       config.sessions.unshift(session);
       renderHistory();
       await openSession(session.id);
@@ -559,13 +705,20 @@ byId("setup").addEventListener("submit", event => {
 byId("composer").addEventListener("submit", event => {
   event.preventDefault();
   const text = prompt.value.trim();
-  if (!text || byId("send").disabled) return;
+  if ((!text && !selectedImages.length) || byId("send").disabled) return;
   const id = current.id;
+  const files = [...selectedImages];
   perform(async () => {
+    const images = [];
+    for (const file of files) images.push(await uploadWorkroomImage(id, file));
     const accepted = await api(`${sessionPath(id)}/prompt`, "POST", {
-      text, allow_tools: allowTools.checked
+      text, allow_tools: allowTools.checked, images
     });
+    if (current?.id !== id) return;
     if (prompt.value.trim() === text) prompt.value = "";
+    selectedImages = selectedImages.filter(file => !files.includes(file));
+    imageDrafts.set(id, selectedImages);
+    renderImageDrafts();
     current.status = accepted?.status || "running";
     showTaskResult();
     byId("activity").open = false;
@@ -812,10 +965,22 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener("resize", resize);
   resize();
 }
-agent.addEventListener("change", () => {
+channel.addEventListener("change", () => {
   updateModels();
   updateControls();
 });
+byId("refresh-models").addEventListener("click", () => perform(async () => {
+  const result = await api("/responses/models", "POST", {
+    base_url: responsesBase.value.trim(), api_key: responsesKey.value,
+  });
+  config.channels.responses = result.available;
+  responseModels = result.models;
+  updateResponsesSettings(result.responses);
+  if (channel.value === "responses" && !isArchived()) {
+    const selected = responseModels.some(item => item.id === model.value) ? model.value : "";
+    updateModels(selected);
+  }
+}));
 project.addEventListener("change", updateControls);
 model.addEventListener("change", updateControls);
 
@@ -934,6 +1099,7 @@ function resetGit(hidden) {
 }
 
 async function loadGit() {
+  if (!current || isArchived()) return;
   const revision = ++gitRevision;
   const output = byId("git-status");
   output.textContent = "正在读取 Git 状态…";
@@ -993,6 +1159,7 @@ function appendPull(list, pull) {
 }
 
 async function loadPulls() {
+  if (!current || isArchived()) return;
   const id = current.id;
   byId("git-status").textContent = "正在读取 Pull Requests…";
   try {
@@ -1088,6 +1255,12 @@ byId("workroomVersions").addEventListener("click", event => {
   location.href = "/?" + query + "#/settings";
 });
 
+function updateResponsesSettings(settings) {
+  responsesBase.value = settings.base_url;
+  responsesKey.value = "";
+  responsesKey.placeholder = settings.configured ? "已保存，留空沿用" : "";
+}
+
 async function boot() {
   try {
     try {
@@ -1100,17 +1273,19 @@ async function boot() {
     }
     const id = new URLSearchParams(location.search).get("session");
     options(project, config.projects.map(item => ({ id: item.id, label: item.name })));
-    if (!config.projects.length) project.append(new Option("暂无可用项目", ""));
-    for (const option of agent.options) {
-      if (config.agents[option.value] === false) option.disabled = true;
-    }
-    agent.value = [...agent.options].find(option => !option.disabled)?.value || "";
+    if (!config.projects.length) project.append(new Option("未找到 sienna-home-dev", ""));
+    channel.options[0].disabled = !config.channels.official;
+    channel.value = config.channels.official ? "official" : "responses";
+    updateResponsesSettings(config.responses);
     byId("workspace").hidden = false;
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
     newSession();
     const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
     if (recent) await openSession(recent.id);
+    else if (!config.channels.official && !config.channels.responses) {
+      displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));
+    }
     if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {
     status.textContent = "连接失败";

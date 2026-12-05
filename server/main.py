@@ -188,25 +188,23 @@ local_executor = LocalExecutor(
     space_continuity=space_continuity,
 )
 
-_WORKROOM_PROJECTS_ROOT = os.environ.get("WORKROOM_PROJECTS_ROOT", "").strip()
-_WORKROOM_PROJECT_ROOT = os.environ.get("WORKROOM_PROJECT_ROOT", "").strip()
 workroom = None
-if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
-    from server.workroom import Workroom, workroom_router
-    from server.workroom_git import workroom_git_router
-
-    workroom = Workroom(
-        _DATA_ROOT / "workroom",
-        Path(_WORKROOM_PROJECTS_ROOT) if _WORKROOM_PROJECTS_ROOT else None,
-        local_executor,
-        single_project=Path(_WORKROOM_PROJECT_ROOT) if _WORKROOM_PROJECT_ROOT else None,
-        private_paths=(_DATA_ROOT, storage.path, _UPLOAD_ROOT),
-    )
-    app.include_router(workroom_router(workroom))
-    app.include_router(workroom_git_router(workroom))
+if _MOBILE_PORT:
     from server.mobile_manager import mobile_manager_router
+    if not os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
+        from server.workroom import Workroom, development_project, workroom_router
+        from server.workroom_git import workroom_git_router
+
+        private_paths = (_ROOT, _DATA_ROOT, storage.path, _UPLOAD_ROOT)
+        project = development_project(os.environ.get("WORKROOM_PROJECT_ROOT", "").strip(), private_paths)
+        workroom = Workroom(
+            _DATA_ROOT / "workroom", local_executor, single_project=project, private_paths=private_paths,
+        )
+        app.include_router(workroom_router(workroom))
+        app.include_router(workroom_git_router(workroom))
+        app.router.add_event_handler("shutdown", workroom.shutdown)
     app.include_router(mobile_manager_router(home_dir=os.environ.get("SIENNA_MOBILE_HOME"), workroom=workroom))
-    app.router.add_event_handler("shutdown", workroom.shutdown)
+
 
 
 memory_recall = MemoryRecall(
