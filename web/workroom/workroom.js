@@ -23,6 +23,7 @@ const statusLabels = {
 };
 const channelLabels = { official: "Codex 官方账号", responses: "第三方 Responses API" };
 const terminalStates = new Set(["completed", "failed", "stopped", "idle"]);
+const sessionPreference = "sienna-workroom-session";
 
 let config;
 let responseModels = [];
@@ -30,11 +31,14 @@ let current;
 let selection = 0;
 let pending = false;
 let stream;
+let connectionRevision = 0;
 let retry;
 let cursor = 0;
 let lastMessage;
 let pendingApproval;
-let approvalEventId;
+let pendingQuestion;
+let interactionEventId;
+let developmentProcess;
 let directory = "";
 let fileRequest = 0;
 let previewContent;
@@ -136,7 +140,10 @@ function updateControls() {
   connection.disabled = pending || running || connection.hidden;
   reasoning.disabled = pending || running || archived;
   title.disabled = pending || running || archived;
-  approval.hidden = !current || !pendingApproval?.id || !running;
+  approval.hidden = !running || statusKey === "stopping" || !pendingApproval?.id;
+  byId("question").hidden = !running || statusKey === "stopping" || !pendingQuestion?.id;
+  byId("submit-answer").disabled = pending;
+  byId("approve-session").disabled = pending;
   byId("approve").disabled = pending;
   byId("deny").disabled = pending;
   const gitBlocked = pending || running || !gitState?.branch || gitState.branch === "main";
@@ -213,11 +220,11 @@ function resetTranscript() {
   updateUsage({});
   resetTaskTests();
   empty.hidden = false;
-  byId("logs").replaceChildren();
-  byId("empty-log").hidden = false;
+  developmentProcess = undefined;
   lastMessage = undefined;
   pendingApproval = undefined;
-  approvalEventId = undefined;
+  pendingQuestion = undefined;
+  interactionEventId = undefined;
   cursor = 0;
 }
 
@@ -259,13 +266,57 @@ function appendMessage(role, text, delta) {
   paintMessage(lastMessage);
 }
 
+function startDevelopmentProcess() {
+  const element = document.createElement("details");
+  const summary = document.createElement("summary");
+  const entries = document.createElement("ol");
+  element.className = "development-process panel";
+  element.open = false;
+  entries.className = "logs panel-body";
+  element.append(summary, entries);
+  transcript.insertBefore(element, taskResult);
+  developmentProcess = { summary, entries, status: "running", step: "" };
+  updateProcessStatus("running");
+}
+
+function updateProcessStatus(status) {
+  if (!developmentProcess) return;
+  const process = developmentProcess;
+  process.status = status;
+  const step = status === "running" && process.step ? ` · ${process.step}` : "";
+  process.summary.textContent = `开发过程 · ${statusLabels[status] || status}${step}`;
+}
+
+function appendProcess(label, message, step) {
+  if (!developmentProcess) startDevelopmentProcess();
+  if (label || message) {
+    const line = document.createElement("li");
+    line.textContent = label ? `${label} · ${message}` : message;
+    developmentProcess.entries.append(line);
+  }
+  if (step) {
+    developmentProcess.step = step.split("\n")[0].trim().slice(0, 90);
+    updateProcessStatus(developmentProcess.status);
+  }
+}
+
+function appendCallout(message, className) {
+  const section = document.createElement("p");
+  section.className = className;
+  section.textContent = message;
+  transcript.insertBefore(section, taskResult);
+  empty.hidden = true;
+}
+
 function appendEvent(event, historical = false) {
   const atBottom = transcript.scrollHeight - transcript.scrollTop - transcript.clientHeight < 100;
   const message = String(event.text ?? "");
   switch (event.type) {
     case "user":
+      archiveTaskTests();
       resetTaskTests();
       appendMessage("user", message, false);
+      startDevelopmentProcess();
       break;
     case "user_images":
       try { appendUserImages(JSON.parse(message)); } catch { /* Ignore malformed history. */ }
@@ -279,41 +330,113 @@ function appendEvent(event, historical = false) {
       appendMessage("assistant", message, true);
       break;
     case "status":
-      if (Object.hasOwn(statusLabels, message)) current.status = message;
+      if (Object.hasOwn(statusLabels, message)) {
+        current.status = message;
+        updateProcessStatus(message);
+      }
       if (message === "completed" && !historical) clearReplyError();
       if (terminalStates.has(message)) {
+        if (message !== "completed") {
+          archiveTaskTests();
+          resetTaskTests();
+        }
         pendingApproval = undefined;
-        approvalEventId = undefined;
+        pendingQuestion = undefined;
+        interactionEventId = undefined;
         lastMessage = undefined;
+        developmentProcess = undefined;
       }
       break;
     case "usage":
       try { updateUsage(JSON.parse(message)); } catch { /* Ignore malformed provider metrics. */ }
       break;
     case "test_result":
-      try { appendTestResult(JSON.parse(message)); } catch { /* Ignore malformed tool results. */ }
+      try {
+        const result = JSON.parse(message);
+        appendTestResult(result);
+        appendProcess("测试", `${result.tool} · ${result.passed ? "通过" : "未通过"}`);
+      } catch { /* Ignore malformed tool results. */ }
       break;
     case "approval":
-    case "approval_result":
-      pendingApproval = undefined;
-      approvalEventId = undefined;
+      appendProcess("审批请求", message, "等待权限审批");
       break;
-    default: {
-      const line = document.createElement("li");
-      const labels = { tool: "工具", log: "日志", error: "错误" };
-      line.textContent = `${labels[event.type] || event.type} · ${message}`;
-      byId("logs").append(line);
-      byId("empty-log").hidden = true;
-      if (event.type === "error" && !historical) displayError(new Error(message), false, true);
-    }
+    case "question":
+      try {
+        const questions = JSON.parse(message);
+        appendCallout(questions.map(question => question.question).join("\n"), "workroom-question-record");
+        appendProcess("", "", "等待你的回答");
+      } catch { /* Ignore malformed question history. */ }
+      break;
+    case "question_message":
+      appendCallout(message, "workroom-question-record");
+      break;
+    case "approval_result":
+    case "question_result":
+      pendingApproval = undefined;
+      pendingQuestion = undefined;
+      interactionEventId = undefined;
+      appendProcess("", "", "继续运行");
+      break;
+    case "error":
+      appendCallout(message, "workroom-blocker");
+      break;
+    case "step":
+      appendProcess("", message, message);
+      break;
+    case "progress":
+      appendProcess("", message, message);
+      break;
+    case "tool":
+      appendProcess("工具", message, message);
+      break;
+    case "tool_status":
+      appendProcess("工具状态", message, message);
+      break;
+    case "log":
+      appendProcess("日志", message);
+      break;
+    default:
+      appendProcess(event.type, message);
   }
   if (atBottom) transcript.scrollTop = transcript.scrollHeight;
 }
 
 function showApproval(request) {
-  byId("approval-purpose").textContent = request.purpose || "在当前项目中执行代理请求的终端命令。";
+  const purpose = request.purpose || "在当前项目中执行代理请求的终端命令。";
+  byId("approval-purpose").textContent = request.can_remember
+    ? `${purpose} 会话授权涵盖查看暂存区差异、跟踪文件、当前分支和最近提交的指定 Git 命令。`
+    : purpose;
   byId("approval-command").textContent = request.command;
   byId("approval-details").open = false;
+  byId("approve-session").hidden = !request.can_remember;
+}
+
+function showQuestion(request) {
+  byId("question-fields").replaceChildren(...request.questions.map((question, index) => {
+    const label = document.createElement("label");
+    label.append(document.createTextNode(question.question));
+    let input;
+    if (!question.secret && question.options.length && !question.other) {
+      input = document.createElement("select");
+      input.append(new Option("请选择", ""), ...question.options.map(option =>
+        new Option([option.label, option.description].filter(Boolean).join(" · "), option.label)));
+    } else {
+      input = document.createElement("input");
+      input.type = question.secret ? "password" : "text";
+      input.maxLength = 4000;
+      if (question.options.length) {
+        const suggestions = document.createElement("datalist");
+        suggestions.id = `question-options-${index}`;
+        suggestions.append(...question.options.map(option => new Option(option.description, option.label)));
+        input.setAttribute("list", suggestions.id);
+        label.append(suggestions);
+      }
+    }
+    input.name = question.id;
+    input.required = true;
+    label.append(input);
+    return label;
+  }));
 }
 
 function updateUsage(value) {
@@ -326,6 +449,24 @@ function updateUsage(value) {
   const output = byId("session-usage");
   output.textContent = parts.join(" · ");
   output.hidden = !parts.length;
+}
+
+function archiveTaskTests() {
+  const results = byId("task-tests").children;
+  if (!results.length) return;
+  const section = document.createElement("section");
+  const title = document.createElement("h2");
+  const list = document.createElement("ul");
+  section.className = "task-result panel";
+  title.textContent = "测试结果";
+  list.className = "item-list panel-body";
+  for (const result of results) {
+    const item = document.createElement("li");
+    item.textContent = result.textContent;
+    list.append(item);
+  }
+  section.append(title, list);
+  transcript.insertBefore(section, taskResult);
 }
 
 function resetTaskTests() {
@@ -349,7 +490,6 @@ function showTaskResult(refresh = false) {
   const host = byId(visible ? "task-release" : "release-home");
   const actions = byId("release-actions");
   if (actions.parentNode !== host) host.append(actions);
-  if (!visible) taskResult.open = false;
   if (scrollToResult) transcript.scrollTop = transcript.scrollHeight;
   if (visible && refresh && !isArchived()) loadGit();
 }
@@ -365,25 +505,36 @@ function applyDetail(detail, fresh) {
   }
   Object.assign(current, detail, { status: serverStatus });
   if (Object.hasOwn(detail, "pending_approval")) {
+    if (detail.pending_approval && pendingApproval?.id !== detail.pending_approval.id) showApproval(detail.pending_approval);
     pendingApproval = detail.pending_approval;
-    if (pendingApproval) showApproval(pendingApproval);
   }
+  if (Object.hasOwn(detail, "pending_question")) {
+    if (detail.pending_question && pendingQuestion?.id !== detail.pending_question.id) showQuestion(detail.pending_question);
+    pendingQuestion = detail.pending_question;
+  }
+  updateProcessStatus(serverStatus);
   updateHeading();
   updateControls();
   showTaskResult();
 }
 
-async function resolveApproval(id, eventId, command) {
+async function resolveInteraction(id, eventId, type) {
   try {
-    const detail = await api(sessionPath(id));
-    const latestApproval = detail.events.filter(event => event.type === "approval" || event.type === "approval_result").at(-1);
-    if (current?.id !== id || approvalEventId !== eventId || latestApproval?.id !== eventId ||
-        detail.pending_approval?.command !== command) return;
-    pendingApproval = detail.pending_approval;
-    showApproval(pendingApproval);
+    const detail = await api(`${sessionPath(id)}?after=${eventId - 1}`);
+    const latest = detail.events.findLast(event =>
+      ["approval", "approval_result", "question", "question_result", "status"].includes(event.type));
+    if (current?.id !== id || interactionEventId !== eventId || latest?.id !== eventId) return;
+    if (type === "approval" && detail.pending_approval) {
+      pendingApproval = detail.pending_approval;
+      showApproval(pendingApproval);
+    }
+    if (type === "question" && detail.pending_question) {
+      pendingQuestion = detail.pending_question;
+      showQuestion(pendingQuestion);
+    }
     updateControls();
   } catch (error) {
-    if (current?.id === id && approvalEventId === eventId) {
+    if (current?.id === id && interactionEventId === eventId) {
       displayError(error, error.status === 401, true);
       disconnectStream();
       retry = setTimeout(() => refreshAndConnect(id), 1500);
@@ -392,6 +543,8 @@ async function resolveApproval(id, eventId, command) {
 }
 
 function disconnectStream() {
+  ++connectionRevision;
+  interactionEventId = undefined;
   stream?.close();
   stream = undefined;
   clearTimeout(retry);
@@ -399,6 +552,7 @@ function disconnectStream() {
 
 function connectStream(id) {
   disconnectStream();
+  if (document.hidden) return;
   const source = new EventSource(`/relay/workroom${sessionPath(id)}/events?after=${cursor}`);
   stream = source;
   source.onmessage = event => {
@@ -409,9 +563,9 @@ function connectStream(id) {
       const message = JSON.parse(event.data);
       appendEvent(message);
       cursor = eventId;
-      if (message.type === "approval") {
-        approvalEventId = eventId;
-        resolveApproval(id, eventId, message.text);
+      if (message.type === "approval" || message.type === "question") {
+        interactionEventId = eventId;
+        resolveInteraction(id, eventId, message.type);
       }
       updateControls();
       if (terminalStates.has(current.status)) {
@@ -432,19 +586,35 @@ function connectStream(id) {
 }
 
 async function refreshAndConnect(id) {
+  disconnectStream();
   const revision = selection;
+  const connection = connectionRevision;
   try {
-    const detail = await api(sessionPath(id));
-    if (selection !== revision || current?.id !== id) return;
+    const detail = await api(`${sessionPath(id)}?after=${cursor}`);
+    if (selection !== revision || connection !== connectionRevision || current?.id !== id) return;
     applyDetail(detail, false);
-    if (current.status === "completed") clearReplyError();
-    if (!terminalStates.has(current.status)) connectStream(id);
-    else showTaskResult(current.status === "completed");
+    clearReplyError();
+    if (!terminalStates.has(current.status)) {
+      connectStream(id);
+    } else {
+      showTaskResult(current.status === "completed" && detail.events.length > 0);
+    }
   } catch (error) {
-    if (selection !== revision || current?.id !== id) return;
+    if (selection !== revision || connection !== connectionRevision || current?.id !== id) return;
     displayError(error, error.status === 401, true);
     if (error.status !== 401 && error.status !== 404) retry = setTimeout(() => refreshAndConnect(id), 3500);
   }
+}
+
+function bindWorkroomLifecycle() {
+  const restore = () => {
+    if (current && !document.hidden) return refreshAndConnect(current.id);
+  };
+  document.addEventListener("visibilitychange", () => document.hidden ? disconnectStream() : restore());
+  window.addEventListener("pagehide", disconnectStream);
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) return restore();
+  });
 }
 
 function resetFiles() {
@@ -604,11 +774,9 @@ async function openSession(id) {
   byId("title-field").hidden = false;
   byId("save-session").textContent = "保存设置";
   byId("composer").hidden = isArchived();
-  byId("activity").hidden = false;
   byId("files").hidden = isArchived();
   byId("empty-tools").hidden = true;
   resetGit(false);
-  byId("activity").open = false;
   byId("files").open = false;
   byId("settings").open = false;
   if (byId("history").open) byId("history").close();
@@ -620,6 +788,7 @@ async function openSession(id) {
   const url = new URL(location.href);
   url.searchParams.set("session", id);
   history.replaceState(null, "", url);
+  try { sessionStorage.setItem(sessionPreference, id); } catch { /* The URL still identifies the session. */ }
 }
 
 function newSession() {
@@ -643,9 +812,7 @@ function newSession() {
   byId("title-field").hidden = true;
   byId("save-session").textContent = "创建会话";
   byId("composer").hidden = true;
-  byId("activity").hidden = true;
   byId("files").hidden = true;
-  byId("activity").open = false;
   byId("files").open = false;
   byId("empty-tools").hidden = false;
   showTaskResult();
@@ -721,7 +888,6 @@ byId("composer").addEventListener("submit", event => {
     renderImageDrafts();
     current.status = accepted?.status || "running";
     showTaskResult();
-    byId("activity").open = false;
     updateControls();
     connectStream(id);
   });
@@ -731,21 +897,31 @@ byId("stop").addEventListener("click", () => {
   perform(async () => {
     const id = current.id;
     await api(`${sessionPath(id)}/stop`, "POST");
-    if (!terminalStates.has(current.status)) current.status = "stopping";
-    updateControls();
+    if (current?.id === id) await refreshAndConnect(id);
   });
 });
 
-function respondToApproval(allow) {
+function respondToApproval(allow, remember = false) {
   perform(async () => {
     const request = pendingApproval;
     if (!request?.id) return;
-    await api(`${sessionPath()}/approval`, "POST", { allow, id: request.id });
+    await api(`${sessionPath()}/approval`, "POST", { allow, remember, id: request.id });
     if (request === pendingApproval) pendingApproval = undefined;
   });
 }
 
 byId("approve").addEventListener("click", () => respondToApproval(true));
+byId("approve-session").addEventListener("click", () => respondToApproval(true, true));
+byId("question").addEventListener("submit", event => {
+  event.preventDefault();
+  const request = pendingQuestion;
+  if (!request) return;
+  const answers = Object.fromEntries(new FormData(event.currentTarget));
+  perform(async () => {
+    await api(`${sessionPath()}/answer`, "POST", { id: request.id, answers });
+    if (pendingQuestion === request) pendingQuestion = undefined;
+  });
+});
 byId("deny").addEventListener("click", () => respondToApproval(false));
 byId("new-session").addEventListener("click", newSession);
 // Adapt the existing chat drawer motion and gesture implementation from
@@ -1262,6 +1438,7 @@ function updateResponsesSettings(settings) {
 }
 
 async function boot() {
+  bindWorkroomLifecycle();
   try {
     try {
       config = await api("/bootstrap");
@@ -1281,7 +1458,12 @@ async function boot() {
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
     newSession();
-    const recent = config.sessions.find(item => item.id === id) ?? config.sessions[0];
+    let remembered;
+    try { remembered = sessionStorage.getItem(sessionPreference); } catch { /* Storage can be disabled. */ }
+    const recent = config.sessions.find(item => item.id === id)
+      ?? config.sessions.find(item => !terminalStates.has(item.status))
+      ?? config.sessions.find(item => item.id === remembered)
+      ?? config.sessions[0];
     if (recent) await openSession(recent.id);
     else if (!config.channels.official && !config.channels.responses) {
       displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));

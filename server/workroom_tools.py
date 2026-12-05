@@ -67,6 +67,59 @@ def _command_words(command):
     return words
 
 
+# Limit session grants to fixed argv forms. Commands that compare the working
+# tree (including git status) may invoke repository-configured clean filters.
+_SESSION_GIT_READS = {
+    "git diff --cached", "git diff --cached --stat", "git diff --cached --name-only",
+    "git log -1 --oneline", "git branch --show-current", "git rev-parse HEAD", "git ls-files",
+}
+
+
+def session_command(command):
+    if command not in _SESSION_GIT_READS:
+        return None
+    _, subcommand, *args = command.split()
+    if subcommand == "diff":
+        args.extend(("--no-ext-diff", "--no-textconv", "--ignore-submodules=all"))
+    elif subcommand == "log":
+        args.append("--no-show-signature")
+    return ("git", "--no-pager", "--no-optional-locks", "-c", "core.fsmonitor=false", subcommand, *args)
+
+
+async def stop_process(process, *, graceful=False):
+    def signal_group(sig):
+        with suppress(ProcessLookupError):
+            os.killpg(process.pid, sig)
+
+    # Drain stdout while waiting: asyncio may wait for pipe EOF after the child
+    # exits, even when the child has already been killed.
+    signal_group(signal.SIGTERM if graceful else signal.SIGKILL)
+
+    async def drain():
+        while await process.stdout.read(65536):
+            pass
+
+    cleanup = asyncio.gather(drain(), process.wait())
+    try:
+        if graceful:
+            try:
+                await asyncio.wait_for(asyncio.shield(cleanup), 2)
+                return
+            except TimeoutError:
+                signal_group(signal.SIGKILL)
+        await asyncio.wait_for(asyncio.shield(cleanup), 2)
+    except TimeoutError:
+        # A detached descendant can keep the pipe open after the group exits.
+        process._transport.close()
+        await asyncio.wait_for(cleanup, 1)
+    finally:
+        signal_group(signal.SIGKILL)
+        if not cleanup.done():
+            cleanup.cancel()
+            with suppress(asyncio.CancelledError):
+                await cleanup
+
+
 def test_command_name(command):
     words = _command_words(command)
     if not words:
@@ -164,7 +217,8 @@ async def command_tool(project: Path, args: dict, approve, stop) -> tuple[bool, 
     with tempfile.TemporaryDirectory(prefix="sienna-command-") as home:
         env = _command_environment(home)
         process = await asyncio.create_subprocess_exec(
-            "/bin/sh", "-c", command, cwd=project, env=env, stdin=asyncio.subprocess.DEVNULL,
+            *(session_command(command) or ("/bin/sh", "-c", command)),
+            cwd=project, env=env, stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT, start_new_session=True,
         )
 
@@ -194,7 +248,5 @@ async def command_tool(project: Path, args: dict, approve, stop) -> tuple[bool, 
         finally:
             for task in (run, cancelled):
                 task.cancel()
-            with suppress(ProcessLookupError):
-                os.killpg(process.pid, signal.SIGKILL)
             await asyncio.gather(run, cancelled, return_exceptions=True)
-            await process.wait()
+            await stop_process(process)

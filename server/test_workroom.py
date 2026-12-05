@@ -13,7 +13,7 @@ from unittest.mock import AsyncMock, patch
 from fastapi import FastAPI
 
 from server.test_auth import asgi_request
-from server.workroom import Workroom, workroom_router
+from server.workroom import Approval, Prompt, SessionCreate, Workroom, workroom_router
 from server.workroom_agents import _codex, _codex_thread_params
 from server.integrations import ProviderError
 
@@ -168,9 +168,11 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
         detail = (await reopened("GET", session)).json()
         self.assertEqual(detail["status"], "stopped")
         self.assertEqual([event["text"] for event in detail["events"]], [
-            "hello", "first [redacted]", "stopped",
+            "hello", "first [redacted]", "stopping", "stopped",
         ])
-        self.assertEqual(detail["cursor"], 3)
+        self.assertEqual(detail["cursor"], 4)
+        resumed = (await client("GET", session + "?after=3")).json()
+        self.assertEqual([event["text"] for event in resumed["events"]], ["stopped"])
 
     async def test_delete_workroom_session_only_removes_its_history(self):
         started = asyncio.Event()
@@ -279,6 +281,130 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Reply containing [redacted]", history.text)
                 self.assertNotIn(key, history.text)
 
+    async def test_session_approval_only_reuses_safe_commands_in_its_session(self):
+        async def runner(session, project, prompt, tools, models, emit, stop, state_dir, approve, **options):
+            await emit("assistant", "yes" if await approve(prompt) else "no")
+
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            other = await self.create(client)
+
+            async def prompt(path, text):
+                await client("POST", path + "/prompt", {"text": text, "allow_tools": True})
+                for _ in range(20):
+                    detail = (await client("GET", path)).json()
+                    if detail["pending_approval"] or detail["status"] != "running":
+                        return detail
+                    await asyncio.sleep(0.01)
+                self.fail("Run neither prompted nor finished")
+
+            pending = (await prompt(session, "git diff --cached --stat"))["pending_approval"]
+            self.assertTrue(pending["can_remember"])
+            self.assertEqual((await client("POST", session + "/approval", {
+                "id": pending["id"], "allow": True, "remember": True,
+            })).status_code, 200)
+            await client("GET", session + "/events")
+            self.assertIsNone((await prompt(session, "git diff --cached --stat"))["pending_approval"])
+            self.assertIsNone((await prompt(session, "git branch --show-current"))["pending_approval"])
+            for path, command in (
+                (session, "git status --short"), (session, "git diff --cached --stat; touch x"),
+                (other, "git diff --cached --stat"),
+            ):
+                pending = (await prompt(path, command))["pending_approval"]
+                self.assertIsNotNone(pending)
+                if path == session:
+                    self.assertFalse(pending["can_remember"])
+                await client("POST", path + "/approval", {"id": pending["id"], "allow": False})
+                await client("GET", path + "/events")
+
+    async def test_stop_waits_for_cleanup_and_unlocks_next_turn(self):
+        started, cleaning, release = (asyncio.Event() for _ in range(3))
+
+        async def runner(session, project, prompt, tools, models, emit, stop, state_dir, **options):
+            started.set()
+            await stop.wait()
+            cleaning.set()
+            await release.wait()
+
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            await client("POST", session + "/prompt", {"text": "wait"})
+            await asyncio.wait_for(started.wait(), 1)
+            response = await client("POST", session + "/stop")
+            await asyncio.wait_for(cleaning.wait(), 1)
+            try:
+                self.assertEqual(response.json()["status"], "stopping")
+                self.assertEqual((await client("GET", session)).json()["status"], "stopping")
+                self.assertEqual((await client("POST", session + "/prompt", {"text": "next"})).status_code, 409)
+            finally:
+                release.set()
+            history = await client("GET", session + "/events")
+            self.assertIn('"text": "stopped"', history.text)
+            self.assertEqual((await client("POST", session + "/prompt", {"text": "next"})).status_code, 200)
+            await client("POST", session + "/stop")
+            await client("GET", session + "/events")
+
+    async def test_native_questions_can_be_answered_and_do_not_store_secret_answers(self):
+        waiting = asyncio.Event()
+
+        async def runner(session, project, prompt, tools, models, emit, stop, state_dir, approve):
+            waiting.set()
+            answer = await approve(questions=[{
+                "id": "code", "question": "请输入代码", "secret": True, "other": False, "options": [],
+            }])
+            self.assertEqual(answer, {"code": "test-private-answer"})
+
+        with patch("server.workroom.run_agent", runner):
+            client = self.client()
+            session = await self.create(client)
+            await client("POST", session + "/prompt", {"text": "ask"})
+            await asyncio.wait_for(waiting.wait(), 1)
+            detail = (await client("GET", session)).json()
+            question = detail["pending_question"]
+            self.assertTrue(question["questions"][0]["secret"])
+            answered = await client("POST", session + "/answer", {
+                "id": question["id"], "answers": {"code": "test-private-answer"},
+            })
+            self.assertEqual(answered.status_code, 200)
+            history = await client("GET", session + "/events")
+            self.assertIn('"text": "completed"', history.text)
+            self.assertNotIn("test-private-answer", history.text)
+
+    async def test_run_can_continue_and_request_approval_after_event_stream_closes(self):
+        background, waiting = asyncio.Event(), asyncio.Event()
+        workroom = Workroom(self.state, None, single_project=self.project)
+        session = await workroom.create(SessionCreate(project=self.project.name, model="test"))
+        session_id = session["id"]
+
+        async def runner(session, project, prompt, tools, models, emit, stop, state_dir, approve):
+            await background.wait()
+            await emit("log", "ran while disconnected")
+            waiting.set()
+            approved = await approve("git status --short")
+            await emit("assistant", "finished" if approved else "denied")
+
+        with patch("server.workroom.run_agent", runner):
+            await workroom.prompt(session_id, Prompt(text="check status", allow_tools=True))
+            try:
+                stream = workroom.stream(session_id, 0)
+                self.assertIn("id: 1", await anext(stream))
+                await stream.aclose()
+                background.set()
+                await asyncio.wait_for(waiting.wait(), 1)
+
+                resumed = workroom.detail(session_id, after=1)
+                self.assertEqual(resumed["status"], "running")
+                self.assertEqual([event["type"] for event in resumed["events"]], ["log", "approval"])
+                approval = resumed["pending_approval"]
+                workroom.approve(session_id, Approval(id=approval["id"], allow=True))
+                events = [event async for event in workroom.stream(session_id, resumed["cursor"])]
+                self.assertIn('"text": "finished"', "".join(events))
+                self.assertEqual(workroom.detail(session_id)["status"], "completed")
+            finally:
+                await workroom.shutdown()
+
     async def test_approval_can_only_grant_the_current_command(self):
         waiting = asyncio.Event()
 
@@ -349,6 +475,7 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                 if saved:
                     (state / "codex-thread.json").write_text(json.dumps("stored-thread"))
                 sent = []
+                emitted = []
                 incoming = asyncio.Queue()
 
                 @asynccontextmanager
@@ -369,13 +496,20 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                         result = {"thread": {"id": "stored-thread"}} if value["id"] == 2 else {}
                         await incoming.put({"id": value["id"], "result": result})
                     elif value.get("id") == 3:
+                        for phase, text in (("commentary", "checking"), ("partial_answer", "draft"),
+                                            ("final_answer", "done")):
+                            await incoming.put({"method": "item/agentMessage/delta",
+                                                "params": {"itemId": phase, "delta": text}})
+                            await incoming.put({"method": "item/completed", "params": {"item": {
+                                "id": phase, "type": "agentMessage", "text": text, "phase": phase,
+                            }}})
                         await incoming.put({"method": "turn/completed", "params": {"turn": {"status": "completed"}}})
 
                 async def receive(_process, _stop):
                     return await incoming.get()
 
                 async def emit(*args):
-                    return None
+                    emitted.append(args)
 
                 with patch("server.workroom_agents._agent_process", process), \
                      patch("server.workroom_agents._send", send), \
@@ -385,6 +519,7 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                                  "gpt-test", emit, asyncio.Event(), state, None,
                                  [{"path": str(state / "screen.png"), "mime": "image/png"}],
                                  connection=("https://responses.example/v1", "private-responses-key"))
+                self.assertEqual(emitted, [("progress", "checking"), ("progress", "draft"), ("assistant", "done")])
                 turn = next(item for item in sent if item.get("method") == "turn/start")
                 self.assertEqual(turn["params"]["effort"], "low")
                 self.assertEqual(turn["params"]["input"][1], {"type": "localImage", "path": str(state / "screen.png")})
@@ -436,6 +571,30 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(ok)
             self.assertEqual(seen, ["touch denied"])
             self.assertFalse((project / "denied").exists())
+
+    async def test_shell_stop_and_full_output_reap_real_processes(self):
+        from server.workroom_tools import command_tool
+
+        with tempfile.TemporaryDirectory() as directory:
+            project = Path(directory)
+            approve = AsyncMock(return_value=True)
+            stop = asyncio.Event()
+            ok, output = await asyncio.wait_for(command_tool(project, {"command": "yes output"}, approve, stop), 5)
+            self.assertFalse(ok)
+            self.assertIn("Output limit reached", output)
+
+            command = asyncio.create_task(command_tool(
+                project, {"command": "echo ready > started; sleep 30"}, approve, stop,
+            ))
+            try:
+                async with asyncio.timeout(4):
+                    while not (project / "started").exists():
+                        await asyncio.sleep(0.01)
+            finally:
+                stop.set()
+                ok, output = await asyncio.wait_for(command, 5)
+            self.assertFalse(ok)
+            self.assertEqual(output, "Command stopped.")
 
     def test_file_tools_reject_escaping_and_private_targets(self):
         from server.workroom_tools import file_tool

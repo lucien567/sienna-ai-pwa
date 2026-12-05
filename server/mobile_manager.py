@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from http.cookiejar import CookieJar
 from contextlib import closing, contextmanager, suppress
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -35,6 +36,13 @@ BACKUP_LIMIT = 5
 _BACKUP_NAME = re.compile(r"relay-[0-9A-Za-z_-]{1,64}\.sqlite3")
 _LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{40,64}$")
+_DEPLOY_STAGES = {
+    "queued": "接收任务", "preflight": "检查发布条件", "fetch": "读取目标版本",
+    "database_backup": "检查并备份数据库", "service_stop": "停止服务",
+    "checkout": "切换代码", "dependencies": "准备依赖", "service_start": "启动服务",
+    "health": "检查服务健康", "restoring": "恢复旧版本",
+}
+
 _PREVIEW_PHASES = {
     "check": ("正在检查预览条件…", "无法检查预览条件"),
     "fetch": ("正在解析所选版本并检查是否需要拉取 Git 提交…", "无法读取所选 Git 版本，请检查网络、GitHub 登录和版本是否仍存在"),
@@ -81,6 +89,11 @@ def _reconcile_job(value: dict) -> dict:
     result = dict(value)
     if result.get("status") == "running":
         result["status"] = "recovery_required"
+        phase = result.get("phase")
+        if phase in _DEPLOY_STAGES and "stages" in result:
+            result["stages"] = {**result["stages"], phase: "failed"}
+            if not result.get("failed_stage"):
+                result.update(failed_stage=phase, failure="管理进程在此阶段重启")
         result["message"] = "管理进程重启时部署未完成，需要恢复检查。"
         result["updated_at"] = _now()
     return result
@@ -285,13 +298,21 @@ class CleanupPullRequest(PullVersionRequest, SharedWorkspaceRequest):
     pass
 
 
+class CleanupConfirmation(BaseModel):
+    plan_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+
+
+class WorkspaceCleanupConfirmation(CleanupConfirmation, SharedWorkspaceRequest):
+    pass
+
+
 class RollbackRequest(BaseModel):
     commit: str = Field(min_length=40, max_length=64)
 
 
 class MobileManager:
     def __init__(self, app_root, data_dir, db_path, home_dir, *, port=18788, python=None,
-                 project_root=None, command_runner=subprocess.run, service_timeout=40):
+                 project_root=None, command_runner=subprocess.run, service_timeout=90):
         self.root, self.data_dir, self.db_path = _validate_data_paths(app_root, data_dir, db_path)
         self.home = Path(home_dir).resolve()
         self.state_dir = self.home / "run"
@@ -304,8 +325,9 @@ class MobileManager:
         self.command_runner = command_runner
         self.service_timeout = service_timeout
         self.lock = threading.RLock()
-        self.job_lock = threading.Lock()
+        self.job_lock = threading.RLock()
         self.maintenance_active = False
+        self.cleanup_confirmation = None
         self.tasks = set()
         self.state_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
         os.chmod(self.state_dir, 0o700)
@@ -319,6 +341,16 @@ class MobileManager:
         old_job = self.state.get("job")
         if old_job and old_job.get("status") == "running":
             self.state["job"] = _reconcile_job(old_job)
+            self._save_state()
+        interrupted = self.state.get("maintenance")
+        if interrupted and interrupted.get("status") == "running":
+            interrupted.update(status="interrupted", message="管理进程已重启，请刷新并确认操作结果。")
+            for branch in interrupted.get("branches", []):
+                if branch["status"] == "running":
+                    branch["status"] = "interrupted"
+                    branch.setdefault("message", "管理进程重启，分支结果待确认")
+            if interrupted.get("cleanup_id"):
+                self.state["cleanup"] = interrupted
             self._save_state()
         self._start_preview_watchdog()
 
@@ -551,20 +583,39 @@ class MobileManager:
             SIENNA_DB_PATH=str(self.db_path),
         )
         gh_config = os.environ.get("GH_CONFIG_DIR", "").strip()
+        if not gh_config and (termux_info := shutil.which("termux-info")):
+            candidate = Path(termux_info).resolve().parent.parent.parent / "home" / ".config" / "gh"
+            if candidate.is_dir():
+                gh_config = str(candidate)
         if gh_config:
             env["GH_CONFIG_DIR"] = gh_config
         return env
 
-    def _run(self, args, *, timeout=30, cwd=None, allow_failure=False, stderr=subprocess.DEVNULL):
+    def _run(self, args, *, timeout=30, cwd=None, allow_failure=False, stderr=subprocess.PIPE):
         try:
             result = self.command_runner(
                 args, cwd=cwd or self.root, env=self._env(), stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=stderr, timeout=timeout, check=False,
             )
-        except (OSError, ValueError, subprocess.TimeoutExpired) as error:
-            raise RuntimeError("运行环境不可用或操作超时") from error
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"{Path(args[0]).name} 命令超过 {timeout} 秒") from error
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f"无法启动 {Path(args[0]).name}（{getattr(error, 'strerror', None) or type(error).__name__}）") from error
         if result.returncode and not allow_failure:
-            raise RuntimeError("Git 或部署命令失败")
+            output = (result.stderr or b"").decode("utf-8", errors="replace").lower()
+            causes = (
+                (("could not resolve", "name resolution"), "DNS 无法解析主机"),
+                (("certificate", "ssl", "tls"), "TLS 连接或证书校验失败"),
+                (("authentication failed", "could not read username", "http 401", "http 403", "permission denied"), "身份验证或访问权限失败"),
+                (("couldn't find remote ref", "repository not found", "http 404"), "远程仓库或版本不存在"),
+                (("connection reset", "failed to connect", "timed out"), "到远程主机的连接失败"),
+                (("no space left",), "存储空间不足"),
+                (("used by worktree", "checked out at"), "分支正被工作树使用"),
+                (("not fully merged",), "Git 无法确认本地分支已合并"),
+                (("stale info", "failed to push some refs"), "远程拒绝更新，请检查分支提交及保护规则"),
+            )
+            reason = next((label for patterns, label in causes if any(item in output for item in patterns)), "命令返回错误")
+            raise RuntimeError(f"{Path(args[0]).name}：{reason}（退出码 {result.returncode}）")
         return result
 
     def _git(self, *args, timeout=30, allow_failure=False, cwd=None):
@@ -610,15 +661,16 @@ class MobileManager:
         return {
             "version": self._head(), "branch": self._branch(),
             "recent_commits": self._git("log", "-8", "--format=%H%x09%s").stdout.decode("utf-8", errors="replace").splitlines(),
-            "job": job, "history": history, "manager": "ready",
+            "job": job, "history": history, "manager": "ready", "maintenance": self.state.get("maintenance"),
+            "cleanup": self.state.get("cleanup"),
         }
 
     def targets(self):
         targets = {"branches": [], "pull_requests": [], "target_errors": []}
         try:
             targets["branches"], targets["main_commit"] = self._remote_branches()
-        except RuntimeError:
-            targets["target_errors"].append("GitHub 分支读取失败。")
+        except RuntimeError as error:
+            targets["target_errors"].append(f"GitHub 分支读取失败：{error}")
         try:
             result = self._run([
                 "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
@@ -628,8 +680,9 @@ class MobileManager:
             if not isinstance(prs, list):
                 raise ValueError("Invalid GitHub PR response")
             targets["pull_requests"] = prs
-        except (RuntimeError, ValueError):
-            targets["target_errors"].append("GitHub PR 读取失败，请检查网络和 Termux 的 GitHub CLI 登录。")
+        except (RuntimeError, ValueError) as error:
+            reason = str(error) if isinstance(error, RuntimeError) else "GitHub 返回的数据无法读取"
+            targets["target_errors"].append(f"GitHub PR 读取失败：{reason}")
         return targets
 
     def _github_repo(self, cwd=None, *, push=False):
@@ -641,18 +694,39 @@ class MobileManager:
             raise RuntimeError("应用仓库没有有效的 GitHub origin")
         return match.group(1).removesuffix(".git")
 
-    @contextmanager
-    def _version_maintenance(self):
+    def _begin_maintenance(self, label, **fields):
         with self.job_lock:
             if self.maintenance_active or (self.state.get("job") or {}).get("status") == "running":
                 raise RuntimeError("已有版本管理任务正在运行，请稍后重试")
+            feedback = {"status": "running", "message": f"正在{label}…", **fields}
+            self.state["maintenance"] = feedback
+            if feedback.get("cleanup_id"):
+                self.state["cleanup"] = feedback
+            self._save_state()
             self.maintenance_active = True
+            return feedback
+
+    @contextmanager
+    def _version_maintenance(self, label, *, feedback=None, workspace=False):
+        if feedback is None:
+            feedback = self._begin_maintenance(label, workspace=workspace)
         try:
-            with self.lock:
-                yield
+            # A preview can hold this lock while doing network and startup work.
+            if not self.lock.acquire(timeout=5):
+                raise RuntimeError("预览正在启动或关闭，请稍后再试")
+            try:
+                yield feedback
+            finally:
+                self.lock.release()
+            feedback.setdefault("result", "completed")
+            feedback["status"] = feedback["result"]
+        except Exception as error:
+            feedback.update(status="failed", message=f"{label}失败：{error}" if isinstance(error, RuntimeError) else f"{label}失败")
+            raise
         finally:
             with self.job_lock:
                 self.maintenance_active = False
+                self._save_state()
 
     def _pull_details(self, number, expected):
         number = validate_target({"kind": "pr", "number": number})["number"]
@@ -669,7 +743,7 @@ class MobileManager:
         return repo, path, pr
 
     def merge_pull(self, number, expected):
-        with self._version_maintenance():
+        with self._version_maintenance("合并 PR") as feedback:
             _, path, pr = self._pull_details(number, expected)
             if pr.get("state") != "open" or pr.get("draft"):
                 raise RuntimeError("只能合并已准备好且仍开放的 PR")
@@ -680,15 +754,19 @@ class MobileManager:
             merged = json.loads(result.stdout)
             if merged.get("merged") is not True:
                 raise RuntimeError("GitHub 未确认合并成功，请刷新 PR 状态")
-            return {"ok": True, "commit": merged.get("sha"), "message": f"PR #{number} 已在 GitHub 合并；正式小家尚未部署。"}
+            result = {"ok": True, "commit": merged.get("sha"), "message": f"PR #{number} 已在 GitHub 合并；正式小家尚未部署。"}
+            feedback["message"] = result["message"]
+            return result
 
     def _shared_checkout(self, source_path):
         source = self.local_source(source_path)
         root = self._git("rev-parse", "--show-toplevel", cwd=source).stdout.decode().strip()
         if Path(root).resolve() != source or self._github_repo(cwd=source).lower() != self._github_repo().lower():
             raise RuntimeError("默认开发项目不是小家的同一 GitHub 仓库")
-        if not checkout_is_clean(source):
-            raise RuntimeError("开发工作区存在未提交修改，已保留，请先处理")
+        changed = self._git("-c", "core.quotePath=false", "status", "--porcelain=v1", "--untracked-files=all", cwd=source)
+        if changed.stdout:
+            files = changed.stdout.decode("utf-8", errors="replace").rstrip()
+            raise RuntimeError(f"开发工作区有未提交修改，无法切换或清理：\n{files}")
         for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
             path = Path(self._git("rev-parse", "--git-path", name, cwd=source).stdout.decode().strip())
             if (source / path).exists():
@@ -703,11 +781,14 @@ class MobileManager:
         return self._git("merge-base", "--is-ancestor", revision, main, cwd=source, allow_failure=True).returncode == 0
 
     def sync_workspace(self, source_path):
-        with self._version_maintenance():
+        with self._version_maintenance("同步开发工作区", workspace=True) as feedback:
             source = self._shared_checkout(source_path)
             main = self._fetch_main(source)
-            if not self._is_ancestor(source, "HEAD", main):
-                raise RuntimeError("当前开发分支有未合并的提交，已保留，不自动切换")
+            head_branch = self._git("symbolic-ref", "--quiet", "HEAD", cwd=source, allow_failure=True)
+            if head_branch.returncode not in (0, 1):
+                raise RuntimeError("无法确认当前开发分支")
+            if head_branch.returncode == 1 and not self._is_ancestor(source, "HEAD", main):
+                raise RuntimeError("当前处于游离 HEAD，且有独立提交。请先为这些提交创建分支。")
             local_main = self._git("show-ref", "--verify", "--quiet", "refs/heads/main", cwd=source, allow_failure=True)
             if local_main.returncode == 0:
                 if not self._is_ancestor(source, "refs/heads/main", main):
@@ -721,10 +802,12 @@ class MobileManager:
             actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
             if actual != main or not checkout_is_clean(source):
                 raise RuntimeError("开发工作区同步未通过验证")
-            return {"ok": True, "commit": main, "message": f"开发工作区已同步 main {main[:12]}，原有分支和文件未删除。"}
+            result = {"ok": True, "commit": main, "message": f"开发工作区已同步 main {main[:12]}，原有分支和文件未删除。"}
+            feedback["message"] = result["message"]
+            return result
 
     def cleanup_pull(self, number, expected, source_path):
-        with self._version_maintenance():
+        with self._version_maintenance("清理已合并分支", workspace=True) as feedback:
             repo, _, pr = self._pull_details(number, expected)
             head = pr.get("head", {})
             name = head.get("ref")
@@ -765,7 +848,132 @@ class MobileManager:
                                    f":{remote_ref}", cwd=source, timeout=60, allow_failure=True)
                 if result.returncode:
                     raise RuntimeError("远程分支清理未确认；本地已合并分支可能已删除，请刷新 GitHub 检查")
-            return {"ok": True, "message": f"已清理或确认不存在分支 {name}；其他分支和工作区未改动。"}
+            result = {"ok": True, "message": f"已清理或确认不存在分支 {name}；其他分支和工作区未改动。"}
+            feedback["message"] = result["message"]
+            return result
+
+    def _cleanup_candidates(self, source_path):
+        source = self._shared_checkout(source_path)
+        repo = self._github_repo()
+        if self._github_repo(cwd=source, push=True).lower() != repo.lower():
+            raise RuntimeError("开发项目的推送仓库与小家不一致")
+        remote = dict(
+            (ref, sha) for sha, ref in
+            (line.split("\t") for line in self._git("ls-remote", "--heads", "origin", cwd=source).stdout.decode().splitlines())
+        )
+        main = remote.get("refs/heads/main")
+        branch = self._git("symbolic-ref", "--quiet", "HEAD", cwd=source, allow_failure=True)
+        actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode().strip()
+        if not main or branch.stdout.strip() != b"refs/heads/main" or actual != main or self._head() != main:
+            raise RuntimeError("请先部署最新 main 并同步开发工作区")
+        if not _health_probe(f"http://127.0.0.1:{self.port}"):
+            raise RuntimeError("正式服务健康检查未通过")
+        local = dict(
+            (ref, sha) for ref, sha in (line.split() for line in self._git(
+                "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads", cwd=source,
+            ).stdout.decode().splitlines())
+        )
+        occupied = {
+            line.removeprefix("branch ") for line in self._git("worktree", "list", "--porcelain", cwd=source)
+            .stdout.decode().splitlines() if line.startswith("branch ")
+        }
+        pages = json.loads(self._run([
+            "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=all&per_page=100",
+        ], timeout=60).stdout)
+        pulls = [pr for page in pages for pr in page
+                 if ((pr.get("head") or {}).get("repo") or {}).get("full_name", "").lower() == repo.lower()]
+        opened = {pr["head"]["ref"] for pr in pulls if pr.get("state") == "open"}
+        candidates = {}
+        for pr in pulls:
+            name = pr["head"]["ref"]
+            ref = f"refs/heads/{name}"
+            sha = pr["head"]["sha"]
+            if (name in candidates or name in opened or name.lower() in {"main", "master"}
+                    or ref in occupied or not pr.get("merged_at") or pr["base"]["ref"] != "main"
+                    or not _HASH.fullmatch(sha) or not (ref in local or ref in remote)
+                    or remote.get(ref, sha) != sha
+                    or not self._is_ancestor(source, sha, main)
+                    or (ref in local and not self._is_ancestor(source, local[ref], main))):
+                continue
+            candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref)}
+        return source, sorted(candidates.values(), key=lambda item: item["name"])
+
+    def plan_cleanup(self, source_path):
+        source, branches = self._cleanup_candidates(source_path)
+        plan = {"plan_id": uuid.uuid4().hex, "branches": branches}
+        with self.job_lock:
+            self.cleanup_confirmation = (source, time.monotonic() + 300, plan)
+        return plan
+
+    def enqueue_cleanup(self, source_path, plan_id):
+        with self.job_lock:
+            confirmation = self.cleanup_confirmation
+            if (not confirmation or confirmation[0] != Path(source_path).resolve()
+                    or confirmation[1] < time.monotonic() or confirmation[2]["plan_id"] != plan_id):
+                raise RuntimeError("清理清单已失效，请重新检查")
+            _, _, plan = confirmation
+            if not plan["branches"]:
+                raise RuntimeError("没有符合条件的分支")
+            feedback = self._begin_maintenance(
+                "清理已合并分支", workspace=True, cleanup_id=plan_id,
+                branches=[{"name": branch["name"], "status": "waiting"} for branch in plan["branches"]],
+            )
+            self.cleanup_confirmation = None
+        task = self._schedule_deployment(self._cleanup_confirmed, source_path, plan["branches"], feedback)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return {"message": "已接受清理任务，正在重新检查确认清单。", "cleanup_id": plan_id}
+
+    def _cleanup_confirmed(self, source_path, confirmed, feedback):
+        try:
+            with self._version_maintenance("清理已合并分支", feedback=feedback):
+                source, eligible = self._cleanup_candidates(source_path)
+                current = {item["name"]: item for item in eligible}
+                completed = 0
+                for reviewed, row in zip(confirmed, feedback["branches"]):
+                    name = reviewed["name"]
+                    row["status"] = "running"
+                    feedback["message"] = f"正在清理 {name}…"
+                    self._save_state()
+                    try:
+                        if current.get(name) != reviewed:
+                            raise RuntimeError("分支状态已改变或已不符合清理条件")
+                        ref = f"refs/heads/{name}"
+                        deleted = []
+                        if reviewed["remote"]:
+                            self._git("push", f"--force-with-lease={ref}:{reviewed['remote']}", "origin",
+                                      f":{ref}", cwd=source, timeout=60)
+                            deleted.append("远程")
+                            row["message"] = "已删除远程分支"
+                            self._save_state()
+                        if reviewed["local"]:
+                            actual = self._git("rev-parse", "--verify", ref, cwd=source).stdout.decode().strip()
+                            if actual != reviewed["local"]:
+                                raise RuntimeError("本地分支提交已变化")
+                            # Use the checked-out main as Git's merge reference.
+                            # A stale tracking branch can otherwise block safe deletion.
+                            self._git("-c", f"branch.{name}.remote=sienna-cleanup-no-upstream",
+                                      "branch", "-d", "--", name, cwd=source)
+                            deleted.append("本地")
+                        row.update(status="completed", message=f"已删除{'、'.join(deleted)}分支")
+                        completed += 1
+                    except RuntimeError as error:
+                        prefix = f"{row['message']}。 " if row.get("message") else ""
+                        row.update(status="failed", message=f"{prefix}{error}")
+                    self._save_state()
+                failed = len(confirmed) - completed
+                feedback.update(result="failed" if failed else "completed",
+                                message=f"清理结束：完成 {completed} 个，未完成 {failed} 个。")
+        except Exception:
+            logging.getLogger(__name__).exception("Confirmed branch cleanup failed")
+
+    @staticmethod
+    def _schedule_deployment(operation, *args):
+        loop = asyncio.get_running_loop()
+        executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mobile-deploy")
+        task = loop.run_in_executor(executor, operation, *args)
+        task.add_done_callback(lambda _: executor.shutdown(wait=False))
+        return task
 
     def enqueue(self, target: dict):
         normalized = validate_target(target)
@@ -778,12 +986,14 @@ class MobileManager:
                 "message": "部署任务已排队。", "target": normalized,
                 "started_at": _now(), "updated_at": _now(),
             }
+            job.update(stages={"queued": "running"},
+                       stage_labels={key: label for key, label in _DEPLOY_STAGES.items() if key != "restoring"})
             self.state["job"] = job
             self._save_state()
-            task = asyncio.create_task(asyncio.to_thread(self._deploy, job["id"], normalized, None))
+            task = self._schedule_deployment(self._deploy, job["id"], normalized, None)
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-            return job
+            return dict(job)
 
     def local_source(self, source_path):
         candidate = Path(source_path)
@@ -821,12 +1031,14 @@ class MobileManager:
                 "message": "本地部署任务已排队。", "target": normalized,
                 "started_at": _now(), "updated_at": _now(),
             }
+            job.update(stages={"queued": "running"},
+                       stage_labels={key: label for key, label in _DEPLOY_STAGES.items() if key != "restoring"})
             self.state["job"] = job
             self._save_state()
-            task = asyncio.create_task(asyncio.to_thread(self._deploy, job["id"], normalized, source))
+            task = self._schedule_deployment(self._deploy, job["id"], normalized, source)
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-            return job
+            return dict(job)
 
     def _update_job(self, job_id, **changes):
         with self.job_lock:
@@ -901,10 +1113,18 @@ class MobileManager:
             return result.stdout.decode("ascii").strip()
 
     def _set_phase(self, job_id, phase, message):
-        self._update_job(job_id, phase=phase, message=message)
+        job = self.state.get("job") or {}
+        stages = dict(job.get("stages") or {})
+        previous = job.get("phase")
+        if stages.get(previous) == "running":
+            stages[previous] = "completed"
+        if phase in _DEPLOY_STAGES:
+            stages[phase] = "running"
+        self._update_job(job_id, phase=phase, message=message, stages=stages,
+                         stage_labels={key: label for key, label in _DEPLOY_STAGES.items()
+                                       if key != "restoring" or phase == "restoring" or key in stages})
 
     def _stop_service(self):
-        self._set_phase(self.state["job"]["id"], "stopping", "正在停止小家服务。")
         result = self._run(
             ["sh", str(self.root / "scripts" / "stop-reading-mobile.sh")],
             timeout=30, allow_failure=True, stderr=subprocess.PIPE,
@@ -914,7 +1134,12 @@ class MobileManager:
                 "Mobile service stop failed (exit %d): %s",
                 result.returncode, result.stderr.decode("utf-8", errors="replace").strip(),
             )
-            raise RuntimeError("小家服务未能安全停止")
+            detail = result.stderr.decode("utf-8", errors="replace")
+            if "Service has not stopped" in detail:
+                raise RuntimeError("等待小家服务释放运行锁超时（10 秒）")
+            if "Service is starting or stopping" in detail:
+                raise RuntimeError("服务正在启动或停止，未能取得有效的监督进程号")
+            raise RuntimeError(f"小家服务未能安全停止（退出码 {result.returncode}）")
 
     def _start_service(self):
         script = self.root / "scripts" / "start-reading-mobile.sh"
@@ -926,13 +1151,16 @@ class MobileManager:
             if value := os.environ.get(key):
                 env[key] = value
         with log.open("ab") as output:
-            subprocess.Popen(["sh", str(script)], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
+            self.service_process = subprocess.Popen(["sh", str(script)], cwd=self.root, env=env, stdin=subprocess.DEVNULL,
                              stdout=output, stderr=output, start_new_session=True, close_fds=True)
 
     def _wait_health(self):
         url = f"http://127.0.0.1:{self.port}"
         deadline = time.monotonic() + self.service_timeout
         while time.monotonic() < deadline:
+            process = getattr(self, "service_process", None)
+            if process is not None and (code := process.poll()) is not None:
+                raise RuntimeError(f"小家启动进程已退出（退出码 {code}），请查看 supervisor.log")
             if _health_probe(url):
                 return True
             time.sleep(0.5)
@@ -947,7 +1175,7 @@ class MobileManager:
     def _record_history(self, job):
         entry = {key: job.get(key) for key in (
             "id", "status", "target", "previous_commit", "deployed_commit", "database_backup", "local_base_commit",
-            "started_at", "updated_at", "message",
+            "started_at", "updated_at", "message", "stages", "stage_labels", "failed_stage", "failure",
         ) if job.get(key) is not None}
         self.history.append(entry)
         self._save_history()
@@ -957,7 +1185,7 @@ class MobileManager:
         self._stop_service()
         self._git("checkout", "--detach", previous, timeout=60)
         if backup:
-            backup_path = Path(backup)
+            backup_path = self.data_dir / "deploy-backups" / backup
             restore_database_backup(self.db_path, backup_path, self.data_dir / "deploy-backups")
         self._install_dependencies()
         self._start_service()
@@ -969,11 +1197,14 @@ class MobileManager:
         backup = None
         stage = "preflight"
         try:
+            self._set_phase(job_id, stage, "正在检查发布条件。")
             if not checkout_is_clean(self.root):
                 raise RuntimeError("正式代码目录有未提交改动；为保护文件，已取消部署")
             previous = self._head()
             job = self.state.get("job") or {}
             self._update_job(job_id, previous_commit=previous)
+            stage = "fetch"
+            self._set_phase(job_id, stage, "正在读取目标版本。")
             target_commit = self._resolve_target(target, source)
             self._update_job(job_id, target_commit=target_commit)
             if target["kind"] == "local":
@@ -981,14 +1212,15 @@ class MobileManager:
                 if self._git("merge-base", "--is-ancestor", base, target_commit, allow_failure=True).returncode:
                     raise RuntimeError("本地项目版本在生成快照期间发生变化，请重试")
                 self._update_job(job_id, local_base_commit=base)
+            stage = "database_backup"
+            self._set_phase(job_id, stage, "正在检查数据库并创建安全备份。")
             if self.db_path.is_file():
-                stage = "database_backup"
-                self._set_phase(job_id, stage, "正在创建数据库安全备份。")
                 backup = backup_database(self.db_path, self.data_dir / "deploy-backups")
                 self._update_job(job_id, database_backup=backup.name)
             if self.preview.get("status") == "running":
                 self.stop_preview(self.preview.get("id"))
             stage = "service_stop"
+            self._set_phase(job_id, stage, "正在停止小家服务。")
             self._stop_service()
             stage = "checkout"
             self._set_phase(job_id, stage, "正在切换代码版本。")
@@ -999,8 +1231,11 @@ class MobileManager:
             stage = "service_start"
             self._set_phase(job_id, stage, "正在启动并检查新版本。")
             self._start_service()
+            stage = "health"
+            self._set_phase(job_id, stage, "正在检查新版本服务。")
             if not self._wait_health():
-                raise RuntimeError("新版本启动后的健康检查未通过")
+                raise RuntimeError(f"新版本在 {self.service_timeout} 秒内未通过健康检查")
+            self._set_phase(job_id, "complete", "部署完成。")
             job = self.state["job"]
             job.update(status="completed", phase="complete", message="部署完成。",
                        deployed_commit=target_commit, updated_at=_now())
@@ -1009,14 +1244,18 @@ class MobileManager:
         except Exception as error:
             job = self.state.get("job") or {}
             safe_message = str(error) if isinstance(error, RuntimeError) else "部署过程遇到未预期错误"
-            if previous and stage not in {"preflight", "database_backup", "service_stop"}:
+            self._update_job(job_id, failed_stage=stage, failure=safe_message,
+                             stages={**job.get("stages", {}), stage: "failed"})
+            if previous and stage not in {"preflight", "fetch", "database_backup", "service_stop"}:
                 try:
                     self._restore(job_id, previous, backup)
                     job = self.state["job"]
+                    self._set_phase(job_id, "restored", "已恢复之前的版本。")
                     job.update(status="failed", phase="restored", message=f"{safe_message}；已恢复之前的版本。",
                                updated_at=_now())
                 except Exception:
                     job = self.state["job"]
+                    job["stages"] = {**job.get("stages", {}), "restoring": "failed"}
                     job.update(status="recovery_required", phase="recovery_required",
                                message="部署失败且自动恢复未完成，请使用 Termux 应急启动命令检查服务。",
                                updated_at=_now())
@@ -1041,12 +1280,14 @@ class MobileManager:
             job = {"id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                    "message": "版本回退任务已排队。", "target": {"kind": "rollback", "commit": commit},
                    "started_at": _now(), "updated_at": _now()}
+            job.update(stages={"queued": "running"},
+                       stage_labels={key: label for key, label in _DEPLOY_STAGES.items() if key != "restoring"})
             self.state["job"] = job
             self._save_state()
-            task = asyncio.create_task(asyncio.to_thread(self._deploy_commit, job["id"], commit))
+            task = self._schedule_deployment(self._deploy_commit, job["id"], commit)
             self.tasks.add(task)
             task.add_done_callback(self.tasks.discard)
-            return job
+            return dict(job)
 
     def _deploy_commit(self, job_id, commit):
         self._deploy(job_id, {"kind": "commit", "commit": commit}, None)
@@ -1097,16 +1338,31 @@ async def recover_if_needed():
     global manager
     manager = _manager_from_environment()
     job = manager.state.get("job") or {}
-    if job.get("status") == "recovery_required" and job.get("previous_commit"):
-        try:
-            manager._restore(job["id"], job["previous_commit"], job.get("database_backup"))
-            job.update(status="failed", phase="restored", message="管理进程重启后已恢复之前的代码版本。", updated_at=_now())
-        except Exception:
-            job["status"] = "recovery_required"
-            job["phase"] = "recovery_required"
-            job["message"] = "自动恢复未完成，请使用 Termux 应急启动命令检查服务。"
+    if job.get("status") != "recovery_required":
+        return
+    if not job.get("previous_commit") or job.get("phase") in {"queued", "preflight", "fetch", "database_backup"}:
+        job.update(status="failed", message="管理进程重启，发布中断。", updated_at=_now())
         manager._record_history(job)
         manager._save_state()
+        return
+
+    def recover():
+        try:
+            manager._restore(job["id"], job["previous_commit"], job.get("database_backup"))
+            manager._set_phase(job["id"], "restored", "管理进程重启后已恢复之前的版本。")
+            job.update(status="failed", phase="restored", updated_at=_now())
+        except Exception:
+            job.update(status="recovery_required", phase="recovery_required",
+                       stages={**job.get("stages", {}), "restoring": "failed"},
+                       message="自动恢复未完成，请使用 Termux 应急启动命令检查服务。", updated_at=_now())
+        manager._record_history(job)
+        manager._save_state()
+
+    job["status"] = "running"
+    manager._set_phase(job["id"], "restoring", "正在恢复管理进程重启前的版本。")
+    task = manager._schedule_deployment(recover)
+    manager.tasks.add(task)
+    task.add_done_callback(manager.tasks.discard)
 
 
 @app.get("/health")
@@ -1150,6 +1406,22 @@ async def sync_workspace(body: SharedWorkspaceRequest):
 async def cleanup_pull(body: CleanupPullRequest):
     try:
         return await asyncio.to_thread(manager.cleanup_pull, body.number, body.expected, body.source_path)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/workspace/cleanup/plan")
+async def cleanup_plan(body: SharedWorkspaceRequest):
+    try:
+        return await asyncio.to_thread(manager.plan_cleanup, body.source_path)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/workspace/cleanup/confirm")
+async def cleanup_confirm(body: WorkspaceCleanupConfirmation):
+    try:
+        return manager.enqueue_cleanup(body.source_path, body.plan_id)
     except (ValueError, RuntimeError) as error:
         raise HTTPException(409, str(error)) from None
 
@@ -1225,6 +1497,17 @@ def mobile_manager_router(home_dir=None, workroom=None):
     router = APIRouter(prefix="/relay/mobile-manager")
     token_path = Path(home_dir or os.environ.get("SIENNA_MOBILE_HOME") or Path.home() / ".local/share/sienna-home") / "run" / "manager-token"
 
+    def workspace_busy():
+        try:
+            state = json.loads((token_path.parent / "deployment-state.json").read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return False
+        operation = state.get("maintenance") or {}
+        return operation.get("workspace") and operation.get("status") == "running"
+
+    if workroom is not None:
+        workroom.workspace_busy = workspace_busy
+
     async def proxy(method, path, body=None):
         try:
             token = token_path.read_text(encoding="ascii").strip()
@@ -1238,7 +1521,7 @@ def mobile_manager_router(home_dir=None, workroom=None):
         try:
             def send():
                 timeout = {"/targets": 65, "/preview/start": 330, "/merge": 110,
-                           "/workspace/sync": 240, "/workspace/cleanup": 360}.get(path, 10)
+                           "/workspace/sync": 300, "/workspace/cleanup": 360, "/workspace/cleanup/plan": 180}.get(path, 10)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
             return await asyncio.to_thread(send)
@@ -1253,7 +1536,7 @@ def mobile_manager_router(home_dir=None, workroom=None):
                 isinstance(error, TimeoutError) or isinstance(getattr(error, "reason", None), TimeoutError)
             ):
                 raise HTTPException(504, "等待预览启动响应超时，请查看最后显示的启动阶段。") from None
-            raise HTTPException(503, "本机版本管理进程暂不可用；小家数据未被修改。") from None
+            raise HTTPException(503, "本机版本管理进程暂不可用，请重新连接后检查操作状态。") from None
 
     @router.get("/status")
     async def get_status():
@@ -1286,8 +1569,8 @@ def mobile_manager_router(home_dir=None, workroom=None):
         if not workroom.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在执行 Git 操作")
         try:
-            if workroom.active:
-                raise HTTPException(409, "请先结束正在运行的开发任务")
+            if workroom.active or workspace_busy():
+                raise HTTPException(409, "请先结束正在运行的开发任务或工作区操作")
             return await proxy("POST", path, {**body, "source_path": str(workroom.single_project)})
         finally:
             workroom.mutation_lock.release()
@@ -1304,6 +1587,14 @@ def mobile_manager_router(home_dir=None, workroom=None):
     @router.post("/workspace/cleanup")
     async def post_workspace_cleanup(body: PullVersionRequest):
         return await maintain_workspace("/workspace/cleanup", body.model_dump())
+
+    @router.post("/workspace/cleanup/plan")
+    async def post_cleanup_plan():
+        return await maintain_workspace("/workspace/cleanup/plan", {})
+
+    @router.post("/workspace/cleanup/confirm")
+    async def post_cleanup_confirm(body: CleanupConfirmation):
+        return await maintain_workspace("/workspace/cleanup/confirm", body.model_dump())
 
     @router.get("/preview")
     async def get_preview_status():

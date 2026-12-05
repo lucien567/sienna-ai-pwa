@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=142">
+  <link rel="stylesheet" href="app.css?v=144">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -131,19 +131,19 @@
             </div>
           </div>
           <p id="updateStatus" class="version-note version-status" role="status"></p>
+          <details id="deploymentProgress" class="version-card version-category" hidden>
+            <summary>部署进度</summary>
+            <progress id="deploymentProgressBar" aria-label="已完成的部署阶段"></progress>
+            <ol id="deploymentStages" class="deployment-stages"></ol>
+          </details>
+          <p id="maintenanceStatus" class="version-note version-status" role="status"></p>
           <div class="version-card version-group">
-            <details class="version-category">
-              <summary><span>开发分支</span><span id="versionBranchCount" class="version-note"></span></summary>
-              <label for="updateBranch" class="visually-hidden">选择分支</label>
-              <select id="updateBranch" data-picker-limit="5"></select>
-            </details>
             <details class="version-category">
               <summary><span>待验收 PR</span><span id="versionPullCount" class="version-note"></span></summary>
               <label for="updatePull" class="visually-hidden">选择 PR</label>
               <select id="updatePull" data-picker-limit="5"></select>
               <div class="version-actions version-pr-actions">
                 <button id="mergeUpdate" type="button" disabled>合并 PR</button>
-                <button id="cleanupUpdate" type="button" disabled>清理已合并分支</button>
               </div>
             </details>
             <div class="version-actions">
@@ -154,6 +154,23 @@
               <button id="deployMain" type="button" disabled>部署最新 main</button>
               <button id="syncWorkspace" type="button" disabled>同步开发工作区</button>
             </div>
+            <div class="version-actions">
+              <button id="cleanupUpdate" type="button" disabled>清理已合并分支</button>
+            </div>
+            <details id="cleanupProgress" class="version-category" hidden>
+              <summary>分支清理记录</summary>
+              <p id="cleanupSummary" class="version-note"></p>
+              <progress id="cleanupProgressBar" aria-label="已处理的分支"></progress>
+              <ol id="cleanupBranches" class="deployment-stages"></ol>
+            </details>
+            <dialog id="cleanupConfirm" class="version-card" aria-labelledby="cleanupConfirmTitle">
+              <h2 id="cleanupConfirmTitle">确认清理已合并分支</h2>
+              <ul id="cleanupPlanBranches"></ul>
+              <form method="dialog" class="version-actions">
+                <button value="cancel" autofocus>取消</button>
+                <button value="confirm">确认清理</button>
+              </form>
+            </dialog>
             <details class="version-category">
               <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
               <div id="rollbackBackups" class="settings-list"></div>
@@ -871,6 +888,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=175"></script>
+  <script type="module" src="app.js?v=177"></script>
 </body>
 </html>

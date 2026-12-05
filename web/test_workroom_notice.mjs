@@ -31,29 +31,25 @@ function workroom() {
   };
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
     "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };", realm);
-  return { realm, notice: nodes.get("notice"), logs: realm.document.getElementById("logs") };
+  return { realm, notice: nodes.get("notice"), transcript: nodes.get("transcript") };
 }
 
-test("a subsequent reply removes a stale error banner and retains its diagnostic log", () => {
-  const { realm, notice, logs } = workroom();
+test("a blocking error remains visible in the transcript after a later reply", () => {
+  const { realm, notice, transcript } = workroom();
   realm.appendEvent({ type: "error", text: "模型服务返回 HTTP 404" });
-  assert.equal(notice.hidden, false);
   realm.appendEvent({ type: "delta", text: "恢复后的回复" });
   assert.equal(notice.hidden, true);
-  assert.equal(logs.children[0].textContent, "错误 · 模型服务返回 HTTP 404");
+  assert.equal(transcript.children[0].className, "workroom-blocker");
+  assert.equal(transcript.children[0].textContent, "模型服务返回 HTTP 404");
 });
 
-test("failure and unrelated request errors stay visible", () => {
+test("unrelated request errors stay visible after a task completes", () => {
   const { realm, notice } = workroom();
-  realm.appendEvent({ type: "error", text: "模型服务返回 HTTP 404" });
-  realm.appendEvent({ type: "status", text: "failed" });
-  assert.equal(notice.hidden, false);
   realm.displayError(new Error("提交失败"));
   realm.appendEvent({ type: "status", text: "completed" });
   assert.equal(notice.hidden, false);
   assert.equal(notice.children[0], "提交失败");
 });
-
 
 test("successful completion clears a reply recovery error even without text", () => {
   const { realm, notice } = workroom();

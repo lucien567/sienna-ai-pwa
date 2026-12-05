@@ -33,7 +33,12 @@ class MobileManagerSafetyTest(unittest.TestCase):
             with patch("server.mobile_manager.checkout_is_clean", return_value=True):
                 manager._deploy("test", {"kind": "pr", "number": 100}, None)
             manager._restore.assert_not_called()
-            self.assertEqual(manager.state["job"]["phase"], "failed")
+            job = manager.state["job"]
+            self.assertEqual(job["phase"], "failed")
+            self.assertEqual(job["failed_stage"], "service_stop")
+            self.assertEqual(job["stages"]["fetch"], "completed")
+            self.assertEqual(job["stages"]["service_stop"], "failed")
+            self.assertNotIn("checkout", job["stages"])
 
     def test_restore_requires_service_to_stop_before_checkout(self):
         from unittest.mock import Mock
@@ -94,6 +99,8 @@ class MobileManagerSafetyTest(unittest.TestCase):
                 call.install(), call.start(),
             ])
             self.assertEqual(manager.state["job"]["phase"], "restored")
+            self.assertEqual(manager.state["job"]["stages"]["health"], "failed")
+            self.assertEqual(manager.state["job"]["stages"]["restoring"], "completed")
             with closing(sqlite3.connect(database)) as connection:
                 self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone(), ("before",))
             self.assertEqual(settings.read_bytes(), b'{"fixture": true}')
@@ -296,6 +303,19 @@ class MobileManagerSafetyTest(unittest.TestCase):
 
 
 class MobileTargetsTest(unittest.TestCase):
+    def test_git_failure_reports_authentication_without_exposing_stderr(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.root = Path(".")
+        manager._env = Mock(return_value={})
+        manager.command_runner = Mock(return_value=subprocess.CompletedProcess(
+            [], 128, stdout=b"", stderr=b"fatal: could not read Username for https://private-token@github.com",
+        ))
+        with self.assertRaisesRegex(RuntimeError, r"^git：身份验证或访问权限失败（退出码 128）$"):
+            manager._git("fetch", "origin")
+
     def test_branch_timeout_does_not_hide_pull_requests(self):
         from subprocess import CompletedProcess
         from unittest.mock import Mock
@@ -480,7 +500,7 @@ class NativeVersionControlTest(unittest.TestCase):
         import json
 
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
+        manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
         manager._github_repo = Mock(return_value="owner/repo")
         sha = "a" * 40
         pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
@@ -499,29 +519,106 @@ class NativeVersionControlTest(unittest.TestCase):
                 manager.merge_pull(97, sha)
             self.assertEqual(manager._run.call_count, 1)
 
-    def test_workspace_sync_refuses_unique_head_before_checkout(self):
+    def test_workspace_sync_preserves_named_branch_with_unique_commit(self):
         from unittest.mock import Mock
         from contextlib import nullcontext
         from server.mobile_manager import MobileManager
+
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory)
+            git = lambda *args: subprocess.check_output(["git", *args], cwd=source, stderr=subprocess.DEVNULL).decode().strip()
+            git("init", "-b", "main")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "main")
+            main = git("rev-parse", "HEAD")
+            git("checkout", "-b", "development")
+            git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unique")
+            unique = git("rev-parse", "HEAD")
+
+            manager = MobileManager.__new__(MobileManager)
+            manager.root = source
+            manager.command_runner = subprocess.run
+            manager._env = Mock(return_value=os.environ.copy())
+            manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
+            manager._shared_checkout = Mock(return_value=source)
+            manager._fetch_main = Mock(return_value=main)
+
+            self.assertTrue(manager.sync_workspace(str(source))["ok"])
+            self.assertEqual(git("branch", "--show-current"), "main")
+            self.assertEqual(git("rev-parse", "development"), unique)
+
+    def test_dirty_workspace_names_blocking_files(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
-        manager._shared_checkout = Mock(return_value=Path("/example"))
-        manager._fetch_main = Mock(return_value="a" * 40)
-        manager._is_ancestor = Mock(return_value=False)
+        manager.local_source = Mock(return_value=Path("/work"))
+        manager._github_repo = Mock(return_value="owner/repo")
+        manager._git = Mock(side_effect=[
+            subprocess.CompletedProcess([], 0, stdout=b"/work\n"),
+            subprocess.CompletedProcess([], 0, stdout=b" M tracked.py\n?? new file.txt\n"),
+        ])
+        with self.assertRaisesRegex(RuntimeError, r"(?s)未提交修改.*tracked.py.*new file.txt"):
+            manager._shared_checkout("/work")
+
+    def test_batch_cleanup_plan_excludes_open_occupied_and_diverged_branches(self):
+        import json
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        main, merged, independent = ("a" * 40, "b" * 40, "c" * 40)
+        manager = MobileManager.__new__(MobileManager)
+        manager._shared_checkout = Mock(return_value=Path("/work"))
+        manager._github_repo = Mock(return_value="owner/repo")
+        manager._head = Mock(return_value=main)
+        manager.port = 18788
+        manager._is_ancestor = Mock(side_effect=lambda _source, revision, _main: revision != independent)
+        names = ["eligible", "open", "occupied", "diverged"]
+        outputs = [
+            f"{main}\trefs/heads/main\n" + "".join(f"{merged}\trefs/heads/{name}\n" for name in names),
+            "refs/heads/main\n", f"{main}\n",
+            f"refs/heads/diverged {independent}\n",
+            "branch refs/heads/occupied\n",
+        ]
+        manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs])
+        pulls = [
+            {"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
+             "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}
+            for name in names
+        ]
+        pulls.append({**pulls[1], "state": "open", "merged_at": None})
+        manager._run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([pulls]).encode()))
+        with patch("server.mobile_manager._health_probe", return_value=True):
+            _, plan = manager._cleanup_candidates("/work")
+        self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged}])
+
+    def test_batch_cleanup_reports_partial_result_and_rejects_changed_ref(self):
+        from contextlib import nullcontext
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._version_maintenance = lambda _label, **kwargs: nullcontext(kwargs["feedback"])
+        manager._save_state = Mock()
+        sha = "a" * 40
+        old = {"name": "merged", "local": None, "remote": sha}
+        changed = {"name": "changed", "local": sha, "remote": None}
+        manager._cleanup_candidates = Mock(return_value=(Path("/work"), [old]))
         manager._git = Mock()
-        manager._install_dependencies = Mock()
-        manager._start_service = Mock()
-        manager._wait_health = Mock(return_value=True)
-        with self.assertRaises(RuntimeError):
-            manager.sync_workspace("/example")
-        manager._git.assert_not_called()
+        feedback = {"branches": [{"name": row["name"], "status": "waiting"} for row in (old, changed)]}
+
+        manager._cleanup_confirmed("/work", [old, changed], feedback)
+
+        manager._git.assert_called_once_with("push", f"--force-with-lease=refs/heads/merged:{sha}",
+                                             "origin", ":refs/heads/merged", cwd=Path("/work"), timeout=60)
+        self.assertEqual([branch["status"] for branch in feedback["branches"]], ["completed", "failed"])
+        self.assertIn("分支状态已改变", feedback["branches"][1]["message"])
 
     def test_cleanup_refuses_nonmerged_or_cross_repository_pr(self):
         from unittest.mock import Mock
         from contextlib import nullcontext
         from server.mobile_manager import MobileManager
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
+        manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
         manager._shared_checkout = Mock()
         for pr in ({"merged": False}, {"merged": True, "head": {"repo": {"full_name": "other/repo"}}}):
             manager._pull_details = Mock(return_value=("owner/repo", "", pr))

@@ -727,8 +727,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.storage.history("retry-history", 0, 10)), 4)
 
     async def test_same_conversation_is_serial_and_other_conversations_run_in_parallel(self):
-        started = []
-        releases = {name: asyncio.Event() for name in ("one", "two", "other")}
+        started = {name: asyncio.Event() for name in ("one", "two", "other")}
+        releases = {name: asyncio.Event() for name in started}
 
         async def controlled_reply(conversation_id, message_id, _external, _attachments):
             text = next(
@@ -736,33 +736,26 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
                 for row in self.storage.history(conversation_id, 0, 20)
                 if row["id"] == message_id
             )
-            started.append(text)
+            started[text].set()
             await releases[text].wait()
             return f"done:{text}"
 
         self.coordinator.codex_reply = controlled_reply
-        await self.coordinator.submit("main", "sienna", "codex", "codex", "one", [])
-        await self.coordinator.submit("main", "sienna", "codex", "codex", "two", [])
-        await self.coordinator.submit("elsewhere", "sienna", "codex", "codex", "other", [])
-        for _ in range(20):
-            if "one" in started and "other" in started:
-                break
-            await asyncio.sleep(0.01)
+        try:
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "one", [])
+            await self.coordinator.submit("main", "sienna", "codex", "codex", "two", [])
+            await self.coordinator.submit("elsewhere", "sienna", "codex", "codex", "other", [])
+            await asyncio.wait_for(started["one"].wait(), timeout=5)
+            await asyncio.wait_for(started["other"].wait(), timeout=5)
+            self.assertFalse(started["two"].is_set())
 
-        self.assertIn("one", started)
-        self.assertIn("other", started)
-        self.assertNotIn("two", started)
-
-        releases["one"].set()
-        for _ in range(20):
-            if "two" in started:
-                break
-            await asyncio.sleep(0.01)
-        self.assertIn("two", started)
-        releases["two"].set()
-        releases["other"].set()
-        await self.coordinator.wait_idle("main")
-        await self.coordinator.wait_idle("elsewhere")
+            releases["one"].set()
+            await asyncio.wait_for(started["two"].wait(), timeout=5)
+        finally:
+            for release in releases.values():
+                release.set()
+            await asyncio.wait_for(self.coordinator.wait_idle("main"), timeout=5)
+            await asyncio.wait_for(self.coordinator.wait_idle("elsewhere"), timeout=5)
 
     async def test_reply_diagnostics_split_queue_provider_phases_and_reconnects(self):
         release = asyncio.Event()

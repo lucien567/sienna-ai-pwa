@@ -26,12 +26,10 @@ from server.integrations import ProviderError
 from server.workroom_agents import (
     agent_options, responses_available, responses_ca_file, responses_config, run_agent, write_private_json,
 )
-from server.workroom_tools import command_purpose
+from server.workroom_tools import command_purpose, session_command
 
 
 PREVIEW_BYTES = 128 * 1024
-HISTORY_EVENTS = 4000
-TURN_CHARS = 200_000
 IMAGE_LIMIT = 8 * 1024 * 1024
 IMAGE_TOTAL_LIMIT = 16 * 1024 * 1024
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -78,7 +76,13 @@ class Prompt(BaseModel):
 
 class Approval(BaseModel):
     allow: bool
+    remember: bool = False
     id: str = Field(min_length=1, max_length=64)
+
+
+class Answer(BaseModel):
+    id: str = Field(min_length=1, max_length=64)
+    answers: dict[str, str] = Field(max_length=20)
 
 
 @dataclass
@@ -87,6 +91,7 @@ class ActiveRun:
     approval: asyncio.Future | None = None
     approval_id: str | None = None
     command: str | None = None
+    questions: list[dict] | None = None
     task: asyncio.Task | None = None
 
 
@@ -124,8 +129,10 @@ class Workroom:
         self.responses_path = self.state_dir / "responses-credentials.json"
         self.private_paths = (self.state_dir, *(Path(path).resolve() for path in private_paths))
         self.active = {}
+        self.session_approvals = set()
         self.image_stores = {}
         self.mutation_lock = Lock()
+        self.workspace_busy = lambda: False
         self._init_lock = Lock()
         self._initialized = False
 
@@ -151,7 +158,11 @@ class Workroom:
                     columns = {row["name"] for row in db.execute("PRAGMA table_info(workroom_session)")}
                     if "channel" not in columns:
                         db.execute("ALTER TABLE workroom_session ADD COLUMN channel TEXT NOT NULL DEFAULT 'official'")
-                    db.execute("UPDATE workroom_session SET status = 'stopped' WHERE status = 'running'")
+                    interrupted = db.execute(
+                        "UPDATE workroom_session SET status = 'stopped' WHERE status IN ('running', 'stopping') RETURNING id"
+                    ).fetchall()
+                    for row in interrupted:
+                        self._append(db, row["id"], "status", "stopped")
                     db.commit()
                     self._initialized = True
             yield db
@@ -311,6 +322,7 @@ class Workroom:
                 raise HTTPException(409, "Workroom session is running")
             db.execute("DELETE FROM workroom_event WHERE session_id = ?", (session_id,))
             db.execute("DELETE FROM workroom_session WHERE id = ?", (session_id,))
+        self.session_approvals.discard(session_id)
         self.image_stores.pop(session_id, None)
         shutil.rmtree(self.state_dir / "images" / session_id, ignore_errors=True)
         return {"ok": True}
@@ -320,26 +332,27 @@ class Workroom:
             "UPDATE workroom_session SET cursor = cursor + 1 WHERE id = ? RETURNING cursor", (session_id,)
         ).fetchone()["cursor"]
         db.execute("INSERT INTO workroom_event VALUES (?, ?, ?, ?)", (session_id, cursor, kind, text))
-        if cursor > HISTORY_EVENTS:
-            db.execute(
-                "DELETE FROM workroom_event WHERE session_id = ? AND id <= ?", (session_id, cursor - HISTORY_EVENTS)
-            )
 
-    def _events(self, session_id: str, after: int, limit: int = HISTORY_EVENTS) -> list[dict]:
+    def _events(self, session_id: str, after: int, limit: int = -1) -> list[dict]:
         with self.db() as db:
             return [dict(row) for row in db.execute(
                 "SELECT id, type, text FROM workroom_event WHERE session_id = ? AND id > ? ORDER BY id LIMIT ?",
                 (session_id, after, limit),
             )]
 
-    def detail(self, session_id: str) -> dict:
+    def detail(self, session_id: str, after: int = 0) -> dict:
         session = self.session(session_id)
         run = self.active.get(session_id)
         session["pending_approval"] = (
-            {"id": run.approval_id, "command": run.command, "purpose": command_purpose(run.command)}
-            if run and run.approval_id else None
+            {"id": run.approval_id, "command": run.command, "purpose": command_purpose(run.command),
+             "can_remember": session_command(run.command) is not None}
+            if run and run.command and not run.approval.done() and not run.stop.is_set() else None
         )
-        session["events"] = self._events(session_id, 0)
+        session["pending_question"] = (
+            {"id": run.approval_id, "questions": run.questions}
+            if run and run.questions and not run.approval.done() and not run.stop.is_set() else None
+        )
+        session["events"] = self._events(session_id, after)
         return session
 
     def image_store(self, session_id):
@@ -390,11 +403,13 @@ class Workroom:
         if not self.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
         try:
+            if self.workspace_busy():
+                raise HTTPException(409, "开发工作间正在执行版本管理操作")
             with self.db() as db:
                 updated = db.execute("""
                     UPDATE workroom_session SET status = 'running'
                     WHERE id = ? AND NOT EXISTS (
-                        SELECT 1 FROM workroom_session WHERE project = ? AND status = 'running'
+                        SELECT 1 FROM workroom_session WHERE project = ? AND status IN ('running', 'stopping')
                     )
                 """, (session_id, session["project"]))
                 if not updated.rowcount:
@@ -443,19 +458,15 @@ class Workroom:
     async def _run(self, run: ActiveRun, session: dict, project: Path, prompt: str, allow_tools: bool, models, images, connection):
         session_id = session["id"]
         redact, partial_suffix = self._redactor(models, connection)
-        remaining = TURN_CHARS
         buffered = {}
 
         def store(kind, text):
-            nonlocal remaining
-            text = text[:min(remaining, 16000)]
-            remaining -= len(text)
             if text:
                 with self.db() as db:
                     self._append(db, session_id, kind, text)
 
         async def emit(kind, text):
-            if not text or remaining <= 0:
+            if not text:
                 return
             text = redact(buffered.pop(kind, "") + str(text))
             length = partial_suffix(text) if kind in {"delta", "log"} else 0
@@ -464,26 +475,49 @@ class Workroom:
                 text = text[:-length]
             store(kind, text)
 
-        async def approve(command):
-            if not allow_tools or run.stop.is_set() or run.approval:
-                return False
-            if len(command) > 16000 or redact(command) != command:
-                return False
+        async def approve(command=None, *, questions=None):
+            if run.stop.is_set() or run.approval:
+                return None
+            if questions:
+                kind = "question"
+                # Redact individual strings before serializing the request for history.
+                questions = [
+                    {**question, "question": redact(question["question"]),
+                     "options": [
+                         {"label": option["label"], "description": redact(option["description"])}
+                         for option in question["options"]
+                         if redact(option["label"]) == option["label"]
+                     ]}
+                    for question in questions
+                ]
+                payload = json.dumps(questions, ensure_ascii=False)
+            else:
+                if not allow_tools or not command or len(command) > 16000 or redact(command) != command:
+                    return False
+                if session_id in self.session_approvals and session_command(command):
+                    return True
+                kind, payload = "approval", command
             run.approval = asyncio.get_running_loop().create_future()
             run.approval_id = uuid.uuid4().hex
             run.command = command
+            run.questions = questions
             try:
                 with self.db() as db:
-                    self._append(db, session_id, "approval", command)
+                    self._append(db, session_id, kind, payload)
+                # An approval may be requested while the user is away. Keep it
+                # pending until the user decides or the run is stopped.
+                if kind == "approval":
+                    return await run.approval
                 return await asyncio.wait_for(run.approval, timeout=90)
             except TimeoutError:
-                return False
+                return None
             finally:
                 run.approval = None
                 run.approval_id = None
                 run.command = None
+                run.questions = None
                 with self.db() as db:
-                    self._append(db, session_id, "approval_result", "")
+                    self._append(db, session_id, kind + "_result", "")
 
         status = "failed"
         try:
@@ -500,9 +534,10 @@ class Workroom:
             status = "stopped"
             raise
         except Exception:
-            hint = ("请检查 Responses API 连接、额度及模型。" if session["channel"] == "responses"
-                    else "请检查 Codex 登录、模型及工作区权限。")
-            await emit("error", f"Codex 未能完成任务。{hint}")
+            if not run.stop.is_set():
+                hint = ("请检查 Responses API 连接、额度及模型。" if session["channel"] == "responses"
+                        else "请检查 Codex 登录、模型及工作区权限。")
+                await emit("error", f"Codex 未能完成任务。{hint}")
         finally:
             for kind, suffix in buffered.items():
                 store(kind, "[redacted]" if len(suffix) >= 4 else suffix)
@@ -512,23 +547,46 @@ class Workroom:
                 self._append(db, session_id, "status", status)
             self.active.pop(session_id, None)
 
-    def approve(self, session_id: str, request: Approval):
+    def _pending_interaction(self, session_id, interaction_id):
         self.session(session_id)
         run = self.active.get(session_id)
         if (not run or not run.approval or run.approval.done() or run.stop.is_set()
-                or request.id != run.approval_id):
-            raise HTTPException(409, "Workroom approval is no longer pending")
+                or interaction_id != run.approval_id):
+            raise HTTPException(409, "本次请求已结束")
+        return run
+
+    def approve(self, session_id: str, request: Approval):
+        run = self._pending_interaction(session_id, request.id)
+        if not run.command or (request.remember and (not request.allow or not session_command(run.command))):
+            raise HTTPException(409, "Workroom approval does not allow this decision")
+        if request.remember:
+            self.session_approvals.add(session_id)
         run.approval.set_result(request.allow)
+        return {"ok": True}
+
+    def answer(self, session_id: str, request: Answer):
+        run = self._pending_interaction(session_id, request.id)
+        questions = {question["id"]: question for question in run.questions or ()}
+        if (not questions or questions.keys() != request.answers.keys()
+                or any(not value.strip() or len(value) > 4000 or (
+                    questions[key]["options"] and not questions[key]["other"]
+                    and value not in {option["label"] for option in questions[key]["options"]}
+                ) for key, value in request.answers.items())):
+            raise HTTPException(422, "请回答本轮的所有问题")
+        run.approval.set_result(request.answers)
         return {"ok": True}
 
     def stop(self, session_id: str):
         session = self.session(session_id)
         run = self.active.get(session_id)
-        if run:
+        if run and not run.stop.is_set():
+            with self.db() as db:
+                db.execute("UPDATE workroom_session SET status = 'stopping' WHERE id = ?", (session_id,))
+                self._append(db, session_id, "status", "stopping")
             run.stop.set()
             if run.approval and not run.approval.done():
-                run.approval.set_result(False)
-        return {"status": "running" if run else session["status"]}
+                run.approval.set_result(None)
+        return {"status": "stopping" if run else session["status"]}
 
     async def shutdown(self):
         runs = list(self.active.items())
@@ -550,7 +608,7 @@ class Workroom:
                 after = event["id"]
                 yield f"id: {after}\ndata: {json.dumps(event, ensure_ascii=False)}\n\n"
             session = self.session(session_id)
-            if session["status"] != "running" and after >= session["cursor"]:
+            if session["status"] not in {"running", "stopping"} and after >= session["cursor"]:
                 return
             if not batch:
                 if clock() >= next_keepalive:
@@ -637,8 +695,8 @@ def workroom_router(workroom: Workroom) -> APIRouter:
         return await workroom.create(request)
 
     @router.get("/sessions/{session_id}")
-    async def detail(session_id: str):
-        return workroom.detail(session_id)
+    async def detail(session_id: str, after: int = Query(default=0, ge=0)):
+        return workroom.detail(session_id, after)
 
     @router.patch("/sessions/{session_id}")
     async def update(session_id: str, request: SessionUpdate):
@@ -691,6 +749,10 @@ def workroom_router(workroom: Workroom) -> APIRouter:
     @router.post("/sessions/{session_id}/stop")
     async def stop(session_id: str):
         return workroom.stop(session_id)
+
+    @router.post("/sessions/{session_id}/answer")
+    async def answer(session_id: str, request: Answer):
+        return workroom.answer(session_id, request)
 
     @router.post("/sessions/{session_id}/approval")
     async def approve(session_id: str, request: Approval):
