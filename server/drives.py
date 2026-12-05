@@ -2,7 +2,6 @@
 import copy
 import json
 import math
-import random
 import re
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
@@ -31,8 +30,7 @@ MOOD_ROWS = [
 ]
 DEFAULTS = {
     "drives": {k: dict(label=label, enabled=True, initial=initial, growth=growth,
-                       retreat=.05, freeze=k in {"possess","intimacy"}, thought_rate=.03,
-                       actions=[]) for k,label,initial,growth in DRIVE_ROWS},
+                       retreat=.05, freeze=k in {"possess","intimacy"}, thought_rate=.03) for k,label,initial,growth in DRIVE_ROWS},
     "moods": {k: dict(label=label, enabled=True, color="#A9BDCC", hot=k in {"fire","ache","jolt","yearn"},
                       links=links.split(), fallback=links.split()[0], stimulus=.03)
               for k,label,links in MOOD_ROWS},
@@ -52,21 +50,12 @@ DEFAULTS = {
     "fatigue_links":{"possess":.15,"solitude":.10},
     "timezone":"Asia/Shanghai", "night_start":0, "night_end":6,
     "fatigue_growth":.025, "fatigue_recovery":.08,
-    "high":.80, "low":.65, "candidate":.60, "gap":.15,
-    "stable_minutes":5, "max_elapsed_hours":12,
+    "high":.80, "low":.65, "max_elapsed_hours":12,
     "max_effect":.20, "round_effect":.30, "max_dimensions":3, "max_feels":3,
     "distill_recent_hours":3,
 }
 for action in DEFAULTS["actions"].values():
     action.setdefault("stimulate",{})
-
-for k,actions in {
-    "explore":["browse"],"reflection":["read","write","recall"],"social":["chat","call"],
-    "intimacy":["chat","call"],"duty":["chat","recall"],"possess":["chat","call"],
-    "boredom":["browse","read"],"solitude":["rest","read"],"attention":["chat","recall"],
-    "share":["share"],"grieve":["write","chat"],"anger":["write","chat"]
-}.items():
-    DEFAULTS["drives"][k]["actions"]=actions
 
 def clamp(x):
     return max(0.,min(1.,x))
@@ -102,10 +91,11 @@ def factors(values, allowed, low=0, high=1):
     return {k:number(v,low,high) for k,v in values.items()}
 
 def validate_config(value):
-    if not isinstance(value,dict) or set(value)-set(DEFAULTS):
+    legacy = {"candidate", "gap", "stable_minutes"}
+    if not isinstance(value,dict) or set(value)-set(DEFAULTS)-legacy:
         raise ValueError("未知状态配置")
     c=copy.deepcopy(DEFAULTS)
-    c.update(copy.deepcopy(value))
+    c.update(copy.deepcopy({k:v for k,v in value.items() if k not in legacy}))
     # Upgrade saved stage-8 configurations without replacing custom links.
     if isinstance(c["actions"],dict) and "recall" not in c["actions"]:
         c["actions"]["recall"]=copy.deepcopy(DEFAULTS["actions"]["recall"])
@@ -117,11 +107,11 @@ def validate_config(value):
     for k,v in c["drives"].items():
         ident(k)
         if not isinstance(v,dict): raise ValueError("驱动力无效")
-        v={"enabled":True,"initial":.20,"growth":0,"retreat":.05,"freeze":False,"thought_rate":.03,"actions":[],**v}
+        v={"enabled":True,"initial":.20,"growth":0,"retreat":.05,"freeze":False,"thought_rate":.03,**v}
         c["drives"][k]=dict(label=label(v.get("label")),enabled=flag(v["enabled"]),
             initial=number(v["initial"]),growth=number(v["growth"],0,.5),
             retreat=number(v["retreat"],.001,1),freeze=flag(v["freeze"]),
-            thought_rate=number(v["thought_rate"],0,.5),actions=links(v["actions"],c["actions"]))
+            thought_rate=number(v["thought_rate"],0,.5))
     allowed=set(c["drives"])|{"fatigue"}
     for k,v in c["moods"].items():
         ident(k)
@@ -150,11 +140,11 @@ def validate_config(value):
         raise ValueError("满足等级无效")
     try: ZoneInfo(c["timezone"])
     except (KeyError,TypeError,ValueError): raise ValueError("时区无效")
-    for k,lo,hi in [("night_start",0,23),("night_end",0,23),("stable_minutes",1,60),
+    for k,lo,hi in [("night_start",0,23),("night_end",0,23),
                     ("max_dimensions",1,12),("max_feels",1,12)]:
         if type(c[k]) is not int or not lo<=c[k]<=hi: raise ValueError("整数参数越界")
     for k,hi in [("fatigue_growth",1),("fatigue_recovery",1),("high",1),("low",1),
-                 ("candidate",1),("gap",1),("max_elapsed_hours",72),("max_effect",.5),
+                 ("max_elapsed_hours",72),("max_effect",.5),
                  ("round_effect",1),("distill_recent_hours",24)]:
         c[k]=number(c[k],0,hi)
     if not c["low"] < c["high"] or c["max_elapsed_hours"]<=0:
@@ -198,7 +188,9 @@ def schema(db):
 def load_state(db,c,now):
     schema(db)
     row=db.execute("SELECT payload FROM drive_state WHERE id=1").fetchone()
-    s=json.loads(row[0]) if row else dict(values={},retreating={},fatigue=0,updated_at=now.isoformat(),intent=None,intent_until=None)
+    s=json.loads(row[0]) if row else dict(values={},retreating={},fatigue=0,updated_at=now.isoformat())
+    s.pop("intent", None)
+    s.pop("intent_until", None)
     for k,v in c["drives"].items():
         s["values"].setdefault(k,v["initial"])
     return s
@@ -247,18 +239,19 @@ def advance(db,c,now):
     s["updated_at"]=max(then,now).isoformat()
     return s
 
-def pick_intent(s,c,now):
-    current=s.get("intent")
-    if s.get("intent_until") and parse_time(s["intent_until"])>now:
-        if current is None or (current["drive"] in active_drives(c) and current["action"] in c["drives"][current["drive"]]["actions"]):
-            return
-    scores={k:clamp(s["values"][k]+s["fatigue"]*c["fatigue_links"].get(k,0))
-            for k in active_drives(c) if c["drives"][k]["actions"]}
-    top=max(scores.values(),default=0)
-    candidates=[k for k,v in scores.items() if v>=c["candidate"] and top-v<=c["gap"]]
-    chosen=random.choices(candidates,weights=[scores[k] for k in candidates],k=1)[0] if candidates and sum(scores[k] for k in candidates)>0 else None
-    s["intent"]={"drive":chosen,"action":random.choice(c["drives"][chosen]["actions"])} if chosen else None
-    s["intent_until"]=(now+timedelta(minutes=c["stable_minutes"])).isoformat()
+def model_drive_state(state, config):
+    values = {
+        key: round(state["values"].get(key, config["drives"][key]["initial"]), 3)
+        for key in active_drives(config)
+    }
+    return {
+        "values": values,
+        "fatigue": round(state["fatigue"], 3),
+        "fatigue_effects": {
+            key: round(state["fatigue"] * factor, 3)
+            for key, factor in config["fatigue_links"].items() if key in values
+        },
+    }
 
 def receipt(db,source,now):
     return bool(db.execute("INSERT OR IGNORE INTO drive_receipts VALUES(?,?)",(source,now.isoformat())).rowcount)
@@ -320,7 +313,6 @@ def apply_feels(db,records,now,*,distill=False,reply_id=None):
         if reply_id is None or any(effects.values()):
             db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",
                        (source,now.isoformat(),json.dumps(effects)))
-    pick_intent(s,c,now)
     save_state(db,s)
 
 class DriveEngine:
@@ -339,7 +331,6 @@ class DriveEngine:
             s=advance(db,old,now_utc())
             db.execute("INSERT INTO app_preferences(key,value) VALUES('drive_registry',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(c,ensure_ascii=False),))
             db.execute("INSERT OR IGNORE INTO app_preferences(key,value) VALUES('drive_chat_effects_explicit','true')")
-            s["intent_until"]=None
             save_state(db,s)
         return c
     def reset_config(self):
@@ -360,7 +351,6 @@ class DriveEngine:
             c=config_from_db(db)
             now=now_utc()
             s=advance(db,c,now)
-            pick_intent(s,c,now)
             save_state(db,s)
             return s
     def complete(self,action,source,degree=None):
@@ -368,40 +358,7 @@ class DriveEngine:
         self.storage.initialize()
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            c=config_from_db(db)
-            now=now_utc()
-            s=advance(db,c,now)
-            entry=c["actions"].get(action)
-            if not entry or not receipt(db,"action:"+source,now): return s
-            before=dict(s["values"],fatigue=s["fatigue"])
-            allowed=set(active_drives(c))|{"fatigue"}
-            satisfy=dict(entry["satisfy"])
-            # Optional model assessment is only applied to an independently confirmed action.
-            if action=="chat" and isinstance(degree,dict):
-                level=degree.get("level")
-                keys=degree.get("drives")
-                if isinstance(level,str) and level in c["satisfaction_levels"] and isinstance(keys,list):
-                    keys=list(dict.fromkeys(k for k in keys if isinstance(k,str) and k in active_drives(c)))[:c["max_dimensions"]]
-                    for k in keys:
-                        satisfy[k]=c["satisfaction_levels"][level]
-            for k,v in entry.get("stimulate",{}).items():
-                if k in allowed: change(s,k,v)
-            for field, mapping in (("satisfy",satisfy),("inhibit",entry["inhibit"])):
-                for k,f in mapping.items():
-                    if k in allowed:
-                        value=s["fatigue"] if k=="fatigue" else s["values"][k]
-                        change(s,k,value*(f-1))
-            # Cross links are proportional to actual satisfaction, not to a mere intention.
-            for k in satisfy:
-                if k not in c["drives"] or k not in allowed: continue
-                drop=max(0,before[k]-s["values"][k])
-                for other,mult in c["cross"].get(k,{}).items():
-                    if other in allowed: change(s,other,drop*mult)
-            effects={k:(s["fatigue"] if k=="fatigue" else s["values"][k])-v for k,v in before.items()}
-            if action!="chat" or any(effects.values()):
-                db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",(action+":"+source,now.isoformat(),json.dumps(effects)))
-            save_state(db,s)
-            return s
+            return complete_action(db, action, source, now_utc(), degree)
     def events(self):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -416,9 +373,43 @@ class DriveEngine:
                 "参考关系（不是强制映射）："+json.dumps({k:{"label":v["label"],"links":v["links"]} for k,v in c["moods"].items() if v["enabled"]},ensure_ascii=False)
                 +"；驱动力："+json.dumps({k:v["label"] for k,v in c["drives"].items() if v["enabled"]},ensure_ascii=False)
                 +"。例：尴尬想解释可增加 social，尴尬于亲昵可增加 intimacy；愉快交流可降低 anger。"
-                +"当前行动倾向只是参考，不是指令；不得声称完成未实际发生的行动。"
                 +'若实际交流使某些驱动力获得明显满足，可追加一次 <satisfy>{"level":"light","drives":["social"]}</satisfy>；等级 light/medium/full，最多三个当前启用维度。仅评价已经发生的真实交流，不评价想象或未完成行动；没有则不输出。后台整理不使用 satisfy。 ')
 
+
+def complete_action(db, action, source, now, degree=None):
+    c=config_from_db(db)
+    s=advance(db,c,now)
+    entry=c["actions"].get(action)
+    if not entry or not receipt(db,"action:"+source,now): return s
+    before=dict(s["values"],fatigue=s["fatigue"])
+    allowed=set(active_drives(c))|{"fatigue"}
+    satisfy=dict(entry["satisfy"])
+    # Optional model assessment is only applied to an independently confirmed action.
+    if action=="chat" and isinstance(degree,dict):
+        level=degree.get("level")
+        keys=degree.get("drives")
+        if isinstance(level,str) and level in c["satisfaction_levels"] and isinstance(keys,list):
+            keys=list(dict.fromkeys(k for k in keys if isinstance(k,str) and k in active_drives(c)))[:c["max_dimensions"]]
+            for k in keys:
+                satisfy[k]=c["satisfaction_levels"][level]
+    for k,v in entry.get("stimulate",{}).items():
+        if k in allowed: change(s,k,v)
+    for mapping in (satisfy, entry["inhibit"]):
+        for k,f in mapping.items():
+            if k in allowed:
+                value=s["fatigue"] if k=="fatigue" else s["values"][k]
+                change(s,k,value*(f-1))
+    # Cross links are proportional to actual satisfaction, not to a mere intention.
+    for k in satisfy:
+        if k not in c["drives"] or k not in allowed: continue
+        drop=max(0,before[k]-s["values"][k])
+        for other,mult in c["cross"].get(k,{}).items():
+            if other in allowed: change(s,other,drop*mult)
+    effects={k:(s["fatigue"] if k=="fatigue" else s["values"][k])-v for k,v in before.items()}
+    if action!="chat" or any(effects.values()):
+        db.execute("INSERT INTO drive_events(source,occurred_at,effects) VALUES(?,?,?)",(action+":"+source,now.isoformat(),json.dumps(effects)))
+    save_state(db,s)
+    return s
 
 def parse_satisfaction(text):
     match=re.search(r"<satisfy>(.*?)</satisfy>",text,re.S)

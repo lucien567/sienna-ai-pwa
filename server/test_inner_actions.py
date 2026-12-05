@@ -90,3 +90,112 @@ class InnerActionTests(unittest.TestCase):
         reopened = ActionService(ChatStorage(self.storage.path), None)
         self.assertEqual({row["source"]: row["status"] for row in reopened.list()["intents"]},
                          {"queued": "cancelled", "running": "cancelled", "other": "pending"})
+
+    def test_state_hook_judges_all_enabled_drives_once_and_can_choose_no_action(self):
+        from unittest.mock import AsyncMock, patch
+        from server.drives import DriveEngine
+
+        registry = DriveEngine(self.storage).config()
+        for key in ("social", "reflection"):
+            registry["drives"][key]["initial"] = .75
+        registry["drives"]["anger"]["enabled"] = False
+        DriveEngine(self.storage).save_config(registry)
+        # Set values explicitly because saving settings keeps existing drive state.
+        with self.storage._database() as db:
+            db.execute("DELETE FROM drive_state")
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        hook = service.settings()["hooks"][0]
+        service.save_settings({"allow_night": True, "hooks": [
+            {**hook, "id": "one", "drive": "social"},
+            {**hook, "id": "two", "drive": "reflection", "delay_minutes": 2},
+        ]})
+
+        at = datetime.now(timezone.utc)
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+        generate.assert_not_awaited()
+        with patch("server.inner_actions.now", return_value=at+timedelta(minutes=2)):
+            asyncio.run(service.tick())
+            asyncio.run(service.tick())
+        generate.assert_awaited_once()
+        prompt = generate.call_args.args[0]
+        self.assertIn('"social": 0.75', prompt)
+        self.assertIn('"reflection": 0.75', prompt)
+        self.assertNotIn('"anger":', prompt)
+        self.assertIn('"hook_ids": ["one", "two"]', prompt)
+        self.assertEqual(generate.call_args.args[2]["model_provider"], "follow")
+        records = service.list()
+        self.assertEqual(sum(row["status"] == "skipped" for row in records["intents"]), 1)
+        self.assertEqual(records["receipts"], [])
+        self.assertEqual(DriveEngine(self.storage).events(), [])
+
+    def test_deferred_intent_can_change_ability_and_survives_no_action_decision(self):
+        from unittest.mock import AsyncMock, patch
+
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        generate = AsyncMock(side_effect=[
+            '{"decision":"defer","action":"recall","reason":"稍后查找"}',
+            '{"decision":"none"}',
+            '{"decision":"cancel","reason":"不再需要"}',
+        ])
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "decision_interval": 1, "daily_limit": 3})
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            intent_id = enqueue(db, source="chosen", conversation_id="main", action="write",
+                                reason="先考虑随记", trigger={"autonomous": True},
+                                earliest_at=stamp(at), expires_at=stamp(at+timedelta(hours=1)), at=at)
+
+        for minutes, expected in enumerate(("pending", "pending", "cancelled")):
+            with patch("server.inner_actions.now", return_value=at+timedelta(minutes=minutes)):
+                asyncio.run(service.tick())
+            row, = service.list()["intents"]
+            self.assertEqual((row["id"], row["action"], row["status"]), (intent_id, "recall", expected))
+
+        self.assertEqual(generate.await_count, 3)
+        self.assertEqual(service.list()["receipts"], [])
+
+    def test_fixed_event_hook_cannot_switch_ability(self):
+        from unittest.mock import AsyncMock
+
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "回复", [], reply_status="succeeded")
+        generate = AsyncMock(return_value='{"decision":"execute","action":"recall","body":"词"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [
+            {"id":"fixed", "type":"event", "event":"reply", "action":"write"},
+        ]})
+        with self.assertLogs("server.inner_actions", "WARNING"):
+            asyncio.run(service.tick())
+        generate.assert_awaited_once()
+        intent, = service.list()["intents"]
+        self.assertEqual((intent["action"], intent["status"]), ("write", "failed"))
+        self.assertEqual(service.list()["receipts"], [])
+
+    def test_chat_deferral_cannot_outlive_its_source_reply(self):
+        from unittest.mock import AsyncMock, patch
+        from server.inner_actions import chat_action_context, settle_chat_intent
+
+        service = ActionService(self.storage, AsyncMock())
+        service.save_settings({"allow_night": True, "hooks": [], "decision_interval": 1})
+        self.storage.bind_conversation("chat-old", "codex", "codex")
+        user = self.storage.save_message("chat-old", "sienna", "codex", "user", "原话", [])
+        reply = self.storage.save_message("chat-old", "lucien", "codex", "assistant", "回复", [],
+                                          reply_to_message_id=user["id"], reply_status="succeeded")
+        offered = chat_action_context(self.storage, "chat-old")
+        decision = '<intent>{"decision":"defer","action":"write"}</intent>'
+        settle_chat_intent(self.storage, reply, decision, offered)
+        settle_chat_intent(self.storage, reply, decision, offered)
+        row, = service.list()["intents"]
+        self.assertEqual(row["status"], "pending")
+
+        self.storage.delete_conversation("chat-old")
+        self.storage.save_message("main", "sienna", "codex", "user", "另一个会话", [])
+        with patch("server.inner_actions.now", return_value=datetime.now(timezone.utc)+timedelta(minutes=2)):
+            asyncio.run(service.tick())
+        service.generate.assert_not_awaited()
+        row, = service.list()["intents"]
+        self.assertEqual(row["status"], "cancelled")
+        self.assertEqual(service.list()["receipts"], [])

@@ -371,6 +371,27 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
         self.assertEqual(self.memory.grown, [])
 
+    async def test_chat_decides_internal_action_in_the_same_reply(self):
+        from server.inner_actions import ActionService, reply_receipts
+
+        calls = []
+
+        async def codex_reply(_conversation, _message, external, _attachments):
+            calls.append(external["application_context"])
+            return {"text": '继续聊天<intent>{"decision":"execute","action":"write","body":"这句让我想起了海岸。"}</intent>'}
+
+        self.coordinator.codex_reply = codex_reply
+        await self.coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
+        await self.coordinator.wait_idle("main")
+
+        self.assertEqual(len(calls), 1)
+        self.assertIn("capabilities", calls[0])
+        rows = self.storage.history("main", 0, 10)
+        self.assertEqual(rows[-1]["text"], "继续聊天")
+        actions = ActionService(self.storage, None).list()
+        self.assertEqual([note["body"] for note in actions["notes"]], ["这句让我想起了海岸。"])
+        self.assertIn("write", {row["action"] for row in reply_receipts(self.storage, rows[-1]["id"])})
+
     async def test_chat_action_reports_feel_and_satisfaction_separately(self):
         from datetime import datetime, timezone
 
