@@ -15,7 +15,7 @@ from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.integrations import ProviderError, native_grow_receipt
-from server.reading import reading_model_context
+from server.reading import split_turn_context as _split_turn_context
 from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
@@ -115,18 +115,6 @@ def _reading_event_text(turn_context: str) -> str:
     if _READING_EVENT_MARKER not in turn_context:
         return ""
     return turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
-
-
-def _split_turn_context(turn_context: str) -> tuple[str, str]:
-    value = turn_context.strip()
-    if not value:
-        return "", ""
-    if value.startswith("【共读真实 Sienna 事件】"):
-        return "", value
-    if value.startswith("【共读室应用上下文】") and "\n书名：" in value:
-        application, quoted = value.split("\n书名：", 1)
-        return application.strip(), reading_model_context("书名：" + quoted).strip()
-    return value, ""
 
 
 class ReplyCoordinator:
@@ -647,7 +635,8 @@ class ReplyCoordinator:
                 "estimated_input_tokens": projection_diagnostics.get("estimated_input_tokens"),
                 **{field: projection_diagnostics[field] for field in (
                     "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
-                    "uncovered_messages", "context_fingerprints",
+                    "uncovered_messages", "context_fingerprints", "request_system_chars",
+                    "request_tool_names", "request_attempt",
                 ) if field in projection_diagnostics},
                 **{field: chat_usage[field] for field in USAGE_FIELDS},
                 "cache_hit_percent": cache_percent,
@@ -819,7 +808,10 @@ class ReplyCoordinator:
                     voice_instruction = self.voice_service.instructions(conversation_id)
                 except Exception:
                     _LOG.warning("Voice settings unavailable; continuing text reply")
-            application_context, quoted_context = _split_turn_context(strip_legacy_reading_recall(turn_context))
+            clean_turn_context = strip_legacy_reading_recall(turn_context)
+            application_context, quoted_context = _split_turn_context(clean_turn_context)
+            api_rules, api_quoted = _split_turn_context(clean_turn_context, for_api=True)
+            offers_chat_actions = memory_eligible and not independent_auto and source_sender_id == "sienna"
             active_thoughts = []
             drive_config = DRIVE_DEFAULTS
             drive_context = ''
@@ -835,7 +827,7 @@ class ReplyCoordinator:
                     active_thoughts = await asyncio.to_thread(ThoughtPool(self.storage).list)
                 except Exception:
                     _LOG.warning("Thought pool unavailable", exc_info=True)
-            if memory_eligible and not independent_auto and source_sender_id == "sienna":
+            if offers_chat_actions:
                 try:
                     offered_actions = await asyncio.to_thread(chat_action_context, self.storage, conversation_id)
                 except Exception:
@@ -849,8 +841,7 @@ class ReplyCoordinator:
                 {key: row[key] for key in ("id", "body", "keywords", "drive", "intensity", "state")}
                 for row in active_thoughts
             ], ensure_ascii=False)) if thought_rules else ""
-            application_parts = (
-                (application_context, ""),
+            leading_parts = (
                 (clock_rule, clock),
                 (
                     "Conversation headers beginning [message_id= are internal metadata. "
@@ -861,7 +852,8 @@ class ReplyCoordinator:
                 ("在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "", ""),
                 (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
                 (drive_context, drive_data),
-                (action_rules, action_data),
+            )
+            trailing_parts = (
                 (INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
                 (thought_rules, thought_data),
                 (
@@ -870,9 +862,14 @@ class ReplyCoordinator:
                     if bridge_reason == "user_note" else "", "",
                 ),
             )
+            application_parts = ((application_context, ""), *leading_parts, (action_rules, action_data), *trailing_parts)
             application_context = "\n\n".join(filter(None, (
                 clock + rule if data == clock else "\n".join(filter(None, (rule.rstrip("\n"), data)))
                 for rule, data in application_parts
+            )))
+            api_application = "\n\n".join(filter(None, (
+                api_rules, *(rule.rstrip("\n") for rule, _ in (*leading_parts, *trailing_parts)),
+                chat_action_rules(availability_required=True) if offers_chat_actions else "",
             )))
             external = {
                 "personalization": self.storage.get_custom_instructions(),
@@ -881,11 +878,12 @@ class ReplyCoordinator:
                 "xinchao_session": session_result,
                 "xinchao_now": now_result,
                 "application_context": application_context,
-                "api_application_context": "\n\n".join(rule.rstrip("\n") for rule, _ in application_parts if rule),
+                "api_application_context": api_application,
                 "turn_data": "\n\n".join(filter(None, (
                     clock, drive_data, "本轮可用行动和已有意图：\n" + action_data if action_data else "", thought_data,
                 ))),
                 "quoted_context": quoted_context,
+                "api_quoted_context": api_quoted,
                 "_context_prepared_observer": context_prepared,
                 "_submission_observer": submission_attempted,
                 "_projection_observer": projection_prepared,
@@ -967,6 +965,9 @@ class ReplyCoordinator:
                         ),
                         "xinchao_now": {} if use_projection else now_result,
                         "application_context": "" if use_projection else application_context,
+                        "api_application_context": api_application,
+                        "turn_data": external["turn_data"],
+                        "api_quoted_context": api_quoted,
                         "quoted_context": "" if use_projection else quoted_context,
                         "history": [] if use_projection else prior,
                         "attachments": vision_attachments if use_projection else attachments,

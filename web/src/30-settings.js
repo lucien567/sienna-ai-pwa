@@ -1740,10 +1740,13 @@ async function refreshReplyDiagnostics() {
         ["未覆盖消息数（含当前消息）", usageNumber(item.uncovered_messages)],
         ["输入字符", usageNumber(item.input_chars)],
         ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+        ["完成回复的请求序号", usageNumber(item.request_attempt)],
+        ["系统指令字符数", usageNumber(item.request_system_chars)],
+        ["工具", Array.isArray(item.request_tool_names) ? item.request_tool_names.join("、") || "无" : "未记录"],
       ]) fields.append(usageField(label, value));
       for (const [key, label] of Object.entries({
         instructions: "系统指令", tools: "工具定义", summary: "摘要", history: "历史",
-        turn_context: "当轮背景", current_message: "当前消息",
+        turn_context: "当轮背景", current_message: "当前消息", tool_continuation: "工具续调",
       })) {
         const fingerprint = item.context_fingerprints?.[key];
         if (fingerprint) fields.append(usageField(`${label}指纹`, fingerprint));

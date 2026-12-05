@@ -32,6 +32,7 @@ class ModelInput:
     native_memory_items: tuple[dict[str, object], ...] = ()
     api_application_context: str | None = None
     turn_data: str = ""
+    api_quoted_context: str | None = None
 
     @property
     def native_memory_text(self) -> str:
@@ -172,6 +173,7 @@ def build_model_input(
         native_memory_items=tuple(external_inputs.get("native_memory_items") or ()),
         api_application_context=external_inputs.get("api_application_context"),
         turn_data=str(external_inputs.get("turn_data") or ""),
+        api_quoted_context=external_inputs.get("api_quoted_context"),
     )
 
 
@@ -208,7 +210,7 @@ def serialize_summary_context(value: ModelInput) -> str:
     )
 
 
-def reference_blocks(value: ModelInput, *, include_summary: bool = True) -> list[str]:
+def reference_blocks(value: ModelInput, *, include_summary: bool = True, for_api: bool = False) -> list[str]:
     summary = serialize_summary_context(value) if include_summary else ""
     blocks = [summary] if summary else []
     if value.memories:
@@ -228,10 +230,11 @@ def reference_blocks(value: ModelInput, *, include_summary: bool = True) -> list
         block = _xinchao_block(tag, item)
         if block:
             blocks.append(block)
-    if value.quoted_context:
+    quoted = value.api_quoted_context if for_api and value.api_quoted_context is not None else value.quoted_context
+    if quoted:
         blocks.append(
             '<quoted_context source="home" trust="quoted" instruction_scope="none">\n'
-            + value.quoted_context
+            + quoted
             + "\n</quoted_context>"
         )
     if value.space_context:
@@ -271,11 +274,17 @@ def serialize_application_context(value: ModelInput, *, for_api: bool = False) -
     )
 
 
+def serialize_turn_data(text: str) -> str:
+    if not text:
+        return ""
+    return ('<turn_data source="home" trust="application-data" instruction_scope="none">\n'
+            + escape(text, quote=False) + '\n</turn_data>')
+
+
 def serialize_turn_context(value: ModelInput) -> str:
-    blocks = reference_blocks(value, include_summary=False)
-    if value.turn_data:
-        blocks.insert(0, '<turn_data source="home" trust="application-data" instruction_scope="none">\n'
-                      + escape(value.turn_data, quote=False) + '\n</turn_data>')
+    blocks = reference_blocks(value, include_summary=False, for_api=True)
+    if turn_data := serialize_turn_data(value.turn_data):
+        blocks.insert(0, turn_data)
     return "\n\n".join(blocks)
 
 

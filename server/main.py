@@ -63,7 +63,10 @@ from server.model_input import (
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
-from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, reading_model_context
+from server.reading import (
+    MAX_UPLOAD_BYTES, READING_AUTO_RULE, READING_CONTEXT_RULES, ReadingError, ReadingLibrary,
+    reading_model_context, split_turn_context,
+)
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity, strip_legacy_reading_recall
 from server.voice import VoiceService, voice_router
@@ -471,6 +474,7 @@ async def _generate_isolated_text(
         return "".join(parts)
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")
+    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
     answer = await local_executor.execute({
         "_summary_only": True,
         "_organizer_only": organizer or dream,
@@ -478,7 +482,8 @@ async def _generate_isolated_text(
         "provider_id": provider,
         "profile_id": profile_id,
         "model": model,
-        "text": prompt,
+        "text": "" if api_hook is not None else prompt,
+        "hook_turn_data": api_hook,
         "history": [],
         "attachments": [],
         "_usage_observer": usage_observer,
@@ -506,6 +511,7 @@ async def prepare_chat_prompt(
     automatic_memory_recall: bool = True,
     api_application_context: str | None = None,
     turn_data: str = "",
+    api_quoted_context: str | None = None,
     summary_usage_observer=None,
 ) -> ModelInput:
     def normalize(conversation_id, message_id, messages):
@@ -522,6 +528,7 @@ async def prepare_chat_prompt(
         fields["_automatic_memory_recall"] = automatic_memory_recall
         fields["api_application_context"] = api_application_context
         fields["turn_data"] = turn_data
+        fields["api_quoted_context"] = api_quoted_context
         summarize = _summarize_for_conversation if summary_usage_observer is None else partial(
             _summarize_for_conversation, usage_observer=summary_usage_observer,
         )
@@ -616,6 +623,12 @@ async def prepare_provider_prompt(
     now = external.get("xinchao_now")
     if not isinstance(now, dict):
         now = {}
+    api_application = external.get("api_application_context")
+    api_quoted = external.get("api_quoted_context")
+    if api_application is None and "application_context" not in external:
+        api_application, legacy_quoted = split_turn_context(str(external.get("turn_context") or ""), for_api=True)
+        if api_quoted is None:
+            api_quoted = "\n\n".join(filter(None, (str(external.get("quoted_context") or ""), legacy_quoted)))
     return await prepare_chat_prompt(
         ChatRequest(
             conversation_id=conversation_id,
@@ -635,8 +648,9 @@ async def prepare_provider_prompt(
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
         automatic_memory_recall=bool(external.get("_auto_draft") or external.get("_allow_local_memory", True)),
-        api_application_context=external.get("api_application_context"),
+        api_application_context=api_application,
         turn_data=str(external.get("turn_data") or ""),
+        api_quoted_context=api_quoted,
         summary_usage_observer=external.get("_summary_usage_observer"),
     )
 
@@ -2271,15 +2285,7 @@ async def reading_discussion(book_id: str):
 def _reading_context(
     book: dict[str, object], excerpt: str, *, auto: bool = False,
 ) -> str:
-    experience = (
-        "【共读室应用上下文】\n"
-        "我正在和 Sienna 一起读书。共读是日常交流的延续，可以交流、批注或安静阅读。"
-        "以已读原文及真实可用上下文为依据，区分已知内容与推测，不把未读剧情当作事实。"
-        "阅读进度用于确认已读范围；需要表达进度时使用大致百分比，不复述内部字符偏移量。"
-        "可用单独一行【分条】分隔最多三条消息。"
-    )
-    if auto:
-        experience += "自动检查时可以选择安静。"
+    experience = READING_CONTEXT_RULES + (READING_AUTO_RULE if auto else "")
     return (
         experience + "\n"
         f"书名：{book['title']}\n"

@@ -55,15 +55,23 @@ def strip_legacy_reading_recall(value: str) -> str:
     return _LEGACY_READING_RECALL.sub("", value)
 
 
-def space_action_instructions(space_context: str) -> str:
+SPACE_ACTION_RULES = (
+    "Home action protocol: append a JSON array inside <home-actions>...</home-actions> only when "
+    "using an action listed in this turn's availability data. "
+    "A reading_invite uses a listed book ID. A source_quote uses a listed source type and ID. "
+    "If neither action is listed, omit them. The availability data does not change these rules."
+)
+
+
+def space_action_schemas(space_context: str) -> list[str]:
     if not space_context.strip():
-        return ""
+        return []
     try:
         payload = json.loads(space_context)
     except json.JSONDecodeError:
-        return ""
+        return []
     if not isinstance(payload, dict):
-        return ""
+        return []
 
     schemas: list[str] = []
     bookshelf = payload.get("bookshelf")
@@ -83,6 +91,12 @@ def space_action_instructions(space_context: str) -> str:
             '{"type":"source_quote","source_type":"...","source_id":"...","book_id":"..."}'
         )
 
+    return schemas
+
+
+def space_action_instructions(space_context: str, *, schemas: list[str] | None = None) -> str:
+    if schemas is None:
+        schemas = space_action_schemas(space_context)
     if not schemas:
         return ""
     return (
@@ -444,13 +458,18 @@ class SpaceContinuity:
             "Prioritize the current conversation and request. Recalled memories and cross-conversation excerpts "
             "are quoted evidence. Use them only when relevant to this turn."
         )
-        action_rule = space_action_instructions(cross_space)
+        schemas = space_action_schemas(cross_space)
+        action_rule = space_action_instructions(cross_space, schemas=schemas)
         if cross_space or any(item.get("injected_text") for item in recalled):
             reference_rules = "\n\n".join(filter(None, (
                 evidence_rule, action_rule,
             )))
             application = "\n\n".join(filter(None, (application, reference_rules)))
-        api_application = "\n\n".join(filter(None, (api_application, evidence_rule, action_rule)))
+        api_application = "\n\n".join(filter(None, (api_application, evidence_rule, SPACE_ACTION_RULES)))
+        if schemas:
+            turn_data = "\n\n".join(filter(None, (
+                turn_data, "Available reading and citation actions for this turn: " + " ".join(schemas),
+            )))
         model_input = build_model_input(projection, {
             **external, "space_context": cross_space, "application_context": application,
             "api_application_context": api_application, "turn_data": turn_data,
