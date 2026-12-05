@@ -228,7 +228,7 @@ def build_preview_environment(source, preview_root, data_root, port, relay_secre
         "HOME": str(isolated_home), "SIENNA_MANAGER_APP_ROOT": str(root / "code"),
         "SIENNA_MOBILE_HOME": str(root), "SIENNA_DATA_DIR": str(data_root),
         "SIENNA_DB_PATH": str(Path(data_root) / "relay.db"),
-        "SIENNA_MOBILE_LOCAL_PORT": str(port), "WORKROOM_PROJECTS_ROOT": str(root / "projects"),
+        "SIENNA_MOBILE_LOCAL_PORT": str(port), "WORKROOM_PROJECT_ROOT": str(root / "code"),
         "RELAY_SECRET": relay_secret, "READING_MCP_TOKEN": reading_token,
         "SIENNA_PREVIEW_ACTIVITY_FILE": str(activity),
     }

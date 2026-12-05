@@ -197,7 +197,7 @@ if _MOBILE_PORT and (_WORKROOM_PROJECTS_ROOT or _WORKROOM_PROJECT_ROOT):
 
     workroom = Workroom(
         _DATA_ROOT / "workroom",
-        Path(_WORKROOM_PROJECTS_ROOT) if _WORKROOM_PROJECTS_ROOT else None,
+        Path(_WORKROOM_PROJECTS_ROOT) if _WORKROOM_PROJECTS_ROOT and not _WORKROOM_PROJECT_ROOT else None,
         local_executor,
         single_project=Path(_WORKROOM_PROJECT_ROOT) if _WORKROOM_PROJECT_ROOT else None,
         private_paths=(_DATA_ROOT, storage.path, _UPLOAD_ROOT),
