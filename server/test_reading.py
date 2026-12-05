@@ -45,7 +45,7 @@ class ReadingModelProgressTest(unittest.TestCase):
         self.assertIn("阅读进度：约 4%", quoted)
         self.assertNotIn("9535/203499", quoted)
         self.assertIn(excerpt, quoted)
-        self.assertIn("默认不在自然对话中报数", application)
+        self.assertIn("需要表达进度时使用大致百分比", application)
 
 
 class ReadingLibraryTest(unittest.TestCase):
@@ -342,10 +342,9 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(args[4], "这段你怎么看？")
         self.assertIn("已读原文", args[6])
         self.assertIn("我正在和 Sienna 一起读书", args[6])
-        self.assertIn("只以当前已读内容和真实可用上下文为基础", args[6])
-        self.assertIn("可以自然猜测后续", args[6])
-        self.assertIn("不要把推测或未读剧情说成已知事实", args[6])
-        self.assertNotIn("不猜测或剧透后续章节", args[6])
+        self.assertIn("以已读原文及真实可用上下文为依据", args[6])
+        self.assertIn("区分已知内容与推测", args[6])
+        self.assertIn("不把未读剧情当作事实", args[6])
         self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_cross_book_retrieval_context_is_evidence_only(self):
@@ -384,7 +383,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("【已读原文开始】", args[4])
             self.assertNotIn("UNREAD_SECRET", args[4])
             self.assertIn("已读原文", args[6])
-            self.assertIn("不把每页留言当作目标", args[6])
+            self.assertIn("自动检查时可以选择安静", args[6])
             self.assertNotIn("UNREAD_SECRET", args[6])
 
     async def test_annotation_auto_comment_uses_notes_and_preserves_selected_provider(self):
@@ -411,9 +410,7 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("【已读原文开始】", args[4])
         self.assertNotIn("quote 必须逐字复制", args[4])
         self.assertNotIn("annotation_id 必须来自", args[4])
-        self.assertIn("不把每页留言当作目标", args[6])
-        self.assertIn("不强制提问", args[6])
-        self.assertIn("亲昵称呼", args[6])
+        self.assertIn("自动检查时可以选择安静", args[6])
         self.assertIn("【共读真实 Sienna 事件】", args[6])
         self.assertIn("她这样做公平吗？", args[6])
         self.assertIn("已读原文", args[6])

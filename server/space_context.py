@@ -412,7 +412,7 @@ class SpaceContinuity:
         if previous:
             try:
                 elapsed = max(0, int((datetime.fromisoformat(str(current["created_at"])) - datetime.fromisoformat(str(previous["created_at"]))).total_seconds()))
-                application += "\n距本会话上一次用户消息约 " + str(elapsed) + " 秒。"
+                application += "\n距本会话 Sienna 上一次发消息约 " + str(elapsed) + " 秒。"
             except (ValueError, TypeError, KeyError):
                 pass
         if cross_space or any(item.get("injected_text") for item in recalled):

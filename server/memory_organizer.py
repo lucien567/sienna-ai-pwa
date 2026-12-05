@@ -18,8 +18,14 @@ from server.memory_tags import emit_instructions
 
 
 _LOG = logging.getLogger(__name__)
-DEFAULT_ORGANIZER_RULES = (
+_PREVIOUS_DEFAULT_ORGANIZER_RULES = (
     "保留可长期复用的重要经历、双方明确表达的偏好、变化及真实原话。"
+    "保留发生背景和时间，区分亲历、转述、猜测和讨论方案。"
+    "只记录有原始证据支持的内容，不推断情绪、动机或承诺。"
+)
+DEFAULT_ORGANIZER_RULES = (
+    "记录与 Sienna 的共同经历、日常细节、双方明确表达的偏好、变化及真实原话。"
+    "补充尚未记录的内容，避免重复。"
     "保留发生背景和时间，区分亲历、转述、猜测和讨论方案。"
     "只记录有原始证据支持的内容，不推断情绪、动机或承诺。"
 )
@@ -50,7 +56,11 @@ class OrganizerPlanError(ValueError):
 
 
 def organizer_settings(storage) -> dict:
-    return {**DEFAULT_ORGANIZER_SETTINGS, **storage.memory_organizer_settings()}
+    settings = {**DEFAULT_ORGANIZER_SETTINGS, **storage.memory_organizer_settings()}
+    # Upgrade only the unmodified old default; preserve customized rules.
+    if settings["rules"] == _PREVIOUS_DEFAULT_ORGANIZER_RULES:
+        settings["rules"] = DEFAULT_ORGANIZER_RULES
+    return settings
 
 
 class MemoryOrganizer:
@@ -298,7 +308,7 @@ class MemoryOrganizer:
         drive_instructions = await asyncio.to_thread(engine.instructions)
         historical_policy = "\n历史追赶：这些都是过去的互动。保留原始时间和来源，不能把历史情绪当成当前状态；不输出核心操作，不写梦境或念头，不输出 drive_effects。仅补记有证据的经历、感受和知识。actions 必须为空。\n" if catchup else ""
         async with asyncio.timeout(90):
-            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台蒸馏：普通记忆只使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合同期自己已经写下的感受和记忆，延续原来的语气，不重新编造当时的感受。避免重复已有记忆。没有值得补记的内容可以不输出标签。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + historical_policy + json.dumps(inputs, ensure_ascii=False),
+            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台整理：普通记忆使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合真实互动及同期已写记忆，补充尚未记录的内容，不重新编造当时的感受，不重复已有记忆。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + historical_policy + json.dumps(inputs, ensure_ascii=False),
                                          conversation_id, settings)
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
         records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
