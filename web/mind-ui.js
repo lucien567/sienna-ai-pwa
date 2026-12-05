@@ -58,7 +58,53 @@ export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,o
       return title+" · "+(lines.join("\n")||"状态无明显变化");
     }
     return typeof p.result==="string"?p.result:JSON.stringify(p);}
- async function actions(){const root=document.querySelector("#mindActions");root.replaceChildren(el("p","mind-caption","正在读取行动…"));try{const r=await center("actions");root.replaceChildren(el("h3","","意图与历史"));for(const x of r.intents){const c=card(label(x.action)+" · "+label(x.status),x.reason+"\n"+(x.topic||""),formatTime(x.earliest_at)+" 至 "+formatTime(x.expires_at));if(x.result)c.append(el("p","mind-caption",x.result));if(x.status==="pending")c.append(button("取消意图",async()=>{try{await center("actions/"+x.id+"/cancel","POST");actions();}catch(e){c.append(el("p","mind-caption",e.message));}}));root.append(c);}if(!r.intents.length)root.append(el("p","mind-caption","暂无意图"));root.append(el("h3","","随记"));for(const n of r.notes)root.append(card("随记",n.body,formatTime(n.created_at)));root.append(el("h3","","实际回执"));for(const x of r.receipts)root.append(card(label(x.action),receiptText(x),formatTime(x.created_at)));}catch(e){root.replaceChildren(el("p","mind-caption",e.message));}}
+ async function actions() {
+  const root = document.querySelector("#mindActions");
+  root.replaceChildren(el("p", "mind-caption", "正在读取行动…"));
+  try {
+    const records = await center("actions");
+    root.replaceChildren(el("h3", "", "意图"));
+    if (records.quota) {
+      const {remaining, limit, resets_at} = records.quota;
+      root.append(el("p", "mind-caption", `今日决策剩余 ${remaining} / ${limit} · ${formatTime(resets_at)} 重置`));
+    }
+    const states = {pending: "待决策", running: "模型决策中"};
+    for (const intent of records.intents) {
+      const entry = card(`#${intent.id} · ${label(intent.action)} · ${states[intent.status] || label(intent.status)}`,
+        [intent.reason, intent.topic].filter(Boolean).join("\n"), `创建于 ${formatTime(intent.created_at)} · ${formatTime(intent.expires_at)} 到期`);
+      if (intent.result) entry.append(el("p", "mind-caption", intent.result));
+      if (intent.status === "pending") entry.append(button("取消意图", async () => {
+        try { await center(`actions/${intent.id}/cancel`, "POST"); actions(); }
+        catch (error) { entry.append(el("p", "mind-caption", error.message)); }
+      }));
+      root.append(entry);
+    }
+    if (!records.intents.length) root.append(el("p", "mind-caption", "暂无意图"));
+    root.append(el("h3", "", "模型决策"));
+    const decisions = {running: "调用中", skipped: "主动跳过", deferred: "主动延后", cancelled: "主动取消",
+      execute: "选择执行", failed: "技术失败", unrecorded: "旧记录"};
+    for (const decision of records.decisions || []) {
+      const entry = card(`意图 #${decision.intent_id} · ${decisions[decision.status]}`, decision.reason || decision.error,
+        [formatTime(decision.occurred_at), decision.provider_id, decision.connection_name || decision.provider_host,
+          decision.model].filter(Boolean).join(" · "));
+      if (decision.usage || decision.response_excerpt) {
+        const details = el("details", "mind-config-section");
+        details.append(el("summary", "", "调用详情"));
+        if (decision.usage) details.append(el("pre", "memory-text", JSON.stringify(decision.usage, null, 2)));
+        if (decision.response_excerpt) details.append(el("pre", "memory-text", decision.response_excerpt));
+        entry.append(details);
+      }
+      if (decision.execution && decision.execution.status !== "succeeded") {
+        entry.append(el("p", "mind-caption", `执行结果 · ${label(decision.execution.status)} · ${decision.execution.result}`));
+      }
+      root.append(entry);
+    }
+    root.append(el("h3", "", "随记"));
+    for (const note of records.notes) root.append(card("随记", note.body, formatTime(note.created_at)));
+    root.append(el("h3", "", "实际执行回执"));
+    for (const receipt of records.receipts) root.append(card(label(receipt.action), receiptText(receipt), formatTime(receipt.created_at)));
+  } catch (error) { root.replaceChildren(el("p", "mind-caption", error.message)); }
+ }
  function insideCard(x){const d=el("details","mind-inside");d.append(el("summary","","Inside · "+label(x.mark)),el("p","",x.body));return d;}
  function actionFooter(message){const d=el("details","mind-action-footer");d.append(el("summary","","Action"));d.addEventListener("toggle",async()=>{if(!d.open||d.dataset.loaded)return;try{const r=await center("actions/reply/"+message.id);d.querySelectorAll("p").forEach(x=>x.remove());for(const x of r.items)d.append(el("p","mind-caption",receiptText(x)));if(r.items.length)d.dataset.loaded="1";else d.append(el("p","mind-caption","暂无已记录的操作"));}catch(e){d.append(el("p","mind-caption",e.message));}});return d;}
  function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}

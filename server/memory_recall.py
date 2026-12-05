@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import datetime, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 from html import escape
+from http.client import IncompleteRead
 import json
 from math import isfinite, sqrt
 from time import monotonic
 import re
+from urllib.error import HTTPError, URLError
 from server.memory_tags import near_duplicate
 
 from server.context_projection import estimate_text_tokens
@@ -18,6 +21,30 @@ RECALL_POOL_PER_ROUTE = 24
 RRF_RANK_CONSTANT = 60
 LEXICAL_MIN_RELEVANCE = 0.75
 RERANK_MIN_RELEVANCE = 0.75
+INDEX_RETRY_DELAYS = (15, 30, 60, 120, 240)
+
+
+@dataclass
+class IndexRun:
+    key: str
+    batch_size: int = 24
+    failures: int = 0
+    retry_at: datetime | None = None
+    error: str | None = None
+    last_success_at: str | None = None
+    prefer_history: bool = False
+
+
+def index_error(error) -> tuple[str, bool]:
+    if isinstance(error, URLError) and isinstance(error.reason, (TimeoutError, IncompleteRead)):
+        error = error.reason
+    if isinstance(error, IncompleteRead):
+        return "IncompleteRead：服务商响应读取不完整", True
+    if isinstance(error, TimeoutError):
+        return "TimeoutError：向量请求超时", True
+    if isinstance(error, HTTPError):
+        return f"HTTP {error.code}：服务商拒绝向量请求", False
+    return f"{type(error).__name__}：向量请求或索引写入失败", False
 
 DEFAULT_RECALL_SETTINGS = {
     "enabled": True,
@@ -166,16 +193,16 @@ class MemoryRecall:
         self.storage = storage
         self.model = model
         self.index_key = index_key
+        self._index_lock = asyncio.Lock()
         self._index_running = None
-        self._index_failure = None
-        self._index_last_success = None
+        self._index_run = None
 
     @staticmethod
-    async def _by(deadline, function, *args):
+    async def _by(deadline, function, *args, **kwargs):
         async with asyncio.timeout_at(deadline):
-            return await function(*args)
+            return await function(*args, **kwargs)
 
-    async def _vectors(self, route, key, generation, rows, request, query, deadline):
+    async def _vectors(self, route, key, generation, rows, request, query, deadline, *, persist=True):
         cached = {}
         missing = [row for row in rows if not row["vector"]][:RECALL_POOL_PER_ROUTE]
         queries = [request, query] if request != query else [request]
@@ -188,7 +215,7 @@ class MemoryRecall:
             vector = vectors[index]
             cached[row["id"]] = vector
             entries.append((row["id"], row["updated_at"], row["content"], vector))
-        if entries:
+        if entries and persist:
             await self._by(deadline, asyncio.to_thread, self.storage.save_memory_vectors, key, entries, generation)
         return vectors[0], vectors[len(queries) - 1], cached
 
@@ -197,73 +224,118 @@ class MemoryRecall:
         key = self.index_key(route)
         return (f"{key}:{generation}" if generation else key), generation
 
-    async def index_status(self) -> dict:
+    async def _index_configuration(self):
         route = (await asyncio.to_thread(recall_settings, self.storage))["embedding"]
-        key = error = None
-        if route:
-            try:
-                key, _ = await asyncio.to_thread(self._index_identity, route)
-            except Exception as exc:
-                error = f"无法读取向量连接（{type(exc).__name__}）"
+        if not route:
+            return None, None, 0, None
+        try:
+            key, generation = await asyncio.to_thread(self._index_identity, route)
+            return route, key, generation, None
+        except Exception as error:
+            return route, None, 0, f"无法读取向量连接（{type(error).__name__}）"
+
+    async def index_status(self) -> dict:
+        route, key, _, error = await self._index_configuration()
         counts, history = await asyncio.gather(
             asyncio.to_thread(self.storage.memory_index_counts, key),
             asyncio.to_thread(self.storage.history_index_counts, key),
         )
-        if self._index_failure and self._index_failure[0] == key:
-            error = self._index_failure[1]
+        run = self._index_run if self._index_run and self._index_run.key == key else None
+        retry_at = run.retry_at if run else None
+        error = error or (run.error if run else None)
         status = "unconfigured"
         if route:
-            status = ("running" if key and self._index_running == key else "failed" if error
+            status = ("running" if key and self._index_running == key else "waiting_retry" if retry_at else "failed" if error
                       else "pending" if counts["pending"] or history["pending"] or history["preparing"]
                       else "ready")
-        last_success = self._index_last_success
         return {**counts, "history": history, "status": status, "error": error,
-                "model": route["model"] if route else None,
-                "last_success_at": last_success[1] if last_success and last_success[0] == key else None}
+                "model": route.get("model") if route else None,
+                "retry_at": retry_at.isoformat() if retry_at else None,
+                "last_success_at": run.last_success_at if run else None}
+
+    async def index_listing(self, kind, page, *, query="", status="", conversation_id=""):
+        route, key, _, _ = await self._index_configuration()
+        if kind == "breath":
+            return await asyncio.to_thread(self.storage.memory_index_listing, key, bool(route), query, status, page)
+        listing = await asyncio.to_thread(self.storage.history_index_listing, key, bool(route), conversation_id, page)
+        if conversation_id:
+            for item in listing["items"]:
+                item["reply_ids"] = json.loads(item["reply_ids"])
+        return listing
+
+    def retry_index(self) -> None:
+        if self._index_run is not None:
+            self._index_run.failures = 0
+            self._index_run.retry_at = self._index_run.error = None
 
     async def rebuild_index(self) -> None:
         await asyncio.to_thread(self.storage.reset_memory_index)
-        self._index_failure = self._index_last_success = None
+        self._index_run = None
 
     async def refresh_index(self) -> int:
-        route = (await asyncio.to_thread(recall_settings, self.storage))["embedding"]
-        if not route or self.index_key is None or self.model is None:
-            await asyncio.to_thread(self.storage.discard_dirty_history_segments)
+        if self._index_lock.locked():
             return 0
-        key, generation = await asyncio.to_thread(self._index_identity, route)
-        self._index_running = key
-        try:
-            pending, history = await asyncio.gather(
-                asyncio.to_thread(self.storage.pending_memory_vectors, key, 12),
-                asyncio.to_thread(self.storage.pending_history_vectors, key, 12),
-            )
-            batch = pending + history
-            if batch:
-                raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in batch]}, 20)
-                vectors = _response_vectors(raw, len(batch))
-                await asyncio.to_thread(self.storage.save_memory_vectors, key, [
-                    (row["id"], row["updated_at"], row["content"], vectors[i]) for i, row in enumerate(pending)
-                ], generation)
-                if history:
-                    await asyncio.to_thread(
-                        self.storage.save_history_vectors, key,
-                        [(row, vectors[len(pending) + index]) for index, row in enumerate(history)], generation,
-                    )
-                self._index_last_success = (key, datetime.now(timezone.utc).isoformat())
-            self._index_failure = None
-            return len(batch)
-        except asyncio.CancelledError:
-            self._index_failure = (key, "向量索引任务超时或中断")
-            raise
-        except Exception as error:
-            self._index_failure = (key, f"向量索引失败（{type(error).__name__}）")
-            raise
-        finally:
-            self._index_running = None
+        async with self._index_lock:
+            route, key, generation, _ = await self._index_configuration()
+            if not route:
+                self._index_run = None
+                await asyncio.to_thread(self.storage.refresh_history_segments)
+            if not key or self.model is None:
+                return 0
+            run = self._index_run
+            if run is None or run.key != key:
+                run = self._index_run = IndexRun(key)
+            if run.error and (not run.retry_at or datetime.now(timezone.utc) < run.retry_at):
+                return 0
+            size = run.batch_size
+            self._index_running = key
+            try:
+                pending, history = await asyncio.gather(
+                    asyncio.to_thread(self.storage.pending_memory_vectors, key, (size + 1) // 2),
+                    asyncio.to_thread(self.storage.pending_history_vectors, key, max(1, size // 2)),
+                )
+                if size == 1 and pending and history:
+                    if run.prefer_history:
+                        pending = []
+                    else:
+                        history = []
+                    run.prefer_history = not run.prefer_history
+                batch = pending + history
+                size = len(batch)
+                if batch:
+                    async with asyncio.timeout(22):
+                        raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in batch]}, 20)
+                    vectors = _response_vectors(raw, size)
+                    if pending:
+                        await asyncio.to_thread(self.storage.save_memory_vectors, key, [
+                            (row["id"], row["updated_at"], row["content"], vectors[index])
+                            for index, row in enumerate(pending)
+                        ], generation)
+                    if history:
+                        await asyncio.to_thread(
+                            self.storage.save_history_vectors, key,
+                            [(row, vectors[len(pending) + index]) for index, row in enumerate(history)], generation,
+                        )
+                    run.last_success_at = datetime.now(timezone.utc).isoformat()
+                run.failures = 0
+                run.error = run.retry_at = None
+                return size
+            except Exception as error:
+                run.error, transient = index_error(error)
+                run.retry_at = None
+                if transient:
+                    run.batch_size = max(1, size // 2)
+                    if run.failures < len(INDEX_RETRY_DELAYS):
+                        run.retry_at = datetime.now(timezone.utc) + timedelta(seconds=INDEX_RETRY_DELAYS[run.failures])
+                        run.failures += 1
+                        return 0
+                raise
+            finally:
+                self._index_running = None
 
-    def _history_matches(self, key, generation, message_id, current, contextual, minimum, excluded):
+    def _history_matches(self, key, generation, message_id, current, contextual, minimum, excluded, as_of):
         ranked = []
-        for row in self.storage.history_vector_rows(key, generation, message_id):
+        for row in self.storage.history_vector_rows(key, generation, message_id, as_of=as_of):
             ids = [reply_id for reply_id in json.loads(row["reply_ids"]) if reply_id not in excluded]
             if not ids:
                 continue
@@ -278,15 +350,23 @@ class MemoryRecall:
             for reply_id in ids
         }
 
+    async def test_recall(self, conversation_id: str, query: str, *, history_matches=None, as_of=None) -> dict:
+        preview = {}
+        diagnostics, *_ = await self.recall(conversation_id, query, [], preview=preview, history_matches=history_matches,
+                                            history_as_of=as_of)
+        return {"status": diagnostics["retrieval_status"], "error": diagnostics["last_error"],
+                "elapsed_ms": diagnostics["retrieval_ms"], **preview}
+
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
-                     history_message_id=None, history_matches=None, history_excluded=()) -> list[dict]:
+                     history_message_id=None, history_matches=None, history_excluded=(), preview=None,
+                     history_as_of=None) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
             options = await self._by(loop.time() + 1, asyncio.to_thread, recall_settings, self.storage)
         except Exception as error:
             return [recall_diagnostic("failed", round((monotonic() - started) * 1000), [type(error).__name__])]
-        if not options["enabled"]:
+        if not options["enabled"] and preview is None:
             return []
         timeout = options["timeout_ms"] / 1000
         deadline = loop.time() + max(0, timeout - (monotonic() - started))
@@ -310,6 +390,8 @@ class MemoryRecall:
         errors: list[str] = []
         embedding = options["embedding"]
         vector_minimum = options["min_relevance"]
+        preview_similarities = {}
+        search_history = history_message_id is not None or history_as_of is not None
 
         def keyword_scores(rows):
             matches = {}
@@ -330,17 +412,21 @@ class MemoryRecall:
 
         async def full_text_matches():
             try:
+                if preview is not None:
+                    return await self._by(search_deadline, asyncio.to_thread, self.storage.breath_lexical_hits,
+                                          terms, read_only=True)
                 return await self._by(search_deadline, asyncio.to_thread, self.storage.breath_lexical_hits, terms)
             except Exception as error:
                 errors.append("全文索引：" + type(error).__name__)
                 return {}
 
         async def semantic_matches(key, generation, rows):
-            if not key or (not rows and history_message_id is None):
+            if not key or (not rows and not search_history):
                 return {}
             try:
                 request_vector, query_vector, vectors = await self._vectors(
                     embedding, key, generation, rows, request or query, query, search_deadline,
+                    persist=preview is None,
                 )
                 matches = {}
                 for row in rows:
@@ -349,14 +435,16 @@ class MemoryRecall:
                         current_similarity = _cosine(request_vector, vector)
                         contextual_similarity = _cosine(query_vector, vector)
                         similarity = max(current_similarity, .9 * contextual_similarity + .1 * current_similarity)
+                        if preview is not None:
+                            preview_similarities[row["id"]] = similarity
                         if similarity >= vector_minimum:
                             matches[row["id"]] = similarity
-                if history_message_id is not None and history_matches is not None:
+                if search_history and history_matches is not None:
                     try:
                         history_matches.update(await self._by(
                             search_deadline, asyncio.to_thread, self._history_matches,
                             key, generation, history_message_id, request_vector, query_vector,
-                            vector_minimum, history_excluded,
+                            vector_minimum, history_excluded, history_as_of,
                         ))
                     except Exception as error:
                         errors.append("历史向量：" + type(error).__name__)
@@ -430,6 +518,7 @@ class MemoryRecall:
                 continue
             candidates.append(row)
 
+        recalled = candidates
         rerank_scores = {}
         if reranker and candidates:
             try:
@@ -498,6 +587,16 @@ class MemoryRecall:
                 "injected_text": injected,
                 "was_truncated": bool(text and text != row["content"]),
             })
+        if preview is not None:
+            selection = {int(item["source_id"]): rank for rank, item in enumerate(
+                (item for item in items if item["selection_status"] == "selected"), start=1)}
+            preview.update(scope=options["scope"], items=[{
+                "id": row["id"], "content": row["content"], "title": row["title"],
+                "source_space": row["source_space"], "source_conversation_id": row["source_conversation_id"],
+                "source_message_ids": row["source_message_ids"], "occurred_at": row["occurred_at"],
+                "vector_similarity": preview_similarities.get(row["id"]),
+                "rerank_score": rerank_scores.get(row["id"]), "selected_rank": selection.get(row["id"]),
+            } for row in recalled])
         if errors:
             status = "partial" if items else "timeout" if any("超时" in error or error.endswith("TimeoutError") for error in errors) else "failed"
         else:

@@ -10,7 +10,7 @@
   <link rel="manifest" href="manifest.webmanifest?v=68">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=145">
+  <link rel="stylesheet" href="app.css?v=146">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -184,7 +184,7 @@
         <section class="settings-section connection-hub hidden" data-settings-category="connections">
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
-            <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>当前对话模型、API 连接、本机接入</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>对话、向量和重排模型</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-memory-shortcut="recall"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-memory-shortcut="organizer"><span class="connection-service-icon" aria-hidden="true">≡</span><span><strong>记忆整理</strong><small>整理规则与运行记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
@@ -242,9 +242,16 @@
         </section>
         <section class="settings-section model-settings hidden" data-settings-category="model">
           <h2>模型管理</h2>
+          <div class="memory-tabs" data-cp-group aria-label="模型用途">
+            <button data-model-kind="llm" type="button" aria-pressed="true">对话模型</button>
+            <button data-model-kind="embedding" type="button" aria-pressed="false">向量模型</button>
+            <button data-model-kind="reranker" type="button" aria-pressed="false">重排模型</button>
+          </div>
           <div class="model-manager-panel">
-            <h3>当前对话使用</h3>
+            <h3 id="modelCurrentTitle">当前对话使用</h3>
             <div id="modelCurrentSummary" class="model-current-summary" aria-live="polite"></div>
+            <button id="disableRecallModel" class="secondary-button hidden" type="button">停用此用途模型</button>
+            <p id="modelSelectionStatus" class="muted" role="status"></p>
           </div>
           <div class="model-manager-panel">
             <details id="modelProfilesDrawer" class="model-config-drawer" open>
@@ -271,6 +278,7 @@
                 <p id="chatModelMessage" class="muted" role="status"></p>
               </fieldset>
               <fieldset id="apiFields" class="hidden">
+                <label id="apiSharedConnectionRow" class="hidden">API 连接<select id="apiSharedConnection"></select></label>
                 <details id="apiConnectionFields" class="model-config-drawer">
                   <summary>API 连接设置</summary>
                   <label>连接名称<input id="apiConnectionName" maxlength="120"></label>
@@ -282,7 +290,7 @@
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
                 <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
-                <label>模型用途<select id="apiModelKind">
+                <label>模型用途（可纠正旧分类）<select id="apiModelKind">
                   <option value="llm">对话、摘要和自动整理</option>
                   <option value="embedding">向量检索</option>
                   <option value="reranker">重排</option>
@@ -547,10 +555,44 @@
           <progress id="historyIndexProgress" max="1" value="0" aria-label="历史原话索引进度"></progress>
           <p id="historyIndexCounts" class="muted"></p>
           <div class="memory-panel-actions">
-            <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试索引</button>
+            <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试缺失索引</button>
             <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>重建索引</button>
-            <button data-memory-target="recall" type="button" class="secondary-button">向量模型设置</button>
+            <button data-memory-connections="embedding" type="button" class="secondary-button">向量模型设置</button>
           </div>
+          <div class="memory-panel-actions">
+            <button data-memory-target="index-breath" type="button" class="secondary-button">Breath 记忆</button>
+            <button data-memory-target="index-history" type="button" class="secondary-button">历史原话</button>
+            <button data-memory-target="recall-test" type="button" class="secondary-button">检索测试</button>
+          </div>
+        </section>
+        <section class="memory-panel hidden" data-memory-page="index-breath">
+          <form id="breathIndexSearch" class="memory-index-controls" autocomplete="off">
+            <label>搜索 Breath 记忆<input type="search" name="query" maxlength="200" placeholder="标题或正文"></label>
+            <label>索引状态<select name="status">
+              <option value="">全部状态</option><option value="indexed">已索引</option><option value="pending">待索引</option>
+              <option value="stale">旧索引</option><option value="unconfigured">未配置向量</option>
+            </select></label>
+            <button class="secondary-button" type="submit">搜索</button>
+          </form>
+          <p id="breathIndexNotice" class="muted" role="status"></p>
+          <div id="breathIndexItems" class="memory-index-list"></div>
+          <nav id="breathIndexPages" class="memory-panel-actions memory-index-pages" aria-label="Breath 索引分页"></nav>
+        </section>
+        <section class="memory-panel hidden" data-memory-page="index-history">
+          <div class="memory-panel-actions"><button id="historyIndexBack" class="secondary-button hidden" type="button">返回会话列表</button></div>
+          <p id="historyIndexNotice" class="muted" role="status"></p>
+          <div id="historyIndexItems" class="memory-index-list"></div>
+          <nav id="historyIndexPages" class="memory-panel-actions memory-index-pages" aria-label="历史索引分页"></nav>
+        </section>
+        <section class="memory-panel hidden" data-memory-page="recall-test">
+          <p class="muted">输入查询预览实际召回结果。使用云端检索模型时，测试也会调用该服务。</p>
+          <form id="memoryRecallTestForm" autocomplete="off">
+            <label>检索范围参照<select name="conversation"><option value="main">主会话</option></select></label>
+            <label>测试查询<input type="search" name="query" maxlength="600" required></label>
+            <button type="submit" class="secondary-button">运行检索测试</button>
+          </form>
+          <p id="memoryRecallTestStatus" class="muted" role="status"></p>
+          <div id="memoryRecallTestItems" class="memory-index-list"></div>
         </section>
         <section class="memory-panel hidden" data-memory-page="transfer">
           <section class="memory-transfer-card">
@@ -888,6 +930,6 @@
 
   <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
   <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=181"></script>
+  <script type="module" src="app.js?v=182"></script>
 </body>
 </html>

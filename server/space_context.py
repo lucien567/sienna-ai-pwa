@@ -491,15 +491,18 @@ class SpaceContinuity:
             })
         return model_input
 
-    def context(self, conversation_id: str, current_message_id: int, query: str, *,
-                reading_query: str = "", semantic=None, exchanges=None, excluded_ids=()) -> str:
-        current = self.storage.message_by_id(current_message_id)
+    def context(self, conversation_id: str, current_message_id: int | None, query: str, *,
+                reading_query: str = "", semantic=None, exchanges=None, excluded_ids=(),
+                preview_at=None, preview=None) -> str:
+        current = ({"conversation_id": conversation_id, "created_at": preview_at, "text": query} if preview_at
+                   else self.storage.message_by_id(current_message_id))
         if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
             return ""
         previous = [
-            item for item in self.storage.history_before(conversation_id, current_message_id, 6)
+            item for item in self.storage.history_before(conversation_id, current_message_id or 2**63 - 1, 6)
             if item.get("reply_status") == "succeeded" and self.visible_text(item) not in {"", "[SKIP]"}
         ]
+        search_options = {"as_of": preview_at, "conversation_id": conversation_id} if preview_at else {}
         excluded = set(excluded_ids) | {item["id"] for item in previous}
         prior = previous[-1] if previous else None
         reading = conversation_id.startswith("reading-")
@@ -544,17 +547,19 @@ class SpaceContinuity:
         semantic = semantic or {}
         lexical = exchanges
         if lexical is None:
-            lexical = self.storage.search_history_exchanges(current_message_id, list(dict.fromkeys(terms + reading_terms)))
+            lexical = self.storage.search_history_exchanges(current_message_id, list(dict.fromkeys(terms + reading_terms)),
+                                                            **search_options)
         indexed = {reply["id"]: reply for reply in lexical}
         vector_messages = [key for key in semantic if isinstance(key, int)]
         if vector_messages:
             try:
                 indexed.update((reply["id"], reply) for reply in self.storage.search_history_exchanges(
-                    current_message_id, [], vector_messages,
+                    current_message_id, [], vector_messages, **search_options,
                 ))
             except Exception as error:
                 _LOG.warning("history_vector_sources_failed error=%s", type(error).__name__)
         ranked = []
+        vector_scores = {}
         for reply in indexed.values():
             is_reading = reply["conversation_id"].startswith("reading-")
             keywords = reading_terms if is_reading else terms
@@ -568,10 +573,13 @@ class SpaceContinuity:
             vector = semantic.get(reply["id"], 0)
             if score >= 2 or vector:
                 ranked.append((score / (score + 4) + vector + .05 * (requested_space == space), reply["id"], sources))
+                if preview is not None:
+                    vector_scores.update((str(source["source_id"]), semantic.get(reply["id"])) for source in sources)
 
         bridge = []
         if can_continue and (external_cue or local_score < 4):
-            for reply in self.storage.search_history_exchanges(current_message_id, [], recent_cutoff=recent_cutoff.isoformat()):
+            for reply in self.storage.search_history_exchanges(current_message_id, [], recent_cutoff=recent_cutoff.isoformat(),
+                                                               **search_options):
                 if prior and not external_cue and reply["id"] <= prior["id"]:
                     continue
                 sources = sources_for(reply, [])
@@ -579,7 +587,9 @@ class SpaceContinuity:
                     bridge = sources
                     break
 
-        related = [source for _, _, sources in sorted(ranked, reverse=True)[:2] for source in sources]
+        ranked.sort(reverse=True)
+        related = [source for _, _, sources in ranked[:2] for source in sources]
+        reading_sources = []
         vector_notes = {key: score for key, score in semantic.items() if isinstance(key, str)}
         if reading_terms or vector_notes:
             reading_sources = self.reading.related(
@@ -587,8 +597,10 @@ class SpaceContinuity:
                 query + "\n" + reading_query, limit=4, include_discussion=False,
                 include_current_notes=True, current_position=positions.get(conversation_id),
                 as_of=str(current["created_at"]), semantic=vector_notes,
+                **({"read_only": True} if preview_at else {}),
             )
-            related.extend({**item, "source_type": item["type"], "space": "reading"} for item in reading_sources)
+            reading_sources = [{**item, "source_type": item["type"], "space": "reading"} for item in reading_sources]
+            related.extend(reading_sources)
 
         seen = set()
         seen_text = set()
@@ -609,8 +621,21 @@ class SpaceContinuity:
                 budget -= tokens
             return result
 
+        bridge_candidates = bridge
         related = select(related)
         bridge = [] if related else select(bridge)
+        if preview is not None:
+            selected = {(source["source_type"], str(source["source_id"])): rank
+                        for rank, source in enumerate([*related, *bridge], 1)}
+            unique = set()
+            for source in [*(source for _, _, sources in ranked[:24] for source in sources), *reading_sources, *bridge_candidates]:
+                kind, source_id = source["source_type"], str(source["source_id"])
+                key = (kind, source_id)
+                if key in unique:
+                    continue
+                unique.add(key)
+                preview.append({**source, "vector_similarity": vector_scores.get(source_id) if kind == "message"
+                                else vector_notes.get(f"{kind}:{source_id}"), "selected_rank": selected.get(key)})
         if not bridge and not related:
             return ""
         titles = {book["id"]: book["title"] for book in books}

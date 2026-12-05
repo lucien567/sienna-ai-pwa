@@ -4,8 +4,10 @@ import tempfile
 import threading
 import unittest
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import URLError
 
 from server.context_projection import estimate_text_tokens
 from server.memory_observability import MemoryObservability
@@ -456,5 +458,108 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((status["status"], status["pending"]), ("failed", 1))
         self.assertNotIn("private detail", status["error"])
         failing = False
+        recall.retry_index()
         await recall.refresh_index()
         self.assertEqual((await recall.index_status())["status"], "ready")
+
+    async def test_transient_index_failures_back_off_and_retry_only_missing_vectors(self):
+        for index in range(16):
+            self.continuity.create_memory(f"待建索引的独立记录 {index}")
+        self.storage.set_memory_recall_settings({**self.options, "embedding": {"model": "embed"}})
+        batches = []
+
+        async def model(_route, _task, payload, _timeout):
+            texts = payload["input"]
+            batches.append(texts)
+            if len(batches) == 2:
+                raise IncompleteRead(b"partial")
+            if len(batches) == 3:
+                raise URLError(TimeoutError())
+            return {"data": [{"index": index, "embedding": [1, 0]} for index in range(len(texts))]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        self.assertEqual(await recall.refresh_index(), 12)
+        self.assertEqual(await recall.refresh_index(), 0)
+        status = await recall.index_status()
+        self.assertEqual((status["status"], status["indexed"], status["pending"]), ("waiting_retry", 12, 4))
+        self.assertIn("IncompleteRead", status["error"])
+        self.assertEqual(await recall.refresh_index(), 0)
+        self.assertEqual(len(batches), 2)
+        at = datetime.fromisoformat(status["retry_at"])
+        with patch("server.memory_recall.datetime", wraps=datetime) as clock:
+            clock.now.return_value = at
+            self.assertEqual(await recall.refresh_index(), 0)
+            status = await recall.index_status()
+        self.assertIn("TimeoutError", status["error"])
+        self.assertEqual(datetime.fromisoformat(status["retry_at"]), at + timedelta(seconds=30))
+        recall.retry_index()
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertTrue(set(batches[0]).isdisjoint(set(text for batch in batches[1:] for text in batch)))
+        self.assertEqual([len(batch) for batch in batches], [12, 4, 1, 1])
+        self.assertEqual((await recall.index_status())["indexed"], 13)
+
+    async def test_index_lists_six_breath_items_and_groups_history_before_segments(self):
+        self.storage.set_memory_recall_settings({**self.options, "embedding": {"model": "embed"}})
+        recall = MemoryRecall(self.storage, index_key=lambda _: "fixture")
+        for index in range(7):
+            record = self.continuity.create_memory(f"北岸灯塔索引条目 {index}")
+            if index == 0:
+                self.storage.save_memory_vectors("fixture", [(record["id"], record["updated_at"], record["content"], [1, 0])], 0)
+        first = await recall.index_listing("breath", 1, query="灯塔")
+        second = await recall.index_listing("breath", 2, query="灯塔")
+        self.assertEqual((first["pages"], len(first["items"]), len(second["items"])), (2, 6, 1))
+        indexed = await recall.index_listing("breath", 1, status="indexed")
+        row, = indexed["items"]
+        self.assertEqual((row["status"], row["dimensions"]), ("indexed", 2))
+        self.assertNotIn("vector", row)
+        for room in ("one", "two"):
+            self.storage.bind_conversation(room, "codex", "codex")
+            user = self.storage.save_message(room, "sienna", "codex", "user", "今天去灯塔。", [])
+            reply = self.storage.save_message(room, "lucien", "codex", "assistant", "灯塔里有蓝门。", [],
+                                              reply_to_message_id=user["id"], reply_status="succeeded")
+        self.storage.refresh_history_segments()
+        groups = await recall.index_listing("history", 1)
+        self.assertEqual({row["id"] for row in groups["items"]}, {"one", "two"})
+        history = await recall.index_listing("history", 1, conversation_id="two")
+        segment, = history["items"]
+        self.assertIn("灯塔里有蓝门", segment["content"])
+        self.assertEqual(segment["reply_ids"], [reply["id"]])
+        self.assertNotIn("vector", segment)
+
+    async def test_manual_recall_returns_real_scores_and_selection_without_writes(self):
+        rank_one = self.continuity.create_memory("北岸灯塔挂牌开放。")
+        rank_two = self.continuity.create_memory("北岸灯塔旁能看到鲸鱼。")
+        route = {"model": "fixture"}
+        self.storage.set_memory_recall_settings({**self.options, "embedding": route, "reranker": route})
+        self.storage.record_memory_surfaces(123, [rank_one["id"]])
+        reading = ReadingLibrary(self.storage.path)
+        reading.initialize()
+        user = self.storage.save_message("other", "sienna", "codex", "user", "北岸灯塔旁能看到鲸鱼。", [])
+        reply = self.storage.save_message("other", "lucien", "codex", "assistant", "我们去北岸灯塔看鲸鱼。", [],
+                                          reply_to_message_id=user["id"], reply_status="succeeded")
+
+        async def model(_route, task, payload, _timeout):
+            if task == "embeddings":
+                return {"data": [{"index": index, "embedding": [1, 0]} for index in range(len(payload["input"]))]}
+            return {"results": [{"index": index, "relevance_score": .92 if "鲸鱼" in text else .2}
+                                for index, text in enumerate(payload["documents"])]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        history = self.storage.pending_history_vectors("fixture", 12)
+        self.storage.save_history_vectors("fixture", [(entry, [1, 0]) for entry in history], 0)
+        from server.main import RecallTestRequest, test_memory_recall
+
+        def snapshot():
+            with self.storage._database() as db:
+                return list(db.iterdump())
+
+        before = snapshot()
+        with patch("server.main.memory_recall", recall), patch("server.main.space_continuity", SpaceContinuity(self.storage, reading)):
+            result = await test_memory_recall(RecallTestRequest(query="北岸灯塔"))
+        items = {item["id"]: item for item in result["items"]}
+        self.assertEqual((items[rank_two["id"]]["rerank_score"], items[rank_two["id"]]["selected_rank"]), (.92, 1))
+        self.assertEqual((items[rank_one["id"]]["vector_similarity"], items[rank_one["id"]]["selected_rank"]), (1, None))
+        source = next(item for item in result["history"] if item["source_id"] == str(reply["id"]))
+        self.assertEqual(source["vector_similarity"], 1)
+        self.assertIsNotNone(source["selected_rank"])
+        self.assertEqual(snapshot(), before)

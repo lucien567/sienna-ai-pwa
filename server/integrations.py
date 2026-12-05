@@ -840,6 +840,8 @@ class LocalExecutor:
                     "profiles": valid,
                     "active_profile_id": str(saved.get("active_profile_id") or ""),
                 }
+                if "recall_profile_id" in saved:
+                    normalized[provider]["recall_profile_id"] = str(saved["recall_profile_id"] or "")
             elif any(saved.get(field) for field in ("base_url", "api_key", "model")):
                 profile = {"id": uuid.uuid5(uuid.NAMESPACE_URL, f"{provider}:{saved.get('base_url', '')}").hex, **saved}
                 normalized[provider] = {"profiles": [profile], "active_profile_id": profile["id"]}
@@ -954,10 +956,12 @@ class LocalExecutor:
         provider: str,
         profile_id: str = "",
         require: bool = False,
+        *,
+        use_active: bool = True,
     ) -> dict[str, str] | None:
         if provider not in _PROVIDERS:
             raise ProviderError("unsupported provider_id")
-        profile = self._profile(provider, profile_id)
+        profile = self._profile(provider, profile_id) if profile_id or use_active else {}
         if profile_id and not profile:
             raise ProviderError("saved configuration not found")
         config = {**self.configs.get(provider, {}), **profile}
@@ -1007,7 +1011,9 @@ class LocalExecutor:
         provider = route["provider"]
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported recall provider")
-        config = self._config(provider, route.get("profile_id", ""), require=True)
+        saved = self.saved.get(provider, {})
+        profile_id = route.get("profile_id") or saved.get("recall_profile_id", "")
+        config = self._config(provider, profile_id, require=True, use_active="recall_profile_id" not in saved)
         model = route.get("model") or config["model"]
         kind = {"embeddings": "embedding", "rerank": "reranker"}.get(task)
         if kind is None:
@@ -1083,6 +1089,12 @@ class LocalExecutor:
             raise ProviderError("too many image attachments in model context")
         if image_count:
             self.ensure_vision(provider, profile_id)
+        if callable(job.get("_action_call_observer")):
+            _job_callback(job, "_action_call_observer", {
+                "provider_id": provider, "model": model or None,
+                "provider_host": urlsplit(destination).hostname if provider in _API_PROVIDERS else None,
+                "connection_name": config.get("connection_name") or None,
+            })
         try:
             if provider == "claude_code_cli":
                 usage = normalize_usage(None, anthropic=True)
@@ -1231,7 +1243,7 @@ class LocalExecutor:
         ]
         profiles.append(updated)
         active_id = str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else ""
-        self.saved[provider] = {"profiles": profiles, "active_profile_id": active_id}
+        self.saved[provider] = {**saved, "profiles": profiles, "active_profile_id": active_id}
         self._save_settings()
         return await self.settings()
 
@@ -1239,7 +1251,13 @@ class LocalExecutor:
         if provider not in _API_PROVIDERS or not profile_id:
             raise ProviderError("saved configuration not found")
         self.validate_model_kind(provider, profile_id, "llm")
-        self.saved[provider]["active_profile_id"] = profile_id
+        saved = self.saved[provider]
+        if "recall_profile_id" not in saved:
+            routes = self.storage.get_memory_recall_settings()
+            if any(isinstance(route, dict) and route.get("provider") == provider and not route.get("profile_id")
+                   for route in (routes.get("embedding"), routes.get("reranker"))):
+                saved["recall_profile_id"] = saved.get("active_profile_id", "")
+        saved["active_profile_id"] = profile_id
         self._save_settings()
         return await self.settings()
 
@@ -1864,6 +1882,14 @@ class LocalExecutor:
         if native_result is None:
             try:
                 result = await observe_request(body, self.request(endpoint, method="POST", body=body, headers=headers, timeout=120))
+            except json.JSONDecodeError as error:
+                if not callable(job.get("_action_call_observer")):
+                    raise
+                safe_body = error.doc.replace(config["api_key"], "[已隐藏]")
+                start = max(0, min(error.pos, len(safe_body)) - 200)
+                excerpt = safe_body[start:start + 400]
+                _job_callback(job, "_action_call_observer", {"response_excerpt": excerpt})
+                raise ProviderError(f"服务商响应不是合法 JSON（{error.msg}，第 {error.lineno} 行第 {error.colno} 列）") from error
             except HTTPError as error:
                 raise _http_error(error, provider) from error
             except (URLError, OSError) as error:
@@ -1879,6 +1905,11 @@ class LocalExecutor:
             first = choices[0] if isinstance(choices, list) and choices else {}
             message = first.get("message") if isinstance(first, dict) else {}
             reply = str(message.get("content") or "") if isinstance(message, dict) else ""
+        if callable(job.get("_action_call_observer")):
+            _job_callback(job, "_action_call_observer", {
+                **({"model": result["model"]} if isinstance(result.get("model"), str) and result["model"] else {}),
+                **({"usage": result["usage"]} if isinstance(result.get("usage"), dict) else {}),
+            })
         if not reply.strip() and not summary_request:
             raise ProviderError(f"{provider} returned no text reply")
         thread_id = str(job.get("thread_id") or f"claude:{provider}:{job.get('conversation_id') or uuid.uuid4()}")
@@ -1976,11 +2007,16 @@ class LocalExecutor:
             result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
         reply = str(result.get("result") or "").strip()
         next_thread = str(result.get("session_id") or thread_id)
-        if not reply or not next_thread:
-            raise ProviderError("Claude CLI returned no reply or session id")
         usage = result.get("modelUsage") or result.get("model_usage")
         reported_models = list(usage) if isinstance(usage, dict) else []
         resolved_model = reported_models[0] if len(reported_models) == 1 else config.get("model", "")
+        if callable(job.get("_action_call_observer")):
+            _job_callback(job, "_action_call_observer", {
+                **({"model": resolved_model} if resolved_model else {}),
+                **({"usage": result["usage"]} if isinstance(result.get("usage"), dict) else {}),
+            })
+        if not reply or not next_thread:
+            raise ProviderError("Claude CLI returned no reply or session id")
         usage = normalize_usage(result.get("usage"), anthropic=True)
         return {
             "text": reply,

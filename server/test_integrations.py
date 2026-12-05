@@ -68,6 +68,56 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(diagnostic["context_fingerprints"]["instructions"], expected)
                     self.assertEqual(diagnostic["context_fingerprints"]["tools"], hashlib.sha256(b"[]").hexdigest()[:12])
 
+    async def test_background_decision_observes_actual_api_model_and_raw_usage(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = "openai_compatible"
+            usage = {"prompt_tokens": 12, "completion_tokens": 2, "total_tokens": 14}
+
+            async def request(_url, **options):
+                self.assertEqual(options["body"]["model"], "configured-alias")
+                self.assertNotIn("tools", options["body"])
+                return {"choices": [{"message": {"content": "invalid decision"}}],
+                        "model": "actual-model", "usage": usage}
+
+            executor = LocalExecutor(ChatStorage(root / "home.db"), root / "providers.json", {
+                provider: {"base_url": "https://models.test/v1", "api_key": "test-key", "model": "configured-alias"},
+            }, request=request)
+            observed = {}
+            result = await executor.execute({"provider_id": provider, "text": "decide", "_summary_only": True,
+                                             "_organizer_only": True, "_action_call_observer": observed.update})
+            self.assertEqual(result["text"], "invalid decision")
+            self.assertEqual(observed, {"provider_id": provider, "provider_host": "models.test",
+                                        "connection_name": None, "model": "actual-model", "usage": usage})
+
+    async def test_switching_chat_pins_legacy_recall_to_its_previous_connection(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "home.db")
+            settings_path = root / "providers.json"
+            provider = "openai_compatible"
+            executor = LocalExecutor(storage, settings_path, {})
+            providers = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://one.test/v1", "api_key": "one-key", "model": "chat-one",
+            })
+            first = next(item for item in providers if item["provider_id"] == provider)["profiles"][0]
+            await executor.use_profile(provider, first["id"])
+            legacy = {"provider": provider, "profile_id": "", "model": "legacy-vectors"}
+            storage.set_memory_recall_settings({"embedding": legacy})
+            original = executor.recall_index_key(legacy)
+
+            providers = await executor.update_settings(provider, {
+                "profile_id": "", "base_url": "https://two.test/v1", "api_key": "two-key", "model": "chat-two",
+            })
+            second = next(item for item in providers if item["provider_id"] == provider)["profiles"][-1]
+            await executor.use_profile(provider, second["id"])
+            reopened = LocalExecutor(storage, settings_path, {})
+            self.assertEqual(reopened.resolve_route(provider).model, "chat-two")
+            self.assertEqual(reopened.recall_index_key(legacy), original)
+            endpoint, model, headers = reopened._recall_model_route(legacy, "embeddings")
+            self.assertEqual((endpoint, model, headers["Authorization"]),
+                             ("https://one.test/v1/embeddings", "legacy-vectors", "Bearer one-key"))
+
     async def test_isolated_summary_uses_configured_stream_without_publishing_deltas(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

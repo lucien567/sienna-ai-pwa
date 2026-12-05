@@ -441,7 +441,7 @@ def _reading_projection_messages(
 
 async def _generate_isolated_text(
     prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
-    usage_observer=None,
+    usage_observer=None, action_observer=None,
 ) -> str:
     """Use a configured model without supplying Lucien's persona or memory tools."""
     provider = str(options["model_provider"])
@@ -457,6 +457,8 @@ async def _generate_isolated_text(
         )
         if not organizer and not dream:
             return await _generate_context_capsule(prompt, model=selected, usage_observer=usage_observer)
+        if action_observer is not None:
+            action_observer({"provider_id": "codex", "model": selected})
         parts = []
         completed = False
         policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
@@ -469,6 +471,8 @@ async def _generate_isolated_text(
                     raise ValueError("memory action output exceeded the limit")
             elif event.kind == "completed":
                 completed = True
+            elif action_observer is not None and event.kind == "usage" and event.usage is not None:
+                action_observer({"usage": event.usage})
         if not completed:
             raise RuntimeError("memory organizer did not complete")
         return "".join(parts)
@@ -487,6 +491,7 @@ async def _generate_isolated_text(
         "history": [],
         "attachments": [],
         "_usage_observer": usage_observer,
+        **({"_action_call_observer": action_observer} if action_observer is not None else {}),
     })
     return str(answer.get("text") or "")
 
@@ -741,6 +746,15 @@ async def _generate_memory_plan(prompt: str, conversation_id: str, options: dict
     return await _generate_isolated_text(prompt, conversation_id, options, organizer=True)
 
 
+async def _generate_action_decision(prompt: str, conversation_id: str, options: dict) -> str:
+    observe = options["observe"]
+    try:
+        return await _generate_isolated_text(prompt, conversation_id, options, organizer=True, action_observer=observe)
+    except ProviderError as error:
+        observe({"error": f"ProviderError: {str(error)[:240]}"})
+        raise
+
+
 async def _notify_core_change(event):
     if mobile_notifications is None or not mobile_notifications.preferences()["enabled"]:
         return False
@@ -753,7 +767,7 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
 
 
 dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy)
-action_service = ActionService(storage, _generate_memory_plan, busy=reply_coordinator.is_busy)
+action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy)
 
 memory_organizer = MemoryOrganizer(
     storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
@@ -1307,9 +1321,48 @@ async def memory_index_status():
     return await memory_recall.index_status()
 
 
+@app.get("/relay/app/memory-center/index/breath")
+async def memory_index_breath(
+    page: int = Query(default=1, ge=1), query: str = Query(default="", max_length=200),
+    status: Literal["", "indexed", "pending", "stale", "unconfigured"] = "",
+):
+    return await memory_recall.index_listing("breath", page, query=query.strip(), status=status)
+
+
+@app.get("/relay/app/memory-center/index/history")
+async def memory_index_history(
+    page: int = Query(default=1, ge=1), conversation_id: str = Query(default="", max_length=100),
+):
+    return await memory_recall.index_listing("history", page, conversation_id=conversation_id)
+
+
+class RecallTestRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=600)
+    conversation_id: str = Field(default="main", min_length=1, max_length=100)
+
+
+@app.post("/relay/app/memory-center/recall/test")
+async def test_memory_recall(body: RecallTestRequest):
+    query = body.query.strip()
+    if not query:
+        raise HTTPException(422, "请输入检索内容")
+    as_of = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+    matches, history = {}, []
+    result = await memory_recall.test_recall(body.conversation_id, query, history_matches=matches, as_of=as_of)
+    try:
+        await asyncio.wait_for(asyncio.to_thread(
+            space_continuity.context, body.conversation_id, None, query,
+            semantic=matches, preview_at=as_of, preview=history,
+        ), timeout=space_continuity.recall_timeout)
+    except Exception as error:
+        return {**result, "history": [], "history_error": f"历史检索：{type(error).__name__}"}
+    return {**result, "history": history}
+
+
 @app.post("/relay/app/memory-center/index/retry", status_code=202)
 async def retry_memory_index():
-    memory_organizer.retry_index()
+    memory_recall.retry_index()
+    memory_organizer.wake()
     return {"queued": True}
 
 
@@ -1319,7 +1372,7 @@ async def rebuild_memory_index():
     if status["status"] == "unconfigured":
         raise HTTPException(status_code=409, detail="请先配置向量模型")
     await memory_recall.rebuild_index()
-    memory_organizer.retry_index()
+    memory_organizer.wake()
     return {"queued": True}
 
 
@@ -1343,7 +1396,8 @@ async def update_memory_recall_settings(body: MemoryRecallSettings):
     except ProviderError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     storage.set_memory_recall_settings(settings)
-    memory_organizer.retry_index()
+    if settings["embedding"] != previous["embedding"]:
+        memory_organizer.wake()
     return {"memory_recall": settings}
 
 
@@ -1789,6 +1843,7 @@ async def get_settings():
             "codex_model_capabilities": capabilities,
             "personalization": {"instructions": storage.get_custom_instructions()},
             "summary_settings": storage.get_summary_settings(),
+            "memory_recall": recall_settings(storage),
         }
     except ProviderError:
         return JSONResponse({"error": "service unavailable"}, status_code=503)

@@ -1,4 +1,4 @@
-import { createMindUI } from "./mind-ui.js?v=9";
+import { createMindUI } from "./mind-ui.js?v=10";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1093,6 +1093,7 @@ const MEMORY_PAGES = {
   overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "自动整理",
   thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
+  "index-breath": "Breath 记忆索引", "index-history": "历史原话索引", "recall-test": "检索测试",
 };
 let memoryPage = "overview";
 let recentMemoryRequest = 0;
@@ -1131,7 +1132,7 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
     document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
     document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
     document.querySelector("#mindDock").classList.toggle("hidden",!["overview","library"].includes(page));
-    document.querySelector("#memoryBack").setAttribute("aria-label",page==="overview"?"返回上一级":"返回记忆中心");
+    document.querySelector("#memoryBack").setAttribute("aria-label",["index-breath","index-history","recall-test"].includes(page)?"返回索引管理":page==="overview"?"返回上一级":"返回记忆中心");
     const desired=query!==undefined?0:memoryScrollPositions.get(key)||0;
     const same=previous===key;
     let loading;
@@ -1149,6 +1150,9 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
       if(page==="organizer")loading=loadMemoryOrganizerSettings();
       if(page==="recall"){loadMemoryRecallSettings();loading=loadMemoryList(true);}
       if(page==="index")loading=loadMemoryIndex();
+      if(page==="index-breath")loading=loadMemoryIndexListing("breath");
+      if(page==="index-history"){historyIndexConversation=null;historyIndexGroupPage=1;loading=loadMemoryIndexListing("history");}
+      if(page==="recall-test")loading=loadRecallTestConversations();
       if(page==="transfer")loading=runMemoryTransfer(async status=>{status.textContent="";});
     }else if(page==="index")loading=loadMemoryIndex();
     content.scrollTop=desired;
@@ -1228,10 +1232,12 @@ async function loadMemoryIndex() {
     if (request !== memoryIndexRequest) return;
     const labels = {
       unconfigured: "尚未配置向量模型", running: "后台正在建立索引", failed: "索引处理失败",
-      pending: "等待后台索引", ready: "索引已就绪",
+      pending: "等待后台索引", ready: "索引已就绪", waiting_retry: "等待重试",
     };
-    const headline = labels[result.status];
-    const message = result.error ? headline + " · " + result.error : headline;
+    const retryTime = result.retry_at && new Date(result.retry_at).toLocaleString("zh-CN", {
+      month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
+    });
+    const message = [labels[result.status], result.error, retryTime && `预计 ${retryTime} 重试`].filter(Boolean).join(" · ");
     if (status.textContent !== message) status.textContent = message;
     counts.textContent = "Breath 长期记忆 · 已索引 " + result.indexed + " / " + result.total + " 条";
     const history = result.history;
@@ -1244,7 +1250,7 @@ async function loadMemoryIndex() {
     if (result.last_success_at) counts.textContent += " · 最近成功 " + new Date(result.last_success_at).toLocaleString();
     progress.max = Math.max(result.total, 1);
     progress.value = result.indexed;
-    retry.disabled = !["failed", "pending"].includes(result.status);
+    retry.disabled = !["failed", "pending", "waiting_retry"].includes(result.status);
     rebuild.disabled = result.status === "unconfigured";
   } catch (error) {
     if (request !== memoryIndexRequest) return;
@@ -1278,6 +1284,171 @@ document.querySelector("#recentMemorySpace")?.addEventListener("change", loadRec
 document.querySelector("#refreshRecentMemory")?.addEventListener("click", loadRecentMemory);
 document.querySelector("#retryMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("retry"));
 document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("rebuild"));
+
+const breathIndexSearch = document.querySelector("#breathIndexSearch");
+const recallTestForm = document.querySelector("#memoryRecallTestForm");
+let historyIndexConversation = null;
+let historyIndexGroupPage = 1;
+let indexListingRequest = 0;
+
+function indexButton(text, onClick) {
+  const button = memoryElement("button", "secondary-button", text);
+  button.type = "button";
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+function indexRecord(root, title, content, facts) {
+  const record = memoryElement("details", "memory-index-record");
+  const summary = memoryElement("summary");
+  summary.append(memoryElement("strong", "", title),
+    memoryElement("span", "memory-index-preview", content),
+    memoryElement("small", "memory-index-facts", facts.filter(Boolean).join(" · ")));
+  record.append(summary, memoryElement("p", "memory-index-text", content));
+  record.addEventListener("toggle", () => {
+    if (!record.open) return;
+    for (const previous of root.querySelectorAll("details[open]")) {
+      if (previous !== record) previous.open = false;
+    }
+  });
+  return record;
+}
+
+function indexSource(space, conversationId) {
+  return [space === "reading" ? "共读" : space === "chat" ? "聊天" : space,
+    conversationId && `会话 ${conversationId}`].filter(Boolean).join(" · ") || "来源未记录";
+}
+
+async function loadMemoryIndexListing(kind, page = 1) {
+  const request = ++indexListingRequest;
+  const epoch = memoryPageEpoch;
+  const root = document.querySelector(`#${kind}IndexItems`);
+  const notice = document.querySelector(`#${kind}IndexNotice`);
+  const pager = document.querySelector(`#${kind}IndexPages`);
+  const params = new URLSearchParams({page});
+  const conversation = kind === "history" ? historyIndexConversation : null;
+  const groupList = kind === "history" && !conversation;
+  if (kind === "breath") {
+    params.set("query", breathIndexSearch.elements.query.value.trim());
+    params.set("status", breathIndexSearch.elements.status.value);
+  } else {
+    document.querySelector("#historyIndexBack").classList.toggle("hidden", groupList);
+    if (conversation) params.set("conversation_id", conversation.id);
+  }
+  notice.textContent = "正在读取…";
+  root.replaceChildren();
+  pager.replaceChildren();
+  try {
+    const result = await memoryCenterRequest(`index/${kind}?${params}`);
+    if (request !== indexListingRequest || epoch !== memoryPageEpoch || currentView() !== "memory") return;
+    if (groupList) historyIndexGroupPage = result.page;
+    const subject = kind === "breath" ? "条记忆" : groupList ? "个会话" : "个分段";
+    notice.textContent = [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
+    const states = {indexed: "已索引", pending: "待索引", stale: "旧索引", unconfigured: "未配置向量"};
+    result.items.forEach(item => {
+      if (groupList) {
+        const button = indexButton(item.title, () => {
+          historyIndexConversation = item;
+          loadMemoryIndexListing("history");
+        });
+        button.classList.add("memory-index-group");
+        button.append(memoryElement("small", "memory-index-facts", `已索引 ${item.indexed} / ${item.total} 段`));
+        root.append(button);
+        return;
+      }
+      const breath = kind === "breath";
+      const space = breath ? item.source_space : item.conversation_id.startsWith("reading-") ? "reading" : "chat";
+      const sourceId = breath ? item.source_message_id : item.reply_ids.join("、");
+      root.append(indexRecord(root, breath ? item.title || `记忆 #${item.id}` : `分段 #${item.id}`, item.content, [
+        states[item.status], item.dimensions && `${item.dimensions} 维`, indexSource(space, item.source_conversation_id || item.conversation_id),
+        item.annotation_id ? `批注 ${item.annotation_id}` : sourceId && `消息 ${sourceId}`,
+        item.archived && "已归档",
+      ]));
+    });
+    if (result.pages > 1) {
+      const previous = indexButton("上一页", () => loadMemoryIndexListing(kind, result.page - 1));
+      const next = indexButton("下一页", () => loadMemoryIndexListing(kind, result.page + 1));
+      previous.disabled = result.page === 1;
+      next.disabled = result.page === result.pages;
+      pager.append(previous, memoryElement("span", "muted", `${result.page} / ${result.pages}`), next);
+    }
+  } catch (error) {
+    if (request === indexListingRequest && epoch === memoryPageEpoch) notice.textContent = error.message;
+  }
+}
+
+breathIndexSearch?.addEventListener("submit", event => {
+  event.preventDefault();
+  loadMemoryIndexListing("breath");
+});
+breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
+document.querySelector("#historyIndexBack")?.addEventListener("click", () => {
+  historyIndexConversation = null;
+  loadMemoryIndexListing("history", historyIndexGroupPage);
+});
+
+async function loadRecallTestConversations() {
+  const epoch = memoryPageEpoch;
+  const select = recallTestForm.elements.conversation;
+  const current = select.value;
+  try {
+    const response = await fetch(`${API}/app/conversations`);
+    if (!response.ok) return;
+    const result = await response.json();
+    if (epoch !== memoryPageEpoch) return;
+    const conversations = result.conversations.filter(item => !item.archived || item.id === current);
+    select.replaceChildren(...conversations.map(item => new Option(item.title || item.id, item.id)));
+    if (!conversations.some(item => item.id === "main")) select.prepend(new Option("主会话", "main"));
+    select.value = conversations.some(item => item.id === current) ? current : "main";
+  } catch {}
+}
+
+recallTestForm?.addEventListener("submit", async event => {
+  event.preventDefault();
+  const fields = recallTestForm.elements;
+  const button = recallTestForm.querySelector("button[type=submit]");
+  const notice = document.querySelector("#memoryRecallTestStatus");
+  const root = document.querySelector("#memoryRecallTestItems");
+  const query = fields.query.value.trim();
+  if (!query) return;
+  const epoch = memoryPageEpoch;
+  button.disabled = true;
+  notice.textContent = "正在检索…";
+  root.replaceChildren();
+  try {
+    const result = await memoryCenterRequest("recall/test", "POST", {query, conversation_id: fields.conversation.value});
+    if (epoch !== memoryPageEpoch) return;
+    const breath = result.items || [];
+    const history = result.history || [];
+    const items = [...breath, ...history];
+    const selected = items.filter(item => item.selected_rank).length;
+    notice.textContent = [
+      `召回 ${items.length} 条`, `最终选中 ${selected} 条`, result.error, result.history_error,
+    ].filter(Boolean).join(" · ");
+    function section(title, rows, isHistory) {
+      root.append(memoryElement("h3", "", title));
+      if (!rows.length) root.append(memoryElement("p", "muted", "暂无召回结果"));
+      const ordered = [...rows].sort((left, right) => (left.selected_rank ?? Infinity) - (right.selected_rank ?? Infinity));
+      for (const item of ordered) {
+        const name = isHistory ? item.book_title || item.speaker || "历史原话" : item.title || `记忆 #${item.id}`;
+        const source = isHistory ? item.conversation_id || item.book_id : item.source_conversation_id;
+        const historyTypes = {message: "消息", annotation: "批注", annotation_reply: "批注回复", passage: "读过的原文"};
+        const reference = isHistory ? `${historyTypes[item.source_type]} ${item.source_id}`
+          : item.source_message_ids.length && `消息 ${item.source_message_ids.join("、")}`;
+        root.append(indexRecord(root, name, item.content || item.text, [
+          item.selected_rank ? `选中 #${item.selected_rank}` : "未选中",
+          indexSource(item.source_space || item.space, source), reference,
+          `向量相似度 ${item.vector_similarity?.toFixed(3) ?? "—"}`,
+          isHistory ? "" : `重排分数 ${item.rerank_score?.toFixed(3) ?? "—"}`,
+        ]));
+      }
+    }
+    section("Breath 记忆", breath, false);
+    section("历史原话与共读来源", history, true);
+  } catch (error) {
+    if (epoch === memoryPageEpoch) notice.textContent = error.message;
+  } finally { button.disabled = false; }
+});
 
 const librarySearch = document.querySelector("#memoryLibrarySearch");
 const libraryMore = document.querySelector("#moreLibraryMemories");

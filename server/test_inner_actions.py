@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from unittest.mock import AsyncMock, patch
 
 from server.storage import ChatStorage
 from server.inner_actions import ActionService, enqueue, parse_inside, record_reply, archive, reply_receipts
@@ -28,6 +29,61 @@ class InnerActionTests(unittest.TestCase):
         with self.storage._database() as db:
             self.assertIsNone(enqueue(db,source="expired",conversation_id="main",action="write",reason="past",
                 earliest_at=stamp(t-timedelta(hours=2)),expires_at=stamp(t-timedelta(hours=1)),at=t))
+
+    def test_exhausted_daily_quota_blocks_new_intents_until_local_midnight(self):
+        generate = AsyncMock(return_value='```json\n{"decision":"none"}\n```')
+        service = ActionService(self.storage, generate)
+        hook = {**service.settings()["hooks"][0], "threshold": 0}
+        service.save_settings({"allow_night": True, "daily_limit": 1, "hooks": [hook]})
+        midnight = datetime(2026, 12, 6, 16, tzinfo=timezone.utc)
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+
+        with patch("server.inner_actions.now", return_value=midnight - timedelta(hours=1)):
+            asyncio.run(service.tick())
+            self.assertEqual(service.list()["quota"]["remaining"], 0)
+        with patch("server.inner_actions.now", return_value=midnight - timedelta(minutes=1)):
+            asyncio.run(service.tick())
+            self.assertEqual(len(service.list()["intents"]), 1)
+        with patch("server.inner_actions.now", return_value=midnight):
+            asyncio.run(service.tick())
+            asyncio.run(service.tick())
+            records = service.list()
+        self.assertEqual(records["quota"]["remaining"], 0)
+        self.assertEqual([row["status"] for row in records["intents"]], ["skipped", "skipped"])
+        self.assertEqual(len(records["decisions"]), 2)
+        self.assertEqual(records["receipts"], [])
+        self.assertEqual(generate.await_count, 2)
+
+    def test_failed_decision_keeps_call_details_without_requeueing(self):
+        raw = '```json\n{"decision":' + "broken " * 100
+        usage = {"prompt_tokens": 13, "completion_tokens": 2, "total_tokens": 15}
+
+        async def invalid_answer(_prompt, _conversation, options):
+            options["observe"]({"provider_id": "openai_compatible", "model": "actual-model", "usage": usage})
+            return raw
+
+        generate = AsyncMock(side_effect=invalid_answer)
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": []})
+        at = datetime.now(timezone.utc)
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            enqueue(db, source="fixture", conversation_id="main", action="write", reason="测试",
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        with self.assertLogs("server.inner_actions", "WARNING"):
+            asyncio.run(service.tick())
+        with patch("server.inner_actions.now", return_value=at + timedelta(minutes=20)):
+            asyncio.run(service.tick())
+        generate.assert_awaited_once()
+        records = service.list()
+        intent, = records["intents"]
+        decision, = records["decisions"]
+        self.assertEqual((intent["status"], decision["status"]), ("failed", "failed"))
+        self.assertEqual((decision["provider_id"], decision["model"], decision["usage"]),
+                         ("openai_compatible", "actual-model", usage))
+        self.assertIn("JSONDecodeError", decision["error"])
+        self.assertEqual(decision["response_excerpt"], raw[:400])
+        self.assertEqual(records["receipts"], [])
     def test_disabled_and_silence_invalidation(self):
         async def generate(*args):
             self.fail("disabled action must not call model")
@@ -70,6 +126,8 @@ class InnerActionTests(unittest.TestCase):
         generate.assert_awaited_once()
         records = reopened.list()
         self.assertEqual([row["status"] for row in records["intents"]], ["succeeded"])
+        self.assertEqual(records["decisions"][0]["status"], "execute")
+        self.assertEqual(records["decisions"][0]["execution"]["status"], "succeeded")
         self.assertEqual([row["body"] for row in records["notes"]], ["我的随记"])
         self.assertEqual(len(records["receipts"]), 1)
         self.assertEqual([row["text"] for row in self.storage.history("main", 0, 10)], ["聊天原文"])
@@ -155,6 +213,7 @@ class InnerActionTests(unittest.TestCase):
             self.assertEqual((row["id"], row["action"], row["status"]), (intent_id, "recall", expected))
 
         self.assertEqual(generate.await_count, 3)
+        self.assertEqual([row["status"] for row in service.list()["decisions"]], ["cancelled", "skipped", "deferred"])
         self.assertEqual(service.list()["receipts"], [])
 
     def test_fixed_event_hook_cannot_switch_ability(self):

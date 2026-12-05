@@ -50,6 +50,23 @@ def schema(db):
     db.execute("CREATE TABLE IF NOT EXISTS hook_receipts(hook_id TEXT PRIMARY KEY, fired_at TEXT NOT NULL, marker TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS chat_intent_decisions(message_id INTEGER PRIMARY KEY)")
     db.execute("CREATE TABLE IF NOT EXISTS action_decisions(id INTEGER PRIMARY KEY, intent_id INTEGER NOT NULL, occurred_at TEXT NOT NULL)")
+    db.execute("CREATE INDEX IF NOT EXISTS action_decisions_by_time ON action_decisions(occurred_at)")
+    db.execute("""CREATE TABLE IF NOT EXISTS action_decision_details(
+        decision_id INTEGER PRIMARY KEY REFERENCES action_decisions(id), details TEXT NOT NULL)""")
+
+
+def decision_quota(db, settings, at):
+    local = at.astimezone(ZoneInfo(settings["timezone"]))
+    start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    end = (start + timedelta(days=1)).astimezone(timezone.utc)
+    start_key, end_key = (boundary.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+                          for boundary in (start, end))
+    used = db.execute("SELECT count(*) FROM action_decisions WHERE occurred_at>=? AND occurred_at<?",
+                      (start_key, end_key)).fetchone()[0]
+    limit = settings["daily_limit"]
+    return {"used": used, "limit": limit, "remaining": max(0, limit - used), "resets_at": stamp(end)}
+
+
 def config(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='inner_actions'").fetchone()
     return {**copy.deepcopy(DEFAULTS),**(json.loads(row[0]) if row else {})}
@@ -192,7 +209,13 @@ class ActionService:
         self.storage.initialize()
         with self.storage._database() as db:
             schema(db)
+            decisions = [dict(id=row["id"], intent_id=row["intent_id"], occurred_at=row["occurred_at"],
+                              **json.loads(row["details"] or '{"status":"unrecorded"}')) for row in db.execute("""
+                SELECT d.*, x.details FROM action_decisions d
+                LEFT JOIN action_decision_details x ON x.decision_id=d.id ORDER BY d.id DESC LIMIT 100
+            """)]
             return {"intents":[dict(r,trigger=json.loads(r["trigger"])) for r in db.execute("SELECT * FROM action_intents ORDER BY id DESC LIMIT 100")],
+                    "decisions": decisions, "quota": decision_quota(db, config(db), now()),
                     "receipts":[dict(r,payload=json.loads(r["payload"])) for r in db.execute("SELECT * FROM action_receipts ORDER BY id DESC LIMIT 100")],
                     "notes":[dict(r) for r in db.execute("SELECT * FROM inner_notes ORDER BY id DESC LIMIT 100")]}
     def cancel(self,i):
@@ -228,7 +251,12 @@ class ActionService:
             db.execute("BEGIN IMMEDIATE");schema(db)
             c=config(db); registry=config_from_db(db)
             db.execute("UPDATE action_intents SET status='expired',updated_at=? WHERE status='pending' AND expires_at<=?",(stamp(at),stamp(at)))
-            db.execute("UPDATE action_intents SET status='failed',result='运行中断',updated_at=? WHERE status='running' AND updated_at<?",(stamp(at),stamp(at-timedelta(minutes=5))))
+            interrupted = db.execute("""UPDATE action_intents SET status='failed',result='运行中断',updated_at=?
+                WHERE status='running' AND updated_at<? RETURNING id""", (stamp(at), stamp(at-timedelta(minutes=5)))).fetchall()
+            if interrupted:
+                db.executemany("""UPDATE action_decision_details SET details=json_set(details,'$.status','failed','$.error','运行中断')
+                    WHERE decision_id=(SELECT max(id) FROM action_decisions WHERE intent_id=?)
+                    AND json_extract(details,'$.status')='running'""", [(row["id"],) for row in interrupted])
             latest_user=db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna'").fetchone()[0]
             for pending in db.execute("SELECT id,trigger FROM action_intents WHERE status='pending'").fetchall():
                 trigger=json.loads(pending["trigger"])
@@ -240,7 +268,8 @@ class ActionService:
                 if reason:
                     db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                                (stamp(at), reason, pending["id"]))
-            if not c["enabled"] or not c["daily_limit"] or not c["enabled_actions"]: return None
+            if not c["enabled"] or not c["enabled_actions"] or not decision_quota(db, c, at)["remaining"]:
+                return None
             local=at.astimezone(ZoneInfo(c["timezone"]))
             a,b=c["night_start"],c["night_end"]
             if not c["allow_night"] and (a<=local.hour<b if a<=b else local.hour>=a or local.hour<b): return None
@@ -268,16 +297,15 @@ class ActionService:
                     trigger["drives"] = drives
                 if h["type"] == "after_silence":
                     trigger.update(user_message_id=int(marker), silence_minutes=h["silence_minutes"])
-                enqueue(db,source=f"hook:{h['id']}:{marker}",conversation_id=conv,action=action,
-                        reason="Hook "+h["id"]+" 触发",trigger=trigger,
-                        earliest_at=stamp(at+timedelta(minutes=h["delay_minutes"])),
-                        expires_at=stamp(at+timedelta(minutes=h["expires_minutes"])),at=at)
-                db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),marker))
+                intent_id = enqueue(db,source=f"hook:{h['id']}:{marker}",conversation_id=conv,action=action,
+                                    reason="Hook "+h["id"]+" 触发",trigger=trigger,
+                                    earliest_at=stamp(at+timedelta(minutes=h["delay_minutes"])),
+                                    expires_at=stamp(at+timedelta(minutes=h["expires_minutes"])),at=at)
+                if intent_id is not None:
+                    db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),marker))
             if db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone(): return None
             last=db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
             if last and (at-dt(last[0])).total_seconds()<c["decision_interval"]*60: return None
-            day_start=local.replace(hour=0,minute=0,second=0,microsecond=0).astimezone(timezone.utc)
-            if db.execute("SELECT count(*) FROM action_decisions WHERE occurred_at>=?",(stamp(day_start),)).fetchone()[0]>=c["daily_limit"]: return None
             pending = db.execute("SELECT * FROM action_intents WHERE status='pending' ORDER BY id").fetchall()
             available = available_actions(db, c, at)
             absorbed = set()
@@ -292,35 +320,40 @@ class ActionService:
                     absorbed.add(row["id"])
                     continue
                 db.execute("UPDATE action_intents SET status='running',updated_at=? WHERE id=?",(stamp(at),row["id"]))
-                db.execute("INSERT INTO action_decisions(intent_id,occurred_at) VALUES(?,?)",(row["id"],stamp(at)))
+                decision_id = db.execute("INSERT INTO action_decisions(intent_id,occurred_at) VALUES(?,?)",
+                                         (row["id"],stamp(at))).lastrowid
+                db.execute("INSERT INTO action_decision_details VALUES(?,?)", (decision_id, '{"status":"running"}'))
                 msgs=db.execute("SELECT id,role,text FROM messages WHERE conversation_id=? AND (role='user' OR reply_status='succeeded') ORDER BY id DESC LIMIT 12",(row["conversation_id"],)).fetchall()
-                return dict(row, automatic=automatic, capabilities=available if automatic else {row["action"]: available[row["action"]]},
+                return dict(row, decision_id=decision_id, automatic=automatic,
+                            capabilities=available if automatic else {row["action"]: available[row["action"]]},
                             drive=model_drive_state(state, registry), messages=[dict(m,text=m["text"][-1000:]) for m in reversed(msgs)],
                             last_user=latest_user)
-    def _finish(self,item,status,result,action=None,body=None):
+    def _finish(self, item, details, status, result, action=None, body=None):
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE");schema(db)
             row = db.execute("SELECT * FROM action_intents WHERE id=? AND status='running'", (item["id"],)).fetchone()
-            if row is None:
-                return
-            at = now()
-            c = config(db)
-            if status in {"deferred", "succeeded", "skipped"}:
-                latest_user = db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna'").fetchone()[0]
-                if not c["enabled"] or self.busy(item["conversation_id"]) or latest_user != item["last_user"]:
-                    status, result = "cancelled", "交流状态或授权已变化"
-                elif not has_intent_origin(db, json.loads(row["trigger"])):
-                    status, result = "cancelled", "来源回复已移除"
-                elif at >= dt(row["expires_at"]):
-                    status, result = "expired", "意图过期"
-            if status == "deferred":
-                defer_intent(db, row, action, result, c, at)
-                return
-            if status == "succeeded":
-                execute_intent(db, row, action, body, result, c, at)
-            else:
-                db.execute("UPDATE action_intents SET status=?,updated_at=?,result=? WHERE id=?",
-                           (status, stamp(at), result, item["id"]))
+            if row is not None:
+                at = now()
+                c = config(db)
+                if status in {"deferred", "execute", "skipped"}:
+                    latest_user = db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna'").fetchone()[0]
+                    if not c["enabled"] or self.busy(item["conversation_id"]) or latest_user != item["last_user"]:
+                        status, result = "cancelled", "交流状态或授权已变化"
+                    elif not has_intent_origin(db, json.loads(row["trigger"])):
+                        status, result = "cancelled", "来源回复已移除"
+                    elif at >= dt(row["expires_at"]):
+                        status, result = "expired", "意图过期"
+                if status == "deferred":
+                    defer_intent(db, row, action, result, c, at)
+                elif status == "execute":
+                    execution_status, execution_result = execute_intent(db, row, action, body, result, c, at)
+                    details = {**details, "execution": {"action": action, "status": execution_status,
+                                                        "result": execution_result, "at": stamp(at)}}
+                else:
+                    db.execute("UPDATE action_intents SET status=?,updated_at=?,result=? WHERE id=?",
+                               (status, stamp(at), result, item["id"]))
+            db.execute("UPDATE action_decision_details SET details=? WHERE decision_id=?",
+                       (json.dumps(details, ensure_ascii=False), item["decision_id"]))
 
     async def tick(self):
         if self.lock.locked():
@@ -330,6 +363,8 @@ class ActionService:
             item = await asyncio.to_thread(self._claim, state, now())
             if not item:
                 return
+            details = {}
+            answer = None
             try:
                 payload = {k:item[k] for k in ("reason", "topic", "tone", "messages", "drive", "capabilities")}
                 trigger = json.loads(item["trigger"])
@@ -345,22 +380,40 @@ class ActionService:
                     answer = await self.generate(prompt, item["conversation_id"], {
                         "model_provider": "follow", "profile_id": "", "model": "",
                         "hook_turn_data": {**payload, "automatic": item["automatic"]},
+                        "observe": details.update,
                     })
                 decision, action, reason, body = parse_decision(
-                    json.loads(answer), item["capabilities"], default=item["action"]
+                    parse_background_json(answer), item["capabilities"], default=item["action"]
                 )
-                status = {"none":"skipped", "defer":"deferred", "cancel":"cancelled", "execute":"succeeded"}[decision]
-                if decision == "none" and item["automatic"] and (
-                    item["action"] != "auto" or item["result"] is not None or trigger.get("type") == "chat"
-                ):
-                    status = "deferred"
-                await asyncio.to_thread(self._finish, item, status, reason, action, body)
             except asyncio.CancelledError:
-                await asyncio.to_thread(self._finish,item,"failed","运行取消")
+                await asyncio.to_thread(self._finish, item, {**details, "status": "failed", "error": "运行中断"},
+                                        "failed", "运行中断")
                 raise
             except Exception as exc:
-                LOG.warning("Action decision failed: %s",type(exc).__name__)
-                await asyncio.to_thread(self._finish,item,"failed",type(exc).__name__)
+                error = details.get("error") or type(exc).__name__
+                if answer is not None and isinstance(exc, ValueError):
+                    error += f": {str(exc)[:240]}"
+                details.update(status="failed", error=error)
+                if isinstance(answer, str) and answer.strip():
+                    details["response_excerpt"] = answer[:400]
+                LOG.warning("Action decision %s failed: %s", item["decision_id"], type(exc).__name__)
+                await asyncio.to_thread(self._finish, item, details, "failed", error)
+                return
+            status = {"none":"skipped", "defer":"deferred", "cancel":"cancelled", "execute":"execute"}[decision]
+            details.update(status=status, action=action, reason=reason)
+            if decision == "none" and item["automatic"] and (
+                item["action"] != "auto" or item["result"] is not None or trigger.get("type") == "chat"
+            ):
+                status = "deferred"
+            try:
+                await asyncio.to_thread(self._finish, item, details, status, reason, action, body)
+            except Exception as exc:
+                if decision != "execute":
+                    raise
+                error = type(exc).__name__
+                LOG.warning("Action execution %s failed: %s", item["id"], error)
+                details["execution"] = {"action": action, "status": "failed", "result": error, "at": stamp(now())}
+                await asyncio.to_thread(self._finish, item, details, "failed", error)
 
 
 DECISION_FORMAT = (
@@ -374,6 +427,14 @@ HOOK_DECISION_RULES = (
     "automatic 为 true 时可以选择所列能力，也可以不行动。为 false 时只可执行 intent 指定的能力，也可以延后或取消。"
     + DECISION_FORMAT
 )
+
+
+def parse_background_json(text):
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("模型未返回决策正文")
+    raw = text.strip().removeprefix("\ufeff").strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw, re.IGNORECASE | re.DOTALL)
+    return json.loads(fenced[1] if fenced else raw)
 
 
 def coalesce_state_hooks(db, row, pending, absorbed, at):
@@ -484,6 +545,7 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None)
         complete_action(db, action, source, at)
     db.execute("UPDATE action_intents SET action=?,status=?,updated_at=?,result=? WHERE id=?",
                (action, status, stamp(at), result, row["id"]))
+    return status, result
 
 
 def has_intent_origin(db, trigger):
@@ -574,6 +636,8 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         except ValueError:
             return
         if decision == "cancel" and row is None:
+            return
+        if decision == "defer" and row is None and not decision_quota(db, settings, at)["remaining"]:
             return
         if action is not None and (row is None or row["action"] != action) and db.execute(
             "SELECT 1 FROM action_intents WHERE action=? AND status IN ('pending','running')", (action,),
