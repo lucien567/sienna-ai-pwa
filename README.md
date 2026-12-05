@@ -44,7 +44,7 @@
 | **手机开发** | Codex 与 Pi 共用开发项目，支持 GitHub 分支和 PR 列表、隔离预览、部署与回退 |
 | **访问** | 手机优先的 PWA、FastAPI 服务、受保护的会话接口 |
 
-手机端已验收的版本包含 #86–#91 的开发成果。新任务从最新的 `origin/main` 建分支。手机安装、共读 MCP、开发工作间和恢复命令见 [Android 安装与连接说明](docs/reading-mcp-android.md)，仓库协作规则见 [AGENTS.md](AGENTS.md)。
+当前正式运行环境为 Android 手机上的 Termux / Debian PRoot，后端、SQLite、PWA 和共读 MCP 均在手机本机运行。新任务从最新的 `origin/main` 建分支，开发检出与正式运行目录及私人数据分离。手机安装、共读 MCP、开发工作间和恢复命令见 [Android 安装与连接说明](docs/reading-mcp-android.md)，仓库协作规则见 [AGENTS.md](AGENTS.md)。
 
 小家坚持单一的 **Lucien** 身份。不同模型通道是执行方式的选择，不是不同的人格，也不是群聊。基础文字聊天始终是核心；共读、记忆等能力围绕它逐步完善。
 
@@ -55,13 +55,14 @@
 现在的小家以 **Python FastAPI + SQLite + 原生 Web/PWA** 为主要基础，不需要另一套 Node 聊天后端。
 
 ```text
-手机 / 桌面浏览器
+手机本机浏览器 / PWA
         │
         ▼
    Web / PWA 界面
         │
         ▼
-FastAPI · 127.0.0.1:8787
+Termux / Debian PRoot
+FastAPI · 127.0.0.1:18788
   ├─ 登录鉴权、会话与附件
   ├─ 聊天队列、上下文整理、SSE 流式响应
   ├─ 共读与记忆相关接口
@@ -81,13 +82,16 @@ FastAPI · 127.0.0.1:8787
 | `server/` | FastAPI、鉴权、会话、模型、上下文、记忆与共读逻辑 |
 | `docs/` | 设计约束、功能路线和阶段性技术记录 |
 | `scripts/`、`ops/` | 项目脚本与维护工具 |
-| `start-relay.ps1` | Windows 本地启动入口 |
+| `scripts/start-reading-mobile.sh` | 手机本机网页后端与共读 MCP 启动入口 |
+| `scripts/start-mobile-manager.sh` | 手机独立版本管理服务启动入口 |
 
-内部开发时，我们会以可验证的代码和测试结果为准，而不是以 README 的描述代替验收。例如，后端测试入口为：
+内部开发时，我们会以可验证的代码和测试结果为准，而不是以 README 的描述代替验收。在手机 Debian 的开发检出目录中，使用已安装项目依赖的 Python 环境运行必要的相关测试。例如，若该环境按 Android 安装说明命名为 `.venv-reading`：
 
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s server -p 'test_*.py'
+```sh
+.venv-reading/bin/python -m unittest discover -s server -p 'test_*.py'
 ```
+
+以上是全量后端测试入口示例，并非每次修改都要运行；日常任务只运行相关基础测试。启动、部署与恢复统一以 [Android 安装与连接说明](docs/reading-mcp-android.md) 为准。历史桌面环境不作为默认开发或部署方案。
 
 这里不提供一份声称可以直接复刻私人环境的「一键部署教程」。真实的密钥、数据库、附件、私有记忆和本机配置不应进入版本控制。
 
