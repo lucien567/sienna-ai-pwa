@@ -1,5 +1,7 @@
 # FastAPI Public Entry and Authentication Design
 
+> **历史记录（已停止作为现行开发指令使用）。** 本文保存当时的设计与验证背景，其中旧电脑环境、端口、架构、分支、测试命令和任务步骤不代表当前状态，不要据此重新实施或部署。现行开发和运行环境以 [Android Termux 部署说明](../../reading-mcp-android.md) 及当前代码为准。
+
 Date: 2026-09-30
 
 ## Goal
