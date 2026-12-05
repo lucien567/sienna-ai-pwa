@@ -1,10 +1,10 @@
 # Repository workflow
 
-## Current baseline
+## Current development and deployment environment
 
-The Android release accepted by Sienna includes the API model settings, local reading MCP, Codex and Pi workroom, GitHub version management, isolated preview, and deployment from PRs #86–#91, with five retained rollback backups after #92. The latest `origin/main` is the formal development baseline.
+The active Home backend runs on the Android phone in Termux's Debian PRoot: FastAPI, SQLite, the PWA, and local reading MCP. The normal PWA entry is `http://127.0.0.1:18788/`; the separate mobile version-management service uses port 18789. See [Android setup and recovery](docs/reading-mcp-android.md) for the current paths, service commands, development workspace, and deployment procedure. Use this mobile environment as the default for development, testing, preview, deployment, and recovery. Do not treat historical Windows/desktop startup commands, paths, ports, or deployment instructions as the current workflow unless Sienna explicitly requests that environment.
 
-Use the same up-to-date development project for Codex and Pi, based on the latest formal release. Check its branch, commit, and local changes before each new task. Keep it separate from the running Android checkout and private data. See [Android setup and recovery](docs/reading-mcp-android.md) for the shared default project and service commands. Preserve dirty worktrees, unique commits, and local development records during cleanup.
+The latest `origin/main` is the formal development baseline; an unmerged PR or preview is not an accepted release. Codex and Pi use the same up-to-date development project. Check its branch, commit, and local changes before each new task. Keep the development checkout separate from the running Android checkout and private data. Preserve dirty worktrees, unique commits, and local development records during cleanup.
 
 ## Working agreements
 
