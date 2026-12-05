@@ -214,6 +214,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             await self.coordinator.wait_idle("main")
         context = self.codex_calls[-1][2]["application_context"]
         self.assertIn("这个念头的完整正文", context)
+        self.assertEqual(context.count("在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。"), 1)
+        self.assertNotIn("告知用户行动已完成", context)
         self.assertIn("当前念头列表", context)
         self.assertIn("<inside>", context)
         self.assertNotIn("书写中产生的感受可自主用 feel", context)

@@ -841,6 +841,7 @@ class ReplyCoordinator:
                         if header_filter else ""
                     ),
                     voice_instruction,
+                    "在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "",
                     emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "",
                     drive_context,
                     chat_action_instructions(offered_actions) if offered_actions else "",
