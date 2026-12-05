@@ -6,7 +6,7 @@ import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from server.drives import (DEFAULTS, DriveEngine, active_moods, advance, apply_feels,
-                           effect_values, load_state, save_state, validate_config, pick_intent)
+                           effect_values, load_state, save_state, validate_config)
 from server.memory_tags import parse_memory_tags, strip_memory_tags
 from server.storage import ChatStorage
 
@@ -43,7 +43,7 @@ class DriveTests(unittest.TestCase):
         self.assertAlmostEqual(sum(a["values"][k]-v["initial"] for k,v in DEFAULTS["drives"].items()),.30)
         self.assertEqual(effect_values({},DEFAULTS["moods"]["flutter"],DEFAULTS),{})
         self.assertEqual(effect_values(None,DEFAULTS["moods"]["flutter"],DEFAULTS),{"intimacy":.03})
-    def test_persistent_retreat_and_intent(self):
+    def test_persistent_retreat(self):
         t=datetime(2026,1,1,4,tzinfo=timezone.utc)
         with self.storage._database() as db:
             s=load_state(db,DEFAULTS,t)
@@ -55,10 +55,13 @@ class DriveTests(unittest.TestCase):
             save_state(db,s)
             s=advance(db,DEFAULTS,t+timedelta(hours=2))
             self.assertAlmostEqual(s["values"]["explore"],.34,places=5)
-            pick_intent(s,DEFAULTS,t)
-            intent=s["intent"]
-            pick_intent(s,DEFAULTS,t+timedelta(minutes=1))
-            self.assertEqual(s["intent"],intent)
+            self.assertNotIn("intent", s)
+
+    def test_obsolete_candidate_settings_are_accepted_and_ignored(self):
+        old = dict(DEFAULTS, candidate=.9, gap=.1, stable_minutes=5)
+        restored = validate_config(old)
+        self.assertEqual(restored, validate_config(DEFAULTS))
+
     def test_actual_action_receipt(self):
         a=self.engine.snapshot()
         b=self.engine.complete("chat","reply:1",{"level":"medium","drives":["intimacy"]})

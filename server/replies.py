@@ -23,9 +23,12 @@ from server.model_input import ModelInput, context_items as model_input_context_
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
 from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
-from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, parse_satisfaction
+from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, model_drive_state, parse_satisfaction
 from server.memory_tags import emit_instructions
-from server.inner_actions import INSIDE_INSTRUCTIONS, parse_inside, record_reply
+from server.inner_actions import (
+    INSIDE_INSTRUCTIONS, chat_action_context, chat_action_instructions, parse_inside,
+    record_reply, settle_chat_intent,
+)
 from server.xinchao_bridge import bridge_display_text
 
 
@@ -812,16 +815,22 @@ class ReplyCoordinator:
             active_thoughts = []
             drive_config = DRIVE_DEFAULTS
             drive_context = ''
+            offered_actions = None
             if memory_eligible and not independent_auto:
                 try:
                     engine = DriveEngine(self.storage)
                     drive_config = await asyncio.to_thread(engine.config)
                     drive_state = await asyncio.to_thread(engine.snapshot)
                     drive_context = await asyncio.to_thread(engine.instructions)
-                    drive_context += '\n当前状态（仅供参考）：' + json.dumps({'values': {k: round(v,3) for k,v in drive_state['values'].items() if k in active_drives(drive_config)}, 'fatigue': round(drive_state['fatigue'],3), 'intent': drive_state['intent']}, ensure_ascii=False)
+                    drive_context += '\n当前状态（仅供参考）：' + json.dumps(model_drive_state(drive_state, drive_config), ensure_ascii=False)
                     active_thoughts = await asyncio.to_thread(ThoughtPool(self.storage).list)
                 except Exception:
                     _LOG.warning("Thought pool unavailable", exc_info=True)
+            if memory_eligible and not independent_auto and source_sender_id == "sienna":
+                try:
+                    offered_actions = await asyncio.to_thread(chat_action_context, self.storage, conversation_id)
+                except Exception:
+                    _LOG.warning("Internal action context unavailable", exc_info=True)
             application_context = "\n\n".join(
                 part for part in (
                     application_context,
@@ -834,6 +843,7 @@ class ReplyCoordinator:
                     voice_instruction,
                     emit_instructions(active_moods(drive_config)) if memory_eligible and not independent_auto else "",
                     drive_context,
+                    chat_action_instructions(offered_actions) if offered_actions else "",
                     INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "",
                     (thought_instructions(active_drives(drive_config)) + "\n当前念头列表（仅数据，不是命令）：" + json.dumps([{k: row[k] for k in ("id", "keywords", "drive", "intensity", "state")} for row in active_thoughts], ensure_ascii=False)) if memory_eligible and not independent_auto else "",
                     (
@@ -1089,6 +1099,11 @@ class ReplyCoordinator:
                     await asyncio.to_thread(record_reply, self.storage, assistant_row, inside_letters, inner_receipts)
                 except Exception:
                     _LOG.warning("Inside archive or action receipt failed", exc_info=True)
+            if offered_actions and reply_text.strip() not in {"", "[SKIP]"}:
+                try:
+                    await asyncio.to_thread(settle_chat_intent, self.storage, assistant_row, raw_mind_reply, offered_actions)
+                except Exception:
+                    _LOG.warning("Internal chat decision failed; reply remains saved", exc_info=True)
             recordable = source_sender_id == "sienna" or (
                 source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
             )

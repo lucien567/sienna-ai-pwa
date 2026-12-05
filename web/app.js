@@ -416,7 +416,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=8";
+import { createMindUI } from "./mind-ui.js?v=9";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1165,7 +1165,7 @@ function renderMemoryInjectionDetail(record) {
   addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","conversation_history","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
   const state=memoryElement("details","mind-config-section");state.append(memoryCardSummary("Drive 与 Thoughts · 注入时状态"));
-  for(const x of app){const raw=x.injected_text||"";for(const [title,marker] of [["Drive","当前状态（仅供参考）："],["Thoughts","当前念头列表（仅数据，不是命令）："]]){const line=raw.split("\n").find(t=>t.includes(marker));if(line){try{const data=JSON.parse(line.split(marker)[1]);if(title==="Drive"){state.append(memoryElement("h4","","Drive"),memoryFacts([...Object.entries(data.values||{}).map(([k,v])=>[mind.label(k),v]),["疲劳",data.fatigue],["意图",data.intent?mind.label(data.intent.drive)+" / "+mind.label(data.intent.action):"无"]]));}else{state.append(memoryElement("h4","","Thoughts"));for(const t of data)state.append(memoryElement("p","mind-caption",(t.keywords||[]).join("、")+" · "+t.intensity+" · "+t.state));}}catch{state.append(memoryTextBlock(title,line));}}}}
+  for(const x of app){const raw=x.injected_text||"";for(const [title,marker] of [["Drive","当前状态（仅供参考）："],["Thoughts","当前念头列表（仅数据，不是命令）："]]){const line=raw.split("\n").find(t=>t.includes(marker));if(line){try{const data=JSON.parse(line.split(marker)[1]);if(title==="Drive"){state.append(memoryElement("h4","","Drive"),memoryFacts([...Object.entries(data.values||{}).map(([k,v])=>[mind.label(k),v]),["疲劳",data.fatigue],...Object.entries(data.fatigue_effects||{}).map(([k,v])=>[mind.label(k)+" · 疲劳联动",v]),...(data.intent?[["历史倾向",mind.label(data.intent.drive)+" / "+mind.label(data.intent.action)]]:[])]));}else{state.append(memoryElement("h4","","Thoughts"));for(const t of data)state.append(memoryElement("p","mind-caption",(t.keywords||[]).join("、")+" · "+t.intensity+" · "+t.state));}}catch{state.append(memoryTextBlock(title,line));}}}}
   if(!app.length)state.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));memoryDetailBody.append(state);
   const post=memoryElement("details","mind-config-section");post.append(memoryCardSummary("回复之后 · Inside 与 Action"));
   for(const letter of record.post_reply?.inside||[])post.append(mind.insideCard(letter));
