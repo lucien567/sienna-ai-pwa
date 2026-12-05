@@ -26,7 +26,7 @@ DEFAULTS=dict(enabled=True, decision_interval=15, action_cooldown=30, daily_limi
               conversation_id="", enabled_actions=["write","recall"],
               hooks=[{"id":"drive","enabled":True,"type":"state","drive":"*","threshold":.60,"action":"auto","delay_minutes":0,"expires_minutes":60,"cooldown_minutes":15}])
 INSIDE_INSTRUCTIONS=(
-    "可自主书写私密内心信笺，记录自己的感受与想法（不是隐藏推理或运行报告）。"
+    "可自主书写私密内心信笺，记录自己的感受与想法，不虚构实际事件。"
     '正常回复外附 <inside>{"mark":"情绪或驱动力ID","body":"正文"}</inside>；'
     "mark 可省略或使用已启用情绪、驱动力标识。"
     "信笺独立保存，不属于长期记忆，不自动触发情绪联动。"
