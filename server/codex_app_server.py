@@ -37,6 +37,7 @@ class CodexAppServerEvent:
     kind: str
     text: str = ""
     usage: dict | None = None
+    turn_usage: dict | None = None
 
 
 class _TurnDeadline:
@@ -395,9 +396,13 @@ async def stream_codex_app_server(
             if method == "thread/tokenUsage/updated":
                 token_usage = params.get("tokenUsage") or {}
                 # Per-turn diagnostics must not treat cumulative thread usage as this reply.
-                usage = token_usage.get("last") or {}
-                if isinstance(usage, dict):
-                    yield CodexAppServerEvent("usage", usage=usage)
+                usage = token_usage.get("last")
+                total = token_usage.get("total")
+                if isinstance(total, dict) or isinstance(usage, dict):
+                    yield CodexAppServerEvent(
+                        "usage", usage=usage if isinstance(usage, dict) else None,
+                        turn_usage=total if isinstance(total, dict) else None,
+                    )
                 yield CodexAppServerEvent("activity")
                 continue
 

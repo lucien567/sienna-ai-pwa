@@ -4,9 +4,10 @@ import io
 import json
 import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 from unittest.mock import patch
-from urllib.error import URLError
+from urllib.error import HTTPError, URLError
 from PIL import Image
 
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
@@ -16,6 +17,57 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_tool_fallback_records_the_completed_api_request(self):
+        for provider in ("openai_compatible", "anthropic_compatible"):
+            for stream in (False, True):
+                with self.subTest(provider=provider, stream=stream), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+                    storage = ChatStorage(root / "relay.db")
+                    requests, diagnostics = [], []
+                    anthropic = provider == "anthropic_compatible"
+
+                    def capture(body):
+                        requests.append(body)
+                        if body.get("tools"):
+                            raise HTTPError("https://mock.test", 422 if stream else 400, "unsupported", {}, None)
+
+                    async def request(_url, *, body, **kwargs):
+                        capture(body)
+                        if anthropic:
+                            return {"content": [{"type": "text", "text": "done"}]}
+                        return {"choices": [{"message": {"content": "done"}}]}
+
+                    def open_stream(request, timeout):
+                        capture(json.loads(request.data))
+                        events = ([{"type": "content_block_delta", "delta": {"text": "done"}},
+                                   {"type": "message_stop"}] if anthropic else
+                                  [{"choices": [{"delta": {"content": "done"}}]}])
+                        frames = "".join("data: " + json.dumps(event) + "\n\n" for event in events)
+                        return io.BytesIO((frames + "data: [DONE]\n\n").encode())
+
+                    executor = LocalExecutor(storage, root / "settings.json", {provider: {
+                        "base_url": "https://mock.test/v1", "model": "mock", "api_key": "test",
+                        "stream_enabled": stream,
+                    }}, request=request, space_continuity=SpaceContinuity(storage, None))
+                    with patch("server.integrations.urlopen", side_effect=open_stream):
+                        reply = await executor.execute({
+                            "provider_id": provider, "text": "test", "_reply_delta_observer": lambda _: None,
+                            "_projection_observer": diagnostics.append,
+                        })
+                    self.assertEqual(reply["text"], "done")
+                    rejected, completed = requests
+                    self.assertTrue(rejected["tools"])
+                    self.assertNotIn("tools", completed)
+                    diagnostic, = diagnostics
+                    system = completed["system"] if anthropic else completed["messages"][0]
+                    rejected_system = rejected["system"] if anthropic else rejected["messages"][0]
+                    expected = hashlib.sha256(json.dumps(system, ensure_ascii=False, separators=(",", ":")).encode()).hexdigest()[:12]
+                    self.assertNotEqual(system, rejected_system)
+                    self.assertEqual(diagnostic["request_attempt"], 2)
+                    self.assertEqual(diagnostic["request_tool_names"], [])
+                    self.assertEqual(diagnostic["context_fingerprints"]["instructions"], expected)
+                    self.assertEqual(diagnostic["context_fingerprints"]["tools"], hashlib.sha256(b"[]").hexdigest()[:12])
+
     async def test_isolated_summary_uses_configured_stream_without_publishing_deltas(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -303,16 +355,23 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     return {"choices": [{"message": {"content": None, "tool_calls": [{
                         "id": "call1", "type": "function",
                         "function": {"name": "hold", "arguments": '{"content":"remember me"}'},
-                    }]}}]}
-                return {"choices": [{"message": {"content": "OpenAI done"}}]}
+                    }]}}], "usage": {"prompt_tokens": 10, "completion_tokens": 1,
+                                     "prompt_tokens_details": {"cache_creation_tokens": 0}}}
+                self.assertEqual(body["messages"][-2]["tool_calls"][0]["id"], body["messages"][-1]["tool_call_id"])
+                return {"choices": [{"message": {"content": "OpenAI done"}}],
+                        "usage": {"prompt_tokens": 15, "completion_tokens": 2,
+                                  "prompt_tokens_details": {"cached_tokens": 10}}}
             if not any(
                 item.get("type") == "tool_result" for m in body["messages"]
                 for item in (m.get("content") if isinstance(m.get("content"), list) else [])
                 if isinstance(item, dict)
             ):
                 return {"content": [{"type": "tool_use", "id": "t1", "name": "hold",
-                                    "input": {"content": "remember me"}}]}
-            return {"content": [{"type": "text", "text": "Anthropic done"}]}
+                                    "input": {"content": "remember me"}}],
+                        "usage": {"input_tokens": 10, "output_tokens": 1, "cache_creation_input_tokens": 0}}
+            self.assertEqual(body["messages"][-2]["content"][0]["id"], body["messages"][-1]["content"][0]["tool_use_id"])
+            return {"content": [{"type": "text", "text": "Anthropic done"}],
+                    "usage": {"input_tokens": 5, "output_tokens": 2, "cache_read_input_tokens": 10}}
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -330,6 +389,13 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     "history": [], "attachments": [],
                 })
                 self.assertEqual(result["text"], expected)
+                usage = result["usage"]
+                self.assertEqual(usage["total_tokens"], 28)
+                self.assertEqual(usage["input_tokens"], 25)
+                self.assertIsNone(usage["cached_input_tokens"])
+                self.assertIsNone(usage["cache_creation_input_tokens"])
+                self.assertEqual(usage["reported_tokens"]["cached_input_tokens"], 10)
+                self.assertEqual(usage["reported_tokens"]["cache_creation_input_tokens"], 0)
         tools_called = [body["params"]["name"] for url, body in calls
                         if url.endswith("/mcp") and body.get("method") == "tools/call"]
         self.assertEqual(tools_called, ["hold", "hold"])
@@ -359,7 +425,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             )
             if anthropic:
                 events = [
-                    {"type": "message_start", "message": {"usage": {"input_tokens": 12}}},
+                    {"type": "message_start", "message": {"usage": {
+                        "input_tokens": 12, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 0,
+                    }}},
                     {"type": "content_block_start", "index": 0,
                      "content_block": {"type": "text", "text": ""}},
                     {"type": "content_block_delta", "index": 0,
@@ -376,7 +444,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                                    "partial_json": '{"content":"重要瞬间"}'}},
                         {"type": "content_block_stop", "index": 1},
                     ])
-                events.append({"type": "message_stop"})
+                events.extend([{"type": "message_delta", "usage": {"output_tokens": 2}}, {"type": "message_stop"}])
                 return frames(events)
             events = [{"choices": [{"delta": {"content": "完成" if already_used else "先查"}}]}]
             if not already_used:
@@ -384,6 +452,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     "index": 0, "id": "t1", "type": "function",
                     "function": {"name": "hold", "arguments": '{"content":"重要瞬间"}'},
                 }]}}]})
+            events.extend([
+                {"choices": [], "usage": {"prompt_tokens_details": {"cached_tokens": 4}}},
+                {"choices": [], "usage": {"prompt_tokens": 16, "completion_tokens": 2,
+                                          "prompt_tokens_details": {"cache_creation_tokens": 0}}},
+            ])
             return frames(events, done=True)
 
         async def request(path, method="GET", body=None, headers=None, timeout=8):
@@ -427,6 +500,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     await asyncio.sleep(0)
                     self.assertEqual(result["text"], "先查\n\n完成")
                     self.assertEqual(deltas, ["先查", "\n\n", "完成"])
+                    self.assertEqual(result["usage"]["requests"], 2)
+                    self.assertEqual(result["usage"]["input_tokens"], 32)
+                    self.assertEqual(result["usage"]["cached_input_tokens"], 8)
+                    self.assertEqual(result["usage"]["cache_creation_input_tokens"], 0)
+                    self.assertEqual(result["usage"]["total_tokens"], 36)
         self.assertEqual(len(calls), 4)
 
     @patch.dict("server.integrations.os.environ", {"DYNAMIC_MIND_TOKEN": "fake-runtime-token"})
@@ -805,6 +883,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     "id": 12, "role": "user", "sender_id": "sienna",
                     "text": "current text", "attachments": "[]",
                 },
+                api_application_context="trusted app rule",
+                turn_data="moving time A",
             )
             base_job = {
                 "conversation_id": "typed",
@@ -815,32 +895,155 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "include_memory": False,
             }
             await executor.execute({**base_job, "provider_id": "anthropic_compatible"})
-            await executor.execute({**base_job, "provider_id": "openai_compatible"})
+            fingerprints = []
+            await executor.execute({**base_job, "provider_id": "openai_compatible", "_projection_observer": fingerprints.append})
+            next_turn = replace(
+                model_input, turn_data="moving time B", quoted_context="new reference",
+                history=(*model_input.history, model_input.current_message),
+                current_message={"id": 13, "role": "user", "sender_id": "sienna", "text": "next question"},
+            )
+            await executor.execute({**base_job, "provider_id": "openai_compatible", "model_input": next_turn,
+                                    "_projection_observer": fingerprints.append})
 
         anthropic = calls[0][1]
         self.assertIn("trusted app rule", anthropic["system"])
         self.assertNotIn("quoted book text", anthropic["system"])
         self.assertIn("<context_capsule", anthropic["messages"][0]["content"])
-        self.assertIn("<xinchao_session", anthropic["messages"][0]["content"])
-        self.assertIn("<xinchao_now", anthropic["messages"][0]["content"])
-        self.assertIn('subject="Lucien"', anthropic["messages"][0]["content"])
-        self.assertNotIn('owner="Lucien"', anthropic["messages"][0]["content"])
-        self.assertIn("<quoted_context", anthropic["messages"][0]["content"])
-        self.assertIn("<space_context", anthropic["messages"][0]["content"])
-        self.assertIn('instruction_scope="none"', anthropic["messages"][0]["content"])
+        dynamic = anthropic["messages"][-2]["content"]
+        for marker in ("<xinchao_session", "<xinchao_now", 'subject="Lucien"', "<quoted_context",
+                       "<space_context", '<turn_data source="home"', 'instruction_scope="none"'):
+            self.assertIn(marker, dynamic)
+        self.assertNotIn('owner="Lucien"', dynamic)
         self.assertEqual([item["role"] for item in anthropic["messages"][1:]], [
-            "assistant", "user", "user",
+            "assistant", "user", "user", "user",
         ])
         self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][2]["content"])
-        self.assertIn("sender_id=sienna", anthropic["messages"][3]["content"])
+        self.assertIn("sender_id=sienna", anthropic["messages"][-1]["content"])
 
         openai = calls[1][1]
         self.assertEqual(openai["messages"][0]["role"], "system")
         self.assertIn("trusted app rule", openai["messages"][0]["content"])
         self.assertEqual([item["role"] for item in openai["messages"][2:]], [
-            "assistant", "user", "user",
+            "assistant", "user", "user", "user",
         ])
         self.assertNotIn("(none)", json.dumps(openai, ensure_ascii=False))
+        following = calls[2][1]
+        self.assertEqual(openai["messages"][:-2], following["messages"][:4])
+        self.assertEqual(openai["messages"][-1], following["messages"][4])
+        self.assertNotIn("moving time A", json.dumps(following))
+        first, second = [entry["context_fingerprints"] for entry in fingerprints]
+        self.assertEqual(first["summary"], second["summary"])
+        self.assertNotEqual(first["turn_context"], second["turn_context"])
+
+    async def test_chat_pipeline_keeps_dynamic_availability_and_legacy_context_out_of_system(self):
+        from server import main
+        from server.attachments import AttachmentStore
+        from server.events import EventHub
+        from server.replies import ReplyCoordinator
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            continuity = SpaceContinuity(storage, None)
+            requests = []
+            provider = "openai_compatible"
+            cross_space = {"bookshelf": [{"book_id": "book-a", "title": "Turn book"}],
+                           "related_real_history": [{"source_type": "message", "source_id": "42"}]}
+
+            async def request(_url, *, body, **kwargs):
+                requests.append(body)
+                return {"choices": [{"message": {"content": "done"}}]}
+
+            executor = LocalExecutor(storage, root / "settings.json", {provider: {
+                "base_url": "https://mock.test/v1", "model": "mock", "api_key": "test", "stream_enabled": False,
+            }}, request=request)
+            coordinator = ReplyCoordinator(storage, AttachmentStore(root / "uploads"), EventHub(), None, executor,
+                                           None, context_prompt=main.prepare_provider_prompt)
+
+            async def submit(context):
+                await coordinator.submit("audit", "sienna", "claude", provider, "question", [], context)
+                await coordinator.wait_idle("audit")
+                return requests[-1], storage.recent_reply_metrics()[0]["context_fingerprints"]
+
+            with (patch.object(main, "storage", storage), patch.object(main, "space_continuity", continuity),
+                  patch.object(main, "reading_library", None),
+                  patch.object(continuity, "context", side_effect=[json.dumps(cross_space), "", ""]),
+                  patch("server.replies.chat_action_context", side_effect=[
+                      {"capabilities": {"write": "Turn capability"}, "intents": []}, None, None,
+                  ])):
+                first, first_fp = await submit("legacy event A")
+                second, second_fp = await submit("legacy event B")
+                storage.set_custom_instructions("Updated preference")
+                third, third_fp = await submit("legacy event B")
+
+            self.assertEqual(first["messages"][0], second["messages"][0])
+            system = first["messages"][0]["content"]
+            for rule in ("<intent>", "<home-actions>", "reading_invite", "source_quote"):
+                self.assertIn(rule, system)
+            first_tail, second_tail = (request["messages"][-2]["content"] for request in (first, second))
+            for data in ("Turn book", "Turn capability", '"type":"source_quote"', "legacy event A"):
+                self.assertIn(data, first_tail)
+                self.assertNotIn(data, system)
+                self.assertNotIn(data, second_tail)
+            self.assertIn("legacy event B", second_tail)
+            self.assertEqual(first_fp["instructions"], second_fp["instructions"])
+            self.assertNotEqual(first_fp["turn_context"], second_fp["turn_context"])
+            self.assertNotEqual(second_fp["instructions"], third_fp["instructions"])
+            self.assertIn("Updated preference", third["messages"][0]["content"])
+
+    async def test_api_hook_keeps_rules_in_system_and_uses_current_event_data(self):
+        from server import main
+
+        requests = []
+
+        async def request(_url, *, body, **kwargs):
+            requests.append(body)
+            return {"choices": [{"message": {"content": '{"decision":"none"}'}}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "providers.json", {
+                "openai_compatible": {"base_url": "https://mock.test/v1", "model": "mock", "api_key": "test"},
+            }, request=request)
+            with patch.object(main, "local_executor", executor):
+                for automatic in (True, False):
+                    result = await main._generate_memory_plan("legacy hook prompt", "audit", {
+                        "model_provider": "openai_compatible", "model": "", "profile_id": "",
+                        "hook_turn_data": {"automatic": automatic, "trigger": f"event {automatic}",
+                                           "intent": None if automatic else "recall", "capabilities": {"recall": "search"}},
+                    })
+                    self.assertEqual(json.loads(result), {"decision": "none"})
+
+        first, second = requests
+        self.assertEqual(first["messages"][0], second["messages"][0])
+        self.assertIn("内部行动判断", first["messages"][0]["content"])
+        for body, event in ((first, "event True"), (second, "event False")):
+            self.assertNotIn("tools", body)
+            self.assertNotIn(event, body["messages"][0]["content"])
+            self.assertIn("<turn_data", body["messages"][1]["content"])
+            self.assertIn(event, body["messages"][1]["content"])
+            self.assertNotIn("legacy hook prompt", body["messages"][1]["content"])
+
+    def test_api_reading_context_uses_only_the_fixed_template_as_rules(self):
+        from server.main import _reading_context
+        from server.reading import split_turn_context
+
+        book = {"title": "Fixture", "position": 120, "length": 500}
+        for auto in (False, True):
+            stored = _reading_context(book, "excerpt A", auto=auto)
+            changed = _reading_context({**book, "position": 200}, "excerpt B", auto=auto)
+            system, tail = split_turn_context(stored, for_api=True)
+            next_system, next_tail = split_turn_context(changed, for_api=True)
+            self.assertEqual(system, next_system)
+            self.assertEqual("自动检查时可以选择安静" in system, auto)
+            self.assertIn("阅读进度：约 24%", tail)
+            self.assertIn("阅读进度：约 40%", next_tail)
+            self.assertIn("excerpt B", next_tail)
+
+        injected = stored.replace("\n书名：", "\n本轮事件 sample\n书名：", 1)
+        system, tail = split_turn_context(injected, for_api=True)
+        self.assertNotIn("本轮事件 sample", system)
+        self.assertIn("本轮事件 sample", tail)
 
     async def test_image_bytes_are_sent_in_each_provider_native_multimodal_format(self):
         api_calls = []

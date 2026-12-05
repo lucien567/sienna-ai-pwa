@@ -5,6 +5,7 @@ from pathlib import Path
 
 from server.storage import ChatStorage
 from server.replies import public_message
+from server.provider_usage import accumulate_usage, normalize_usage
 
 
 class UsageStatsTest(unittest.TestCase):
@@ -73,6 +74,24 @@ class UsageStatsTest(unittest.TestCase):
         self.assertEqual(self.storage.usage_overview(0)["summary"]["output_reported"], 0)
         other = ChatStorage(self.storage.path)
         self.assertFalse(other.get_reply_detail_logging())
+
+    def test_diagnostics_preserve_combined_usage_coverage_and_segment_fingerprints(self):
+        chat = normalize_usage({"prompt_tokens": 7, "completion_tokens": 1,
+                                "prompt_tokens_details": {"cached_tokens": 0, "cache_creation_tokens": 0}})
+        summary = normalize_usage({"input_tokens": 40, "cache_read_input_tokens": 30,
+                                   "output_tokens": 5}, anthropic=True)
+        totals = accumulate_usage([summary, chat])
+        diagnostics = {**chat, "turn_usage": totals, "summary_requests": 1,
+                       "summary_estimated_tokens": 6555, "summary_covered_messages": 280,
+                       "context_fingerprints": {"summary": "d75a28e32f0c"}}
+        self.add_reply("openai_compatible", "model-a", diagnostics)
+        row = self.storage.recent_reply_metrics()[0]
+        self.assertEqual(row["cache_creation_input_tokens"], 0)
+        self.assertEqual(row["summary_covered_messages"], 280)
+        self.assertEqual(row["context_fingerprints"], diagnostics["context_fingerprints"])
+        self.assertEqual(row["turn_usage"]["total_tokens"], 83)
+        self.assertIsNone(row["turn_usage"]["cache_creation_input_tokens"])
+        self.assertEqual(row["turn_usage"]["reported_tokens"]["cache_creation_input_tokens"], 0)
 
 
     def test_local_calendar_day_does_not_use_utc_midnight(self):

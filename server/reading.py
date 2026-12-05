@@ -37,6 +37,14 @@ _SEARCH_STOP = {
 
 
 _READING_PROGRESS_METADATA = re.compile(r"^已读进度：([0-9]{1,10})/([0-9]{1,10})[ \t]*(?=\r?$)", re.MULTILINE)
+READING_CONTEXT_RULES = (
+    "【共读室应用上下文】\n"
+    "我正在和 Sienna 一起读书。共读是日常交流的延续，可以交流、批注或安静阅读。"
+    "以已读原文及真实可用上下文为依据，区分已知内容与推测，不把未读剧情当作事实。"
+    "阅读进度用于确认已读范围；需要表达进度时使用大致百分比，不复述内部字符偏移量。"
+    "可用单独一行【分条】分隔最多三条消息。"
+)
+READING_AUTO_RULE = "自动检查时可以选择安静。"
 
 
 def reading_model_context(text: str) -> str:
@@ -53,6 +61,18 @@ def reading_model_context(text: str) -> str:
         return f"阅读进度：约 {percent}%"
 
     return _READING_PROGRESS_METADATA.sub(progress, header) + marker + excerpt
+
+
+def split_turn_context(turn_context: str, *, for_api: bool = False) -> tuple[str, str]:
+    value = turn_context.strip()
+    if value.startswith("【共读真实 Sienna 事件】"):
+        return "", value
+    if value.startswith("【共读室应用上下文】") and "\n书名：" in value:
+        application, quoted = value.split("\n书名：", 1)
+        if for_api and application.strip() not in {READING_CONTEXT_RULES, READING_CONTEXT_RULES + READING_AUTO_RULE}:
+            return READING_CONTEXT_RULES, reading_model_context(value).strip()
+        return application.strip(), reading_model_context("书名：" + quoted).strip()
+    return ("", value) if for_api else (value, "")
 
 
 class ReadingError(ValueError):

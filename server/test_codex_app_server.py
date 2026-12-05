@@ -246,6 +246,8 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["inputTokens"], 12)
         self.assertEqual(usage["cachedInputTokens"], 3)
         self.assertEqual(usage["totalTokens"], 20)
+        cumulative = [event.turn_usage for event in events if event.kind == "usage"][-1]
+        self.assertEqual(cumulative["totalTokens"], 200)
         self.assertTrue(any(event.kind == "activity" for event in events))
 
         sent = process.stdin.messages

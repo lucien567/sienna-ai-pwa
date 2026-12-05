@@ -208,17 +208,34 @@ def validated_summary_state(
     )
 
 
+def conversation_units(messages: list[dict[str, object]]) -> list[list[dict[str, object]]]:
+    positions = {item["id"]: index for index, item in enumerate(messages)}
+    blocked_through = [0] * len(messages)
+    for index, item in enumerate(messages):
+        source = positions.get(item.get("reply_to_message_id"))
+        if source is not None and source < index:
+            blocked_through[source] = max(blocked_through[source], index)
+    units = []
+    start = 0
+    linked_through = 0
+    for index, item in enumerate(messages):
+        if index > start and index > linked_through and item.get("role") == "user":
+            units.append(messages[start:index])
+            start = index
+        linked_through = max(linked_through, blocked_through[index])
+    if messages:
+        units.append(messages[start:])
+    return units
+
+
 def _select_tail(messages: list[dict[str, object]], budget: int) -> list[dict[str, object]]:
-    if not messages:
-        return []
-    start = len(messages) - 1
+    start = len(messages)
     total = 0
-    while start >= 0 and total < budget:
-        total += _message_tokens(messages[start])
-        start -= 1
-    start += 1
-    while start > 0 and messages[start].get("role") != "user":
-        start -= 1
+    for unit in reversed(conversation_units(messages)):
+        start -= len(unit)
+        total += _messages_tokens(unit)
+        if total >= budget:
+            break
     return messages[start:]
 
 
@@ -320,8 +337,9 @@ async def project_context(
         else incremental_messages
     )
     if rebuild and _messages_tokens(summary_messages) > _MAX_REBUILD_TOKENS:
-        _LOG.warning("Context projection rebuild skipped: input exceeds token limit")
-        return fallback_context(messages, current_state, "input_too_large", "摘要重建所需的原始聊天超过输入上限")
+        _LOG.info("Context projection using incremental summary: rebuild exceeds token limit")
+        rebuild = False
+        summary_messages = incremental_messages
 
     proposed_covered = int(summary_messages[-1]["id"])
     request = SummaryRequest(

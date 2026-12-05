@@ -12,6 +12,7 @@ import re
 import sqlite3
 import tempfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 from typing import Callable, Literal
 from urllib.parse import urlsplit
@@ -46,6 +47,7 @@ from server.context_projection import (
     generate_summary, project_context, validated_summary_state,
 )
 from server.events import EventHub
+from server.provider_usage import normalize_codex_usage
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
 from server.image_input import prepare_image
 from server.memory_observability import MemoryObservability
@@ -61,7 +63,10 @@ from server.model_input import (
     serialize_model_input,
 )
 from server.replies import ReplyCoordinator, ReplyError, public_message, recent_reply_diagnostics
-from server.reading import MAX_UPLOAD_BYTES, ReadingError, ReadingLibrary, reading_model_context
+from server.reading import (
+    MAX_UPLOAD_BYTES, READING_AUTO_RULE, READING_CONTEXT_RULES, ReadingError, ReadingLibrary,
+    reading_model_context, split_turn_context,
+)
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity, strip_legacy_reading_recall
 from server.voice import VoiceService, voice_router
@@ -436,6 +441,7 @@ def _reading_projection_messages(
 
 async def _generate_isolated_text(
     prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
+    usage_observer=None,
 ) -> str:
     """Use a configured model without supplying Lucien's persona or memory tools."""
     provider = str(options["model_provider"])
@@ -450,7 +456,7 @@ async def _generate_isolated_text(
             local_executor.chat_settings(codex_route()["model"])["resolved_model"]
         )
         if not organizer and not dream:
-            return await _generate_context_capsule(prompt, model=selected)
+            return await _generate_context_capsule(prompt, model=selected, usage_observer=usage_observer)
         parts = []
         completed = False
         policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
@@ -468,6 +474,7 @@ async def _generate_isolated_text(
         return "".join(parts)
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")
+    api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
     answer = await local_executor.execute({
         "_summary_only": True,
         "_organizer_only": organizer or dream,
@@ -475,21 +482,24 @@ async def _generate_isolated_text(
         "provider_id": provider,
         "profile_id": profile_id,
         "model": model,
-        "text": prompt,
+        "text": "" if api_hook is not None else prompt,
+        "hook_turn_data": api_hook,
         "history": [],
         "attachments": [],
+        "_usage_observer": usage_observer,
     })
     return str(answer.get("text") or "")
 
 
 async def _summarize_for_conversation(
     request, conversation_id: str, options: dict[str, object],
+    *, usage_observer=None,
 ) -> str:
     conversation = storage.get_conversation(conversation_id) or {}
     extra = str(conversation.get("summary_additional_prompt") or "")
     return await summarize_context(
         request, settings=options, additional_prompt=extra,
-        generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options),
+        generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options, usage_observer=usage_observer),
     )
 
 
@@ -499,6 +509,10 @@ async def prepare_chat_prompt(
     *,
     persist_state: bool = True,
     automatic_memory_recall: bool = True,
+    api_application_context: str | None = None,
+    turn_data: str = "",
+    api_quoted_context: str | None = None,
+    summary_usage_observer=None,
 ) -> ModelInput:
     def normalize(conversation_id, message_id, messages):
         messages = _reading_projection_messages(conversation_id, message_id, messages)
@@ -512,9 +526,15 @@ async def prepare_chat_prompt(
             continuity = SpaceContinuity(storage, reading_library)
         fields = body.model_dump(exclude={"conversation_id", "current_message_id"})
         fields["_automatic_memory_recall"] = automatic_memory_recall
+        fields["api_application_context"] = api_application_context
+        fields["turn_data"] = turn_data
+        fields["api_quoted_context"] = api_quoted_context
+        summarize = _summarize_for_conversation if summary_usage_observer is None else partial(
+            _summarize_for_conversation, usage_observer=summary_usage_observer,
+        )
         return await continuity.prepare_context(
             body.conversation_id, body.current_message_id, fields,
-            normalize_messages=normalize, summarize=_summarize_for_conversation,
+            normalize_messages=normalize, summarize=summarize,
             diagnostics_observer=diagnostics_observer, persist_state=persist_state,
         )
     except LookupError as error:
@@ -566,28 +586,29 @@ async def collect_codex_reply(
             options["space_continuity"] = space_continuity
             options["current_message_id"] = message_id
         events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
-        async for event in events:
-            if event.get("type") == "chunk" and isinstance(event.get("content"), str):
-                delta = str(event["content"])
-                reply += delta
-                observer = external.get("_reply_delta_observer")
-                if callable(observer):
-                    observer(delta)
-            elif event.get("type") == "provider_diagnostic":
-                observer = external.get("_provider_diagnostic_observer")
-                if callable(observer):
-                    observer(str(event.get("phase") or ""))
-            elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
-                usage = dict(event["usage"])
-            elif event.get("type") == "done":
-                succeeded = event.get("ok") is True
+        try:
+            async for event in events:
+                if event.get("type") == "chunk" and isinstance(event.get("content"), str):
+                    delta = str(event["content"])
+                    reply += delta
+                    observer = external.get("_reply_delta_observer")
+                    if callable(observer):
+                        observer(delta)
+                elif event.get("type") == "provider_diagnostic":
+                    observer = external.get("_provider_diagnostic_observer")
+                    if callable(observer):
+                        observer(str(event.get("phase") or ""))
+                elif event.get("type") == "usage" and isinstance(event.get("usage"), dict):
+                    usage = dict(event["usage"])
+                elif event.get("type") == "done":
+                    succeeded = event.get("ok") is True
+        finally:
+            observer = external.get("_usage_observer")
+            if callable(observer):
+                observer(normalize_codex_usage(usage))
     if not succeeded or not reply.strip():
         raise RuntimeError("Codex returned no complete reply")
-    return {"text": reply, "route": codex_route(selected_model), "usage": {
-        "input_tokens": usage.get("inputTokens", usage.get("input_tokens")),
-        "cached_input_tokens": usage.get("cachedInputTokens", usage.get("cached_input_tokens")),
-        "output_tokens": usage.get("outputTokens", usage.get("output_tokens")),
-    }}
+    return {"text": reply, "route": codex_route(selected_model), "usage": normalize_codex_usage(usage)}
 
 
 async def prepare_provider_prompt(
@@ -602,6 +623,12 @@ async def prepare_provider_prompt(
     now = external.get("xinchao_now")
     if not isinstance(now, dict):
         now = {}
+    api_application = external.get("api_application_context")
+    api_quoted = external.get("api_quoted_context")
+    if api_application is None and "application_context" not in external:
+        api_application, legacy_quoted = split_turn_context(str(external.get("turn_context") or ""), for_api=True)
+        if api_quoted is None:
+            api_quoted = "\n\n".join(filter(None, (str(external.get("quoted_context") or ""), legacy_quoted)))
     return await prepare_chat_prompt(
         ChatRequest(
             conversation_id=conversation_id,
@@ -621,6 +648,10 @@ async def prepare_provider_prompt(
         external.get("_projection_observer") if callable(external.get("_projection_observer")) else None,
         persist_state=not bool(external.get("_auto_draft")),
         automatic_memory_recall=bool(external.get("_auto_draft") or external.get("_allow_local_memory", True)),
+        api_application_context=api_application,
+        turn_data=str(external.get("turn_data") or ""),
+        api_quoted_context=api_quoted,
+        summary_usage_observer=external.get("_summary_usage_observer"),
     )
 
 _READING_RECONCILE_POLICY = (
@@ -2254,15 +2285,7 @@ async def reading_discussion(book_id: str):
 def _reading_context(
     book: dict[str, object], excerpt: str, *, auto: bool = False,
 ) -> str:
-    experience = (
-        "【共读室应用上下文】\n"
-        "我正在和 Sienna 一起读书。共读是日常交流的延续，可以交流、批注或安静阅读。"
-        "以已读原文及真实可用上下文为依据，区分已知内容与推测，不把未读剧情当作事实。"
-        "阅读进度用于确认已读范围；需要表达进度时使用大致百分比，不复述内部字符偏移量。"
-        "可用单独一行【分条】分隔最多三条消息。"
-    )
-    if auto:
-        experience += "自动检查时可以选择安静。"
+    experience = READING_CONTEXT_RULES + (READING_AUTO_RULE if auto else "")
     return (
         experience + "\n"
         f"书名：{book['title']}\n"

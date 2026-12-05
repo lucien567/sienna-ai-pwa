@@ -3594,11 +3594,25 @@ async function refreshReplyDiagnostics() {
       detail.append(summary);
       const fields = document.createElement("div");
       fields.className = "usage-details-grid";
+      const turnUsage = item.turn_usage;
+      const turnNumber = field => {
+        if (!turnUsage) return "未提供";
+        if (Number.isFinite(turnUsage[field])) return usageNumber(turnUsage[field]);
+        const reported = turnUsage.reported?.[field];
+        return reported > 0 ? `${usageNumber(turnUsage.reported_tokens?.[field])}（仅 ${reported}/${turnUsage.requests} 次上报）` : "未提供";
+      };
       for (const [label, value] of [
         ["完整时间", usageTime(item.recorded_at, true)],
         ["回复状态", item.status || "未提供"],
         ["输出 Token", usageNumber(item.output_tokens)],
-        ["缓存 Token", usageNumber(item.cached_input_tokens)],
+        ["缓存读取 Token", usageNumber(item.cached_input_tokens)],
+        ["缓存创建 Token", usageNumber(item.cache_creation_input_tokens)],
+        ["整轮模型请求", turnUsage ? `${turnUsage.requests} 次（摘要 ${item.summary_requests ?? 0} 次）` : "未记录"],
+        ["整轮输入 Token", turnNumber("input_tokens")],
+        ["整轮缓存读取 Token", turnNumber("cached_input_tokens")],
+        ["整轮缓存创建 Token", turnNumber("cache_creation_input_tokens")],
+        ["整轮输出 Token", turnNumber("output_tokens")],
+        ["整轮合计 Token", turnNumber("total_tokens")],
         ["执行", usageSeconds(item.total_ms)],
         ["排队", usageSeconds(item.queue_ms)],
         ["记忆", usageSeconds(item.memory_ms)],
@@ -3613,9 +3627,23 @@ async function refreshReplyDiagnostics() {
         ["自动摘要", item.summary_detail || ({
           not_needed: "无需压缩", disabled: "未启用", saved: "已生成并保存", generated: "已生成",
         }[item.summary_status] || "未记录")],
+        ["摘要实际长度（估算 Token）", usageNumber(item.summary_estimated_tokens)],
+        ["摘要覆盖消息数", usageNumber(item.summary_covered_messages)],
+        ["最后覆盖消息 ID", usageNumber(item.summary_covered_through_id)],
+        ["未覆盖消息数（含当前消息）", usageNumber(item.uncovered_messages)],
         ["输入字符", usageNumber(item.input_chars)],
         ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
+        ["完成回复的请求序号", usageNumber(item.request_attempt)],
+        ["系统指令字符数", usageNumber(item.request_system_chars)],
+        ["工具", Array.isArray(item.request_tool_names) ? item.request_tool_names.join("、") || "无" : "未记录"],
       ]) fields.append(usageField(label, value));
+      for (const [key, label] of Object.entries({
+        instructions: "系统指令", tools: "工具定义", summary: "摘要", history: "历史",
+        turn_context: "当轮背景", current_message: "当前消息", tool_continuation: "工具续调",
+      })) {
+        const fingerprint = item.context_fingerprints?.[key];
+        if (fingerprint) fields.append(usageField(`${label}指纹`, fingerprint));
+      }
       detail.append(fields);
       card.append(header, row, detail);
       (index < 3 ? target : moreList).append(card);
