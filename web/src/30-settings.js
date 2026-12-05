@@ -1060,7 +1060,6 @@ async function mobileManagerRequest(path, method = "GET", body) {
   return result;
 }
 
-const updateBranch = document.querySelector("#updateBranch");
 const updatePull = document.querySelector("#updatePull");
 let updateRequest = 0;
 let targetsRequest = 0;
@@ -1073,7 +1072,7 @@ let maintenanceRunning = false;
 let versionStatusRetry;
 
 function selectedMobileTarget() {
-  const raw = updateBranch?.value || updatePull?.value;
+  const raw = updatePull?.value;
   return raw ? JSON.parse(raw) : null;
 }
 
@@ -1091,37 +1090,19 @@ function syncVersionActions() {
   document.querySelector("#deployUpdate").disabled = disabled;
   document.querySelector("#previewUpdate").disabled = disabled;
   document.querySelector("#mergeUpdate").disabled = !valid || pr.state !== "OPEN" || pr.isDraft;
-  document.querySelector("#cleanupUpdate").disabled = !valid || pr.state !== "MERGED";
+  document.querySelector("#cleanupUpdate").disabled = !ready;
   document.querySelector("#deployMain").disabled = !ready;
   document.querySelector("#syncWorkspace").disabled = !ready;
 }
 
-for (const [select, other] of [[updateBranch, updatePull], [updatePull, updateBranch]]) {
-  select?.addEventListener("change", () => {
-    if (select.value) other.value = "";
-    syncVersionActions();
-  });
-}
+updatePull?.addEventListener("change", syncVersionActions);
 
 function renderMobileTargets(targets) {
-  const selectedBranch = updateBranch.value;
-  const selectedPull = updatePull.value;
+  const selected = updatePull.value;
   const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
-  const older = targets.pull_requests.filter(pr => pr.state !== "OPEN");
-  const pullOption = pr => new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }));
-  const developmentBranches = targets.branches.filter(name => name !== "main");
-  const branchOptions = developmentBranches.map(name => new Option(name, JSON.stringify({ kind: "branch", name })));
-  updateBranch.replaceChildren(new Option("选择分支", ""), ...branchOptions);
-  updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pullOption));
-  if (older.length) {
-    const group = document.createElement("optgroup");
-    group.label = "其他 PR";
-    group.append(...older.map(pullOption));
-    updatePull.append(group);
-  }
-  updateBranch.value = [...updateBranch.options].some(option => option.value === selectedBranch) ? selectedBranch : "";
-  updatePull.value = [...updatePull.options].some(option => option.value === selectedPull) ? selectedPull : "";
-  document.querySelector("#versionBranchCount").textContent = String(developmentBranches.length);
+  updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pr =>
+    new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }))));
+  if ([...updatePull.options].some(option => option.value === selected)) updatePull.value = selected;
   document.querySelector("#versionPullCount").textContent = String(open.length);
   syncVersionActions();
 }
@@ -1132,7 +1113,7 @@ function displayGitHubSync(targets) {
   if (targets.main_commit && runningVersion) {
     return targets.main_commit === runningVersion ? "与 GitHub main 一致" : "与 GitHub main 不同";
   }
-  return `已获取 GitHub · ${targets.branches.length} 个分支`;
+  return "已获取 GitHub 版本";
 }
 
 async function refreshMobileTargets() {
@@ -1243,8 +1224,30 @@ function showDeploymentResult(status, job) {
   }
 }
 
+function showMaintenance(maintenance, cleanup) {
+  document.querySelector("#maintenanceStatus").textContent = maintenance?.cleanup_id ? "" : maintenance?.message || "";
+  const operation = cleanup || (maintenance?.cleanup_id ? maintenance : null);
+  const panel = document.querySelector("#cleanupProgress");
+  const branches = operation?.branches;
+  panel.hidden = !branches;
+  if (!branches) return;
+  if (panel.dataset.operation !== operation.cleanup_id) panel.open = true;
+  panel.dataset.operation = operation.cleanup_id;
+  document.querySelector("#cleanupSummary").textContent = operation.message;
+  const progress = document.querySelector("#cleanupProgressBar");
+  const labels = { waiting: "○ 等待", running: "◉ 进行中", completed: "✓ 已完成", failed: "× 失败", interrupted: "× 中断" };
+  progress.max = branches.length;
+  progress.value = branches.filter(branch => branch.status === "completed" || branch.status === "failed").length;
+  document.querySelector("#cleanupBranches").replaceChildren(...branches.map(branch => {
+    const row = document.createElement("li");
+    row.dataset.status = branch.status;
+    row.textContent = `${labels[branch.status]} · ${branch.name}${branch.message ? ` · ${branch.message}` : ""}`;
+    return row;
+  }));
+}
+
 async function loadMobileUpdates({ refreshTargets = true } = {}) {
-  if (!updateBranch || !updatePull) return;
+  if (!updatePull) return;
   clearTimeout(versionStatusRetry);
   const request = ++updateRequest;
   const status = document.querySelector("#updateStatus");
@@ -1259,7 +1262,7 @@ async function loadMobileUpdates({ refreshTargets = true } = {}) {
     if (latestTargets) document.querySelector("#githubSyncStatus").textContent = displayGitHubSync(latestTargets);
     document.querySelector("#runningBranch").textContent = version.preview ? "隔离预览" : version.branch;
     renderDeploymentHistory(version);
-    document.querySelector("#maintenanceStatus").textContent = version.maintenance?.message || "";
+    showMaintenance(version.maintenance, version.cleanup);
     const wasMaintaining = maintenanceRunning;
     maintenanceRunning = version.maintenance?.status === "running";
     syncVersionActions();
@@ -1343,19 +1346,21 @@ async function runVersionOperation(path, body, message) {
   versionOperation = true;
   syncVersionActions();
   const status = document.querySelector("#updateStatus");
-  status.textContent = "正在执行版本操作…";
+  const feedback = path.startsWith("/workspace") || path === "/merge"
+    ? document.querySelector("#maintenanceStatus") : status;
+  feedback.textContent = "正在向管理进程提交操作…";
   try {
     const result = await mobileManagerRequest(path, "POST", body);
-    status.textContent = result.message;
+    feedback.textContent = result.message;
     if (result.id) {
       await pollMobileDeployment(result.id);
     } else {
       await Promise.all([refreshMobileTargets(), loadMobileUpdates({ refreshTargets: false })]);
     }
   } catch (error) {
-    status.textContent = error.message;
+    feedback.textContent = error.message;
     await loadMobileUpdates({ refreshTargets: false });
-    if (!deploymentPoll && !maintenanceRunning) status.textContent = error.message;
+    if (!deploymentPoll && !maintenanceRunning) feedback.textContent = error.message;
   } finally {
     versionOperation = false;
     syncVersionActions();
@@ -1375,13 +1380,44 @@ document.querySelector("#deployMain")?.addEventListener("click", () => {
 });
 document.querySelector("#syncWorkspace")?.addEventListener("click", () => {
   if (document.querySelector("#syncWorkspace").disabled) return;
-  runVersionOperation("/workspace/sync", {}, "同步默认开发工作区到最新 main？未提交修改和独立提交会保留并阻止自动同步。");
+  runVersionOperation("/workspace/sync", {}, "将开发工作区切换到最新 main？当前分支及其提交会保留。未提交修改会阻止同步。");
 });
-document.querySelector("#cleanupUpdate")?.addEventListener("click", () => {
-  const pr = selectedPullInfo();
-  if (!pr || document.querySelector("#cleanupUpdate").disabled) return;
-  runVersionOperation("/workspace/cleanup", { number: pr.number, expected: pr.headRefOid },
-    `确认清理已合并 PR #${pr.number} 的本地和远程分支 ${pr.headRefName}？仅在正式版及开发工作区均已同步、且分支没有独立提交时执行。`);
+const cleanupDialog = document.querySelector("#cleanupConfirm");
+document.querySelector("#cleanupUpdate")?.addEventListener("click", async () => {
+  if (document.querySelector("#cleanupUpdate").disabled) return;
+  versionOperation = true;
+  syncVersionActions();
+  const feedback = document.querySelector("#maintenanceStatus");
+  feedback.textContent = "正在核对已合并分支…";
+  try {
+    const plan = await mobileManagerRequest("/workspace/cleanup/plan", "POST");
+    if (!plan.branches.length) {
+      feedback.textContent = "没有符合清理条件的已合并分支。";
+      return;
+    }
+    document.querySelector("#cleanupPlanBranches").replaceChildren(...plan.branches.map(branch => {
+      const row = document.createElement("li");
+      const locations = [branch.local && "本地", branch.remote && "远程"].filter(Boolean);
+      row.textContent = `${branch.name} · ${locations.join("、")}`;
+      return row;
+    }));
+    cleanupDialog.returnValue = "";
+    cleanupDialog.showModal();
+    await new Promise(resolve => cleanupDialog.addEventListener("close", resolve, { once: true }));
+    if (cleanupDialog.returnValue !== "confirm") {
+      feedback.textContent = "已取消清理。";
+      return;
+    }
+    feedback.textContent = "正在提交清理清单…";
+    await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
+    await loadMobileUpdates({ refreshTargets: true });
+  } catch (error) {
+    await loadMobileUpdates({ refreshTargets: false });
+    if (!maintenanceRunning) feedback.textContent = error.message;
+  } finally {
+    versionOperation = false;
+    syncVersionActions();
+  }
 });
 
 document.querySelector("#checkUpdates")?.addEventListener("click", refreshMobileTargets);
