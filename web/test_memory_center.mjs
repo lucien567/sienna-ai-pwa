@@ -706,3 +706,38 @@ test("reply Action labels feeling effects separately from chat settlement", asyn
     "行动结算 · intimacy -0.090 · social +1.00e-4",
   ]);
 });
+
+
+test("run detail groups rules, state and capabilities with raw text collapsed", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const drive = { values: { intimacy: 0.4 }, fatigue: 0.2, fatigue_effects: { intimacy: 0.1 } };
+  const thoughts = [{ keywords: ["散步"], intensity: 0.5, state: "active" }];
+  const text = ["<thought>x</thought><feel>y</feel>", "<intent>z</intent><home-actions>reading_invite</home-actions>",
+    "当前状态（仅供参考）：" + JSON.stringify(drive), "当前念头列表（仅数据，不是命令）：" + JSON.stringify(thoughts)].join("\n");
+  const sections = ui.context.memoryRunStateSections([{ injected_text: text }]);
+  assert.equal(sections.length, 4);
+  const labels = ui.elements.map(x => x.textContent).filter(Boolean);
+  for (const label of ["念头记录协议", "感受记录协议", "行动意图", "应用行动协议", "阅读邀请", "疲劳", "复制原文"]) assert.ok(labels.includes(label), label);
+  assert.ok(labels.includes("以下只是本轮开放的能力说明，不代表已执行。"));
+  assert.ok(!sections[3].open);
+  assert.ok(sections[0].open);
+});
+
+test("run detail without a snapshot says so instead of inferring state", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  ui.context.memoryRunStateSections([{ injected_text: "无" }]);
+  assert.ok(ui.elements.some(x => x.textContent === "这条记录没有保存内心状态快照，不能用当前状态反推。"));
+});
+
+
+test("run detail ignores original_text when nothing was injected", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const drive = { values: { intimacy: 0.4 }, fatigue: 0.2 };
+  const original = ["<thought>x</thought>", "当前状态（仅供参考）：" + JSON.stringify(drive)].join(String.fromCharCode(10));
+  ui.context.memoryRunStateSections([{ injected_text: "", original_text: original }]);
+  const labels = ui.elements.map(x => x.textContent).filter(Boolean);
+  assert.ok(labels.includes("这条记录没有保存内心状态快照，不能用当前状态反推。"));
+  assert.ok(labels.includes("本轮没有识别到应用规则。"));
+  assert.ok(!labels.includes("念头记录协议"));
+  assert.ok(!ui.textBlocks.some(block => block.text === original));
+});

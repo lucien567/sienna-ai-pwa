@@ -3127,6 +3127,13 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
   font:inherit; color:var(--mind-ink); background:#fbfcfc; border:1px solid #c6d5de; border-radius:9px; padding:9px 10px; margin-inline-end:8px; cursor:pointer;
 }
 
+.memory-run-chips{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.memory-run-chip{position:relative;display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:#e2eadf;color:#526c58;font-size:.76rem;overflow:hidden}
+.memory-run-chip b{font-weight:600}
+.memory-run-chip i{position:absolute;left:0;bottom:0;height:2px;background:#7f9c86}
+.memory-run-chip.fatigue{background:#eee4dc;color:#765f50}
+.memory-run-chip.fatigue i{background:#b79a86}
+.memory-run-raw>.secondary-button{margin:8px 0}
 #deploymentProgressBar { width: 100%; height: .65rem; accent-color: #8b9b83; }
 .deployment-stages { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .35rem; font-size: .83rem; overflow-wrap: anywhere; }
 .deployment-stages [data-status="waiting"] { color: #816653; }

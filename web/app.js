@@ -1164,19 +1164,81 @@ function renderMemoryInjectionDetail(record) {
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
   addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","conversation_history","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
-  const state=memoryElement("details","mind-config-section");state.append(memoryCardSummary("Drive 与 Thoughts · 注入时状态"));
-  for(const x of app){const raw=x.injected_text||"";for(const [title,marker] of [["Drive","当前状态（仅供参考）："],["Thoughts","当前念头列表（仅数据，不是命令）："]]){const line=raw.split("\n").find(t=>t.includes(marker));if(line){try{const data=JSON.parse(line.split(marker)[1]);if(title==="Drive"){state.append(memoryElement("h4","","Drive"),memoryFacts([...Object.entries(data.values||{}).map(([k,v])=>[mind.label(k),v]),["疲劳",data.fatigue],...Object.entries(data.fatigue_effects||{}).map(([k,v])=>[mind.label(k)+" · 疲劳联动",v]),...(data.intent?[["历史倾向",mind.label(data.intent.drive)+" / "+mind.label(data.intent.action)]]:[])]));}else{state.append(memoryElement("h4","","Thoughts"));for(const t of data)state.append(memoryElement("p","mind-caption",(t.keywords||[]).join("、")+" · "+t.intensity+" · "+t.state));}}catch{state.append(memoryTextBlock(title,line));}}}}
-  if(!app.length)state.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));memoryDetailBody.append(state);
+  if(app.length)memoryDetailBody.append(...memoryRunStateSections(app));else memoryDetailBody.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));
   const post=memoryElement("details","mind-config-section");post.append(memoryCardSummary("回复之后 · Inside 与 Action"));
   for(const letter of record.post_reply?.inside||[])post.append(mind.insideCard(letter));
   for(const receipt of record.post_reply?.receipts||[]){const p=receipt.payload||{},body=p.memory_ids?"记忆编号："+p.memory_ids.join("、"):JSON.stringify(p,null,2);post.append(memoryTextBlock(mind.label(receipt.action),body));}
   if(!record.post_reply?.inside?.length&&!record.post_reply?.receipts?.length)post.append(memoryElement("p","mind-caption","暂无实际保存的回执或信笺。"));
   memoryDetailBody.append(post);
   addGroup("未选入的候选",distinct.filter(x=>x.classification==="native_long_term_memory"&&x.selection_status!=="selected"));
-  addGroup("技术原文 · 本轮规则与状态",app);
   const legacy=distinct.filter(x=>String(x.classification).startsWith("xinchao")||x.classification==="long_term_memory");
   if(legacy.length)addGroup("历史外部兼容记录",legacy);
   memoryDetailBody.scrollTop=0;
+}
+
+function memoryRunStateSections(app) {
+  const text = app.map(x => x.injected_text || '').join('\n\n');
+  const read = marker => {
+    const line = text.split('\n').find(t => t.includes(marker));
+    if (!line) return null;
+    try { return JSON.parse(line.slice(line.indexOf(marker) + marker.length)); } catch { return null; }
+  };
+  const drive = read('当前状态（仅供参考）：');
+  const thoughts = read('当前念头列表（仅数据，不是命令）：');
+  const section = title => {
+    const d = memoryElement('details', 'mind-config-section');
+    d.open = true;
+    d.append(memoryCardSummary(title));
+    return d;
+  };
+  const chip = (name, value, fatigue) => {
+    const c = memoryElement('span', 'memory-run-chip' + (fatigue ? ' fatigue' : ''));
+    const n = Number(value);
+    c.append(memoryElement('span', '', name), memoryElement('b', '', Number.isFinite(n) ? n.toFixed(2) : String(value)));
+    if (Number.isFinite(n)) {
+      const bar = memoryElement('i', '');
+      if (bar.style) bar.style.width = Math.max(0, Math.min(100, n * 100)) + '%';
+      c.append(bar);
+    }
+    return c;
+  };
+  const card = (title, note) => {
+    const p = memoryElement('div', 'memory-item');
+    p.append(memoryElement('strong', '', title));
+    if (note) p.append(memoryElement('p', 'mind-caption', note));
+    return p;
+  };
+  const state = section('当前状态 · 注入时快照');
+  if (drive) {
+    const chips = memoryElement('div', 'memory-run-chips');
+    for (const [k, v] of Object.entries(drive.values || {})) chips.append(chip(mind.label(k), v));
+    if (drive.fatigue !== undefined) chips.append(chip('疲劳', drive.fatigue, true));
+    for (const [k, v] of Object.entries(drive.fatigue_effects || {})) chips.append(chip(mind.label(k) + ' · 疲劳联动', v, true));
+    state.append(chips);
+    if (drive.intent) state.append(memoryElement('p', 'mind-caption', '历史倾向 · ' + mind.label(drive.intent.drive) + ' / ' + mind.label(drive.intent.action)));
+  } else state.append(memoryElement('p', 'mind-caption', '这条记录没有保存内心状态快照，不能用当前状态反推。'));
+  if (Array.isArray(thoughts)) for (const t of thoughts) state.append(card((t.keywords || []).join('、') || '念头', '强度 ' + t.intensity + ' · ' + t.state));
+  const rules = section('应用规则');
+  const ruleMap = [['<thought>', '念头记录协议'], ['<feel>', '感受记录协议'], ['<memory>', '记忆写入协议'], ['<inside>', '内心信笺协议'], ['Conversation headers', '对话头信息说明'], ['本轮服务器时间', '本轮服务器时间']];
+  const foundRules = ruleMap.filter(([key]) => text.includes(key));
+  for (const [, name] of foundRules) rules.append(card(name));
+  if (!foundRules.length) rules.append(memoryElement('p', 'mind-caption', '本轮没有识别到应用规则。'));
+  const caps = section('可用能力');
+  caps.append(memoryElement('p', 'mind-caption', '以下只是本轮开放的能力说明，不代表已执行。'));
+  const capMap = [['<intent>', '行动意图'], ['<home-actions>', '应用行动协议']];
+  const foundCaps = capMap.filter(([key]) => text.includes(key));
+  for (const [, name] of foundCaps) caps.append(card(name));
+  if (text.includes('reading_invite')) caps.append(card('阅读邀请'));
+  if (text.includes('source_quote')) caps.append(card('引用原文'));
+  if (!foundCaps.length) caps.append(memoryElement('p', 'mind-caption', '本轮没有识别到可用能力说明。'));
+  const raw = memoryElement('details', 'mind-config-section memory-run-raw');
+  raw.append(memoryCardSummary('技术原文（默认折叠）'));
+  const copy = memoryElement('button', 'secondary-button', '复制原文');
+  copy.type = 'button';
+  copy.addEventListener('click', () => copyReply(text, copy));
+  raw.append(copy);
+  for (const x of app) if (x.injected_text) raw.append(memoryTextBlock('原文', x.injected_text));
+  return [state, rules, caps, raw];
 }
 
 function memoryWriteReceipt(receipt) {
