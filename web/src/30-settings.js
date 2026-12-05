@@ -474,8 +474,8 @@ function renderRecallModelSelect(field, kind, stored, connections) {
   if (!stored) return;
   const match = choices.find(connection => connection.provider === stored.provider
     && connection.profile_id === (stored.profile_id || "") && (!stored.model || connection.model === stored.model));
-  const value = match ? routeValue(match) : routeValue(stored, stored.model || "");
-  if (!match) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
+  const value = routeValue(stored, stored.model || "");
+  if (!match || stored.model) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
   field.value = value;
 }
 
@@ -1153,7 +1153,7 @@ function renderDeploymentHistory(version) {
       const details = document.createElement("details");
       const summary = document.createElement("summary");
       const list = document.createElement("ol");
-      summary.textContent = label.textContent;
+      summary.textContent = label.textContent + (item.manager_update?.message || "");
       list.className = "deployment-stages";
       renderDeploymentStages(list, item);
       details.append(summary, list);
@@ -1201,12 +1201,16 @@ function renderDeploymentStages(list, job) {
   }));
 }
 
+function deploymentInProgress(job) {
+  return job.status === "running" || job.manager_update?.status === "restarting";
+}
+
 function showDeploymentResult(status, job) {
   const panel = document.querySelector("#deploymentProgress");
   const stages = Object.keys(job.stage_labels || {});
   panel.hidden = !stages.length;
   if (stages.length) {
-    if (panel.dataset.job !== job.id) panel.open = job.status === "running";
+    if (panel.dataset.job !== job.id) panel.open = deploymentInProgress(job);
     panel.dataset.job = job.id;
     const progress = document.querySelector("#deploymentProgressBar");
     progress.max = stages.length;
@@ -1215,7 +1219,8 @@ function showDeploymentResult(status, job) {
   }
   if (job.status === "completed") {
     const commit = job.deployed_commit?.slice(0, 12);
-    status.textContent = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
+    const deployed = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
+    status.textContent = deployed + (job.manager_update?.message || "");
   } else if (job.status === "running") {
     status.textContent = job.message || "部署任务正在运行…";
   } else {
@@ -1237,7 +1242,7 @@ function showMaintenance(maintenance, cleanup) {
   const progress = document.querySelector("#cleanupProgressBar");
   const labels = { waiting: "○ 等待", running: "◉ 进行中", completed: "✓ 已完成", failed: "× 失败", interrupted: "× 中断" };
   progress.max = branches.length;
-  progress.value = branches.filter(branch => branch.status === "completed" || branch.status === "failed").length;
+  progress.value = branches.filter(branch => ["completed", "failed", "interrupted"].includes(branch.status)).length;
   document.querySelector("#cleanupBranches").replaceChildren(...branches.map(branch => {
     const row = document.createElement("li");
     row.dataset.status = branch.status;
@@ -1273,7 +1278,7 @@ async function loadMobileUpdates({ refreshTargets = true } = {}) {
     }
     if (!deploymentPoll && version.job) {
       showDeploymentResult(status, version.job);
-      if (version.job.status === "running") void pollMobileDeployment(version.job.id);
+      if (deploymentInProgress(version.job)) void pollMobileDeployment(version.job.id);
     }
   } catch (error) {
     if (request !== updateRequest || deploymentPoll) return;
@@ -1315,7 +1320,7 @@ function pollMobileDeployment(id) {
         const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
         if (deploymentPoll !== poll) return;
         showDeploymentResult(status, job);
-        if (job.status !== "running") {
+        if (!deploymentInProgress(job)) {
           sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
           deploymentPoll = undefined;
           syncVersionActions();
@@ -1409,8 +1414,11 @@ document.querySelector("#cleanupUpdate")?.addEventListener("click", async () => 
       return;
     }
     feedback.textContent = "正在提交清理清单…";
-    await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
-    await loadMobileUpdates({ refreshTargets: true });
+    const started = await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
+    feedback.textContent = started.message;
+    maintenanceRunning = true;
+    await loadMobileUpdates({ refreshTargets: false });
+    if (!maintenanceRunning) void refreshMobileTargets();
   } catch (error) {
     await loadMobileUpdates({ refreshTargets: false });
     if (!maintenanceRunning) feedback.textContent = error.message;
@@ -1709,6 +1717,9 @@ async function refreshReplyDiagnostics() {
         ["通道总计", usageSeconds(item.provider_total_ms)],
         ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
         ["投影模式", item.projection_mode || "未记录"],
+        ["自动摘要", item.summary_detail || ({
+          not_needed: "无需压缩", disabled: "未启用", saved: "已生成并保存", generated: "已生成",
+        }[item.summary_status] || "未记录")],
         ["输入字符", usageNumber(item.input_chars)],
         ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
       ]) fields.append(usageField(label, value));

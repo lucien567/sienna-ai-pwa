@@ -1403,9 +1403,12 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         async def codex_reply(_conversation_id, _message_id, external, _attachments=()):
             self.assertIn("Keep them out of your reply.", external["application_context"])
             external["_reply_delta_observer"]("[message_")
-            external["_reply_delta_observer"]("id=18 sender_id=lucien]\n自然回复<home-act")
+            external["_reply_delta_observer"]("id=18_sender_id=lucien]\n[message_id=19 sender_id=lucien de")
+            external["_reply_delta_observer"]("cided_at=2026-12-04T09:00:00Z]\n自然回复<home-act")
             external["_reply_delta_observer"]("ions>hidden</home-actions>")
-            return "[message_id=18 sender_id=lucien]\n自然回复<home-actions>hidden</home-actions>"
+            return ("[message_id=18_sender_id=lucien]\n"
+                    "[message_id=19 sender_id=lucien decided_at=2026-12-04T09:00:00Z]\n"
+                    "自然回复<home-actions>hidden</home-actions>")
 
         def present_reply(text):
             self.assertEqual(text, "自然回复<home-actions>hidden</home-actions>")

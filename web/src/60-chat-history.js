@@ -115,26 +115,21 @@ function connectStream() {
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
-  stream.onmessage = event => {
-    const message = JSON.parse(event.data);
-    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
-    const hadStreamingPreview = Boolean(preview);
-    if (preview && preview.dataset.messageId !== String(message.id)) {
-      resetLiveReplyPaint();
-      preview.remove();
-    }
-    render(message, { animate: !hadStreamingPreview });
-  };
+  stream.onmessage = event => render(JSON.parse(event.data));
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
-    if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+    if (!preview || preview.dataset.sourceMessageId !== String(update.message_id)) {
+      const settled = [...messageCache.values()].some(({ message, replyTo }) =>
+        message.from === "ai" && replyTo === update.message_id && message.meta.reply_status !== "retrying",
+      );
+      if (settled) return;
       resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
-      preview.dataset.messageId = String(update.message_id);
+      preview.dataset.sourceMessageId = String(update.message_id);
       preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";

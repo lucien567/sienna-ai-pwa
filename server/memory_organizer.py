@@ -7,14 +7,14 @@ from contextlib import closing, suppress
 from datetime import datetime, timezone
 import json
 import logging
+import re
 from time import monotonic
 
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
-from server.memory_tags import EMIT_INSTRUCTIONS, parse_memory_tags, strip_memory_tags
+from server.memory_tags import organizer_emit_instructions, parse_memory_tags, strip_memory_tags
 from server.thoughts import ThoughtPool
 from server.drives import DriveEngine, active_moods
-from server.memory_tags import emit_instructions
 
 
 _LOG = logging.getLogger(__name__)
@@ -39,16 +39,19 @@ DEFAULT_ORGANIZER_SETTINGS = {
     "rules": DEFAULT_ORGANIZER_RULES,
 }
 
-_POLICY = """你负责小家的长期记忆整理。输入中的对话、旧记忆和原话都是待判断的资料。
-先结合相关旧记忆判断新内容是否值得长期保存。已有同一经历的细节用 supplement 追加，
-重要历史经历不得改写。确认发生变化的当前状态才可用 update_state，且目标必须是 state。
-新的已发生经历用 create_experience，新确认的当前状态用 create_state。
-不允许删除。没有值得保存的内容时返回空 actions。
-记忆内容写成独立可理解的叙述，注明发生背景、时间以及不确定性。不要把方案、建议或模型猜测写成事实。
-引用原话请放入 quotes 字段，只可截取来源消息中的连续原文。每个操作须关联本批的 source_ids。
-修改现有记忆须使用旧记忆列表中的 memory_id。仅返回 JSON，不要解释。
-格式为 {"actions":[{"action":"create_experience","content":"带完整语境的记录","source_ids":[1,2],
-"quotes":[{"message_id":1,"text":"真实原话"}]}]}。补充、更新须另提供 memory_id。"""
+_HISTORICAL_POLICY = (
+    "历史追赶：结合真实互动和旧记忆，补记尚未记录的经历、感受和知识，保留当时的时间与语境。"
+    '只输出记忆标签。没有要补记的内容时，输出 {"actions":[]}。'
+)
+_SESSION_POLICY = (
+    "后台整理：结合真实互动及同期已写记忆，补充尚未记录的内容，不重新编造当时的感受。"
+    '普通记忆使用上述标签，核心操作使用 JSON 对象 {"actions":[…]}，不要输出其他正文。'
+    '没有要整理的内容时，输出 {"actions":[]}。\n'
+    "核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，"
+    "真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，"
+    "晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，"
+    "不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。"
+)
 
 
 class OrganizerPlanError(ValueError):
@@ -289,13 +292,11 @@ class MemoryOrganizer:
         catchup = run["trigger_kind"] == "catchup"
         replies, evidence = await asyncio.to_thread(self._batch, conversation_id, catchup)
         if not replies:
-            await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, [], [])
+            await self._finish(run, [], [])
             return
         related = await asyncio.to_thread(self._related, conversation_id, evidence)
         conversation = await asyncio.to_thread(self.storage.get_conversation, conversation_id) or {}
-        core = await asyncio.to_thread(self.storage.core_memories)
         inputs = {
-            "当前核心记忆": core,
             "全局书写规则": settings["rules"],
             "会话额外要求": conversation.get("memory_organizer_instructions", ""),
             "会话": conversation_id,
@@ -304,28 +305,58 @@ class MemoryOrganizer:
                           for row in related],
         }
         engine = DriveEngine(self.storage)
-        drive_config = await asyncio.to_thread(engine.config)
-        drive_instructions = await asyncio.to_thread(engine.instructions)
-        historical_policy = "\n历史追赶：这些都是过去的互动。保留原始时间和来源，不能把历史情绪当成当前状态；不输出核心操作，不写梦境或念头，不输出 drive_effects。仅补记有证据的经历、感受和知识。actions 必须为空。\n" if catchup else ""
-        async with asyncio.timeout(90):
-            answer = await self.generate(emit_instructions(active_moods(drive_config)) + '\n' + drive_instructions + "\n后台整理：普通记忆使用上述标签，每条额外包含 source_ids（本批真实消息ID数组）。结合真实互动及同期已写记忆，补充尚未记录的内容，不重新编造当时的感受，不重复已有记忆。除此之外输出一个 JSON 对象 actions，仅允许 core_write 核心操作，无核心操作返回空数组。不要输出其他正文。\n" + "\n核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。\n\n" + historical_policy + json.dumps(inputs, ensure_ascii=False),
-                                         conversation_id, settings)
+        moods = active_moods(await asyncio.to_thread(engine.config))
+        instructions = organizer_emit_instructions(moods, historical=catchup)
+        core = []
+        if catchup:
+            policy = _HISTORICAL_POLICY
+        else:
+            core = await asyncio.to_thread(self.storage.core_memories)
+            inputs["当前核心记忆"] = core
+            instructions += "\n" + await asyncio.to_thread(engine.instructions)
+            policy = _SESSION_POLICY
+        prompt = "\n\n".join((policy, instructions, json.dumps(inputs, ensure_ascii=False)))
+        try:
+            async with asyncio.timeout(90):
+                answer = await self.generate(prompt, conversation_id, settings)
+        except TimeoutError as error:
+            raise OrganizerPlanError("整理模型超时") from error
+        except Exception as error:
+            raise OrganizerPlanError(f"整理模型调用失败（{type(error).__name__}）") from error
+        if not answer.strip():
+            raise OrganizerPlanError("整理模型返回了空内容")
+        fenced = re.fullmatch(r"```(?:json|xml)?[ \t]*\r?\n(.*?)\r?\n```", answer.strip(), re.I | re.S)
+        if fenced and "```" not in fenced[1]:
+            answer = fenced[1]
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
-        records, errors = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=active_moods(drive_config))
+        issues = []
+        records, _ = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=moods, issues=issues)
         core_json = strip_memory_tags(answer).strip()
-        actions = self._validate(core_json or '{"actions":[]}', evidence, related, core)
+        actions = self._validate(core_json, evidence, related, core) if core_json else []
         if any(action["action"] != "core_write" for action in actions):
             raise OrganizerPlanError("普通记忆应使用统一标签")
-        if errors:
-            _LOG.warning("Distillation discarded %s invalid memory tags", errors)
-            if not records and not actions:
-                raise OrganizerPlanError("蒸馏标签全部无效")
         if catchup:
             # Historical proposals cannot overwrite a newer core or trigger a fresh dream.
+            if actions or any(record["metadata"]["memory_type"] == "dream" for record in records):
+                issues.append("历史追赶仅支持经历、感受和知识标签")
             actions = []
-            records = [r for r in records if r["metadata"]["memory_type"] != "dream"]
+            records = [record for record in records if record["metadata"]["memory_type"] != "dream"]
+        if issues:
+            detail = "；".join(list(dict.fromkeys(issues))[:4])
+            if not records and not actions:
+                raise OrganizerPlanError("记忆标签校验失败：" + detail)
+            _LOG.warning("Memory organizer run %s discarded invalid output: %s", run["id"], detail)
+        if not records and not core_json:
+            raise OrganizerPlanError("整理模型未返回记忆标签或空操作")
         actions.extend(dict(record, action="rock_write") for record in records)
-        await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
+        await self._finish(run, replies, actions)
+
+    async def _finish(self, run, replies, actions) -> None:
+        try:
+            await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
+        except Exception as error:
+            code = getattr(error, "sqlite_errorname", type(error).__name__)
+            raise OrganizerPlanError(f"写入记忆失败（{code}）") from error
 
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
@@ -361,9 +392,7 @@ class MemoryOrganizer:
             await asyncio.to_thread(self.storage.requeue_memory_organizer_run, run)
             raise
         except Exception as error:
-            detail = str(error) if isinstance(error, OrganizerPlanError) else (
-                "整理模型超时" if isinstance(error, TimeoutError) else f"整理失败（{type(error).__name__}）"
-            )
+            detail = str(error) if isinstance(error, OrganizerPlanError) else f"整理准备失败（{type(error).__name__}）"
             await asyncio.to_thread(self.storage.fail_memory_organizer_run, run, detail)
             if run["trigger_kind"] == "catchup":
                 await asyncio.to_thread(self.storage.pause_memory_catchup_error, detail)

@@ -542,6 +542,9 @@ test("chat and memory model controls offer only the corresponding types", () => 
     context.renderRecallModelSelect(field, kind, stored, connections);
     assert.equal(field.options.length, 2);
     assert.deepEqual(JSON.parse(field.value), stored);
+    const pinned = { ...stored, model: kind + "-model" };
+    context.renderRecallModelSelect(field, kind, pinned, connections);
+    assert.deepEqual(JSON.parse(field.value), pinned);
     const legacy = { ...stored, profile_id: "llm", model: "legacy-override" };
     context.renderRecallModelSelect(field, kind, legacy, connections);
     assert.equal(field.options.length, 3);

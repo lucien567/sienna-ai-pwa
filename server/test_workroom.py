@@ -306,9 +306,11 @@ class WorkroomTest(unittest.IsolatedAsyncioTestCase):
             })).status_code, 200)
             await client("GET", session + "/events")
             self.assertIsNone((await prompt(session, "git diff --cached --stat"))["pending_approval"])
+            self.assertIsNone((await prompt(session, " git\tdiff  --cached --stat "))["pending_approval"])
             self.assertIsNone((await prompt(session, "git branch --show-current"))["pending_approval"])
             for path, command in (
                 (session, "git status --short"), (session, "git diff --cached --stat; touch x"),
+                (session, "git diff\n--cached --stat"),
                 (other, "git diff --cached --stat"),
             ):
                 pending = (await prompt(path, command))["pending_approval"]
@@ -531,6 +533,8 @@ class WorkroomAgentToolTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(request["params"]["sandbox"], "workspace-write")
                 self.assertEqual(request["params"]["runtimeWorkspaceRoots"], [str(project.resolve())])
                 self.assertEqual("dynamicTools" in request["params"], not saved)
+                self.assertIn("git diff --cached --stat", request["params"]["developerInstructions"])
+                self.assertIn("Separate commands are required", request["params"]["developerInstructions"])
 
     def test_shell_environment_exposes_only_narrow_github_config(self):
         import os

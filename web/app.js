@@ -1,4 +1,4 @@
-import { createSummaryUi } from "./summary-ui.js?v=6";
+import { createSummaryUi } from "./summary-ui.js?v=7";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
 import { createReadingRoom } from "./reading.js?v=73";
@@ -2367,8 +2367,8 @@ function renderRecallModelSelect(field, kind, stored, connections) {
   if (!stored) return;
   const match = choices.find(connection => connection.provider === stored.provider
     && connection.profile_id === (stored.profile_id || "") && (!stored.model || connection.model === stored.model));
-  const value = match ? routeValue(match) : routeValue(stored, stored.model || "");
-  if (!match) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
+  const value = routeValue(stored, stored.model || "");
+  if (!match || stored.model) field.append(new Option(stored.model ? `先前选择 · ${stored.model}` : "先前选择的模型", value));
   field.value = value;
 }
 
@@ -3046,7 +3046,7 @@ function renderDeploymentHistory(version) {
       const details = document.createElement("details");
       const summary = document.createElement("summary");
       const list = document.createElement("ol");
-      summary.textContent = label.textContent;
+      summary.textContent = label.textContent + (item.manager_update?.message || "");
       list.className = "deployment-stages";
       renderDeploymentStages(list, item);
       details.append(summary, list);
@@ -3094,12 +3094,16 @@ function renderDeploymentStages(list, job) {
   }));
 }
 
+function deploymentInProgress(job) {
+  return job.status === "running" || job.manager_update?.status === "restarting";
+}
+
 function showDeploymentResult(status, job) {
   const panel = document.querySelector("#deploymentProgress");
   const stages = Object.keys(job.stage_labels || {});
   panel.hidden = !stages.length;
   if (stages.length) {
-    if (panel.dataset.job !== job.id) panel.open = job.status === "running";
+    if (panel.dataset.job !== job.id) panel.open = deploymentInProgress(job);
     panel.dataset.job = job.id;
     const progress = document.querySelector("#deploymentProgressBar");
     progress.max = stages.length;
@@ -3108,7 +3112,8 @@ function showDeploymentResult(status, job) {
   }
   if (job.status === "completed") {
     const commit = job.deployed_commit?.slice(0, 12);
-    status.textContent = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
+    const deployed = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
+    status.textContent = deployed + (job.manager_update?.message || "");
   } else if (job.status === "running") {
     status.textContent = job.message || "部署任务正在运行…";
   } else {
@@ -3130,7 +3135,7 @@ function showMaintenance(maintenance, cleanup) {
   const progress = document.querySelector("#cleanupProgressBar");
   const labels = { waiting: "○ 等待", running: "◉ 进行中", completed: "✓ 已完成", failed: "× 失败", interrupted: "× 中断" };
   progress.max = branches.length;
-  progress.value = branches.filter(branch => branch.status === "completed" || branch.status === "failed").length;
+  progress.value = branches.filter(branch => ["completed", "failed", "interrupted"].includes(branch.status)).length;
   document.querySelector("#cleanupBranches").replaceChildren(...branches.map(branch => {
     const row = document.createElement("li");
     row.dataset.status = branch.status;
@@ -3166,7 +3171,7 @@ async function loadMobileUpdates({ refreshTargets = true } = {}) {
     }
     if (!deploymentPoll && version.job) {
       showDeploymentResult(status, version.job);
-      if (version.job.status === "running") void pollMobileDeployment(version.job.id);
+      if (deploymentInProgress(version.job)) void pollMobileDeployment(version.job.id);
     }
   } catch (error) {
     if (request !== updateRequest || deploymentPoll) return;
@@ -3208,7 +3213,7 @@ function pollMobileDeployment(id) {
         const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
         if (deploymentPoll !== poll) return;
         showDeploymentResult(status, job);
-        if (job.status !== "running") {
+        if (!deploymentInProgress(job)) {
           sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
           deploymentPoll = undefined;
           syncVersionActions();
@@ -3302,8 +3307,11 @@ document.querySelector("#cleanupUpdate")?.addEventListener("click", async () => 
       return;
     }
     feedback.textContent = "正在提交清理清单…";
-    await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
-    await loadMobileUpdates({ refreshTargets: true });
+    const started = await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
+    feedback.textContent = started.message;
+    maintenanceRunning = true;
+    await loadMobileUpdates({ refreshTargets: false });
+    if (!maintenanceRunning) void refreshMobileTargets();
   } catch (error) {
     await loadMobileUpdates({ refreshTargets: false });
     if (!maintenanceRunning) feedback.textContent = error.message;
@@ -3602,6 +3610,9 @@ async function refreshReplyDiagnostics() {
         ["通道总计", usageSeconds(item.provider_total_ms)],
         ["重连", item.reconnect_count == null ? "未记录" : `${item.reconnect_count} 次`],
         ["投影模式", item.projection_mode || "未记录"],
+        ["自动摘要", item.summary_detail || ({
+          not_needed: "无需压缩", disabled: "未启用", saved: "已生成并保存", generated: "已生成",
+        }[item.summary_status] || "未记录")],
         ["输入字符", usageNumber(item.input_chars)],
         ["估算输入 Token", usageNumber(item.estimated_input_tokens)],
       ]) fields.append(usageField(label, value));
@@ -4821,17 +4832,20 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const previous = messageCache.get(message.id);
   const isHuman = message.from === "human";
   const isBridge = message.from === "bridge";
+  // Cached rows may carry an inferred source for the legacy message actions.
+  const replyTo = previous?.message === message ? previous.replyTo : message.meta?.reply_to_message_id;
   const sourceMessage = isHuman || isBridge
     ? null
     : messageCache.get(message.meta?.reply_to_message_id || previous?.message?.meta?.reply_to_message_id)?.message
       || lastHumanMessage;
   if (message.from === "ai" && !message.meta?.reply_to_message_id && sourceMessage?.id) {
-    message.meta = { ...message.meta, reply_to_message_id: sourceMessage.id };
+    message = { ...message, meta: { ...message.meta, reply_to_message_id: sourceMessage.id } };
   }
-  messageCache.set(message.id, { message });
+  messageCache.set(message.id, { message, replyTo });
   // Turn the streamed preview into the saved message without replacing its DOM node.
   const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
-  const livePreview = preview?.dataset.messageId === String(message.id) ? preview : null;
+  const livePreview = preview?.dataset.sourceMessageId === String(replyTo) && message.meta?.reply_status !== "retrying"
+    ? preview : null;
   if (livePreview) cancelLiveReplyPaint();
   const previewContent = livePreview?.querySelector(".message-content");
   const previewBubbles = previewContent ? [...previewContent.children] : [];
@@ -4856,6 +4870,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
+    delete group.dataset.sourceMessageId;
     delete group.dataset.text;
     delete group.dataset.sequence;
   }
@@ -5080,26 +5095,21 @@ function connectStream() {
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
-  stream.onmessage = event => {
-    const message = JSON.parse(event.data);
-    const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
-    const hadStreamingPreview = Boolean(preview);
-    if (preview && preview.dataset.messageId !== String(message.id)) {
-      resetLiveReplyPaint();
-      preview.remove();
-    }
-    render(message, { animate: !hadStreamingPreview });
-  };
+  stream.onmessage = event => render(JSON.parse(event.data));
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
-    if (!preview || preview.dataset.messageId !== String(update.message_id)) {
+    if (!preview || preview.dataset.sourceMessageId !== String(update.message_id)) {
+      const settled = [...messageCache.values()].some(({ message, replyTo }) =>
+        message.from === "ai" && replyTo === update.message_id && message.meta.reply_status !== "retrying",
+      );
+      if (settled) return;
       resetLiveReplyPaint();
       preview?.remove();
       preview = document.createElement("div");
       preview.id = "liveReplyPreview";
-      preview.dataset.messageId = String(update.message_id);
+      preview.dataset.sourceMessageId = String(update.message_id);
       preview.className = `message-group ai-reply bubble-style-${chatBubbleStyle} message-enter`;
       const content = document.createElement("div");
       content.className = "message-content";

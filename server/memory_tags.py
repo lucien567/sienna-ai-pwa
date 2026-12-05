@@ -6,18 +6,30 @@ from server.memory_types import validate_memory_metadata, MOODS
 TAGS = ("memory", "feel", "dream", "knowledge")
 OPENERS = tuple("<" + tag + ">" for tag in (*TAGS, "thought", "satisfy", "topics", "inside", "intent"))
 _PATTERN = re.compile(r"<(memory|feel|dream|knowledge)>(.*?)</\1>", re.S)
+_TAG_DELIMITER = re.compile(r"</?(?:memory|feel|dream|knowledge)>")
 MEMORY_WRITING_RULES = (
     "以自己的第一人称记录与 Sienna 的共同经历、感受、想法及所获得的知识。"
     "日常琐事与重要经历均可记录，重要程度通过记忆权重体现。"
     "保留真实来源与发生语境，区分事实、感受、推测和想象，不虚构经历或实际身体体验，"
     "不代替她表达感受，不把记忆写成行为指令。知识须准确。"
 )
+_TAG_EXAMPLES = {
+    "memory": ("经历", '"mood":"情绪ID","body":"正文"'),
+    "feel": ("感受", '"mood":"情绪ID","intensity":0,"body":"正文"'),
+    "dream": ("梦境", '"title":"标题","body":"正文"'),
+    "knowledge": ("知识", '"title":"标题","body":"正文"'),
+}
+
+
+def _tag_examples(tags, extra_fields=""):
+    return "；".join(
+        f"{_TAG_EXAMPLES[tag][0]} <{tag}>{{{_TAG_EXAMPLES[tag][1]}{extra_fields}}}</{tag}>"
+        for tag in tags
+    ) + "。"
+
+
 _MEMORY_TAG_FORMAT = (
-    "私密标签内为 JSON 对象，不加代码围栏。"
-    '经历 <memory>{"mood":"情绪ID","body":"正文"}</memory>；'
-    '感受 <feel>{"mood":"情绪ID","intensity":0,"body":"正文"}</feel>；'
-    '梦境 <dream>{"title":"标题","body":"正文"}</dream>；'
-    '知识 <knowledge>{"title":"标题","body":"正文"}</knowledge>。'
+    "私密标签内为 JSON 对象，不加代码围栏。" + _tag_examples(TAGS) +
     "intensity 范围0到10；各类可选 weight（0到1，默认0.5）、pinned（布尔值，默认false）。"
     "普通记忆、感受、知识不自动衰减；梦境按独立设置衰减，钉选梦境不衰减。"
 )
@@ -40,13 +52,24 @@ def emit_instructions(moods=MOODS, *, chat=False, include_moods=True):
     return EMIT_INSTRUCTIONS.replace(', '.join(MOODS), ', '.join(moods))
 
 
+def organizer_emit_instructions(moods, *, historical=False):
+    tags = ("memory", "feel", "knowledge") if historical else TAGS
+    return (
+        MEMORY_WRITING_RULES + "\n每条记忆使用一个标签，内含 JSON 对象。"
+        + _tag_examples(tags, ',"source_ids":[123]')
+        + "source_ids 填入本批真实互动中对应消息的整数 id，123 仅为示例。"
+        + "intensity 范围 0 到 10，可选 weight（0 到 1）、pinned（布尔值）。"
+        + "mood 从已启用的情绪 ID 中选择：" + ", ".join(moods) + "。"
+    )
+
+
 def _decode_tag(raw):
     try:
         return json.loads(raw)
     except ValueError:
         # Never recover malformed records with an explicit persistence decision.
         if re.search(r'"save"\s*:', raw):
-            raise
+            raise ValueError("标签内不是有效 JSON") from None
         # Recover only recognizable JSON values, never guess a missing field.
         result = {}
         decoder = json.JSONDecoder()
@@ -61,53 +84,60 @@ def _decode_tag(raw):
             result[key] = value
         return result
 
-def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False):
+def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None):
     """Return valid records and error count; malformed records never enter storage."""
     records = []
     for match in _PATTERN.finditer(text):
         category, raw = match.groups()
         try:
             if len(raw) > 16000:
-                raise ValueError("oversize")
+                raise ValueError("标签内容超出长度上限")
             data = _decode_tag(raw)
             if not isinstance(data, dict):
-                raise ValueError("object required")
+                raise ValueError("标签内应为 JSON 对象")
             fields = {"memory": {"mood", "body", "weight", "pinned"},
                       "feel": {"mood", "intensity", "body"},
                       "dream": {"title", "body"},
                       "knowledge": {"title", "body"}}[category]
             fields = fields | {"weight", "pinned"}
             required = fields - {"weight", "pinned"}
-            if not required <= set(data):
-                raise ValueError("incorrect fields")
+            missing = required - data.keys()
+            if missing:
+                raise ValueError("缺少字段 " + "、".join(sorted(missing)))
             save = data.pop("save", True)
             if type(save) is not bool or (not save and (category != "feel" or not allow_transient or allowed_ids is not None)):
-                raise ValueError("invalid feel persistence")
+                raise ValueError("save 字段无效")
             effects = data.pop("drive_effects", None) if category == "feel" else None
             data = {k: v for k, v in data.items() if k in fields or k == "source_ids"}
             body = data.pop("body")
             if not isinstance(body, str) or not 1 <= len(body.strip()) <= 2000:
-                raise ValueError("invalid body")
+                raise ValueError("body 须为 1 至 2000 字符的正文")
             ids = data.pop("source_ids", None) if allowed_ids is not None else source_ids
             if not isinstance(ids, list) or not ids or len(ids) > 24 or any(type(i) is not int or i <= 0 for i in ids):
-                raise ValueError("invalid sources")
+                raise ValueError("source_ids 须包含 1 至 24 个整数消息 ID")
             if allowed_ids is not None and not set(ids) <= allowed_ids:
-                raise ValueError("unverified sources")
+                raise ValueError("source_ids 包含本批真实互动之外的消息 ID")
             if category in TAGS:
                 data.setdefault("weight", 0.5)
                 data.setdefault("pinned", False)
                 if type(data["pinned"]) is not bool or data["weight"] is None:
-                    raise ValueError("invalid memory fields")
+                    raise ValueError("pinned 须为布尔值，weight 须为数字")
             metadata = validate_memory_metadata(dict(data, memory_type=category), moods=moods)
             records.append({"content": body.strip(), "metadata": metadata,
                             "source_ids": list(dict.fromkeys(ids)), **({"drive_effects": effects} if category == "feel" else {}),
                             **({"save": False} if not save else {})})
-        except (ValueError, TypeError, KeyError, RecursionError):
+        except (ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:
             records.append(None)
+            if issues is not None:
+                reason = str(error) if isinstance(error, ValueError) else "标签内容无法解析"
+                issues.append(f"<{category}> {reason}")
     return records
 
-def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False):
-    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods, allow_transient=allow_transient)
+def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None):
+    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods,
+                                  allow_transient=allow_transient, issues=issues)
+    if issues is not None and _TAG_DELIMITER.search(_PATTERN.sub("", text)):
+        issues.append("记忆标签未闭合")
     return [record for record in slots if record is not None], slots.count(None)
 
 def near_duplicate(left, right):

@@ -17,7 +17,9 @@ from server.codex_chat import (
     codex_route,
     list_codex_models,
 )
-from server.workroom_tools import TOOLS, command_tool, file_tool, stop_process, test_command_name
+from server.workroom_tools import (
+    COMMAND_APPROVAL_DESCRIPTION, TOOLS, command_tool, file_tool, stop_process, test_command_name,
+)
 
 _CODEX_REASONING = {"none", "minimal", "low", "medium", "high", "xhigh"}
 _APPROVAL_METHODS = {
@@ -202,15 +204,15 @@ async def _codex(session, project, prompt, tools, model, emit, stop, directory, 
         await _send(process, {"method": "initialized", "params": {}})
         params = {
             **_codex_thread_params(project, tools), "model": model, "modelProvider": provider, "approvalPolicy": "never",
+            "developerInstructions": (
+                "You are in the Sienna development workroom. Use workroom_file for project files and "
+                "workroom_command for commands when enabled. " + COMMAND_APPROVAL_DESCRIPTION
+            ),
         }
         if saved:
             params.update(threadId=saved, excludeTurns=True)
         else:
             params["dynamicTools"] = TOOLS
-            params["developerInstructions"] = (
-                "You are in the Sienna development workroom. Use workroom_file for project files and "
-                "workroom_command for commands when enabled. Shell commands require the user's explicit approval."
-            )
         created = await request(2, "thread/resume" if saved else "thread/start", params)
         if created is None:
             return

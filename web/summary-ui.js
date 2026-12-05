@@ -151,7 +151,9 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     extra.value = data.additional_prompt || "";
     extra.disabled = false;
     extraSave.disabled = false;
-    status.textContent = "";
+    status.textContent = data.automatic_summary_error
+      ? "最近自动摘要：" + data.automatic_summary_error
+      : "";
     source.textContent = data.covered_through_message_id
       ? "已整理至原始消息 #" + data.covered_through_message_id
         + "（原始聊天仍保留，可以回去查看）"
@@ -351,7 +353,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       const data = await request("/app/conversations/" + encodeURIComponent(id) + "/summary/compress", { method: "POST" });
       if (id === activeId) {
         display(data);
-        if (!data.changed) status.textContent = "没有足够的新旧消息需要压缩，或本次压缩未成功。";
+        if (!data.changed) status.textContent = "没有足够的较早消息需要压缩。";
       }
     } catch (error) {
       if (id === activeId) status.textContent = "压缩未完成：" + error.message;

@@ -614,6 +614,7 @@ class ReplyCoordinator:
             provider_finished_at = phase_times.get("provider_finished", finished_at)
             item = {
                 "provider": provider_id,
+                "conversation_id": conversation_id,
                 "message_id": message_id,
                 "status": status,
                 "queue_ms": round((reply_started - queued_at) * 1000),
@@ -635,6 +636,8 @@ class ReplyCoordinator:
                 "reconnect_count": reconnect_count,
                 "reconnect_ms": round(reconnect_total * 1000),
                 "projection_mode": projection_diagnostics.get("projection_mode"),
+                "summary_status": projection_diagnostics.get("summary_status"),
+                "summary_detail": projection_diagnostics.get("summary_detail"),
                 "input_chars": projection_diagnostics.get("input_chars"),
                 "estimated_input_tokens": projection_diagnostics.get("estimated_input_tokens"),
                 "input_tokens": input_tokens if isinstance(input_tokens, int) else None,

@@ -4,12 +4,25 @@ import asyncio
 from contextlib import suppress
 import os
 from pathlib import Path
+import re
 import signal
 import shlex
 import stat
 import tempfile
 
 _LIMIT = 128 * 1024
+
+# Limit session grants to fixed argv forms. Commands that compare the working
+# tree (including git status) may invoke repository-configured clean filters.
+_SESSION_GIT_READS = (
+    "git diff --cached", "git diff --cached --stat", "git diff --cached --name-only",
+    "git log -1 --oneline", "git branch --show-current", "git rev-parse HEAD", "git ls-files",
+)
+COMMAND_APPROVAL_DESCRIPTION = (
+    "Run a shell command in the project with explicit user approval. The user can approve these "
+    "Git inspections for the current session: " + ", ".join(_SESSION_GIT_READS) + ". "
+    "Separate commands are required for session grants. Other commands require approval each time."
+)
 
 
 def _command_environment(home):
@@ -44,7 +57,7 @@ TOOLS = [
     },
     {
         "name": "workroom_command",
-        "description": "Run a shell command in the project after the user explicitly approves that exact command.",
+        "description": COMMAND_APPROVAL_DESCRIPTION,
         "inputSchema": {
             "type": "object",
             "properties": {"command": {"type": "string"}},
@@ -67,15 +80,8 @@ def _command_words(command):
     return words
 
 
-# Limit session grants to fixed argv forms. Commands that compare the working
-# tree (including git status) may invoke repository-configured clean filters.
-_SESSION_GIT_READS = {
-    "git diff --cached", "git diff --cached --stat", "git diff --cached --name-only",
-    "git log -1 --oneline", "git branch --show-current", "git rev-parse HEAD", "git ls-files",
-}
-
-
 def session_command(command):
+    command = re.sub(r"[ \t]+", " ", command.strip(" \t"))
     if command not in _SESSION_GIT_READS:
         return None
     _, subcommand, *args = command.split()
@@ -144,7 +150,7 @@ def command_purpose(command):
     if test:
         return f"在当前项目中运行 {test}，检查代码是否通过测试。"
     words = _command_words(command)
-    if words[:2] in (["git", "status"], ["git", "diff"], ["git", "log"]):
+    if session_command(command) or words[:2] in (["git", "status"], ["git", "diff"], ["git", "log"]):
         return "查看当前项目的 Git 状态、改动或提交记录。"
     return "在当前项目中执行代理请求的终端命令，可能读取或修改文件。请查看原始命令。"
 
