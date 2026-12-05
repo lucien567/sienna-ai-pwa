@@ -1,9 +1,27 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 import httpx
 
+from server.integrations import LocalExecutor
+from server.workroom_agents import pi_model_options
 from server.workroom_pi_transport import pi_api_transport
+
+
+class StandalonePiTest(unittest.IsolatedAsyncioTestCase):
+    async def test_model_discovery_works_without_memory_storage(self):
+        with TemporaryDirectory() as directory:
+            executor = LocalExecutor(None, Path(directory) / "settings.json", {
+                "openai_compatible": {
+                    "base_url": "https://provider.example/v1",
+                    "api_key": "fixture-key",
+                    "model": "fixture-chat",
+                },
+            })
+            models = await pi_model_options(executor, prefer_active=True)
+        self.assertEqual([model["model"] for model in models], ["fixture-chat"])
 
 
 class PiApiTransportTest(unittest.IsolatedAsyncioTestCase):

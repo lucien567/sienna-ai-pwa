@@ -1044,7 +1044,7 @@ class LocalExecutor:
             raise ProviderError("provider unavailable") from error
 
     async def settings(self) -> list[dict[str, object]]:
-        recall = self.storage.get_memory_recall_settings()
+        recall = self.storage.get_memory_recall_settings() if self.storage is not None else {}
         result = []
         for provider in _PROVIDERS:
             config = {**self.configs.get(provider, {}), **self._profile(provider)}
