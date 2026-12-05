@@ -33,7 +33,12 @@ class MobileManagerSafetyTest(unittest.TestCase):
             with patch("server.mobile_manager.checkout_is_clean", return_value=True):
                 manager._deploy("test", {"kind": "pr", "number": 100}, None)
             manager._restore.assert_not_called()
-            self.assertEqual(manager.state["job"]["phase"], "failed")
+            job = manager.state["job"]
+            self.assertEqual(job["phase"], "failed")
+            self.assertEqual(job["failed_stage"], "service_stop")
+            self.assertEqual(job["stages"]["fetch"], "completed")
+            self.assertEqual(job["stages"]["service_stop"], "failed")
+            self.assertNotIn("checkout", job["stages"])
 
     def test_restore_requires_service_to_stop_before_checkout(self):
         from unittest.mock import Mock
@@ -94,6 +99,8 @@ class MobileManagerSafetyTest(unittest.TestCase):
                 call.install(), call.start(),
             ])
             self.assertEqual(manager.state["job"]["phase"], "restored")
+            self.assertEqual(manager.state["job"]["stages"]["health"], "failed")
+            self.assertEqual(manager.state["job"]["stages"]["restoring"], "completed")
             with closing(sqlite3.connect(database)) as connection:
                 self.assertEqual(connection.execute("SELECT value FROM fixture").fetchone(), ("before",))
             self.assertEqual(settings.read_bytes(), b'{"fixture": true}')
@@ -296,6 +303,19 @@ class MobileManagerSafetyTest(unittest.TestCase):
 
 
 class MobileTargetsTest(unittest.TestCase):
+    def test_git_failure_reports_authentication_without_exposing_stderr(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.root = Path(".")
+        manager._env = Mock(return_value={})
+        manager.command_runner = Mock(return_value=subprocess.CompletedProcess(
+            [], 128, stdout=b"", stderr=b"fatal: could not read Username for https://private-token@github.com",
+        ))
+        with self.assertRaisesRegex(RuntimeError, r"^git：身份验证或访问权限失败（退出码 128）$"):
+            manager._git("fetch", "origin")
+
     def test_branch_timeout_does_not_hide_pull_requests(self):
         from subprocess import CompletedProcess
         from unittest.mock import Mock
@@ -480,7 +500,7 @@ class NativeVersionControlTest(unittest.TestCase):
         import json
 
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
+        manager._version_maintenance = lambda _label: nullcontext({})
         manager._github_repo = Mock(return_value="owner/repo")
         sha = "a" * 40
         pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
@@ -504,7 +524,7 @@ class NativeVersionControlTest(unittest.TestCase):
         from contextlib import nullcontext
         from server.mobile_manager import MobileManager
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
+        manager._version_maintenance = lambda _label: nullcontext({})
         manager._shared_checkout = Mock(return_value=Path("/example"))
         manager._fetch_main = Mock(return_value="a" * 40)
         manager._is_ancestor = Mock(return_value=False)
@@ -521,7 +541,7 @@ class NativeVersionControlTest(unittest.TestCase):
         from contextlib import nullcontext
         from server.mobile_manager import MobileManager
         manager = MobileManager.__new__(MobileManager)
-        manager._version_maintenance = nullcontext
+        manager._version_maintenance = lambda _label: nullcontext({})
         manager._shared_checkout = Mock()
         for pr in ({"merged": False}, {"merged": True, "head": {"repo": {"full_name": "other/repo"}}}):
             manager._pull_details = Mock(return_value=("owner/repo", "", pr))
