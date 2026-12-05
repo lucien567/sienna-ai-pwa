@@ -137,3 +137,20 @@ test("session deletion is separate from selection, blocked while running and req
   assert.equal(confirmations, 1);
   assert.equal(node("sessions").children.length, 2);
 });
+
+test("each turn replays a collapsed development process with visible replies and blocking errors", () => {
+  const { realm, node } = workroom();
+  for (const [type, text] of [
+    ["user", "第一轮"], ["progress", "核对代码"], ["tool", "git status"], ["log", "working tree clean"],
+    ["assistant", "最终回复"], ["status", "completed"],
+    ["user", "第二轮"], ["tool", "tests"], ["error", "无法运行"], ["status", "failed"],
+  ]) realm.appendEvent({ type, text }, true);
+  const transcript = node("transcript").children;
+  const processes = transcript.filter(element => element.className?.includes("development-process"));
+  assert.equal(processes.length, 2);
+  assert.equal(processes[0].open, false);
+  assert.match(processes[0].children[0].textContent, /已完成/);
+  assert.match(processes[0].children[1].children[2].textContent, /working tree clean/);
+  assert.equal(transcript.find(element => element.dataset.role === "assistant").children[0].textContent, "Pi");
+  assert.equal(transcript.find(element => element.className === "workroom-blocker").textContent, "无法运行");
+});

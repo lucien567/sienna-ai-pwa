@@ -6,8 +6,8 @@
   <meta name="theme-color" content="#FFF1E4">
   <title>开发工作间 · Sienna × Lucien Home</title>
   <link rel="icon" href="/icon-192.png">
-  <link rel="stylesheet" href="/workroom/workroom.css?v=11">
-  <script type="module" src="/workroom/workroom.js?v=14"></script>
+  <link rel="stylesheet" href="/workroom/workroom.css?v=12">
+  <script type="module" src="/workroom/workroom.js?v=15"></script>
 </head>
 <body>
   <main class="workroom">
@@ -40,14 +40,7 @@
         </header>
         <div class="drawer-body tools">
           <a id="workroomVersions" class="workroom-versions" href="/?from=workroom#/settings">版本与更新 <span aria-hidden="true">›</span></a>
-          <p id="empty-tools" class="muted">创建会话后可查看项目文件、Git 和工具日志。</p>
-          <details class="panel" id="activity" hidden>
-            <summary>工具与日志</summary>
-            <div class="panel-body">
-              <p id="empty-log" class="muted">暂无记录</p>
-              <ol id="logs" class="logs"></ol>
-            </div>
-          </details>
+          <p id="empty-tools" class="muted">创建会话后可查看项目文件和 Git 状态。</p>
           <details class="panel" id="files" hidden>
             <summary>项目文件</summary>
             <div class="panel-body">
@@ -136,8 +129,8 @@
         </details>
         <div id="transcript" class="transcript" role="region" aria-label="对话记录" tabindex="0">
           <p id="empty" class="empty">选择 Codex 渠道和模型，开始协作。</p>
-          <details id="task-result" class="task-result panel" hidden>
-            <summary>任务结果</summary>
+          <section id="task-result" class="task-result panel" hidden>
+            <h2>任务结果</h2>
             <div class="panel-body">
               <h3>工作区修改</h3>
               <p id="task-files-status" class="muted"></p>
@@ -147,7 +140,7 @@
               <ul id="task-tests" class="item-list"></ul>
               <div id="task-release"></div>
             </div>
-          </details>
+          </section>
         </div>
         <section class="approval" id="approval" aria-labelledby="approval-heading" hidden>
           <h2 id="approval-heading">允许执行此命令？</h2>
@@ -159,8 +152,16 @@
           <div class="approval-actions">
             <button id="deny" type="button">拒绝</button>
             <button id="approve" type="button" class="primary">允许一次</button>
+            <button id="approve-session" type="button" hidden>本会话允许 Git 只读检查</button>
           </div>
         </section>
+        <form class="approval" id="question" aria-labelledby="question-heading" hidden>
+          <h2 id="question-heading">等待你的回答</h2>
+          <div id="question-fields" class="fields"></div>
+          <div class="approval-actions">
+            <button id="submit-answer" type="submit" class="primary">提交回答</button>
+          </div>
+        </form>
         <form id="composer" class="composer" hidden>
           <div id="image-drafts" class="workroom-image-drafts" hidden></div>
           <div class="composer-row">
