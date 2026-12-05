@@ -178,6 +178,8 @@ def workroom_git_router(workroom):
     @router.post("/sessions/{session_id}/git/commit")
     def commit(session_id: str, request: CommitRequest):
         with mutation_lock:
+            if workroom.workspace_busy():
+                raise HTTPException(409, "开发工作间正在执行版本管理操作")
             project = repository(session_id)
             _branch(project, writable=True)
             if not request.message.strip() or "\0" in request.message:
@@ -209,6 +211,8 @@ def workroom_git_router(workroom):
     @router.post("/sessions/{session_id}/git/push")
     def push(session_id: str):
         with mutation_lock:
+            if workroom.workspace_busy():
+                raise HTTPException(409, "开发工作间正在执行版本管理操作")
             project = repository(session_id)
             branch = _branch(project, writable=True)
             origin = _github_origin(project)
@@ -243,6 +247,8 @@ def workroom_git_router(workroom):
     @router.post("/sessions/{session_id}/git/pulls")
     def create_pull(session_id: str, request: PullRequest):
         with mutation_lock:
+            if workroom.workspace_busy():
+                raise HTTPException(409, "开发工作间正在执行版本管理操作")
             project = repository(session_id)
             branch = _branch(project, writable=True)
             repo = github_repository(project)

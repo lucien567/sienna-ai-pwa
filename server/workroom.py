@@ -132,6 +132,7 @@ class Workroom:
         self.session_approvals = set()
         self.image_stores = {}
         self.mutation_lock = Lock()
+        self.workspace_busy = lambda: False
         self._init_lock = Lock()
         self._initialized = False
 
@@ -402,6 +403,8 @@ class Workroom:
         if not self.mutation_lock.acquire(blocking=False):
             raise HTTPException(409, "开发工作间正在同步或执行 Git 操作")
         try:
+            if self.workspace_busy():
+                raise HTTPException(409, "开发工作间正在执行版本管理操作")
             with self.db() as db:
                 updated = db.execute("""
                     UPDATE workroom_session SET status = 'running'

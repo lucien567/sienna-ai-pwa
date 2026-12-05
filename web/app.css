@@ -3134,3 +3134,9 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .deployment-stages [data-status="completed"] { color: #4d6850; }
 .deployment-stages [data-status="failed"] { color: #914b4b; }
 #maintenanceStatus:empty { display: none; }
+
+#maintenanceStatus { white-space: pre-wrap; }
+#cleanupConfirm { width: min(92vw, 420px); box-sizing: border-box; color: var(--version-ink); }
+#cleanupConfirm h2 { font-size: 1rem; }
+#cleanupPlanBranches { max-height: 46dvh; overflow: auto; overflow-wrap: anywhere; padding-inline-start: 1.4rem; }
+#cleanupProgressBar { width: 100%; height: .65rem; accent-color: #8b9b83; }
