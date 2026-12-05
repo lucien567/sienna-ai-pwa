@@ -129,11 +129,19 @@ class ChatStorage:
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             rows, feels = [], []
+            seen_feels = set()
             for record in records:
-                row, created = self._write_rock_record(db, record, now)
+                if record["metadata"]["memory_type"] == "feel":
+                    # Current effects are independent of long-term memory deduplication.
+                    # Exact repeats in this batch settle once; source receipts cover retries.
+                    key = (record["content"], record["metadata"]["mood"], tuple(sorted(record["source_ids"])))
+                    if key not in seen_feels:
+                        seen_feels.add(key)
+                        feels.append(record)
+                    if not record.get("save", True):
+                        continue
+                row, _ = self._write_rock_record(db, record, now)
                 rows.append(row)
-                if created and record['metadata']['memory_type'] == 'feel':
-                    feels.append(record)
             apply_feels(db, feels, datetime.fromisoformat(now), reply_id=reply_id)
             return rows
 

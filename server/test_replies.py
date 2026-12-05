@@ -454,6 +454,44 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(engine.events()), 2)
         self.assertEqual({row["action"]: row["payload"] for row in reply_receipts(self.storage, assistant["id"])}, receipts)
 
+    async def test_feel_state_and_memory_settle_independently(self):
+        from server.drives import DriveEngine
+        from server.inner_actions import reply_receipts
+        from server.memory_tags import parse_memory_tags
+
+        async def reply(*_args):
+            return {"text": response}
+        self.coordinator.codex_reply = reply
+        engine = DriveEngine(self.storage)
+
+        async def turn(tag):
+            nonlocal response
+            response = "可见回复" + tag
+            user = await self.coordinator.submit("main", "sienna", "codex", "codex", "继续聊", [])
+            await self.coordinator.wait_idle("main")
+            assistant = self.storage.history("main", 0, 20)[-1]
+            return user, assistant, {r["action"]: r["payload"] for r in reply_receipts(self.storage, assistant["id"])}
+
+        response = ""
+        transient = '<feel>{"mood":"warm","intensity":5,"body":"短暂的温柔感受","save":false,"drive_effects":{"intimacy":0.05}}</feel>'
+        user, assistant, receipts = await turn(transient + transient)
+        self.assertNotIn("memory", receipts)
+        self.assertAlmostEqual(receipts["drive_feel"]["effects"][0]["intimacy"], .05)
+        self.assertEqual(self.storage.search_memories("短暂的温柔感受", 10), [])
+        records, errors = parse_memory_tags(transient, source_ids=[user["id"], assistant["id"]], allow_transient=True)
+        self.assertEqual(errors, 0)
+        self.storage.write_rock_records(records, reply_id=assistant["id"])
+        self.assertEqual(len(engine.events()), 1)
+
+        stored = '<feel>{"mood":"calm","intensity":6,"body":"值得保存的平静感受","drive_effects":{}}</feel>'
+        _, _, receipts = await turn(stored)
+        self.assertIn("memory", receipts)
+        self.assertNotIn("drive_feel", receipts)
+
+        _, _, receipts = await turn(stored.replace('"drive_effects":{}', '"drive_effects":{"intimacy":0.04}'))
+        self.assertAlmostEqual(receipts["drive_feel"]["effects"][0]["intimacy"], .04)
+        self.assertEqual(len(self.storage.search_memories("值得保存的平静感受", 10)), 1)
+
     async def test_private_memory_write_failure_keeps_chat_reply(self):
         async def codex_reply(*_args):
             return {"text": '可见回复<memory>{"mood":"calm","body":"北岸灯塔"}</memory>'}

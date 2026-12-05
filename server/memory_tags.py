@@ -32,12 +32,13 @@ EMIT_INSTRUCTIONS = MEMORY_WRITING_RULES + (
 CHAT_EMIT_INSTRUCTIONS = (
     "可自主记录经历、感受、梦境和知识；不记录也可以。个人记忆用第一人称，以真实来源为依据，"
     "不把猜测或梦境当作事实，不代替她表达感受，不虚构实际身体体验，不把记忆写成行为指令。知识须准确。"
-    "正常回复外可附私密标签，标签内为 JSON 对象，不加代码围栏；应用隐藏并保存。"
+    "正常回复外可附私密标签，标签内为 JSON 对象，不加代码围栏；应用隐藏并处理。"
     '经历 <memory>{"mood":"情绪ID","body":"正文"}</memory>；'
     '感受 <feel>{"mood":"情绪ID","intensity":0,"body":"正文"}</feel>；'
     '梦境 <dream>{"title":"标题","body":"正文"}</dream>；'
     '知识 <knowledge>{"title":"标题","body":"正文"}</knowledge>。'
     "intensity 范围0到10；各类可选 weight（0到1，默认0.5）、pinned（布尔值，默认false）。"
+    "feel 可选 save（布尔值，默认 true），决定是否保存为温度感受；驱动力联动独立结算。"
     "普通记忆、感受、知识不自动衰减；梦境按独立设置衰减，钉选梦境不衰减。"
 )
 
@@ -55,6 +56,9 @@ def _decode_tag(raw):
     try:
         return json.loads(raw)
     except ValueError:
+        # Never recover malformed records with an explicit persistence decision.
+        if re.search(r'"save"\s*:', raw):
+            raise
         # Recover only recognizable JSON values, never guess a missing field.
         result = {}
         decoder = json.JSONDecoder()
@@ -69,7 +73,7 @@ def _decode_tag(raw):
             result[key] = value
         return result
 
-def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS):
+def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False):
     """Return valid records and error count; malformed records never enter storage."""
     records = []
     for match in _PATTERN.finditer(text):
@@ -88,6 +92,9 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOO
             required = fields - {"weight", "pinned"}
             if not required <= set(data):
                 raise ValueError("incorrect fields")
+            save = data.pop("save", True)
+            if type(save) is not bool or (not save and (category != "feel" or not allow_transient or allowed_ids is not None)):
+                raise ValueError("invalid feel persistence")
             effects = data.pop("drive_effects", None) if category == "feel" else None
             data = {k: v for k, v in data.items() if k in fields or k == "source_ids"}
             body = data.pop("body")
@@ -105,13 +112,14 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOO
                     raise ValueError("invalid memory fields")
             metadata = validate_memory_metadata(dict(data, memory_type=category), moods=moods)
             records.append({"content": body.strip(), "metadata": metadata,
-                            "source_ids": list(dict.fromkeys(ids)), **({"drive_effects": effects} if category == "feel" else {})})
+                            "source_ids": list(dict.fromkeys(ids)), **({"drive_effects": effects} if category == "feel" else {}),
+                            **({"save": False} if not save else {})})
         except (ValueError, TypeError, KeyError, RecursionError):
             records.append(None)
     return records
 
-def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS):
-    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods)
+def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False):
+    slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods, allow_transient=allow_transient)
     return [record for record in slots if record is not None], slots.count(None)
 
 def near_duplicate(left, right):

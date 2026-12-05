@@ -271,7 +271,7 @@ def change(s,k,delta):
     else: s["values"][k]=clamp(s["values"][k]+delta)
 
 def apply_feels(db,records,now,*,distill=False,reply_id=None):
-    """Only newly saved feels enter here; source receipts prevent re-stimulation."""
+    """Settle current feel effects; source receipts prevent re-stimulation."""
     if not records: return
     c=config_from_db(db)
     s=advance(db,c,now)

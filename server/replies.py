@@ -1075,12 +1075,13 @@ class ReplyCoordinator:
                     _LOG.warning("Memory surface receipt failed", exc_info=True)
             if effective_memory_eligible and not independent_auto:
                 try:
-                    records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config))
+                    records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config), allow_transient=True)
                     if records:
                         saved_records = await asyncio.to_thread(
                             self.storage.write_rock_records, records, reply_id=int(assistant_row["id"]),
                         )
-                        inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
+                        if saved_records:
+                            inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
                     if errors:
                         _LOG.warning('Invalid private memory tags: %s', errors)
                 except Exception:

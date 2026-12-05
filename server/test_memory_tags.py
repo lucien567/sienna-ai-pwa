@@ -13,6 +13,20 @@ class MemoryTagTests(unittest.TestCase):
         self.assertNotIn("relief", emit_instructions(("relief",), chat=True, include_moods=False))
         self.assertIn("四条书写法则", emit_instructions(("relief",)))
 
+    def test_transient_feel_persistence_is_explicit_and_chat_only(self):
+        tag = '<feel>{"mood":"warm","intensity":5,"body":"当下感受","save":false,"drive_effects":{"intimacy":0.05}}</feel>'
+        records, errors = parse_memory_tags(tag, source_ids=[1], allow_transient=True)
+        self.assertEqual(errors, 0)
+        self.assertIs(records[0]["save"], False)
+        self.assertEqual(records[0]["drive_effects"], {"intimacy": .05})
+        self.assertEqual(parse_memory_tags(tag, source_ids=[1]), ([], 1))
+        for invalid in (tag.replace('false', '"false"'), tag.replace('false', ''), tag.replace('}}</feel>', '},}</feel>')):
+            self.assertEqual(parse_memory_tags(invalid, source_ids=[1], allow_transient=True), ([], 1))
+        ordinary = tag.replace(',"save":false', '')
+        records, errors = parse_memory_tags(ordinary, source_ids=[1], allow_transient=True)
+        self.assertEqual(errors, 0)
+        self.assertTrue(records[0].get("save", True))
+
     def test_defaults_and_slots(self):
         text = '<memory>{"body":"第一条","mood":"warm",}</memory><feel>{"body":"缺情绪"}</feel><knowledge>{"title":"知识","body":"第三条"}</knowledge>'
         slots = parse_memory_tag_slots(text, source_ids=[1])
