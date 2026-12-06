@@ -17,6 +17,52 @@ class ChatStorageTest(unittest.TestCase):
     def tearDown(self):
         self.temporary_directory.cleanup()
 
+    def test_memory_write_preserves_new_details_and_distinct_sources(self):
+        first = self.storage.save_message("main", "sienna", "codex", "user", "第一次经历", [])
+        second = self.storage.save_message("main", "sienna", "codex", "user", "第二次经历", [])
+        body = "今天我和 Sienna 在窗边聊了很久，享受这种安静陪伴的感觉。"
+        record = {"content": body, "metadata": {"memory_type": "memory", "mood": "warm", "weight": .7, "pinned": True},
+                  "source_ids": [first["id"]]}
+        original, = self.storage.write_rock_records([record])
+        retry, = self.storage.write_rock_records([record])
+        self.assertEqual(retry["id"], original["id"])
+        richer, = self.storage.write_rock_records([{**record, "content": body + "后来下雨了。"}])
+        repeated, = self.storage.write_rock_records([{**record, "source_ids": [second["id"]]}])
+        self.assertEqual(len({original["id"], richer["id"], repeated["id"]}), 3)
+        self.assertEqual(richer["content"], body + "后来下雨了。")
+        self.assertEqual(repeated["weight"], .7)
+        self.assertTrue(repeated["pinned"])
+        self.assertEqual(repeated["occurred_at"], second["created_at"])
+        self.assertEqual([row["message_id"] for row in self.storage.memory_sources(original["id"])], [first["id"]])
+        self.assertEqual([row["message_id"] for row in self.storage.memory_sources(repeated["id"])], [second["id"]])
+
+    def test_feels_with_new_intensity_or_sources_are_separate(self):
+        first = self.storage.save_message("main", "sienna", "codex", "user", "第一次感受", [])
+        second = self.storage.save_message("main", "sienna", "codex", "user", "第二次感受", [])
+        record = {"content": "我感受到温暖。", "metadata": {"memory_type": "feel", "mood": "warm", "intensity": 3},
+                  "source_ids": [first["id"]]}
+        original, = self.storage.write_rock_records([record])
+        changed, = self.storage.write_rock_records([{**record, "metadata": {**record["metadata"], "intensity": 8}}])
+        repeated, = self.storage.write_rock_records([{**record, "source_ids": [second["id"]]}])
+        self.assertEqual(len({original["id"], changed["id"], repeated["id"]}), 3)
+        self.assertEqual(changed["intensity"], 8)
+
+    def test_identical_source_set_is_order_independent(self):
+        first = self.storage.save_message("main", "sienna", "codex", "user", "第一句", [])
+        second = self.storage.save_message("main", "sienna", "codex", "user", "第二句", [])
+        record = {"content": "我记得这段话。", "metadata": {"memory_type": "memory", "mood": "calm"},
+                  "source_ids": [first["id"], second["id"]]}
+        original, = self.storage.write_rock_records([record])
+        retry, = self.storage.write_rock_records([{**record, "source_ids": [second["id"], first["id"]]}])
+        self.assertEqual(retry["id"], original["id"])
+        distinct, = self.storage.write_rock_records([{**record, "source_ids": [second["id"]]}])
+        self.assertNotEqual(distinct["id"], original["id"])
+
+    def test_independent_sourceless_writes_are_not_merged(self):
+        first = self.storage.create_memory("相同的记录")
+        second = self.storage.create_memory("相同的记录")
+        self.assertNotEqual(first["id"], second["id"])
+
     def test_preserves_existing_schema_and_conversation_history(self):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.executescript(
