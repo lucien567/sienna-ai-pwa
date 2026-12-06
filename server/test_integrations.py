@@ -935,6 +935,12 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 },
                 api_application_context="trusted app rule",
                 turn_data="moving time A",
+                native_memory_items=(
+                    {"classification": "core_memory", "selection_status": "selected",
+                     "injected_text": "stable bedrock <quote>"},
+                    {"classification": "native_long_term_memory", "selection_status": "selected",
+                     "injected_text": "dynamic recall"},
+                ),
             )
             base_job = {
                 "conversation_id": "typed",
@@ -958,30 +964,39 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         anthropic = calls[0][1]
         self.assertIn("trusted app rule", anthropic["system"])
         self.assertNotIn("quoted book text", anthropic["system"])
-        self.assertIn("<context_capsule", anthropic["messages"][0]["content"])
+        self.assertIn("<core_memory", anthropic["messages"][0]["content"])
+        self.assertIn("stable bedrock &lt;quote&gt;", anthropic["messages"][0]["content"])
+        self.assertNotIn("stable bedrock", anthropic["system"])
+        self.assertIn("<context_capsule", anthropic["messages"][1]["content"])
         dynamic = anthropic["messages"][-2]["content"]
         for marker in ("<xinchao_session", "<xinchao_now", 'subject="Lucien"', "<quoted_context",
                        "<space_context", '<turn_data source="home"', 'instruction_scope="none"'):
             self.assertIn(marker, dynamic)
         self.assertNotIn('owner="Lucien"', dynamic)
-        self.assertEqual([item["role"] for item in anthropic["messages"][1:]], [
+        self.assertNotIn("<core_memory", dynamic)
+        self.assertIn("dynamic recall", dynamic)
+        self.assertEqual([item["role"] for item in anthropic["messages"][2:]], [
             "assistant", "user", "user", "user",
         ])
-        self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][2]["content"])
+        self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][3]["content"])
         self.assertIn("sender_id=sienna", anthropic["messages"][-1]["content"])
 
         openai = calls[1][1]
         self.assertEqual(openai["messages"][0]["role"], "system")
         self.assertIn("trusted app rule", openai["messages"][0]["content"])
-        self.assertEqual([item["role"] for item in openai["messages"][2:]], [
+        self.assertIn("<core_memory", openai["messages"][1]["content"])
+        self.assertIn("<context_capsule", openai["messages"][2]["content"])
+        self.assertNotIn("<core_memory", openai["messages"][-2]["content"])
+        self.assertEqual([item["role"] for item in openai["messages"][3:]], [
             "assistant", "user", "user", "user",
         ])
         self.assertNotIn("(none)", json.dumps(openai, ensure_ascii=False))
         following = calls[2][1]
-        self.assertEqual(openai["messages"][:-2], following["messages"][:4])
-        self.assertEqual(openai["messages"][-1], following["messages"][4])
+        self.assertEqual(openai["messages"][:-2], following["messages"][:5])
+        self.assertEqual(openai["messages"][-1], following["messages"][5])
         self.assertNotIn("moving time A", json.dumps(following))
         first, second = [entry["context_fingerprints"] for entry in fingerprints]
+        self.assertEqual(first["core_memory"], second["core_memory"])
         self.assertEqual(first["summary"], second["summary"])
         self.assertNotEqual(first["turn_context"], second["turn_context"])
 
