@@ -489,7 +489,7 @@ function memoryTechnicalHeartTitle(item) {
 
 function renderLegacyMemoryInjectionDetail(record) {
   memoryDetailBody.replaceChildren();
-  const items = Array.isArray(record.items) ? record.items : [];
+  const items = Array.isArray(record.items) ? record.items.filter(item => item.classification !== "conversation_history") : [];
   const envelope = items.find(item => item.classification === "xinchao_context");
   const now = items.find(item => item.classification === "xinchao_now");
   const dynamic = items.find(item => item.classification === "xinchao_section" && item.source_id === "dynamic_state");
@@ -719,7 +719,7 @@ function renderMemoryInjectionDetail(record) {
   const native=record.memory_delivery_mode==="native_local"||items.some(x=>["core_memory","native_memory_recall","native_long_term_memory","application_context"].includes(x.classification));
   if(!native)return renderLegacyMemoryInjectionDetail(record);
   memoryDetailBody.replaceChildren();
-  const labels={core_memory:"核心记忆 · 常驻",native_long_term_memory:"Breath · 浮现",space_context:"跨空间原话",context_capsule:"会话摘要",application_context:"内心状态与应用规则",conversation_history:"本会话原话",current_message:"本轮消息",quoted_context:"引用资料"};
+  const labels={core_memory:"核心记忆 · 常驻",native_long_term_memory:"Breath · 浮现",space_context:"跨空间原话",context_capsule:"会话摘要",application_context:"内心状态与应用规则",current_message:"本轮消息",quoted_context:"引用资料"};
   const distinct=[...new Map(items.map(x=>[x.classification+":"+(x.source_id||x.title)+":"+x.selection_status+":"+x.injected_text,x])).values()];
   const recall=distinct.find(x=>x.classification==="native_memory_recall");
   const selected=distinct.filter(x=>x.classification==="native_long_term_memory"&&x.selection_status==="selected"&&x.injected_text);
@@ -744,7 +744,7 @@ function renderMemoryInjectionDetail(record) {
   addGroup("核心记忆",core,"本轮没有核心记忆快照。");
   addGroup("Breath 浮现",selected,recall?.retrieval_status==="empty"?"本轮没有相关记忆。":"未选入普通记忆或历史日志未记录。");
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
-  addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","conversation_history","current_message","quoted_context"].includes(x.classification)));
+  addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
   if(app.length)memoryDetailBody.append(...memoryRunStateSections(app));else memoryDetailBody.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));
   const post=memoryElement("details","mind-config-section");post.append(memoryCardSummary("回复之后 · Inside 与 Action"));
