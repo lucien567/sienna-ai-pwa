@@ -9,7 +9,7 @@ _HEADER = re.compile(
     r"(?: (?:source_type|bridge_reason|response_mode)=[\w-]+"
     r"| (?:created_at|decided_at)=[0-9TtZz:+.\-]+)*\]"
 )
-_COMPACT_HEADER = re.compile(r"\[ID=[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z\]")
+_COMPACT_HEADER = re.compile(r"\[ID=[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z(?: Sienna| Lucien)?\]")
 _SPECIAL = re.compile(r"[\[\x60~\\]")
 _MAX_HEADER = 256
 

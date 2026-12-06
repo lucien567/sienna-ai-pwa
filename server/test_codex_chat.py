@@ -421,6 +421,7 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
                     "role": "assistant",
                     "sender_id": "lucien",
                     "text": "earlier reply",
+                    "created_at": "2026-12-05T12:37:49.123Z",
                     "attachments": "[]",
                 },
                 {
@@ -429,6 +430,7 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
                     "role": "user",
                     "sender_id": "sienna",
                     "text": "current user text",
+                    "created_at": "2026-12-05T12:38:49.123Z",
                     "attachments": '[{"name":"note.txt"}]',
                 },
             ],
@@ -485,6 +487,10 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("(none)", prompt)
         self.assertNotIn("obsolete shared note", prompt)
         self.assertIn("[attachment sent: note.txt]", prompt)
+        for native_prompt in (prompt, serialize_model_input(model_input, include_application=False)):
+            self.assertIn("[ID=8 2026-12-05T12:37Z Lucien]\nearlier reply", native_prompt)
+            self.assertIn("[ID=9 2026-12-05T12:38Z Sienna]\ncurrent user text", native_prompt)
+            self.assertNotIn("sender_id=sienna", native_prompt)
 
         empty = build_model_input(
             ProjectionResult(None, [projection.tail[-1]], None, "plain"),

@@ -844,7 +844,7 @@ class ReplyCoordinator:
             leading_parts = (
                 (clock_rule, clock),
                 (
-                    "Conversation headers [ID=... UTC timestamp] and [message_id=...] are internal metadata. For compact headers, user is Sienna and assistant is Lucien. "
+                    "Conversation headers [ID=... UTC timestamp] and [message_id=...] are internal metadata. Compact headers use Sienna/Lucien names in plain text, or the API roles user (Sienna) and assistant (Lucien). "
                     "Use them to identify messages and speakers. Keep them out of your reply."
                     if header_filter else "", "",
                 ),

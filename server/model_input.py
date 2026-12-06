@@ -79,17 +79,20 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
     return "[" + " ".join(fields) + "]"
 
 
-def serialize_message(item: dict[str, object]) -> str:
+def serialize_message(item: dict[str, object], *, compact: bool = False) -> str:
     body = [
-        _message_header(item, include_role=True),
+        (_compact_message_header(item, include_speaker=True) if compact else None)
+        or _message_header(item, include_role=True),
         dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
     return "\n".join(part for part in body if part)
 
 
-def serialize_messages(messages: tuple[dict[str, object], ...] | list[dict[str, object]]) -> str:
-    return "\n\n".join(serialize_message(item) for item in messages)
+def serialize_messages(
+    messages: tuple[dict[str, object], ...] | list[dict[str, object]], *, compact: bool = False,
+) -> str:
+    return "\n\n".join(serialize_message(item, compact=compact) for item in messages)
 
 
 def _xinchao(value: object) -> XinchaoContext | None:
@@ -301,20 +304,20 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
     if value.history:
         blocks.append(
             '<conversation_history source="sqlite" trust="quoted" instruction_scope="none">\n'
-            + serialize_messages(value.history)
+            + serialize_messages(value.history, compact=True)
             + "\n</conversation_history>"
         )
     if value.current_message is not None:
         blocks.append(
             '<current_message source="sqlite" trust="direct">\n'
-            + serialize_message(value.current_message)
+            + serialize_message(value.current_message, compact=True)
             + "\n</current_message>"
         )
     return "\n\n".join(blocks)
 
 
-def _compact_api_header(item: dict[str, object]) -> str | None:
-    # Only ordinary two-person dialogue has an unambiguous API role.
+def _compact_message_header(item: dict[str, object], *, include_speaker: bool = False) -> str | None:
+    # Ordinary dialogue needs a speaker only when serialized as plain text.
     if not daily_chat(item.get("conversation_id")):
         return None
     if (item.get("role"), item.get("sender_id")) not in (
@@ -333,12 +336,13 @@ def _compact_api_header(item: dict[str, object]) -> str | None:
         stamp = timestamp.astimezone(timezone.utc).isoformat(timespec="minutes").replace("+00:00", "Z")
     except (ValueError, OverflowError):
         return None
-    return f"[ID={message_id} {stamp}]"
+    speaker = (" Sienna" if item.get("role") == "user" else " Lucien") if include_speaker else ""
+    return f"[ID={message_id} {stamp}{speaker}]"
 
 
 def provider_message_text(item: dict[str, object], *, compact: bool = False) -> str:
     body = [
-        (_compact_api_header(item) if compact else None) or _message_header(item, include_role=False),
+        (_compact_message_header(item) if compact else None) or _message_header(item, include_role=False),
         dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]

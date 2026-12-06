@@ -33,6 +33,7 @@ from server.model_input import (
     serialize_application_context,
     serialize_core_memory,
     serialize_model_input,
+    serialize_message,
     serialize_summary_context,
     serialize_turn_context,
     serialize_turn_data,
@@ -1974,7 +1975,7 @@ class LocalExecutor:
             current_message = job.get("current_message")
             if isinstance(current_message, dict):
                 message = {**current_message, "attachments": []}
-                text = _prompt(provider_message_text(message), job.get("attachments"))
+                text = _prompt(serialize_message(message, compact=True), job.get("attachments"))
             else:
                 text = _prompt(str(job.get("text") or ""), job.get("attachments"))
             prompt = "\n\n".join(part for part in (reference, history, text) if part)

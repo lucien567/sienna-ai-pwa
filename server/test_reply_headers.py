@@ -60,18 +60,22 @@ class ReplyHeaderTest(unittest.TestCase):
         self.assertEqual(provider_message_text(assistant, compact=True), "[ID=527 2026-12-05T12:38Z]\n我在")
         self.assertIn("sender_id=sienna", provider_message_text(row))
         self.assertIn("role=user sender_id=sienna", serialize_message(row))
+        self.assertEqual(serialize_message(row, compact=True), "[ID=527 2026-12-05T12:38Z Sienna]\n你好")
+        self.assertEqual(serialize_message(assistant, compact=True), "[ID=527 2026-12-05T12:38Z Lucien]\n我在")
         for special in (dict(row, sender_id="xinchao-bridge-cabin"),
                         dict(row, source_type="xinchao_bridge"),
                         dict(row, conversation_id="reading-1"),
                         dict(row, created_at="unknown")):
             self.assertEqual(provider_message_text(special, compact=True), provider_message_text(special))
+            self.assertEqual(serialize_message(special, compact=True), serialize_message(special))
         self.assertEqual(row["created_at"], "2026-12-05T20:38:49.044249+08:00")
 
     def test_compact_header_echo_filter_preserves_code_and_user_text(self):
         compact = "[ID=527 2026-12-05T12:38Z]"
         legacy = "[message_id=18 sender_id=lucien]"
         code = chr(96) + compact + chr(96)
-        raw = f"{compact}\n{legacy}\n正文 {compact}继续。\n{code}\n[ID=527]"
+        named = "[ID=528 2026-12-05T12:39Z Lucien]"
+        raw = f"{compact}\n{legacy}\n{named}\n正文 {compact}继续。\n{code}\n[ID=527]"
         expected = f"正文 继续。\n{code}\n[ID=527]"
         self.assertEqual(strip_reply_headers(raw), expected)
         stream = ReplyHeaderFilter()
