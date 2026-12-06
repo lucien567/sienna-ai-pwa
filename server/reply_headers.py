@@ -3,12 +3,13 @@
 import re
 
 
-_PREFIX = "[message_id="
+_PREFIXES = ("[message_id=", "[ID=")
 _HEADER = re.compile(
     r"\[message_id=\d+(?: (?:role=(?:assistant|user) )?|_)sender_id=[\w-]*"
     r"(?: (?:source_type|bridge_reason|response_mode)=[\w-]+"
     r"| (?:created_at|decided_at)=[0-9TtZz:+.\-]+)*\]"
 )
+_COMPACT_HEADER = re.compile(r"\[ID=[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z\]")
 _SPECIAL = re.compile(r"[\[\x60~\\]")
 _MAX_HEADER = 256
 
@@ -76,11 +77,11 @@ class ReplyHeaderFilter:
                     self.fenced = self.line_start and length >= 3
             elif not self.code:
                 end = text.find("]", 0, _MAX_HEADER)
-                if not final and (_PREFIX.startswith(text) or (
-                    text.startswith(_PREFIX) and end < 0 and len(text) < _MAX_HEADER
+                if not final and (any(prefix.startswith(text) for prefix in _PREFIXES) or (
+                    text.startswith(_PREFIXES) and end < 0 and len(text) < _MAX_HEADER
                 )):
                     break
-                if end >= 0 and _HEADER.fullmatch(text[:end + 1]):
+                if end >= 0 and (_HEADER.fullmatch(text[:end + 1]) or _COMPACT_HEADER.fullmatch(text[:end + 1])):
                     self.after_header = self.line_start
                     text = text[end + 1:]
                     continue
@@ -98,7 +99,7 @@ class ReplyHeaderFilter:
 
 
 def strip_reply_headers(text: str) -> str:
-    return ReplyHeaderFilter().feed(text, final=True) if _PREFIX in text else text
+    return ReplyHeaderFilter().feed(text, final=True) if any(prefix in text for prefix in _PREFIXES) else text
 
 
 def daily_chat(conversation_id) -> bool:

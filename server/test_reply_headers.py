@@ -52,6 +52,33 @@ class ReplyHeaderTest(unittest.TestCase):
         self.assertIn("[message_id=18 sender_id=lucien]", row["text"])
 
 
+    def test_compact_api_headers_keep_id_and_utc_minutes_only_for_ordinary_dialogue(self):
+        row = {"id": 527, "role": "user", "sender_id": "sienna", "conversation_id": "main",
+               "created_at": "2026-12-05T20:38:49.044249+08:00", "text": "你好"}
+        self.assertEqual(provider_message_text(row, compact=True), "[ID=527 2026-12-05T12:38Z]\n你好")
+        assistant = dict(row, role="assistant", sender_id="lucien", text="我在")
+        self.assertEqual(provider_message_text(assistant, compact=True), "[ID=527 2026-12-05T12:38Z]\n我在")
+        self.assertIn("sender_id=sienna", provider_message_text(row))
+        self.assertIn("role=user sender_id=sienna", serialize_message(row))
+        for special in (dict(row, sender_id="xinchao-bridge-cabin"),
+                        dict(row, source_type="xinchao_bridge"),
+                        dict(row, conversation_id="reading-1"),
+                        dict(row, created_at="unknown")):
+            self.assertEqual(provider_message_text(special, compact=True), provider_message_text(special))
+        self.assertEqual(row["created_at"], "2026-12-05T20:38:49.044249+08:00")
+
+    def test_compact_header_echo_filter_preserves_code_and_user_text(self):
+        compact = "[ID=527 2026-12-05T12:38Z]"
+        legacy = "[message_id=18 sender_id=lucien]"
+        code = chr(96) + compact + chr(96)
+        raw = f"{compact}\n{legacy}\n正文 {compact}继续。\n{code}\n[ID=527]"
+        expected = f"正文 继续。\n{code}\n[ID=527]"
+        self.assertEqual(strip_reply_headers(raw), expected)
+        stream = ReplyHeaderFilter()
+        self.assertEqual("".join(stream.feed(char) for char in raw) + stream.finish(), expected)
+        self.assertEqual(public_message({"id": 1, "role": "user", "sender_id": "sienna",
+                                         "conversation_id": "main", "text": raw})["text"], raw)
+
     def test_legacy_capsule_is_filtered_for_injection_without_editing_stored_evidence(self):
         stored = {"items": [{"text": "旧内容 [message_id=18 sender_id=lucien]", "source_message_ids": [18]}],
                   "bridge": "接续说明"}

@@ -1748,7 +1748,7 @@ class LocalExecutor:
             history = [
                 {
                     "role": str(item.get("role") or "user"),
-                    "content": provider_message_text(item),
+                    "content": provider_message_text(item, compact=True),
                 }
                 for item in model_input.history
             ]
@@ -1760,7 +1760,7 @@ class LocalExecutor:
                 current_messages.append({
                     "role": str(current.get("role") or "user"),
                     "content": _content(
-                        provider_message_text(current),
+                        provider_message_text(current, compact=True),
                         job.get("attachments"),
                         provider,
                     ),

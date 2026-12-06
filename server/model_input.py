@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from html import escape
 
 from server.context_projection import ProjectionResult
@@ -69,7 +70,6 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
             fields.append(f"{name}={value}")
     timestamp = str(item.get("created_at") or "").strip()
     if timestamp:
-        from datetime import datetime
         try:
             parsed = datetime.fromisoformat(timestamp)
             if parsed.tzinfo is not None:
@@ -313,9 +313,32 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
     return "\n\n".join(blocks)
 
 
-def provider_message_text(item: dict[str, object]) -> str:
+def _compact_api_header(item: dict[str, object]) -> str | None:
+    # Only ordinary two-person dialogue has an unambiguous API role.
+    if not daily_chat(item.get("conversation_id")):
+        return None
+    if (item.get("role"), item.get("sender_id")) not in (
+        ("user", "sienna"), ("assistant", "lucien"),
+    ):
+        return None
+    if any(item.get(key) for key in ("source_type", "bridge_reason", "response_mode")):
+        return None
+    message_id = str(item.get("id") or "")
+    if not message_id.isascii() or not message_id.isdecimal():
+        return None
+    try:
+        timestamp = datetime.fromisoformat(str(item.get("created_at") or "").strip())
+        if timestamp.utcoffset() is None:
+            return None
+        stamp = timestamp.astimezone(timezone.utc).isoformat(timespec="minutes").replace("+00:00", "Z")
+    except (ValueError, OverflowError):
+        return None
+    return f"[ID={message_id} {stamp}]"
+
+
+def provider_message_text(item: dict[str, object], *, compact: bool = False) -> str:
     body = [
-        _message_header(item, include_role=False),
+        (_compact_api_header(item) if compact else None) or _message_header(item, include_role=False),
         dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
