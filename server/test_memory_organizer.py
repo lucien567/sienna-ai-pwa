@@ -90,6 +90,152 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, 2)
         self.assertEqual(self.storage.memory_organizer_runs("main")[0]["processed_count"], 0)
 
+    async def test_ordinary_merge_preserves_sources_versions_pin_and_restores(self):
+        user, reply = self.exchange()
+        metadata = {"memory_type": "memory", "mood": "calm"}
+        first = self.storage.create_memory("北岸灯塔有蓝门。", source_message_id=user["id"], metadata=metadata)
+        second = self.storage.create_memory("北岸灯塔蓝门带窗。", source_message_id=reply["id"],
+                                            metadata={**metadata, "pinned": True, "weight": .8})
+        merged_content = "北岸灯塔有一扇带窗的蓝门。"
+
+        async def generate(prompt, *_):
+            self.assertIn(first["content"], prompt)
+            self.assertIn(second["content"], prompt)
+            return json.dumps({"actions": [{"action": "merge", "memory_id": first["id"],
+                                             "merge_id": second["id"], "content": merged_content}]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "succeeded")
+        merged = self.storage.read_memory(first["id"])
+        archived = self.storage.read_memory(second["id"])
+        self.assertEqual(merged["content"], merged_content)
+        self.assertTrue(merged["pinned"])
+        self.assertFalse(merged["archived"])
+        self.assertTrue(archived["archived"])
+        self.assertEqual(archived["content"], second["content"])
+        self.assertEqual(archived["weight"], second["weight"])
+        self.assertTrue(archived["pinned"])
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(first["id"])},
+                         {user["id"], reply["id"]})
+        self.assertEqual(self.storage.memory_sources(second["id"])[0]["message_id"], reply["id"])
+        self.assertEqual(self.storage.memory_history(first["id"])[0]["content"], first["content"])
+        self.assertEqual(self.storage.memory_history(second["id"])[0]["origin"],
+                         f"organizer_merged_into:{first['id']}")
+        self.assertEqual({row["id"] for row in self.storage.recall_memory_rows("main", "global", "")},
+                         {first["id"]})
+
+        restore_user, restore_reply = self.exchange("北岸灯塔蓝门带窗，我想再查阅这段记忆。")
+
+        async def restore(prompt, *_):
+            self.assertIn(second["content"], prompt)
+            return json.dumps({"actions": [{"action": "restore", "memory_id": second["id"],
+                                             "source_ids": [restore_user["id"]]}]})
+
+        organizer.generate = restore
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "succeeded")
+        restored = self.storage.read_memory(second["id"])
+        self.assertFalse(restored["archived"])
+        self.assertEqual(restored["content"], second["content"])
+        self.assertTrue(restored["pinned"])
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(second["id"])},
+                         {reply["id"], restore_user["id"], restore_reply["id"]})
+        self.assertEqual(self.storage.memory_history(second["id"])[0]["origin"], "organizer_restore")
+        self.assertEqual({row["id"] for row in self.storage.recall_memory_rows("main", "global", "")},
+                         {first["id"], second["id"]})
+
+    async def test_ordinary_edits_keep_history_and_do_not_settle_old_feelings(self):
+        from server.drives import DriveEngine
+
+        user, reply = self.exchange()
+        first = self.storage.create_memory("我记得北岸灯塔。", source_message_id=user["id"],
+                                           metadata={"memory_type": "memory", "mood": "calm"})
+        feel = self.storage.create_memory("在北岸灯塔我感到安静。", source_message_id=reply["id"],
+                                          metadata={"memory_type": "feel", "mood": "calm", "intensity": 5})
+        new_feel = "在北岸灯塔我感到安静，享受陪伴。"
+
+        async def generate(*_):
+            return json.dumps({"actions": [
+                {"action": "supplement", "memory_id": first["id"], "content": "蓝门带窗。",
+                 "source_ids": [reply["id"]]},
+                {"action": "revise", "memory_id": feel["id"], "content": new_feel},
+            ]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "succeeded")
+        self.assertEqual(self.storage.read_memory(first["id"])["content"], first["content"] + "\n\n蓝门带窗。")
+        self.assertEqual(self.storage.memory_history(first["id"])[0]["content"], first["content"])
+        revised = self.storage.read_memory(feel["id"])
+        self.assertEqual(revised["content"], new_feel)
+        self.assertEqual(revised["intensity"], 5)
+        self.assertEqual(self.storage.memory_history(feel["id"])[0]["content"], feel["content"])
+        self.assertEqual(DriveEngine(self.storage).events(), [])
+
+    async def test_revision_does_not_recreate_or_settle_an_exact_feel_retry(self):
+        from server.drives import DriveEngine
+
+        user, reply = self.exchange()
+        source_ids = [user["id"], reply["id"]]
+        original = "在北岸灯塔我感到安静。"
+        revised = "在北岸灯塔我感到安静，也很珍惜那时的陪伴。"
+        feel = self.storage.create_memory(original, source_message_ids=source_ids,
+                                          metadata={"memory_type": "feel", "mood": "calm", "intensity": 5})
+
+        async def generate(*_):
+            edit = {"action": "revise", "memory_id": feel["id"], "content": revised}
+            def tag(body):
+                return "<feel>" + json.dumps({"body": body, "mood": "calm", "intensity": 5,
+                                              "source_ids": source_ids,
+                                              "drive_effects": {"intimacy": 0.04}}) + "</feel>"
+            return json.dumps({"actions": [edit]}) + tag(original) + tag(revised)
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "succeeded")
+        record, = self.storage.search_memories("北岸灯塔", 10)
+        self.assertEqual((record["id"], record["content"]), (feel["id"], revised))
+        self.assertEqual(self.storage.memory_history(feel["id"])[0]["content"], original)
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(feel["id"])}, set(source_ids))
+        self.assertEqual(DriveEngine(self.storage).events(), [])
+
+    async def test_revision_with_only_new_sources_is_counted(self):
+        user, reply = self.exchange()
+        record = self.storage.create_memory("我记得北岸灯塔。", source_message_id=user["id"])
+
+        async def generate(*_):
+            return json.dumps({"actions": [{"action": "revise", "memory_id": record["id"],
+                                             "content": record["content"], "source_ids": [reply["id"]]}]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["status"], "succeeded")
+        self.assertEqual(run["changed_count"], 1)
+        self.assertNotEqual(self.storage.read_memory(record["id"])["updated_at"], record["updated_at"])
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(record["id"])},
+                         {user["id"], reply["id"]})
+
+    async def test_independent_archive_is_not_an_organizer_operation(self):
+        user, _ = self.exchange()
+        record = self.storage.create_memory("北岸灯塔", source_message_id=user["id"])
+
+        async def generate(*_):
+            return json.dumps({"actions": [{"action": "archive", "memory_id": record["id"]}]})
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "failed")
+        self.assertFalse(self.storage.read_memory(record["id"])["archived"])
+
     async def test_core_revisions_keep_prior_versions(self):
         first, _ = self.exchange("北岸灯塔今天开放。")
         old = self.continuity.write_core_memory("北岸灯塔开放", "初次确认", [first["id"]])
@@ -155,13 +301,19 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
     async def test_write_error_rolls_back_records_and_reports_sqlite_cause(self):
-        user, _ = self.exchange()
+        user, reply = self.exchange()
+        first = self.storage.create_memory("蓝门是木质的。", source_message_id=user["id"])
+        second = self.storage.create_memory("蓝门带玻璃窗。", source_message_id=reply["id"])
         with self.storage._database() as db:
             db.execute("""CREATE TRIGGER reject_organization BEFORE INSERT ON memory_organized_interactions
                            BEGIN SELECT RAISE(ABORT, 'private data'); END""")
 
         async def generate(*_):
-            return f'<memory>{{"body":"北岸灯塔","mood":"calm","source_ids":[{user["id"]}]}}</memory>'
+            merge = {"action": "merge", "memory_id": first["id"], "merge_id": second["id"],
+                     "content": "蓝色木门上有玻璃窗。"}
+            return json.dumps({"actions": [merge]}) + (
+                f'<memory>{{"body":"北岸灯塔","mood":"calm","source_ids":[{user["id"]}]}}</memory>'
+            )
 
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
         self.storage.queue_memory_organizer_run("main", "manual")
@@ -172,6 +324,11 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("SQLITE_CONSTRAINT_TRIGGER", run["error"])
         self.assertNotIn("private data", run["error"])
         self.assertEqual(self.continuity.search_memories("北岸"), [])
+        for record in (first, second):
+            self.assertEqual(self.storage.read_memory(record["id"]), record)
+            self.assertEqual(self.storage.memory_history(record["id"]), [])
+            self.assertEqual([row["message_id"] for row in self.storage.memory_sources(record["id"])],
+                             [record["source_message_id"]])
         self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
     async def test_idle_organizer_uses_original_exchange_and_preserves_summary_settings(self):

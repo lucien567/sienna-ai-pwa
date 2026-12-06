@@ -45,7 +45,12 @@ _HISTORICAL_POLICY = (
 )
 _SESSION_POLICY = (
     "后台整理：结合真实互动及同期已写记忆，补充尚未记录的内容，不重新编造当时的感受。"
-    '普通记忆使用上述标签，核心操作使用 JSON 对象 {"actions":[…]}，不要输出其他正文。'
+    '新增普通记忆使用上述标签；整理已有记忆和核心操作使用 JSON 对象 {"actions":[…]}，不要输出其他正文。'
+    "自主判断是否整理已有普通记忆，不以数量、年代或权重为目标。不同经历、感受或独立梦境应保留。"
+    "普通记忆整理：action=supplement（补充正文）、revise（完整修订正文）、merge（整合两条同类记忆的完整正文）、restore（恢复归档）。"
+    "提供相关旧记忆的 memory_id；合并另提供 merge_id，保留目标记忆，另一条归档，保留原文和来源。"
+    "除 restore 外提供第一人称 content；有新的真实互动依据时提供本批 source_ids，纯整理旧记录可省略。"
+    "不单独归档、不永久删除，保留有意义的细节、时间、感受及差异，不把整理旧感受当作新的感受。"
     '没有要整理的内容时，输出 {"actions":[]}。\n'
     "核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，"
     "真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，"
@@ -176,8 +181,8 @@ class MemoryOrganizer:
                     return True
         return False
 
-    def _related(self, conversation_id: str, exchanges: list[list[dict]]) -> list[dict]:
-        rows = self.storage.recall_memory_rows(conversation_id, "global", "")
+    def _related(self, conversation_id: str, exchanges: list[list[dict]], *, include_archived=False) -> list[dict]:
+        rows = self.storage.recall_memory_rows(conversation_id, "global", "", include_archived=include_archived)
         evidence = [item for exchange in exchanges for item in exchange]
         source_ids = {item["id"] for item in evidence}
         terms = list(dict.fromkeys(term for item in evidence for term in _search_terms(item["text"])))[:48]
@@ -215,12 +220,16 @@ class MemoryOrganizer:
         for action in actions:
             if not isinstance(action, dict) or action.get("action") not in (
                 "create_experience", "create_state", "supplement", "update_state", "core_write",
+                "revise", "merge", "restore",
             ):
                 raise OrganizerPlanError("模型请求了不允许的整理操作")
-            kind, content, sources = action["action"], action.get("content"), action.get("source_ids")
-            if not isinstance(content, str) or not content.strip():
+            kind = action["action"]
+            ordinary_edit = kind in {"supplement", "revise", "merge", "restore"}
+            content = "" if kind == "restore" else action.get("content")
+            sources = action.get("source_ids", [] if ordinary_edit else None)
+            if not isinstance(content, str) or (kind != "restore" and not content.strip()):
                 raise OrganizerPlanError("整理内容为空")
-            if (not isinstance(sources, list) or not 1 <= len(sources) <= 24
+            if (not isinstance(sources, list) or not (0 if ordinary_edit else 1) <= len(sources) <= 24
                     or any(type(key) is not int or key not in messages for key in sources)):
                 raise OrganizerPlanError("整理操作缺少可验证的原始消息")
             content = content.strip()
@@ -254,7 +263,7 @@ class MemoryOrganizer:
                     options.update(memory_id=target_id, expected_version=core_allowed[target_id]["version"])
                 if operation == "promote":
                     ordinary_id = action.get("ordinary_id")
-                    if type(ordinary_id) is not int or ordinary_id not in allowed:
+                    if type(ordinary_id) is not int or ordinary_id not in allowed or allowed[ordinary_id]["archived"]:
                         raise OrganizerPlanError("晋升来源无效")
                     options["ordinary_id"] = ordinary_id
                 if operation == "merge":
@@ -264,15 +273,26 @@ class MemoryOrganizer:
                     used_core.add(merge_id)
                     options.update(merge_id=merge_id, merge_version=core_allowed[merge_id]["version"])
                 item.update(reason=reason.strip(), core_options=options)
-            if kind in {"supplement", "update_state"}:
+            if ordinary_edit or kind == "update_state":
                 target_id = action.get("memory_id")
                 if type(target_id) is not int or target_id not in allowed or target_id in used_targets:
                     raise OrganizerPlanError("目标记忆未提供或重复更新")
                 target = allowed[target_id]
+                if bool(target["archived"]) != (kind == "restore"):
+                    raise OrganizerPlanError("归档状态与整理操作不符")
                 if kind == "update_state" and target["kind"] != "state":
                     raise OrganizerPlanError("不允许覆盖历史经历")
                 used_targets.add(target_id)
-                item.update(memory_id=target_id, updated_at=target["updated_at"])
+                item.update(memory_id=target_id, updated_at=target["updated_at"], archived=target["archived"])
+                if kind == "merge":
+                    merge_id = action.get("merge_id")
+                    if type(merge_id) is not int or merge_id not in allowed or merge_id in used_targets:
+                        raise OrganizerPlanError("合并来源未提供或重复使用")
+                    other = allowed[merge_id]
+                    if other["archived"] or other["memory_type"] != target["memory_type"]:
+                        raise OrganizerPlanError("合并来源必须是同类未归档记忆")
+                    used_targets.add(merge_id)
+                    item.update(merge_id=merge_id, merge_updated_at=other["updated_at"])
             validated.append(item)
         return validated
 
@@ -283,14 +303,14 @@ class MemoryOrganizer:
         if not replies:
             await self._finish(run, [], [])
             return
-        related = await asyncio.to_thread(self._related, conversation_id, evidence)
+        related = await asyncio.to_thread(self._related, conversation_id, evidence, include_archived=not catchup)
         conversation = await asyncio.to_thread(self.storage.get_conversation, conversation_id) or {}
         inputs = {
             "全局书写规则": settings["rules"],
             "会话额外要求": conversation.get("memory_organizer_instructions", ""),
             "会话": conversation_id,
             "真实互动": evidence,
-            "同期已写记忆与相关旧记忆": [{key: row.get(key) for key in ("id", "content", "memory_type", "mood", "intensity", "occurred_at", "linked_source_ids")}
+            "同期已写记忆与相关旧记忆": [{key: row.get(key) for key in ("id", "content", "memory_type", "mood", "intensity", "occurred_at", "linked_source_ids", "archived", "pinned")}
                           for row in related],
         }
         engine = DriveEngine(self.storage)
@@ -322,7 +342,7 @@ class MemoryOrganizer:
         records, _ = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=moods, issues=issues)
         core_json = strip_memory_tags(answer).strip()
         actions = self._validate(core_json, evidence, related, core) if core_json else []
-        if any(action["action"] != "core_write" for action in actions):
+        if any(action["action"] not in {"core_write", "supplement", "revise", "merge", "restore"} for action in actions):
             raise OrganizerPlanError("普通记忆应使用统一标签")
         if catchup:
             # Historical proposals cannot overwrite a newer core or trigger a fresh dream.
