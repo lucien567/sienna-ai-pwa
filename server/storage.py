@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Iterator
 from server import history_search
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
-from server.memory_tags import near_duplicate
 from server.drives import config_from_db, apply_feels, active_moods
 from server.dreams import decay_dreams
 
@@ -65,13 +64,25 @@ class ChatStorage:
     def _create_memory(self, db, content: str, source_message_id: int | None,
                        ids: list[int], kind: str, now: str, metadata: dict | None = None) -> tuple[dict, bool]:
         fields = validate_memory_metadata(metadata or {}, legacy=metadata is None, moods=tuple(config_from_db(db)['moods']))
-        existing = db.execute(
-            "SELECT * FROM long_term_memories WHERE lower(trim(content))=lower(?) AND kind=? AND memory_type=? ORDER BY id LIMIT 1",
-            (content, kind, fields["memory_type"]),
-        ).fetchone()
-        if existing is not None:
-            self._attach_memory_sources(db, existing["id"], ids)
-            return dict(existing), False
+        # Deduplicate only an identical record from the same source messages.
+        # Separate interactions (and independent source-less writes) are new records.
+        if source_message_id is not None:
+            source_ids = set(ids)
+            candidates = db.execute(
+                """SELECT * FROM long_term_memories
+                   WHERE id IN (SELECT memory_id FROM memory_sources WHERE message_id=?)
+                     AND content=? AND kind=? AND memory_type=?
+                     AND mood IS ? AND intensity IS ? AND title IS ?
+                   ORDER BY id""",
+                (source_message_id, content, kind, fields["memory_type"],
+                 fields["mood"], fields["intensity"], fields["title"]),
+            )
+            for existing in candidates:
+                existing_ids = {row["message_id"] for row in db.execute(
+                    "SELECT message_id FROM memory_sources WHERE memory_id=?", (existing["id"],)
+                )}
+                if existing_ids == source_ids:
+                    return dict(existing), False
         if source_message_id is None:
             row = db.execute(
                 "INSERT INTO long_term_memories (content, kind, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING *",
@@ -112,15 +123,6 @@ class ChatStorage:
 
     def _write_rock_record(self, db, record, now):
         content, metadata, ids = record["content"], record["metadata"], record["source_ids"]
-        exact = db.execute("SELECT * FROM long_term_memories WHERE trim(content)=? AND memory_type=? ORDER BY id LIMIT 1", (content.strip(), metadata["memory_type"])).fetchone()
-        if exact is not None:
-            self._attach_memory_sources(db, exact["id"], ids)
-            return dict(exact), False
-        recent = db.execute("SELECT * FROM long_term_memories WHERE memory_type=? ORDER BY id DESC LIMIT 50", (metadata["memory_type"],)).fetchall()
-        for row in recent:
-            if near_duplicate(content, row["content"]):
-                self._attach_memory_sources(db, row["id"], ids)
-                return dict(row), False
         return self._create_memory(db, content, ids[0], ids, "experience", now, metadata)
 
     def write_rock_records(self, records, *, reply_id=None):
