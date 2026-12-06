@@ -960,6 +960,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             )
             await executor.execute({**base_job, "provider_id": "openai_compatible", "model_input": next_turn,
                                     "_projection_observer": fingerprints.append})
+            rotated = replace(next_turn, capsule={"text": "new summary"})
+            await executor.execute({**base_job, "provider_id": "openai_compatible", "model_input": rotated,
+                                    "_projection_observer": fingerprints.append})
 
         anthropic = calls[0][1]
         self.assertIn("trusted app rule", anthropic["system"])
@@ -995,10 +998,13 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(openai["messages"][:-2], following["messages"][:5])
         self.assertEqual(openai["messages"][-1], following["messages"][5])
         self.assertNotIn("moving time A", json.dumps(following))
-        first, second = [entry["context_fingerprints"] for entry in fingerprints]
+        first, second, rotated = [entry["context_fingerprints"] for entry in fingerprints]
         self.assertEqual(first["core_memory"], second["core_memory"])
         self.assertEqual(first["summary"], second["summary"])
         self.assertNotEqual(first["turn_context"], second["turn_context"])
+        self.assertEqual(following["messages"][:2], calls[3][1]["messages"][:2])
+        self.assertEqual(second["core_memory"], rotated["core_memory"])
+        self.assertNotEqual(second["summary"], rotated["summary"])
 
     async def test_chat_pipeline_keeps_dynamic_availability_and_legacy_context_out_of_system(self):
         from server import main

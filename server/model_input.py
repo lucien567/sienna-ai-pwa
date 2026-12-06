@@ -220,11 +220,10 @@ def serialize_core_memory(value: ModelInput) -> str:
             + escape(core_text) + "\n</core_memory>")
 
 
-def reference_blocks(value: ModelInput, *, include_summary: bool = True,
-                     include_core: bool = True, for_api: bool = False) -> list[str]:
-    core = serialize_core_memory(value) if include_core else ""
-    summary = serialize_summary_context(value) if include_summary else ""
-    blocks = [block for block in (core, summary) if block]
+def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api: bool = False) -> list[str]:
+    blocks = []
+    if include_prefix:
+        blocks.extend(filter(None, (serialize_core_memory(value), serialize_summary_context(value))))
     if value.memories:
         memories = "\n\n".join(
             f"<{name}>\n{text}\n</{name}>"
@@ -288,7 +287,7 @@ def serialize_turn_data(text: str) -> str:
 
 
 def serialize_turn_context(value: ModelInput) -> str:
-    blocks = reference_blocks(value, include_summary=False, include_core=False, for_api=True)
+    blocks = reference_blocks(value, include_prefix=False, for_api=True)
     if turn_data := serialize_turn_data(value.turn_data):
         blocks.insert(0, turn_data)
     return "\n\n".join(blocks)
