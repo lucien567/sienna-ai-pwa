@@ -23,8 +23,12 @@ on:
       - "server/test_usage_stats.py"
       - "server/storage.py"
       - "server/memory_tags.py"
+      - "server/memory_organizer.py"
+      - "server/memory_recall.py"
       - "server/test_storage.py"
       - "server/test_memory_tags.py"
+      - "server/test_memory_organizer.py"
+      - "server/test_memory_recall.py"
       - "web/**"
       - "scripts/build_web_app.py"
       - "requirements.txt"
@@ -45,8 +49,12 @@ on:
       - "server/test_usage_stats.py"
       - "server/storage.py"
       - "server/memory_tags.py"
+      - "server/memory_organizer.py"
+      - "server/memory_recall.py"
       - "server/test_storage.py"
       - "server/test_memory_tags.py"
+      - "server/test_memory_organizer.py"
+      - "server/test_memory_recall.py"
       - "server/main.py"
       - "server/test_reading.py"
       - "server/test_replies.py"
@@ -86,6 +94,8 @@ jobs:
         run: python -m unittest server.test_reading server.test_space_context server.test_replies server.test_streaming server.test_main.ReplyRouteTest -v
       - name: Run memory write regression tests
         run: python -m unittest server.test_storage server.test_memory_tags -v
+      - name: Run memory organization and recall regression tests
+        run: python -m unittest server.test_memory_organizer server.test_memory_recall -v
       - name: Run memory source and provider protocol regression tests
         run: python -m unittest server.test_context_projection server.test_integrations server.test_codex_chat server.test_memory_observability server.test_main.XinchaoBridgeWebhookTest -v
       - name: Verify summary regeneration preserves original until confirmation
