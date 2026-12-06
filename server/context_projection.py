@@ -35,6 +35,8 @@ class SummaryRequest:
     rebuild: bool
     manual_revision: dict[str, object] | None = None
     target_tokens: int = 2_000
+    append_only: bool = False
+    length_budget: int | None = None
 
 
 @dataclass(frozen=True)
@@ -182,12 +184,12 @@ def _valid_state(
         or not isinstance(value.get("updated_at"), str)
     ):
         return None
-    validated = _valid_capsule(value.get("capsule"), messages_by_id, conversation_id, covered)
+    validated = _valid_capsule(value.get("capsule"), messages_by_id, conversation_id, covered, target_tokens=8_000)
     if validated is None or (value["version"] == 2) != ("text" in validated):
         return None
     manual_revision = value.get("manual_revision")
     if manual_revision is not None and _valid_capsule(
-        manual_revision, messages_by_id, conversation_id, covered,
+        manual_revision, messages_by_id, conversation_id, covered, target_tokens=8_000,
     ) is None:
         return None
     return value
@@ -218,10 +220,16 @@ def conversation_units(messages: list[dict[str, object]]) -> list[list[dict[str,
     units = []
     start = 0
     linked_through = 0
+    has_reply = False
     for index, item in enumerate(messages):
-        if index > start and index > linked_through and item.get("role") == "user":
+        # Consecutive user messages may form one request. Do not cut between
+        # them before a reply, or inside an explicitly linked late reply.
+        if index > start and index > linked_through and has_reply and item.get("role") == "user":
             units.append(messages[start:index])
             start = index
+            has_reply = False
+        if item.get("role") == "assistant":
+            has_reply = True
         linked_through = max(linked_through, blocked_through[index])
     if messages:
         units.append(messages[start:])
@@ -324,45 +332,85 @@ async def project_context(
     if not force and working_tokens < options["trigger_tokens"]:
         return ProjectionResult(current_capsule, uncovered, None, "plain")
 
-    tail = _select_tail(uncovered, int(options["recent_tokens"]))
+    # Inspect links in the complete history, including replies to older,
+    # already covered messages, before choosing a new boundary.
+    tail = _select_tail(messages, int(options["recent_tokens"]))
     tail_start = int(tail[0]["id"])
     incremental_messages = [item for item in uncovered if int(item["id"]) < tail_start]
     if not incremental_messages:
         return ProjectionResult(current_capsule, uncovered, None, "plain") if force else fallback_context(messages, current_state)
 
-    rebuild = bool(current_state and int(current_state["rotations_since_rebuild"]) >= 3)
-    summary_messages = (
-        [item for item in messages if int(item["id"]) < tail_start]
-        if rebuild
-        else incremental_messages
+    target = int(options["target_tokens"])
+    # The target is a soft writing goal. The larger budget determines when
+    # an append must be consolidated; never slice a generated summary.
+    merge_budget = target * 3 // 2
+    proposed_covered = int(incremental_messages[-1]["id"])
+    rotations = int(current_state["rotations_since_rebuild"]) if current_state else 0
+    manual_revision = (
+        current_state.get("manual_revision") or (
+            current_capsule if current_state.get("manually_edited") else None
+        )
+    ) if current_state else None
+    raw_prefix = [item for item in messages if int(item["id"]) < tail_start]
+    # Older structured capsules retain their original compatibility path.
+    # Free-text capsules use append/consolidate without a schema migration.
+    free_text_base = bool(current_capsule and isinstance(current_capsule.get("text"), str))
+    boundary_safe = not covered or any(
+        int(unit[-1]["id"]) == covered for unit in conversation_units(messages)
     )
-    if rebuild and _messages_tokens(summary_messages) > _MAX_REBUILD_TOKENS:
-        _LOG.info("Context projection using incremental summary: rebuild exceeds token limit")
-        rebuild = False
-        summary_messages = incremental_messages
+    can_rebuild = _messages_tokens(raw_prefix) <= _MAX_REBUILD_TOKENS
 
-    proposed_covered = int(summary_messages[-1]["id"])
-    request = SummaryRequest(
-        previous_capsule=None if rebuild else current_capsule,
-        messages=summary_messages,
-        proposed_covered_through_message_id=proposed_covered,
-        rebuild=rebuild,
-        target_tokens=int(options["target_tokens"]),
-        # A manually revised capsule is a separate source of context. Pass it even
-        # during rebuilds, which otherwise reread only the original chat messages.
-        manual_revision=(
-            current_state.get("manual_revision") or (
-                current_capsule if current_state.get("manually_edited") else None
-            )
-        ) if current_state else None,
-    )
-    mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
+    def make_request(*, rebuild: bool = False, append_only: bool = False,
+                     desired: int = target, budget: int = merge_budget) -> SummaryRequest:
+        return SummaryRequest(
+            previous_capsule=None if rebuild else current_capsule,
+            messages=raw_prefix if rebuild else incremental_messages,
+            proposed_covered_through_message_id=proposed_covered,
+            rebuild=rebuild,
+            manual_revision=manual_revision,
+            target_tokens=desired,
+            append_only=append_only,
+            length_budget=budget,
+        )
+
+    rebuild = False
     try:
-        validated_capsule = await generate_summary(request, summarize, messages_by_id, conversation_id)
+        validated_capsule = None
+        if free_text_base and boundary_safe:
+            # Reserve room for later appends, rather than asking for another
+            # full-size summary on each rotation. Keep the existing text exact.
+            base_tokens = _capsule_tokens(current_capsule)
+            room = merge_budget - base_tokens - 4
+            if room >= 500:
+                delta = await generate_summary(
+                    make_request(append_only=True, desired=min(room, max(500, target // 2)), budget=room),
+                    summarize, messages_by_id, conversation_id,
+                )
+                if isinstance(delta.get("text"), str):
+                    combined = {"text": current_capsule["text"] + "\n\n" + delta["text"]}
+                    if _capsule_tokens(combined) <= merge_budget:
+                        validated_capsule = combined
+
+        if validated_capsule is None:
+            # Revisit original evidence on a consolidation, rather than after
+            # an arbitrary number of small append operations. Repair an old
+            # split boundary from raw evidence when the rebuild budget allows.
+            rebuild = bool(current_state and can_rebuild and (
+                rotations >= 3 or (free_text_base and not boundary_safe)
+            ))
+            validated_capsule = await generate_summary(
+                make_request(rebuild=rebuild), summarize, messages_by_id, conversation_id,
+            )
+            if "text" in validated_capsule and _capsule_tokens(validated_capsule) > merge_budget:
+                raise SummaryProblem(
+                    "validation_failed", "摘要整理后仍超过合并预算，已保留原摘要和未压缩原文",
+                )
     except SummaryProblem as error:
-        _LOG.warning("Context projection %s failed: %s", mode, error.status)
+        _LOG.warning("Context projection %s failed: %s",
+                     "rebuild" if rebuild else "incremental", error.status)
         return fallback_context(messages, current_state, error.status, str(error))
 
+    mode: Literal["incremental", "rebuild"] = "rebuild" if rebuild else "incremental"
     next_state = {
         "version": 2 if "text" in validated_capsule else 1,
         "capsule": validated_capsule,

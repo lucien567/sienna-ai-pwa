@@ -314,6 +314,28 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("12 items", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
+    async def test_append_prompt_uses_request_budget_and_retained_summary(self):
+        prompts = []
+
+        async def generate(prompt):
+            prompts.append(prompt)
+            return "新增内容"
+
+        request = SummaryRequest(
+            previous_capsule={"text": "旧摘要"},
+            messages=[{"id": 1, "conversation_id": "main", "role": "user",
+                       "sender_id": "sienna", "text": "新对话"}],
+            proposed_covered_through_message_id=1,
+            rebuild=False, target_tokens=700, append_only=True, length_budget=900,
+        )
+        result = await summarize_context(request, generate=generate)
+        self.assertEqual(result, "新增内容")
+        self.assertIn("approximately 700 estimated tokens", prompts[0])
+        self.assertIn("within approximately 900 estimated tokens", prompts[0])
+        self.assertIn("already retained verbatim", prompts[0])
+        self.assertIn("旧摘要", prompts[0])
+        self.assertIn("新对话", prompts[0])
+
     async def test_manual_edit_is_in_summary_prompt_even_during_rebuild(self):
         prompts = []
 

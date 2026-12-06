@@ -459,6 +459,105 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(forced.mode, "incremental")
         self.assertEqual(forced.capsule["text"], "保留重要原话【消息#1】")
 
+    async def test_free_text_append_preserves_old_text_and_manual_revision(self):
+        messages = history()
+        previous = state(2, rotations=4)
+        previous.update(version=2, capsule={"text": "已有摘要【消息#1】"})
+        previous["manual_revision"] = {"text": "人工修订"}
+        previous["manually_edited"] = True
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            return "新增接续【消息#3】"
+
+        result = await project_context(messages, previous, summarize)
+        self.assertEqual(result.capsule["text"], "已有摘要【消息#1】\n\n新增接续【消息#3】")
+        self.assertEqual(len(requests), 1)
+        self.assertTrue(requests[0].append_only)
+        self.assertFalse(requests[0].rebuild)
+        self.assertEqual(requests[0].messages[0]["id"], 3)
+        self.assertEqual(result.state_to_persist["manual_revision"], previous["manual_revision"])
+        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 5)
+
+    async def test_over_budget_base_consolidates_on_next_rotation(self):
+        messages = history()
+        previous = state(2, rotations=4)
+        previous.update(version=2, capsule={"text": "界" * 4_000})
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            return "从原文重建"
+
+        result = await project_context(messages, previous, summarize)
+        self.assertEqual(result.mode, "rebuild")
+        self.assertEqual(len(requests), 1)
+        self.assertEqual(requests[0].messages[0]["id"], 1)
+        self.assertFalse(requests[0].append_only)
+        self.assertEqual(result.capsule, {"text": "从原文重建"})
+
+    async def test_over_budget_delta_consolidates_without_slicing(self):
+        messages = history()
+        previous = state(2, rotations=1)
+        previous.update(version=2, capsule={"text": "界" * 1_800})
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            return "新" * 1_500 if request.append_only else "合并后的摘要"
+
+        result = await project_context(messages, previous, summarize)
+        self.assertEqual([request.append_only for request in requests], [True, False])
+        self.assertEqual(result.capsule, {"text": "合并后的摘要"})
+
+    async def test_over_budget_consolidation_keeps_old_summary_and_raw(self):
+        messages = history()
+        previous = state(2)
+        previous.update(version=2, capsule={"text": "界" * 4_000})
+
+        async def summarize(_request):
+            return "新" * 3_100
+
+        with self.assertLogs("server.context_projection", level="WARNING"):
+            result = await project_context(messages, previous, summarize)
+        self.assertEqual(result.mode, "fallback")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertEqual(result.tail, messages[2:])
+        self.assertIsNone(result.state_to_persist)
+
+    async def test_consecutive_user_messages_stay_with_the_reply(self):
+        messages = history(count=7, chars=2_000)
+        messages[3]["role"] = "user"
+        messages[3]["sender_id"] = "sienna"
+        messages[4]["role"] = "assistant"
+        messages[4]["sender_id"] = "lucien"
+        messages[5]["role"] = "user"
+        messages[5]["sender_id"] = "sienna"
+        requests = []
+
+        async def summarize(request):
+            requests.append(request)
+            return "summary"
+
+        result = await project_context(messages, None, summarize, force=True,
+                                       settings={"recent_tokens": 7_000})
+        self.assertEqual([row["id"] for row in requests[0].messages], [1, 2])
+        self.assertEqual([row["id"] for row in result.tail], [3, 4, 5, 6, 7])
+
+    async def test_late_reply_to_covered_message_cannot_create_a_new_split(self):
+        messages = history()
+        previous = state(2)
+        previous.update(version=2, capsule={"text": "已有摘要"})
+        messages[-2]["reply_to_message_id"] = 1
+
+        async def summarize(_request):
+            self.fail("linked history cannot be cut at a new unsafe boundary")
+
+        result = await project_context(messages, previous, summarize)
+        self.assertIsNone(result.state_to_persist)
+        self.assertEqual(result.tail, messages[2:])
+
     async def test_invalid_inline_source_id_rejects_free_text_summary(self):
         messages = history(count=25, chars=2000)
 
