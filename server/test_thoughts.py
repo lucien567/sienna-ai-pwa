@@ -16,7 +16,8 @@ class ThoughtTests(unittest.TestCase):
         self.assertEqual(parse_thoughts(text)[0]["id"], 1)
 
     def test_short_thought_body_limit(self):
-        self.assertIn("正文不超过50字符", thought_instructions())
+        self.assertIn("建议正文20～50字符", thought_instructions())
+        self.assertNotIn("500", thought_instructions())
         with tempfile.TemporaryDirectory() as directory:
             pool = ThoughtPool(ChatStorage(Path(directory) / "relay.db"))
             pool.apply([{"action": "create", "body": "想" * 50,
@@ -25,5 +26,9 @@ class ThoughtTests(unittest.TestCase):
                          "keywords": ["回忆"], "drive": "explore"}], "test-51")
             pool.apply([{"action": "create", "body": "想她",
                          "keywords": ["陪伴"], "drive": "explore"}], "test-short")
+            pool.apply([{"action": "create", "body": "远" * 500,
+                         "keywords": ["远方"], "drive": "explore"}], "test-500")
+            pool.apply([{"action": "create", "body": "近" * 501,
+                         "keywords": ["近处"], "drive": "explore"}], "test-501")
             self.assertCountEqual([row["body"] for row in pool.list()],
-                                  ["想" * 50, "想她"])
+                                  ["想" * 50, "念" * 51, "想她", "远" * 500])

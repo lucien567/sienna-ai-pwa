@@ -372,10 +372,11 @@ class DriveEngine:
                 "空对象表示不联动，省略则使用配置中的默认联动。"
                 f"当前限制：每轮最多{c['max_feels']}个感受参与联动，每个感受最多{c['max_dimensions']}个维度，"
                 f"单维度绝对变化上限{c['max_effect']:g}，每轮总绝对变化上限{c['round_effect']:g}。"
-                "参考关系（不是强制映射）："
-                + json.dumps({k: {"label": v["label"], "links": v["links"]} for k, v in c["moods"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
-                + "；驱动力："
-                + json.dumps({k: v["label"] for k, v in c["drives"].items() if v["enabled"]}, ensure_ascii=False, separators=(",", ":"))
+                "参考关系（→ 表示参考联动，不是强制映射）："
+                + "\n" + "\n".join(f"{k} {v['label']} → {', '.join(v['links']) or '无'}"
+                                     for k, v in c["moods"].items() if v["enabled"])
+                + "\n驱动力（ID 名称）："
+                + "；".join(f"{k} {v['label']}" for k, v in c["drives"].items() if v["enabled"])
                 + '。真实交流的满足程度可附一次 <satisfy>{"level":"light","drives":["驱动力ID"]}</satisfy>；'
                 + "level 可选 light/medium/full（轻度/中度/充分），drives 为已启用驱动力标识，"
                 + f"最多{c['max_dimensions']}个。只结算实际发生的交流，不重复结算同一感受，不评价未完成行动。"

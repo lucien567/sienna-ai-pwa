@@ -9,8 +9,8 @@ from server.drives import active_drives, config_from_db, ALIASES
 DEFAULTS = dict(initial=.30, decay_per_hour=.05, reinforcement=.15, promotion=.75,
                 obsession_growth=.02, disappear=.05, drive_per_hour=.03, capacity=30)
 DRIVES = ("explore", "reflection", "social", "intimacy", "duty", "possess", "boredom", "solitude", "attention", "share", "grieve", "anger")
-MAX_THOUGHT_BODY_CHARS = 50
-THOUGHT_BODY_RULE = f"简短记录当下的念头，保留具体缘由和想法，不展开分析，正文不超过{MAX_THOUGHT_BODY_CHARS}字符。"
+MAX_THOUGHT_BODY_CHARS = 500
+THOUGHT_BODY_RULE = "简短记录当下的念头，建议正文20～50字符，保留具体缘由和想法，不展开分析。"
 THOUGHT_INSTRUCTIONS = (
     THOUGHT_BODY_RULE +
     "可自主新增、强化或结束念头，正常回复外附私密标签。"

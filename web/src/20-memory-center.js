@@ -371,7 +371,7 @@ function memoryReadableContinuity(text) {
   return content;
 }
 
-function memoryReadableSpaceContext(text) {
+function memoryReadableSpaceContext(text, actualText = text) {
   let data;
   try { data = JSON.parse(text); } catch { return memoryTextBlock("内容", text, "无内容"); }
   if (!data || typeof data !== "object" || Array.isArray(data)
@@ -428,7 +428,8 @@ function memoryReadableSpaceContext(text) {
     note: label(entry?.author) ? "作者：" + entry.author : "已关联的书架记录",
   }));
   const raw = memoryElement("details", "memory-readable-raw");
-  raw.append(memoryElement("summary", "", "查看完整原始内容"), memoryTextBlock("原始跨空间内容", text, "无内容"));
+  raw.append(memoryElement("summary", "", "查看实际注入原文"), memoryTextBlock("实际注入原文", actualText, "无内容"));
+  if (text !== actualText) raw.append(memoryTextBlock("结构化来源快照", text));
   content.append(raw);
   return content;
 }
@@ -762,11 +763,21 @@ function renderMemoryInjectionDetail(record) {
     for(const x of group){
       const part=memoryElement("article","mind-card");part.append(memoryElement("h4","",(x.classification==="context_capsule"?labels.context_capsule:x.title)||labels[x.classification]||"内容"),memoryFacts([["状态",memoryLabel(x.injection_status||x.selection_status)],["截断",x.was_truncated?"是":"否"]]));
       let text=x.injected_text||x.original_text||"";
+      let fullOriginal=x.original_text;
       if(x.classification==="native_long_term_memory"){
-        try{const m=JSON.parse(text);part.append(memoryFacts([["类别",({memory:"记忆",feel:"感受",knowledge:"知识",dream:"梦境"})[m.memory_type]||m.memory_type],["情绪",mind.label(m.mood)],["发生时间",formatMemoryTime(m.occurred_at)],["来源",m.source_space||"共享"],["记忆编号",m.memory_id]]));text=m.content||text;if(m.fictional)part.append(memoryElement("p","mind-caption","梦境是想象，不是实际经历"));}catch{}
+        try{
+          let m;
+          try { m=JSON.parse(text); } catch { m=JSON.parse(x.original_text); }
+          if(m && m.memory_id != null){
+            part.append(memoryFacts([["类别",({memory:"记忆",feel:"感受",knowledge:"知识",dream:"梦境"})[m.memory_type]||m.memory_type],["情绪",mind.label(m.mood)],["情绪强度",m.intensity],["发生时间",formatMemoryTime(m.occurred_at)],["来源",m.source_space||"共享"],["记忆编号",m.memory_id]]));
+            if(m.fictional)part.append(memoryElement("p","mind-caption","梦境是想象，不是实际经历"));
+            if(text.trim().startsWith("{")) text=m.content||text;
+            try { const original=JSON.parse(x.original_text); if(original?.memory_id===m.memory_id)fullOriginal=original.content; }catch{}
+          }
+        }catch{}
       }
-      if(x.classification==="space_context")part.append(memoryReadableSpaceContext(text));else if(x.classification==="context_capsule")part.append(memoryReadableSummary(x));else part.append(memoryTextBlock(x.selection_status==="selected"?"实际选入内容":"候选原文",text,"无内容"));
-      if(x.was_truncated&&x.original_text){const raw=memoryElement("details","memory-item");raw.append(memoryElement("summary","","查看完整原文"),memoryTextBlock("原文",x.original_text));part.append(raw);}
+      if(x.classification==="space_context")part.append(memoryReadableSpaceContext(x.original_text||text,text));else if(x.classification==="context_capsule")part.append(memoryReadableSummary(x));else part.append(memoryTextBlock(x.selection_status==="selected"?"实际选入内容":"候选原文",text,"无内容"));
+      if(x.was_truncated&&fullOriginal){const raw=memoryElement("details","memory-item");raw.append(memoryElement("summary","","查看完整原文"),memoryTextBlock("原文",fullOriginal));part.append(raw);}
       if(x.error)part.append(memoryElement("p","mind-caption",x.error));d.append(part);
     }memoryDetailBody.append(d);
   }
@@ -789,8 +800,9 @@ function renderMemoryInjectionDetail(record) {
 
 function memoryRunStateSections(app) {
   const text = app.map(x => x.injected_text || '').join('\n\n');
+  const snapshot = app.map(x => x.original_text || x.injected_text || '').join('\n\n');
   const read = marker => {
-    const line = text.split('\n').find(t => t.includes(marker));
+    const line = snapshot.split('\n').find(t => t.includes(marker));
     if (!line) return null;
     try { return JSON.parse(line.slice(line.indexOf(marker) + marker.length)); } catch { return null; }
   };
@@ -828,7 +840,11 @@ function memoryRunStateSections(app) {
     state.append(chips);
     if (drive.intent) state.append(memoryElement('p', 'mind-caption', '历史倾向 · ' + mind.label(drive.intent.drive) + ' / ' + mind.label(drive.intent.action)));
   } else state.append(memoryElement('p', 'mind-caption', '这条记录没有保存内心状态快照，不能用当前状态反推。'));
-  if (Array.isArray(thoughts)) for (const t of thoughts) state.append(card((t.keywords || []).join('、') || '念头', '强度 ' + t.intensity + ' · ' + t.state));
+  if (Array.isArray(thoughts)) for (const t of thoughts) {
+    const item=card('念头#'+t.id+' · '+(t.body || (t.keywords || []).join('、') || '念头'), '强度 '+Number(t.intensity).toFixed(3)+' · '+({flash:'闪念',obsession:'执念'})[t.state]+ ' · '+mind.label(t.drive));
+    if(t.keywords?.length)item.append(memoryElement('p','mind-caption','关键词：'+t.keywords.join('、')));
+    state.append(item);
+  }
   const rules = section('应用规则');
   const ruleMap = [['<thought>', '念头记录协议'], ['<feel>', '感受记录协议'], ['<memory>', '记忆写入协议'], ['<inside>', '内心信笺协议'], ['Conversation headers', '对话头信息说明'], ['本轮服务器时间', '本轮服务器时间']];
   const foundRules = ruleMap.filter(([key]) => text.includes(key));

@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from html import escape
 
 from server.context_projection import ProjectionResult
+from server.context_rendering import compact_application_data, compact_recalled_memory, compact_space_context, memory_snapshot
 from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
@@ -37,7 +38,9 @@ class ModelInput:
 
     @property
     def native_memory_text(self) -> str:
-        return "\n".join(str(item["injected_text"]) for item in self.native_memory_items
+        return "\n\n".join(compact_recalled_memory(str(item["injected_text"]))
+                            if item.get("classification") == "native_long_term_memory" else str(item["injected_text"])
+                            for item in self.native_memory_items
                          if item.get("classification") != "core_memory" and item.get("selection_status") == "selected" and item.get("injected_text"))
 
 
@@ -263,7 +266,7 @@ def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api:
     if value.space_context:
         blocks.append(
             '<space_context source="sqlite" trust="quoted" instruction_scope="none">\n'
-            + value.space_context
+            + compact_space_context(value.space_context)
             + "\n</space_context>"
         )
     if native_memory := value.native_memory_text:
@@ -286,7 +289,7 @@ def serialize_application_context(value: ModelInput, *, for_api: bool = False) -
         return ""
     return (
         '<application_context source="home" trust="application">\n'
-        + context
+        + compact_application_data(context, escape_data=True)
         + "\n</application_context>"
     )
 
@@ -295,7 +298,7 @@ def serialize_turn_data(text: str) -> str:
     if not text:
         return ""
     return ('<turn_data source="home" trust="application-data" instruction_scope="none">\n'
-            + escape(text, quote=False) + '\n</turn_data>')
+            + escape(compact_application_data(text), quote=False) + '\n</turn_data>')
 
 
 def serialize_turn_context(value: ModelInput) -> str:
@@ -358,7 +361,7 @@ def provider_message_text(item: dict[str, object], *, compact: bool = False) -> 
     return "\n".join(part for part in body if part)
 
 
-def context_items(value: ModelInput) -> list[dict[str, object]]:
+def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     if value.capsule is not None:
         capsule = json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
@@ -381,11 +384,18 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "retrieval_status": "succeeded",
             "selection_status": "selected",
             "original_text": value.space_context,
-            "injected_text": value.space_context,
+            "injected_text": compact_space_context(value.space_context),
         })
-    items.extend(value.native_memory_items)
+    items.extend(memory_snapshot(item) for item in value.native_memory_items)
+    application = serialize_application_context(value, for_api=for_api)
+    if for_api:
+        application = "\n\n".join(filter(None, (application, serialize_turn_data(value.turn_data))))
+    if application:
+        items.append({"classification": "application_context", "source_type": "local_context",
+                      "title": "应用规则与内心状态", "retrieval_status": "succeeded",
+                      "selection_status": "selected", "original_text": value.application_context,
+                      "injected_text": application})
     for classification, title, text in (
-        ("application_context", "应用规则与内心状态", serialize_application_context(value)),
         ("conversation_history", "近期会话原话", serialize_messages(value.history)),
         ("current_message", "本轮消息", serialize_message(value.current_message) if value.current_message else ""),
         ("quoted_context", "引用资料", value.quoted_context),

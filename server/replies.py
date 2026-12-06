@@ -934,7 +934,7 @@ class ReplyCoordinator:
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
                 if use_projection and projected_input is not None:
-                    context_prepared(model_input_context_items(projected_input))
+                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
                 result = await self.executor.execute(

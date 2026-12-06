@@ -23,6 +23,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from server.processes import probe_local_cli
 from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 from server.image_input import prepare_image
+from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
@@ -598,7 +599,7 @@ def _system_prompt(job: dict[str, object], *, for_api: bool = False) -> str:
                 application_value, _ = split_turn_context(application_value, for_api=True)
         application = (
             '<application_context source="home" trust="application">\n'
-            + application_value
+            + compact_application_data(application_value, escape_data=True)
             + "\n</application_context>"
             if application_value else ""
         )
