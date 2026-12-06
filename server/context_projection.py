@@ -303,11 +303,7 @@ async def generate_summary(
         raise SummaryProblem("validation_failed", "摘要内容校验失败：模型返回了空内容")
     try:
         candidate = json.loads(raw) if raw.lstrip().startswith("{") else {"text": raw.strip()}
-        if (
-            isinstance(candidate, dict)
-            and isinstance(candidate.get("text"), str)
-            and _capsule_tokens(candidate) > request.output_budget
-        ):
+        if isinstance(candidate, dict) and _capsule_tokens(candidate) > request.output_budget:
             raise SummaryProblem(
                 "validation_failed", "摘要超过长度预算", reason="output_budget",
             )
@@ -319,6 +315,8 @@ async def generate_summary(
         raise SummaryProblem("validation_failed", "摘要内容校验失败：返回格式无效") from error
     if checked is None:
         raise SummaryProblem("validation_failed", "摘要内容校验失败：内容、长度或消息引用无效")
+    if not capsule_as_text(checked):
+        raise SummaryProblem("validation_failed", "摘要内容校验失败：模型返回了空内容")
     return checked
 
 

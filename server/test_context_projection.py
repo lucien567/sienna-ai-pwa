@@ -309,6 +309,19 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
             chunks = _split_summary_evidence(messages)
         self.assertEqual([[row["id"] for row in chunk] for chunk in chunks], [[1, 2, 3, 4], [5, 6, 7, 8, 9]])
 
+    async def test_legacy_model_output_must_have_content_and_fit_the_output_budget(self):
+        messages = history()
+        cases = {"empty": {"items": [], "bridge": " "}, "over budget": capsule(1, "界" * 800)}
+        for label, payload in cases.items():
+            with self.subTest(label=label):
+                async def summarize(_request):
+                    return json.dumps(payload, ensure_ascii=False)
+
+                result = await project_context(messages, None, summarize, settings={"target_tokens": 500})
+                self.assertEqual(result.summary_status, "validation_failed")
+                self.assertEqual(result.tail, messages)
+                self.assertIsNone(result.state_to_persist)
+
     async def test_summary_failures_fall_back_without_persisting(self):
         messages = history()
         valid_source = 1
