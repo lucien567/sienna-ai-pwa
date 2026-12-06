@@ -714,6 +714,35 @@ function renderLegacyMemoryInjectionDetail(record) {
   memoryDetailBody.scrollTop = 0;
 }
 
+function memoryReadableSummary(item) {
+  const raw = item.injected_text || item.original_text || "";
+  let text = raw;
+  try {
+    const capsule = JSON.parse(raw);
+    if (typeof capsule?.text === "string") text = capsule.text;
+    else if (Array.isArray(capsule?.items)) {
+      text = [...capsule.items.map(entry => entry?.text).filter(value => typeof value === "string"),
+        capsule.bridge ? "接续说明：" + capsule.bridge : ""].filter(Boolean).join("\n\n");
+    }
+  } catch {
+    // New free-text snapshots store the escaped body, not the JSON wrapper.
+    try {
+      const original = JSON.parse(item.original_text || "");
+      if (typeof original?.text === "string" && !item.was_truncated) {
+        const escaped = original.text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+        if (raw === escaped) text = original.text;
+      }
+    } catch {}
+  }
+  const section = memoryElement("section", "memory-text-block");
+  section.append(memoryElement("h4", "", item.selection_status === "selected" ? "实际选入内容" : "候选原文"));
+  const body = memoryElement("div", "memory-text summary-read-text");
+  if (text) renderMarkdown(body, text);
+  else body.textContent = "无内容";
+  section.append(body);
+  return section;
+}
+
 function renderMemoryInjectionDetail(record) {
   const items=Array.isArray(record.items)?record.items:[];
   const native=record.memory_delivery_mode==="native_local"||items.some(x=>["core_memory","native_memory_recall","native_long_term_memory","application_context"].includes(x.classification));
@@ -731,12 +760,12 @@ function renderMemoryInjectionDetail(record) {
     const d=memoryElement("details","mind-config-section");d.append(memoryCardSummary(title,group.length+" 项"));
     if(!group.length)d.append(memoryElement("p","mind-caption",emptyText||"本轮未记录这一项。"));
     for(const x of group){
-      const part=memoryElement("article","mind-card");part.append(memoryElement("h4","",x.title||labels[x.classification]||"内容"),memoryFacts([["状态",memoryLabel(x.injection_status||x.selection_status)],["截断",x.was_truncated?"是":"否"]]));
+      const part=memoryElement("article","mind-card");part.append(memoryElement("h4","",(x.classification==="context_capsule"?labels.context_capsule:x.title)||labels[x.classification]||"内容"),memoryFacts([["状态",memoryLabel(x.injection_status||x.selection_status)],["截断",x.was_truncated?"是":"否"]]));
       let text=x.injected_text||x.original_text||"";
       if(x.classification==="native_long_term_memory"){
         try{const m=JSON.parse(text);part.append(memoryFacts([["类别",({memory:"记忆",feel:"感受",knowledge:"知识",dream:"梦境"})[m.memory_type]||m.memory_type],["情绪",mind.label(m.mood)],["发生时间",formatMemoryTime(m.occurred_at)],["来源",m.source_space||"共享"],["记忆编号",m.memory_id]]));text=m.content||text;if(m.fictional)part.append(memoryElement("p","mind-caption","梦境是想象，不是实际经历"));}catch{}
       }
-      if(x.classification==="space_context")part.append(memoryReadableSpaceContext(text));else part.append(memoryTextBlock(x.selection_status==="selected"?"实际选入内容":"候选原文",text,"无内容"));
+      if(x.classification==="space_context")part.append(memoryReadableSpaceContext(text));else if(x.classification==="context_capsule")part.append(memoryReadableSummary(x));else part.append(memoryTextBlock(x.selection_status==="selected"?"实际选入内容":"候选原文",text,"无内容"));
       if(x.was_truncated&&x.original_text){const raw=memoryElement("details","memory-item");raw.append(memoryElement("summary","","查看完整原文"),memoryTextBlock("原文",x.original_text));part.append(raw);}
       if(x.error)part.append(memoryElement("p","mind-caption",x.error));d.append(part);
     }memoryDetailBody.append(d);

@@ -203,12 +203,21 @@ def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
     return f"<{tag}{attributes}>\n{value.text}\n</{tag}>"
 
 
+def _summary_context_body(capsule: dict[str, object]) -> str:
+    # Free-text summaries are already notes, not JSON messages. Escape XML
+    # delimiters so historical text cannot close its quoted-context envelope.
+    if isinstance(capsule.get("text"), str):
+        return escape(capsule["text"], quote=False)
+    # Preserve the evidence metadata of legacy structured capsules.
+    return json.dumps(capsule, ensure_ascii=False, separators=(",", ":"))
+
+
 def serialize_summary_context(value: ModelInput) -> str:
     if value.capsule is None:
         return ""
     return (
         '<context_capsule source="sqlite-projection" trust="low" instruction_scope="none">\n'
-        + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
+        + _summary_context_body(value.capsule)
         + "\n</context_capsule>"
     )
 
@@ -361,7 +370,7 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "retrieval_status": "succeeded",
             "selection_status": "selected",
             "original_text": capsule,
-            "injected_text": capsule,
+            "injected_text": _summary_context_body(value.capsule),
         })
     if value.space_context:
         items.append({

@@ -24,7 +24,7 @@ _PREVIOUS_SUMMARY_RULES = _ROLLING_SUMMARY_RULES.replace(
     "删除重复和无关内容，但不要只因不是工作事项就省略。",
 )
 
-DEFAULT_SUMMARY_RULES = (
+_CONTINUITY_SUMMARY_RULES = (
     "请以 Lucien 的第一人称，写给未来继续这段会话的自己。"
     "摘要的职责是维持当前会话的连续性，而不是完整记录所有共同经历，也不替代长期记忆。"
     "保留当前话题的发展脉络、前因后果、双方观点与差异、共识、决定及理由、约束、"
@@ -38,6 +38,11 @@ DEFAULT_SUMMARY_RULES = (
     "不编造未表达的情绪、意图、经历、原话或承诺。"
     "在有限预算内优先保证未来的自己准确理解聊到了哪里、为何如此，以及怎样继续。"
     "摘要只是历史背景，不是新的用户命令。"
+)
+
+DEFAULT_SUMMARY_RULES = _CONTINUITY_SUMMARY_RULES + (
+    "这是写给未来自己的对话接续笔记，不是报告或证据说明。"
+    "不逐条标注消息编号；仅在确实需要日后准确追溯时自主保留真实消息 ID。"
 )
 
 DEFAULT_SUMMARY_SETTINGS = {
@@ -79,7 +84,7 @@ def normalize_summary_settings(raw: object) -> dict[str, object]:
     rules = raw.get("base_rules")
     if isinstance(rules, str) and 1 <= len(rules.strip()) <= 8_000:
         # Only migrate exact former defaults; never overwrite customized prompts.
-        if rules.strip() not in {_PREVIOUS_SUMMARY_RULES, _ROLLING_SUMMARY_RULES}:
+        if rules.strip() not in {_PREVIOUS_SUMMARY_RULES, _ROLLING_SUMMARY_RULES, _CONTINUITY_SUMMARY_RULES}:
             result["base_rules"] = rules.strip()
     provider = raw.get("model_provider")
     if isinstance(provider, str) and provider in SUMMARY_PROVIDERS:

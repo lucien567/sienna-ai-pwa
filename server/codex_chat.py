@@ -291,8 +291,9 @@ def _summary_rules(base_rules: str = "", target_tokens: int = 2_000, additional_
         "unresolved questions, and meaningful shared context. Do not turn this "
         "into a comprehensive life archive or duplicate durable facts unnecessarily; "
         "retain important details if needed to resume and never assume a fact is saved elsewhere. "
-        "When practical, cite important direct quotes or decisions by their "
-        "real evidence message ID as 【消息#ID】 (either speaker); never invent IDs.\n\n"
+        "Write a natural continuation note, not a report or evidence index. "
+        "Do not routinely attach message IDs to facts or quotations. "
+        "Only keep a real message ID as 【消息#ID】 when exact later retrieval genuinely matters; never invent IDs.\n\n"
         "Shared house rules:\n" + text + extra
     )
 

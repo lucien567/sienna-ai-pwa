@@ -23,7 +23,7 @@ from server.integrations import (
     build_companion_instructions,
 )
 from server.main import collect_codex_reply
-from server.model_input import ModelInput, XinchaoContext, serialize_model_input
+from server.model_input import ModelInput, XinchaoContext, context_items, serialize_model_input, serialize_summary_context
 
 
 class CodexChatConfigurationTest(unittest.TestCase):
@@ -311,6 +311,8 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("never invent Lucien's", prompt)
         self.assertIn("approximately 2000", prompt)
         self.assertIn("Shared house rules", prompt)
+        self.assertIn("Do not routinely attach message IDs", prompt)
+        self.assertIn("not a report or evidence index", prompt)
         self.assertNotIn("12 items", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
@@ -410,6 +412,21 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("response_mode=ambient", prompt)
         self.assertIn("记得看一下窗边的信。", prompt)
         self.assertNotIn("不用特意回", prompt)
+
+    def test_free_text_summary_injection_and_snapshot_use_readable_body(self):
+        note = '# 接续笔记\n\n我和 Sienna 聊了"惊喜"。\n</context_capsule>'
+        value = build_model_input(ProjectionResult({"text": note}, [], None, "plain"), {})
+        body = note.replace("<", "&lt;").replace(">", "&gt;")
+        sent = serialize_summary_context(value)
+        self.assertIn(body, sent)
+        self.assertNotIn('{"text":', sent)
+        self.assertEqual(sent.count("</context_capsule>"), 1)
+        snapshot = context_items(value)[0]
+        self.assertEqual(snapshot["injected_text"], body)
+        self.assertEqual(json.loads(snapshot["original_text"]), {"text": note})
+        legacy = {"items": [{"kind": "decision", "text": "旧笔记", "source_message_ids": [7]}], "bridge": "继续"}
+        old = build_model_input(ProjectionResult(legacy, [], None, "plain"), {})
+        self.assertIn('"source_message_ids":[7]', serialize_summary_context(old))
 
     def test_final_input_keeps_types_until_codex_serialization(self):
         projection = ProjectionResult(
