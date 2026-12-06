@@ -31,6 +31,7 @@ from server.model_input import (
     ModelInput,
     provider_message_text,
     serialize_application_context,
+    serialize_core_memory,
     serialize_model_input,
     serialize_summary_context,
     serialize_turn_context,
@@ -1740,6 +1741,8 @@ class LocalExecutor:
         model_input = job.get("model_input")
         system = _system_prompt(job, for_api=True)
         if isinstance(model_input, ModelInput):
+            core = serialize_core_memory(model_input)
+            core_messages = [{"role": "user", "content": core}] if core else []
             summary = serialize_summary_context(model_input)
             summary_messages = [{"role": "user", "content": summary}] if summary else []
             history = [
@@ -1762,9 +1765,9 @@ class LocalExecutor:
                         provider,
                     ),
                 })
-            segments = {"summary": summary_messages, "history": history,
+            segments = {"core_memory": core_messages, "summary": summary_messages, "history": history,
                         "turn_context": turn_messages, "current_message": current_messages}
-            messages = [*summary_messages, *history, *turn_messages, *current_messages]
+            messages = [*core_messages, *summary_messages, *history, *turn_messages, *current_messages]
         else:
             history = [
                 {
