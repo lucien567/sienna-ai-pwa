@@ -800,9 +800,9 @@ function renderMemoryInjectionDetail(record) {
 
 function memoryRunStateSections(app) {
   const text = app.map(x => x.injected_text || '').join('\n\n');
-  const snapshot = app.map(x => x.original_text || x.injected_text || '').join('\n\n');
+  const snapshot = app.filter(x => x.injected_text).map(x => x.original_text || x.injected_text).join('\n\n');
   const read = marker => {
-    const line = snapshot.split('\n').find(t => t.includes(marker));
+    const line = snapshot.split('\n').find(t => t.startsWith(marker));
     if (!line) return null;
     try { return JSON.parse(line.slice(line.indexOf(marker) + marker.length)); } catch { return null; }
   };
@@ -841,7 +841,7 @@ function memoryRunStateSections(app) {
     if (drive.intent) state.append(memoryElement('p', 'mind-caption', '历史倾向 · ' + mind.label(drive.intent.drive) + ' / ' + mind.label(drive.intent.action)));
   } else state.append(memoryElement('p', 'mind-caption', '这条记录没有保存内心状态快照，不能用当前状态反推。'));
   if (Array.isArray(thoughts)) for (const t of thoughts) {
-    const item=card('念头#'+t.id+' · '+(t.body || (t.keywords || []).join('、') || '念头'), '强度 '+Number(t.intensity).toFixed(3)+' · '+({flash:'闪念',obsession:'执念'})[t.state]+ ' · '+mind.label(t.drive));
+    const item=card((t.id==null?'念头':'念头#'+t.id)+' · '+(t.body || (t.keywords || []).join('、') || '念头'), '强度 '+Number(t.intensity).toFixed(3)+' · '+(({flash:'闪念',obsession:'执念'})[t.state]||t.state||'')+ (t.drive?' · '+mind.label(t.drive):''));
     if(t.keywords?.length)item.append(memoryElement('p','mind-caption','关键词：'+t.keywords.join('、')));
     state.append(item);
   }

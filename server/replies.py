@@ -862,7 +862,9 @@ class ReplyCoordinator:
                     if bridge_reason == "user_note" else "", "",
                 ),
             )
-            application_parts = ((application_context, ""), *leading_parts, (action_rules, action_data), *trailing_parts)
+            application_parts = ((application_context, ""), *leading_parts,
+                                 (action_rules, "本轮可用行动和已有意图：\n" + action_data if action_data else ""),
+                                 *trailing_parts)
             application_context = "\n\n".join(filter(None, (
                 clock + rule if data == clock else "\n".join(filter(None, (rule.rstrip("\n"), data)))
                 for rule, data in application_parts
