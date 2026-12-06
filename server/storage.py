@@ -72,17 +72,19 @@ class ChatStorage:
             source_ids = set(ids)
             candidates = db.execute(
                 """SELECT * FROM long_term_memories
-                   WHERE id IN (SELECT memory_id FROM memory_sources WHERE message_id=?)
+                   WHERE (source_message_id=? OR id IN (SELECT memory_id FROM memory_sources WHERE message_id=?))
                      AND content=? AND kind=? AND memory_type=?
                      AND mood IS ? AND intensity IS ? AND title IS ?
                    ORDER BY id""",
-                (source_message_id, content, kind, fields["memory_type"],
+                (source_message_id, source_message_id, content, kind, fields["memory_type"],
                  fields["mood"], fields["intensity"], fields["title"]),
             )
             for existing in candidates:
                 existing_ids = {row["message_id"] for row in db.execute(
                     "SELECT message_id FROM memory_sources WHERE memory_id=?", (existing["id"],)
                 )}
+                if existing["source_message_id"] is not None:
+                    existing_ids.add(existing["source_message_id"])
                 if existing_ids == source_ids:
                     return dict(existing), False
         if source_message_id is None:
