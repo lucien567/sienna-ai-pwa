@@ -60,6 +60,21 @@ def candidate(source_id: int, *, text: str = "needed state") -> str:
     return json.dumps(capsule(source_id, text), ensure_ascii=False)
 
 
+class SummaryRuleSettingsTest(unittest.TestCase):
+    def test_old_default_rules_migrate_without_overwriting_custom_rules(self):
+        from server.summary_settings import (
+            DEFAULT_SUMMARY_RULES, _PREVIOUS_SUMMARY_RULES, _ROLLING_SUMMARY_RULES,
+            normalize_summary_settings,
+        )
+
+        for old in (_PREVIOUS_SUMMARY_RULES, _ROLLING_SUMMARY_RULES):
+            settings = normalize_summary_settings({"base_rules": old, "recent_tokens": 8000})
+            self.assertEqual(settings["base_rules"], DEFAULT_SUMMARY_RULES)
+            self.assertEqual(settings["recent_tokens"], 8000)
+        custom = _PREVIOUS_SUMMARY_RULES + "自定义要求"
+        self.assertEqual(normalize_summary_settings({"base_rules": custom})["base_rules"], custom)
+
+
 class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_estimator_and_plain_projection_keep_only_uncovered_raw_messages(self):
         self.assertEqual(estimate_text_tokens("abcd你"), 2)
