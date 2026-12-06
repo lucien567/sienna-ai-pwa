@@ -484,13 +484,23 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(engine.events()), 1)
 
         stored = '<feel>{"mood":"calm","intensity":6,"body":"值得保存的平静感受","drive_effects":{}}</feel>'
-        _, _, receipts = await turn(stored)
-        self.assertIn("memory", receipts)
+        first_user, first_reply, receipts = await turn(stored)
+        first_id, = receipts["memory"]["memory_ids"]
         self.assertNotIn("drive_feel", receipts)
 
-        _, _, receipts = await turn(stored.replace('"drive_effects":{}', '"drive_effects":{"intimacy":0.04}'))
+        second_user, second_reply, receipts = await turn(stored.replace('"drive_effects":{}', '"drive_effects":{"intimacy":0.04}'))
         self.assertAlmostEqual(receipts["drive_feel"]["effects"][0]["intimacy"], .04)
-        self.assertEqual(len(self.storage.search_memories("值得保存的平静感受", 10)), 1)
+        second_id, = receipts["memory"]["memory_ids"]
+        self.assertNotEqual(first_id, second_id)
+        self.assertEqual(
+            {row["id"] for row in self.storage.search_memories("值得保存的平静感受", 10)},
+            {first_id, second_id},
+        )
+        for memory_id, user, assistant in ((first_id, first_user, first_reply), (second_id, second_user, second_reply)):
+            self.assertEqual(
+                {row["message_id"] for row in self.storage.memory_sources(memory_id)},
+                {user["id"], assistant["id"]},
+            )
 
     async def test_private_memory_write_failure_keeps_chat_reply(self):
         async def codex_reply(*_args):
@@ -1455,38 +1465,36 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         record.assert_called_once_with(conversation, user["id"], reply["id"])
 
     async def test_repeated_manual_messages_remain_serial_while_auto_is_active(self):
-        started = []
-        gates = {word: asyncio.Event() for word in ("auto", "one", "two")}
+        started = {word: asyncio.Event() for word in ("auto", "one", "two")}
+        gates = {word: asyncio.Event() for word in started}
+
         async def fake_reply(conversation_id, message_id, external, _attachments):
             row = self.storage.message_by_id(message_id)
             word = row["text"]
-            started.append(word)
+            started[word].set()
             await gates[word].wait()
             return word
 
         self.coordinator.codex_reply = fake_reply
+
         async def skip(_draft, _dialogue):
             return None
+
         self.coordinator.auto_reconcile = skip
         conv = "reading-fifo"
-        await self.coordinator.submit(conv, "co-reading", "codex", "codex", "auto", [])
-        await self.coordinator.submit(conv, "sienna", "codex", "codex", "one", [])
-        await self.coordinator.submit(conv, "sienna", "codex", "codex", "two", [])
-        for _ in range(30):
-            if "one" in started and "auto" in started:
-                break
-            await asyncio.sleep(0.01)
-        self.assertIn("one", started)
-        self.assertNotIn("two", started)
-        gates["one"].set()
-        for _ in range(30):
-            if "two" in started:
-                break
-            await asyncio.sleep(0.01)
-        self.assertIn("two", started)
-        gates["two"].set()
-        gates["auto"].set()
-        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+        try:
+            await self.coordinator.submit(conv, "co-reading", "codex", "codex", "auto", [])
+            await asyncio.wait_for(started["auto"].wait(), 15)
+            await self.coordinator.submit(conv, "sienna", "codex", "codex", "one", [])
+            await self.coordinator.submit(conv, "sienna", "codex", "codex", "two", [])
+            await asyncio.wait_for(started["one"].wait(), 15)
+            self.assertFalse(started["two"].is_set())
+            gates["one"].set()
+            await asyncio.wait_for(started["two"].wait(), 15)
+        finally:
+            for gate in gates.values():
+                gate.set()
+            await asyncio.wait_for(self.coordinator.wait_idle(conv), 15)
 
     async def test_elapsed_diagnostic_includes_queue(self):
         gate = asyncio.Event()
