@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from server.context_projection import estimate_text_tokens, project_context
+from server.context_projection import SummaryProblem, estimate_text_tokens, project_context
 
 
 def message(
@@ -86,7 +86,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_incremental_rotation_replaces_state_at_a_user_bounded_tail(self):
         messages = history()
-        previous = state(1, rotations=1)
+        previous = state(2, rotations=1)
         requests = []
 
         async def summarize(request):
@@ -101,7 +101,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         request = requests[0]
         self.assertEqual(request.previous_capsule, previous["capsule"])
         self.assertFalse(request.rebuild)
-        self.assertTrue(all(1 < row["id"] < result.tail[0]["id"] for row in request.messages))
+        self.assertTrue(all(2 < row["id"] < result.tail[0]["id"] for row in request.messages))
         self.assertEqual(request.proposed_covered_through_message_id, request.messages[-1]["id"])
         self.assertEqual(result.tail[0]["role"], "user")
         self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
@@ -244,7 +244,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_oversized_rebuild_advances_using_one_incremental_call(self):
         messages = history(count=45, chars=5_000)
-        previous = state(1, rotations=3)
+        previous = state(2, rotations=3)
         calls = []
 
         async def summarize(request):
@@ -257,8 +257,24 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 1)
         self.assertFalse(calls[0].rebuild)
         self.assertEqual(calls[0].previous_capsule, previous["capsule"])
-        self.assertEqual(calls[0].messages[0]["id"], 2)
+        self.assertEqual(calls[0].messages[0]["id"], 3)
         self.assertEqual(result.state_to_persist["covered_through_message_id"], result.tail[0]["id"] - 1)
+
+    async def test_rebuild_input_budget_falls_back_to_incremental_at_safe_boundary(self):
+        previous = state(2, rotations=3)
+        calls = []
+
+        async def summarize(request):
+            calls.append(request)
+            if request.rebuild:
+                raise SummaryProblem("validation_failed", "原文超过分块容量", reason="input_budget")
+            return "合并后的摘要"
+
+        result = await project_context(history(), previous, summarize)
+        self.assertEqual([request.rebuild for request in calls], [True, False])
+        self.assertEqual(calls[1].messages[0]["id"], 3)
+        self.assertEqual(result.mode, "incremental")
+        self.assertEqual(result.capsule, {"text": "合并后的摘要"})
 
     async def test_late_reply_keeps_linked_turns_together_at_both_boundaries(self):
         from server.codex_chat import _split_summary_evidence
@@ -388,7 +404,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_manual_revision_is_retained_through_incremental_and_rebuild(self):
         messages = history(count=25, chars=2000)
         edited = capsule(1, "人工修订：原方案因复杂度高已否决")
-        previous = state(1, rotations=1)
+        previous = state(2, rotations=1)
         previous["manual_revision"] = edited
         previous["manually_edited"] = True
         seen = []
@@ -505,7 +521,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
         async def summarize(request):
             requests.append(request)
-            return "新" * 1_500 if request.append_only else "合并后的摘要"
+            return "新" * 13_000 if request.append_only else "合并后的摘要"
 
         result = await project_context(messages, previous, summarize)
         self.assertEqual([request.append_only for request in requests], [True, False])
@@ -557,6 +573,25 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         result = await project_context(messages, previous, summarize)
         self.assertIsNone(result.state_to_persist)
         self.assertEqual(result.tail, messages[2:])
+
+    async def test_unsafe_old_boundary_cannot_advance_without_complete_rebuild(self):
+        messages = history()
+        previous = state(1)
+
+        calls = []
+
+        async def summarize(request):
+            calls.append(request)
+            return "摘要"
+
+        with patch("server.context_projection._MAX_REBUILD_TOKENS", 1):
+            result = await project_context(messages, previous, summarize)
+
+        self.assertFalse(calls)
+        self.assertEqual(result.summary_status, "validation_failed")
+        self.assertEqual(result.capsule, previous["capsule"])
+        self.assertEqual(result.tail, messages[1:])
+        self.assertIsNone(result.state_to_persist)
 
     async def test_invalid_inline_source_id_rejects_free_text_summary(self):
         messages = history(count=25, chars=2000)

@@ -1547,6 +1547,49 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(outdated.exception.status_code, 409)
 
+    async def test_saved_long_summary_can_be_edited_without_growing(self):
+        from server.main import SummaryContentEdit, edit_conversation_summary
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        first = self.storage.save_message("main", "sienna", "codex", "user", "原文", [])
+        self.storage.save_message("main", "sienna", "codex", "user", "当前消息", [])
+        long_text = "界" * 13_000
+        self.storage.save_context_state("main", {
+            "version": 2, "capsule": {"text": long_text},
+            "covered_through_message_id": first["id"], "rotations_since_rebuild": 0,
+            "updated_at": "2026-09-30T10:00:00Z",
+        })
+
+        edited = await edit_conversation_summary("main", SummaryContentEdit(
+            text="修" + long_text[1:], updated_at="2026-09-30T10:00:00Z",
+        ))
+        self.assertEqual(edited["text"], "修" + long_text[1:])
+        self.assertTrue(edited["manually_edited"])
+        with self.assertRaises(HTTPException) as grown:
+            await edit_conversation_summary("main", SummaryContentEdit(
+                text=edited["text"] + "增", updated_at=edited["updated_at"],
+            ))
+        self.assertEqual(grown.exception.status_code, 422)
+
+    async def test_manual_summary_keeps_turn_with_reply_after_latest_user_id(self):
+        from server.main import compress_conversation_summary
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        old = self.storage.save_message("main", "sienna", "codex", "user", "旧" * 1100, [])
+        first = self.storage.save_message("main", "sienna", "codex", "user", "一" * 1100, [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "旧回复", [],
+                                  reply_to_message_id=old["id"])
+        self.storage.save_message("main", "sienna", "codex", "user", "二" * 1100, [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "延迟回复", [],
+                                  reply_to_message_id=first["id"])
+        self.storage.set_summary_settings({"recent_tokens": 1000})
+        summarize = AsyncMock(return_value="摘要")
+        with patch("server.main._summarize_for_conversation", new=summarize):
+            result = await compress_conversation_summary("main")
+
+        self.assertFalse(result["changed"])
+        summarize.assert_not_awaited()
+
     async def test_regeneration_rejects_invalid_generated_evidence_and_preserves_summary(self):
         from server.main import compress_conversation_summary, regenerate_conversation_summary_preview
 
@@ -1554,9 +1597,13 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="原摘要")):
             await compress_conversation_summary("main")
         original = self.storage.get_conversation("main")["context_state"]
-        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="凭空引用【消息#999999】")):
+        summarize = AsyncMock(side_effect=["凭空引用【消息#999999】", "界" * 6_603])
+        with patch("server.main._summarize_for_conversation", new=summarize):
             with self.assertRaises(HTTPException) as invalid:
                 await regenerate_conversation_summary_preview("main")
+            with self.assertRaises(HTTPException) as oversized:
+                await regenerate_conversation_summary_preview("main")
+        self.assertEqual(oversized.exception.status_code, 422)
         self.assertEqual(invalid.exception.status_code, 422)
         self.assertEqual(self.storage.get_conversation("main")["context_state"], original)
 

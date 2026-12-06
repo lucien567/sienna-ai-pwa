@@ -336,6 +336,21 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("旧摘要", prompts[0])
         self.assertIn("新对话", prompts[0])
 
+    async def test_summary_includes_shared_manual_revision_once(self):
+        prompts = []
+
+        async def generate(prompt):
+            prompts.append(prompt)
+            return "整理后的摘要"
+
+        request = SummaryRequest(
+            previous_capsule={"text": "人工修订原文"},
+            manual_revision={"text": "人工修订原文"},
+            messages=[], proposed_covered_through_message_id=1, rebuild=False,
+        )
+        await summarize_context(request, generate=generate)
+        self.assertEqual(prompts[0].count("人工修订原文"), 1)
+
     async def test_manual_edit_is_in_summary_prompt_even_during_rebuild(self):
         prompts = []
 

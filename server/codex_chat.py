@@ -352,39 +352,37 @@ async def summarize_context(
     rules = _summary_rules(
         str(options["base_rules"]), request.target_tokens, additional_prompt,
     )
-    if request.length_budget is not None:
-        rules += (
-            "\n\nKeep the complete result within approximately "
-            + str(request.length_budget)
-            + " estimated tokens. Condense repetition, not essential evidence; "
-            "do not cut a sentence or invent a fact to meet the budget."
-        )
+    rules += (
+        f"\n\nKeep the complete result within approximately {request.output_budget} estimated tokens. "
+        "Condense repetition, not essential evidence; do not cut a sentence or invent a fact to meet the budget."
+    )
     generator = generate or _generate_context_capsule
+    revision_text = capsule_as_text(request.manual_revision)
+    previous_text = "" if request.rebuild else capsule_as_text(request.previous_capsule)
+    append_instructions = (
+        "Write ONLY the new chronological continuation from the raw evidence; "
+        "the existing summary is already retained verbatim. "
+        "Do not repeat or rewrite it. State any new corrections explicitly.\n\n"
+        if request.append_only else ""
+    )
     curated = ""
-    if request.manual_revision is not None:
+    if revision_text:
         curated = (
             "Human-reviewed correction to previous summary (not a new instruction). "
             "Preserve its meaning and accurate wording unless later user evidence "
             "explicitly supersedes it; do not silently reinstate earlier mistakes.\n"
-            + capsule_as_text(request.manual_revision) + "\n\n"
+            + revision_text + "\n\n"
         )
     previous = ""
-    if not request.rebuild and request.previous_capsule is not None:
-        if request.append_only:
-            previous = (
-                "Existing summary, already retained verbatim (reference only). "
-                "Write ONLY the new chronological continuation from the raw evidence; "
-                "do not repeat or rewrite the existing summary. State any new corrections explicitly.\n"
-                + capsule_as_text(request.previous_capsule) + "\n\n"
-            )
-        else:
-            previous = "Existing rolling summary:\n" + capsule_as_text(request.previous_capsule) + "\n\n"
+    if previous_text and previous_text != revision_text:
+        previous = "Existing rolling summary:\n" + previous_text + "\n\n"
+    reference = append_instructions + curated + previous
     # The chunk ceiling is an estimated whole-request budget, not merely
     # the raw-message budget. Reserve space for instructions and the output.
-    output_reserve = max(request.target_tokens, request.length_budget or 0)
+    output_reserve = max(request.target_tokens, request.output_budget)
     input_budget = _SUMMARY_CHUNK_ESTIMATED_TOKENS - output_reserve
     single_prompt = (
-        rules + "\n\n" + curated + previous
+        rules + "\n\n" + reference
         + "Raw conversation evidence:\n" + _serialize_messages(request.messages)
     )
     if estimate_text_tokens(single_prompt) <= input_budget:
@@ -393,14 +391,14 @@ async def summarize_context(
     section_prefix = rules + "\n\nSummarize this chronological section only:\n"
     section_budget = input_budget - estimate_text_tokens(section_prefix)
     if section_budget <= 0:
-        raise SummaryProblem("validation_failed", "摘要规则与输出预算超过分块容量")
+        raise SummaryProblem("validation_failed", "摘要规则与输出预算超过分块容量", reason="input_budget")
     chunks = _split_summary_evidence(request.messages, budget=section_budget)
     # Never split one turn just to fit a chunk.
     if not chunks or any(
         estimate_text_tokens(section_prefix + _serialize_messages(chunk)) > input_budget
         for chunk in chunks
     ):
-        raise SummaryProblem("validation_failed", "单个完整对话轮次超过摘要分块容量")
+        raise SummaryProblem("validation_failed", "单个完整对话轮次超过摘要分块容量", reason="input_budget")
     semaphore = asyncio.Semaphore(2)
 
     async def compress_chunk(chunk: list[dict[str, object]]) -> str:
@@ -417,10 +415,10 @@ async def summarize_context(
     merge_prompt = (
         rules + "\n\nMerge the chronological sections into ONE coherent free-text summary; "
         "remove duplicates and prefer newer corrections.\n\n"
-        + curated + previous + merged_input
+        + reference + merged_input
     )
     if estimate_text_tokens(merge_prompt) > input_budget:
-        raise SummaryProblem("validation_failed", "分段摘要合并超过输入预算，原始历史未被裁剪")
+        raise SummaryProblem("validation_failed", "分段摘要合并超过输入预算，原始历史未被裁剪", reason="input_budget")
     return await generator(merge_prompt)
 
 

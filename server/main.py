@@ -1547,6 +1547,7 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
         capsule, indexed, conversation_id,
         int(state["covered_through_message_id"]),
         target_tokens=int(storage.get_summary_settings()["target_tokens"]),
+        previous_capsule=state["capsule"],
     ) is None:
         raise HTTPException(status_code=422, detail="摘要内容过长或内容无效")
     new_state = {
