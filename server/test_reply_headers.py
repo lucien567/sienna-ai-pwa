@@ -16,7 +16,7 @@ class ReplyHeaderTest(unittest.TestCase):
             "[普通文字] 和 [message_id=not-a-header]。"
         )
         expected = (
-            "正文 仍在。\n`[message_id=18 sender_id=lucien]`\n"
+            "正文 [message_id=20 sender_id=sienna]仍在。\n`[message_id=18 sender_id=lucien]`\n"
             "~~~text\n[message_id=18 sender_id=lucien]\n~~~\n"
             "[普通文字] 和 [message_id=not-a-header]。"
         )
@@ -28,7 +28,7 @@ class ReplyHeaderTest(unittest.TestCase):
         joined = "[message_id=7_sender_id=sienna]"
         stamped = "[message_id=18 sender_id=lucien decided_at=2026-12-04T09:00:00Z]"
         raw = f"{joined}\n正文 {stamped}继续。\n`{joined}`"
-        expected = f"正文 继续。\n`{joined}`"
+        expected = f"正文 {stamped}继续。\n`{joined}`"
 
         self.assertEqual(strip_reply_headers(raw), expected)
         stream = ReplyHeaderFilter()
@@ -76,25 +76,35 @@ class ReplyHeaderTest(unittest.TestCase):
         code = chr(96) + compact + chr(96)
         named = "[ID=528 2026-12-05T12:39Z Lucien]"
         raw = f"{compact}\n{legacy}\n{named}\n正文 {compact}继续。\n{code}\n[ID=527]"
-        expected = f"正文 继续。\n{code}\n[ID=527]"
+        expected = f"正文 {compact}继续。\n{code}\n[ID=527]"
         self.assertEqual(strip_reply_headers(raw), expected)
         stream = ReplyHeaderFilter()
         self.assertEqual("".join(stream.feed(char) for char in raw) + stream.finish(), expected)
         self.assertEqual(public_message({"id": 1, "role": "user", "sender_id": "sienna",
                                          "conversation_id": "main", "created_at": "2026-12-05T12:38:00Z", "text": raw})["text"], raw)
 
-    def test_legacy_capsule_is_filtered_for_injection_without_editing_stored_evidence(self):
+    def test_legacy_capsule_preserves_inline_headers_and_stored_evidence(self):
         stored = {"items": [{"text": "旧内容 [message_id=18 sender_id=lucien]", "source_message_ids": [18]}],
                   "bridge": "接续说明"}
         main = {"conversation_id": "main"}
         projection = ProjectionResult(stored, [main], None, "plain")
         injected = build_model_input(projection, {}).capsule
 
-        self.assertEqual(injected["items"], [{"text": "旧内容 ", "source_message_ids": [18]}])
+        self.assertEqual(injected["items"], stored["items"])
         self.assertIn("[message_id=18 sender_id=lucien]", stored["items"][0]["text"])
         reading = ProjectionResult(stored, [{"conversation_id": "reading-1"}], None, "plain")
         self.assertEqual(build_model_input(reading, {}).capsule, stored)
 
+
+    def test_inline_references_survive_summary_and_assistant_history(self):
+        compact = "[ID=527 2026-12-05T12:38Z Sienna]"
+        note = f"我们商量把消息头改成 {compact}，方便追溯。"
+        projection = ProjectionResult({"text": note}, [{"conversation_id": "main"}], None, "plain")
+        self.assertEqual(build_model_input(projection, {}).capsule, {"text": note})
+        row = {"id": 528, "role": "assistant", "sender_id": "lucien",
+               "conversation_id": "main", "created_at": "2026-12-05T12:39:00Z", "text": note}
+        self.assertEqual(public_message(row)["text"], note)
+        self.assertTrue(provider_message_text(row, compact=True).endswith(note))
 
     def test_timestamp_is_preserved_for_model_and_hidden_if_echoed(self):
         row = {"id": 7, "role":"user", "sender_id":"sienna", "created_at":"2026-12-04T09:00:00Z", "text":"昨天的事情"}

@@ -15,7 +15,7 @@ _MAX_HEADER = 256
 
 
 class ReplyHeaderFilter:
-    """Buffer only possible header or Markdown delimiter fragments."""
+    """Strip only line-leading metadata outside Markdown code."""
 
     def __init__(self):
         self.pending = ""
@@ -75,7 +75,7 @@ class ReplyHeaderFilter:
                 elif char == "`" or (self.line_start and length >= 3):
                     self.code = delimiter
                     self.fenced = self.line_start and length >= 3
-            elif not self.code:
+            elif not self.code and self.line_start:
                 end = text.find("]", 0, _MAX_HEADER)
                 if not final and (any(prefix.startswith(text) for prefix in _PREFIXES) or (
                     text.startswith(_PREFIXES) and end < 0 and len(text) < _MAX_HEADER
