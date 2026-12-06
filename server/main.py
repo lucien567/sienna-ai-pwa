@@ -50,6 +50,7 @@ from server.events import EventHub
 from server.provider_usage import normalize_codex_usage
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
 from server.image_input import prepare_image
+from server.memory_tags import OPENERS
 from server.memory_observability import MemoryObservability
 from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
 from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
@@ -559,7 +560,8 @@ async def collect_codex_reply(
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
     prompt = serialize_model_input(model_input)
     context_items = model_input_context_items(model_input)
-    reply = ""
+    streamed_reply = ""
+    completed_reply = ""
     succeeded = False
     usage: dict[str, object] = {}
     context_observer = external.get("_context_prepared_observer")
@@ -595,7 +597,7 @@ async def collect_codex_reply(
             async for event in events:
                 if event.get("type") == "chunk" and isinstance(event.get("content"), str):
                     delta = str(event["content"])
-                    reply += delta
+                    streamed_reply += delta
                     observer = external.get("_reply_delta_observer")
                     if callable(observer):
                         observer(delta)
@@ -607,13 +609,25 @@ async def collect_codex_reply(
                     usage = dict(event["usage"])
                 elif event.get("type") == "done":
                     succeeded = event.get("ok") is True
+                    completed_reply = str(event.get("text") or "")
         finally:
             observer = external.get("_usage_observer")
             if callable(observer):
                 observer(normalize_codex_usage(usage))
-    if not succeeded or not reply.strip():
+    final_reply = completed_reply or streamed_reply
+    if not succeeded or not final_reply.strip():
         raise RuntimeError("Codex returned no complete reply")
-    return {"text": reply, "route": codex_route(selected_model), "usage": normalize_codex_usage(usage)}
+    capture = {
+        "mode": ("stream_only" if not completed_reply else
+                 "matched" if completed_reply == streamed_reply else "reconciled"),
+        "tags": {
+            tag[1:-1]: {"open": final_reply.count(tag), "close": final_reply.count("</" + tag[1:])}
+            for tag in OPENERS
+        },
+        "drive_effects_keys": final_reply.count('"drive_effects"'),
+    }
+    return {"text": final_reply, "route": codex_route(selected_model),
+            "usage": normalize_codex_usage(usage), "capture": capture}
 
 
 async def prepare_provider_prompt(

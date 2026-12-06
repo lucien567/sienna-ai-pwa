@@ -636,7 +636,7 @@ class ReplyCoordinator:
                 **{field: projection_diagnostics[field] for field in (
                     "summary_estimated_tokens", "summary_covered_messages", "summary_covered_through_id",
                     "uncovered_messages", "context_fingerprints", "request_system_chars",
-                    "request_tool_names", "request_attempt",
+                    "request_tool_names", "request_attempt", "codex_reply_capture",
                 ) if field in projection_diagnostics},
                 **{field: chat_usage[field] for field in USAGE_FIELDS},
                 "cache_hit_percent": cache_percent,
@@ -914,6 +914,8 @@ class ReplyCoordinator:
                     conversation_id, message_id, external, vision_attachments,
                 )
                 reply_text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
+                if isinstance(result, dict) and isinstance(result.get("capture"), dict):
+                    projection_diagnostics["codex_reply_capture"] = result["capture"]
                 route = (
                     dict(result.get("route") or {})
                     if isinstance(result, dict)

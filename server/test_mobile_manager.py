@@ -636,6 +636,33 @@ class NativeVersionControlTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, r"(?s)未提交修改.*tracked.py.*new file.txt"):
             manager._shared_checkout("/work")
 
+    def test_status_refreshes_previous_dirty_workspace_failure(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager.project_root = "/work"
+        manager.local_source = Mock(return_value=Path("/work"))
+        manager.history = []
+        previous = {
+            "status": "failed", "workspace": True,
+            "message": "同步开发工作区失败：开发工作区有未提交修改，无法切换或清理：\n M old.py",
+        }
+        manager.state = {"maintenance": previous}
+        manager._head = Mock(return_value="a" * 40)
+        manager._branch = Mock(return_value="main")
+        manager._git = Mock(side_effect=lambda *args, **kwargs: subprocess.CompletedProcess(
+            [], 0, stdout=b" M new.py\n" if "status" in args else b"",
+        ))
+
+        message = manager.status()["maintenance"]["message"]
+        self.assertIn("new.py", message)
+        self.assertNotIn("old.py", message)
+        manager._git.return_value = subprocess.CompletedProcess([], 0, stdout=b"")
+        manager._git.side_effect = None
+        self.assertIn("当前工作区已干净", manager.status()["maintenance"]["message"])
+        self.assertIn("old.py", previous["message"])
+
     def test_batch_cleanup_plan_excludes_open_occupied_and_diverged_branches(self):
         import json
         from unittest.mock import Mock, patch
