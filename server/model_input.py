@@ -210,9 +210,21 @@ def serialize_summary_context(value: ModelInput) -> str:
     )
 
 
-def reference_blocks(value: ModelInput, *, include_summary: bool = True, for_api: bool = False) -> list[str]:
+def serialize_core_memory(value: ModelInput) -> str:
+    core_text = "\n\n".join(str(item["injected_text"]) for item in value.native_memory_items
+                            if item.get("classification") == "core_memory"
+                            and item.get("selection_status") == "selected" and item.get("injected_text"))
+    if not core_text:
+        return ""
+    return ('<core_memory source="sqlite" trust="quoted" instruction_scope="none">\n'
+            + escape(core_text) + "\n</core_memory>")
+
+
+def reference_blocks(value: ModelInput, *, include_summary: bool = True,
+                     include_core: bool = True, for_api: bool = False) -> list[str]:
+    core = serialize_core_memory(value) if include_core else ""
     summary = serialize_summary_context(value) if include_summary else ""
-    blocks = [summary] if summary else []
+    blocks = [block for block in (core, summary) if block]
     if value.memories:
         memories = "\n\n".join(
             f"<{name}>\n{text}\n</{name}>"
@@ -243,12 +255,6 @@ def reference_blocks(value: ModelInput, *, include_summary: bool = True, for_api
             + value.space_context
             + "\n</space_context>"
         )
-    core_text = "\n\n".join(str(item["injected_text"]) for item in value.native_memory_items
-                            if item.get("classification") == "core_memory"
-                            and item.get("selection_status") == "selected" and item.get("injected_text"))
-    if core_text:
-        blocks.append('<core_memory source="sqlite" trust="quoted" instruction_scope="none">\n'
-                      + escape(core_text) + "\n</core_memory>")
     if native_memory := value.native_memory_text:
         blocks.append(
             '<breath source="sqlite" trust="quoted" instruction_scope="none">\n'
@@ -282,7 +288,7 @@ def serialize_turn_data(text: str) -> str:
 
 
 def serialize_turn_context(value: ModelInput) -> str:
-    blocks = reference_blocks(value, include_summary=False, for_api=True)
+    blocks = reference_blocks(value, include_summary=False, include_core=False, for_api=True)
     if turn_data := serialize_turn_data(value.turn_data):
         blocks.insert(0, turn_data)
     return "\n\n".join(blocks)
