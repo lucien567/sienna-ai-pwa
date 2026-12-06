@@ -204,7 +204,7 @@ class ChatStorage:
             """, (before_id, query, query, query, category, category, layer, layer, limit)).fetchall()
         return [dict(row, layer=memory_layer(dict(row))) for row in rows]
 
-    def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str) -> list[dict]:
+    def recall_memory_rows(self, conversation_id: str, scope: str, index_key: str, *, include_archived=False) -> list[dict]:
         self.initialize()
         filters = {
             "global": ("", ()),
@@ -212,7 +212,8 @@ class ChatStorage:
             "conversation": ("WHERE m.source_conversation_id = ?", (conversation_id,)),
         }
         condition, args = filters[scope]
-        condition += (" AND " if condition else "WHERE ") + "m.archived=0"
+        if not include_archived:
+            condition += (" AND " if condition else "WHERE ") + "m.archived=0"
         with self._database() as db:
             rows = db.execute(
                 f"""
@@ -577,15 +578,19 @@ class ChatStorage:
             )
 
     @staticmethod
+    def _record_memory_revision(db, previous, now: str, origin: str):
+        db.execute(
+            "INSERT INTO memory_revisions (memory_id, content, kind, changed_at, origin, version_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (previous["id"], previous["content"], previous["kind"], now, origin, previous["updated_at"]),
+        )
+
+    @staticmethod
     def _update_memory(db, previous, content: str, now: str, origin: str) -> dict:
         if previous["content"] == content:
             return dict(previous)
         memory_id = previous["id"]
-        db.execute(
-            "INSERT INTO memory_revisions (memory_id, content, kind, changed_at, origin, version_at) "
-            "VALUES (?, ?, ?, ?, ?, ?)",
-            (memory_id, previous["content"], previous["kind"], now, origin, previous["updated_at"]),
-        )
+        ChatStorage._record_memory_revision(db, previous, now, origin)
         row = db.execute(
             "UPDATE long_term_memories SET content=?, updated_at=? WHERE id=? RETURNING *",
             (content, now, memory_id),
@@ -2682,15 +2687,55 @@ class ChatStorage:
                         changed.add(row["id"])
                     continue
                 target = db.execute("SELECT * FROM long_term_memories WHERE id=?", (action["memory_id"],)).fetchone()
-                if target is None or target["updated_at"] != action["updated_at"]:
+                if (target is None or target["updated_at"] != action["updated_at"]
+                        or bool(target["archived"]) != bool(action.get("archived", False))):
                     raise ValueError("目标记忆已变更")
-                if kind == "update_state":
+                if kind == "restore":
+                    if not target["archived"]:
+                        raise ValueError("只能恢复归档记忆")
+                    self._record_memory_revision(db, target, now, "organizer_restore")
+                    db.execute("UPDATE long_term_memories SET archived=0, updated_at=? WHERE id=?",
+                               (now, target["id"]))
+                    changed.add(target["id"])
+                    continue
+                if target["archived"]:
+                    raise ValueError("请先恢复归档记忆")
+                if kind == "merge":
+                    other = db.execute("SELECT * FROM long_term_memories WHERE id=?", (action["merge_id"],)).fetchone()
+                    if (other is None or other["id"] == target["id"] or other["archived"]
+                            or other["updated_at"] != action["merge_updated_at"]
+                            or other["memory_type"] != target["memory_type"]):
+                        raise ValueError("合并来源已变更或无效")
+                    # Copy provenance directly, including links whose original messages
+                    # may no longer exist. Keep the archived record and all its attributes.
+                    db.execute("""INSERT OR IGNORE INTO memory_sources
+                                  SELECT ?, message_id, conversation_id, space, occurred_at
+                                  FROM memory_sources WHERE memory_id=?""", (target["id"], other["id"]))
+                    db.execute("""INSERT OR IGNORE INTO memory_sources
+                                  SELECT ?, source_message_id, source_conversation_id, source_space, occurred_at
+                                  FROM long_term_memories WHERE id=? AND source_message_id IS NOT NULL
+                                    AND source_conversation_id IS NOT NULL AND source_space IS NOT NULL
+                                    AND occurred_at IS NOT NULL""", (target["id"], other["id"]))
+                    self._attach_memory_sources(db, target["id"], ids)
+                    origin = f"organizer_merge:{other['id']}"
+                    if content == target["content"]:
+                        self._record_memory_revision(db, target, now, origin)
+                    else:
+                        self._update_memory(db, target, content, now, origin)
+                    db.execute("UPDATE long_term_memories SET pinned=?, updated_at=? WHERE id=?",
+                               (int(bool(target["pinned"] or other["pinned"])), now, target["id"]))
+                    self._record_memory_revision(db, other, now, f"organizer_merged_into:{target['id']}")
+                    db.execute("UPDATE long_term_memories SET archived=1, updated_at=? WHERE id=?",
+                               (now, other["id"]))
+                    changed.update((target["id"], other["id"]))
+                    continue
+                if kind == "revise":
+                    pass
+                elif kind == "update_state":
                     if target["kind"] != "state":
                         raise ValueError("只能更新当前状态")
                 elif kind == "supplement":
-                    content = target["content"] if content.casefold() in target["content"].casefold() else (
-                        target["content"] + "\n\n" + content
-                    )
+                    content = target["content"] + "\n\n" + content
                     if len(content) > 2000:
                         raise ValueError("补充后记忆超出长度上限")
                 else:
