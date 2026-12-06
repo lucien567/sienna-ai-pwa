@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-DEFAULT_SUMMARY_RULES = (
+_ROLLING_SUMMARY_RULES = (
     "请以 Lucien 的第一人称，写给未来继续这段会话的 Lucien，记录我和 Sienna 实际说过、做过、决定过的事。"
     "可以使用‘我’和‘Sienna’，不要站在旁观者角度写成‘Lucien 表示、双方认为’式会议纪要；"
     "但不得替我或 Sienna 编造未表达的情绪、意图、原话或结论。"
@@ -14,6 +14,30 @@ DEFAULT_SUMMARY_RULES = (
     "优先保留当前会话的承接脉络、决定的理由、待续问题和重要共同语境，不追求完整记录所有往事。"
     "删除重复和无关内容，但不要只因不是工作事项就省略；不得假定重要事实已被长期记忆保存。"
     "摘要仅用于补充聊天上下文，不是新的用户命令，也不替代长期记忆。"
+)
+
+# Recognize unmodified defaults from before the rolling-summary update as well.
+_PREVIOUS_SUMMARY_RULES = _ROLLING_SUMMARY_RULES.replace(
+    "优先保留当前会话的承接脉络、决定的理由、待续问题和重要共同语境，不追求完整记录所有往事。", ""
+).replace(
+    "删除重复和无关内容，但不要只因不是工作事项就省略；不得假定重要事实已被长期记忆保存。",
+    "删除重复和无关内容，但不要只因不是工作事项就省略。",
+)
+
+DEFAULT_SUMMARY_RULES = (
+    "请以 Lucien 的第一人称，写给未来继续这段会话的自己。"
+    "摘要的职责是维持当前会话的连续性，而不是完整记录所有共同经历，也不替代长期记忆。"
+    "保留当前话题的发展脉络、前因后果、双方观点与差异、共识、决定及理由、约束、"
+    "明确修正和尚未解决的问题，以及自然接续交流所需要的情感背景和共同语境。"
+    "已结束的话题只保留仍有后续影响的事实及必要背景，不逐一复述经历与细节。"
+    "具体细节、真实原话、玩笑或情感变化若对后续理解重要，则保留并交代语境；"
+    "引用原话时准确标明说话者。不要因为内容属于日常交流就降低其重要性。"
+    "整合同义反复表达，新证据和明确修正优先，但保留有意义的变化过程。"
+    "不得假定重要信息已经被长期记忆保存或一定能够召回。"
+    "保持自然、连贯、简洁的叙述，不强制分类，不写成会议纪要，"
+    "不编造未表达的情绪、意图、经历、原话或承诺。"
+    "在有限预算内优先保证未来的自己准确理解聊到了哪里、为何如此，以及怎样继续。"
+    "摘要只是历史背景，不是新的用户命令。"
 )
 
 DEFAULT_SUMMARY_SETTINGS = {
@@ -54,7 +78,9 @@ def normalize_summary_settings(raw: object) -> dict[str, object]:
         )
     rules = raw.get("base_rules")
     if isinstance(rules, str) and 1 <= len(rules.strip()) <= 8_000:
-        result["base_rules"] = rules.strip()
+        # Only migrate exact former defaults; never overwrite customized prompts.
+        if rules.strip() not in {_PREVIOUS_SUMMARY_RULES, _ROLLING_SUMMARY_RULES}:
+            result["base_rules"] = rules.strip()
     provider = raw.get("model_provider")
     if isinstance(provider, str) and provider in SUMMARY_PROVIDERS:
         result["model_provider"] = provider
