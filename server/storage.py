@@ -50,16 +50,18 @@ class ChatStorage:
             connection.close()
 
     @staticmethod
-    def _attach_memory_sources(db, memory_id: int, ids: list[int]) -> None:
+    def _attach_memory_sources(db, memory_id: int, ids: list[int]) -> bool:
+        inserted = 0
         for message_id in dict.fromkeys(ids):
             row = db.execute("SELECT id, conversation_id, created_at FROM messages WHERE id=?", (message_id,)).fetchone()
             if row is None:
                 raise ValueError("原始消息不存在")
-            db.execute(
+            inserted += db.execute(
                 "INSERT OR IGNORE INTO memory_sources VALUES (?, ?, ?, ?, ?)",
                 (memory_id, message_id, row["conversation_id"],
                  "reading" if row["conversation_id"].startswith("reading-") else "chat", row["created_at"]),
-            )
+            ).rowcount
+        return inserted > 0
 
     def _create_memory(self, db, content: str, source_message_id: int | None,
                        ids: list[int], kind: str, now: str, metadata: dict | None = None) -> tuple[dict, bool]:
@@ -2693,6 +2695,7 @@ class ChatStorage:
                 if kind == "restore":
                     if not target["archived"]:
                         raise ValueError("只能恢复归档记忆")
+                    self._attach_memory_sources(db, target["id"], ids)
                     self._record_memory_revision(db, target, now, "organizer_restore")
                     db.execute("UPDATE long_term_memories SET archived=0, updated_at=? WHERE id=?",
                                (now, target["id"]))
@@ -2740,9 +2743,12 @@ class ChatStorage:
                         raise ValueError("补充后记忆超出长度上限")
                 else:
                     raise ValueError("不支持的自动记忆操作")
-                self._attach_memory_sources(db, target["id"], ids)
-                self._update_memory(db, target, content, now, "organizer")
+                sources_changed = self._attach_memory_sources(db, target["id"], ids)
                 if content != target["content"]:
+                    self._update_memory(db, target, content, now, "organizer")
+                elif sources_changed:
+                    db.execute("UPDATE long_term_memories SET updated_at=? WHERE id=?", (now, target["id"]))
+                if content != target["content"] or sources_changed:
                     changed.add(target["id"])
             if not catchup:
                 apply_feels(db, feels, datetime.fromisoformat(now), distill=True)
