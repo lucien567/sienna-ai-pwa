@@ -23,6 +23,7 @@ from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_ope
 from server.processes import probe_local_cli
 from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 from server.image_input import prepare_image
+from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
@@ -33,6 +34,7 @@ from server.model_input import (
     serialize_application_context,
     serialize_core_memory,
     serialize_model_input,
+    serialize_message,
     serialize_summary_context,
     serialize_turn_context,
     serialize_turn_data,
@@ -597,7 +599,7 @@ def _system_prompt(job: dict[str, object], *, for_api: bool = False) -> str:
                 application_value, _ = split_turn_context(application_value, for_api=True)
         application = (
             '<application_context source="home" trust="application">\n'
-            + application_value
+            + compact_application_data(application_value, escape_data=True)
             + "\n</application_context>"
             if application_value else ""
         )
@@ -1748,7 +1750,7 @@ class LocalExecutor:
             history = [
                 {
                     "role": str(item.get("role") or "user"),
-                    "content": provider_message_text(item),
+                    "content": provider_message_text(item, compact=True),
                 }
                 for item in model_input.history
             ]
@@ -1760,7 +1762,7 @@ class LocalExecutor:
                 current_messages.append({
                     "role": str(current.get("role") or "user"),
                     "content": _content(
-                        provider_message_text(current),
+                        provider_message_text(current, compact=True),
                         job.get("attachments"),
                         provider,
                     ),
@@ -1974,7 +1976,7 @@ class LocalExecutor:
             current_message = job.get("current_message")
             if isinstance(current_message, dict):
                 message = {**current_message, "attachments": []}
-                text = _prompt(provider_message_text(message), job.get("attachments"))
+                text = _prompt(serialize_message(message, compact=True), job.get("attachments"))
             else:
                 text = _prompt(str(job.get("text") or ""), job.get("attachments"))
             prompt = "\n\n".join(part for part in (reference, history, text) if part)

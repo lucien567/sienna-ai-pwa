@@ -9,7 +9,10 @@ from server.drives import active_drives, config_from_db, ALIASES
 DEFAULTS = dict(initial=.30, decay_per_hour=.05, reinforcement=.15, promotion=.75,
                 obsession_growth=.02, disappear=.05, drive_per_hour=.03, capacity=30)
 DRIVES = ("explore", "reflection", "social", "intimacy", "duty", "possess", "boredom", "solitude", "attention", "share", "grieve", "anger")
+MAX_THOUGHT_BODY_CHARS = 500
+THOUGHT_BODY_RULE = "简短记录当下的念头，建议正文20～50字符，保留具体缘由和想法，不展开分析。"
 THOUGHT_INSTRUCTIONS = (
+    THOUGHT_BODY_RULE +
     "可自主新增、强化或结束念头，正常回复外附私密标签。"
     '新增 <thought>{"action":"create","body":"念头正文","keywords":["关键词"],"drive":"驱动力ID"}</thought>；'
     '强化 <thought>{"action":"reinforce","id":1}</thought>；'
@@ -140,7 +143,7 @@ class ThoughtPool:
                 if action == "create":
                     body, words, drive = item.get("body"), item.get("keywords"), item.get("drive")
                     drive = ALIASES.get(drive, drive) if isinstance(drive, str) else None
-                    if not isinstance(body,str) or not 1 <= len(body.strip()) <= 500 or drive not in allowed_drives:
+                    if not isinstance(body,str) or not 1 <= len(body.strip()) <= MAX_THOUGHT_BODY_CHARS or drive not in allowed_drives:
                         continue
                     if not isinstance(words,list) or not 1 <= len(words) <= 8 or any(not isinstance(w,str) or not 2 <= len(w.strip()) <= 32 for w in words):
                         continue

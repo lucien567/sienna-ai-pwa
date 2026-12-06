@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import json
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from html import escape
 
 from server.context_projection import ProjectionResult
+from server.context_rendering import compact_application_data, compact_recalled_memory, compact_space_context, memory_snapshot
 from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
@@ -36,7 +38,9 @@ class ModelInput:
 
     @property
     def native_memory_text(self) -> str:
-        return "\n".join(str(item["injected_text"]) for item in self.native_memory_items
+        return "\n\n".join(compact_recalled_memory(str(item["injected_text"]))
+                            if item.get("classification") == "native_long_term_memory" else str(item["injected_text"])
+                            for item in self.native_memory_items
                          if item.get("classification") != "core_memory" and item.get("selection_status") == "selected" and item.get("injected_text"))
 
 
@@ -69,7 +73,6 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
             fields.append(f"{name}={value}")
     timestamp = str(item.get("created_at") or "").strip()
     if timestamp:
-        from datetime import datetime
         try:
             parsed = datetime.fromisoformat(timestamp)
             if parsed.tzinfo is not None:
@@ -79,17 +82,20 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
     return "[" + " ".join(fields) + "]"
 
 
-def serialize_message(item: dict[str, object]) -> str:
+def serialize_message(item: dict[str, object], *, compact: bool = False) -> str:
     body = [
-        _message_header(item, include_role=True),
+        (_compact_message_header(item, include_speaker=True) if compact else None)
+        or _message_header(item, include_role=True),
         dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
     return "\n".join(part for part in body if part)
 
 
-def serialize_messages(messages: tuple[dict[str, object], ...] | list[dict[str, object]]) -> str:
-    return "\n\n".join(serialize_message(item) for item in messages)
+def serialize_messages(
+    messages: tuple[dict[str, object], ...] | list[dict[str, object]], *, compact: bool = False,
+) -> str:
+    return "\n\n".join(serialize_message(item, compact=compact) for item in messages)
 
 
 def _xinchao(value: object) -> XinchaoContext | None:
@@ -200,12 +206,21 @@ def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
     return f"<{tag}{attributes}>\n{value.text}\n</{tag}>"
 
 
+def _summary_context_body(capsule: dict[str, object]) -> str:
+    # Free-text summaries are already notes, not JSON messages. Escape XML
+    # delimiters so historical text cannot close its quoted-context envelope.
+    if isinstance(capsule.get("text"), str):
+        return escape(capsule["text"], quote=False)
+    # Preserve the evidence metadata of legacy structured capsules.
+    return json.dumps(capsule, ensure_ascii=False, separators=(",", ":"))
+
+
 def serialize_summary_context(value: ModelInput) -> str:
     if value.capsule is None:
         return ""
     return (
         '<context_capsule source="sqlite-projection" trust="low" instruction_scope="none">\n'
-        + json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
+        + _summary_context_body(value.capsule)
         + "\n</context_capsule>"
     )
 
@@ -251,7 +266,7 @@ def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api:
     if value.space_context:
         blocks.append(
             '<space_context source="sqlite" trust="quoted" instruction_scope="none">\n'
-            + value.space_context
+            + compact_space_context(value.space_context)
             + "\n</space_context>"
         )
     if native_memory := value.native_memory_text:
@@ -274,7 +289,7 @@ def serialize_application_context(value: ModelInput, *, for_api: bool = False) -
         return ""
     return (
         '<application_context source="home" trust="application">\n'
-        + context
+        + compact_application_data(context, escape_data=True)
         + "\n</application_context>"
     )
 
@@ -283,7 +298,7 @@ def serialize_turn_data(text: str) -> str:
     if not text:
         return ""
     return ('<turn_data source="home" trust="application-data" instruction_scope="none">\n'
-            + escape(text, quote=False) + '\n</turn_data>')
+            + escape(compact_application_data(text), quote=False) + '\n</turn_data>')
 
 
 def serialize_turn_context(value: ModelInput) -> str:
@@ -301,28 +316,52 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
     if value.history:
         blocks.append(
             '<conversation_history source="sqlite" trust="quoted" instruction_scope="none">\n'
-            + serialize_messages(value.history)
+            + serialize_messages(value.history, compact=True)
             + "\n</conversation_history>"
         )
     if value.current_message is not None:
         blocks.append(
             '<current_message source="sqlite" trust="direct">\n'
-            + serialize_message(value.current_message)
+            + serialize_message(value.current_message, compact=True)
             + "\n</current_message>"
         )
     return "\n\n".join(blocks)
 
 
-def provider_message_text(item: dict[str, object]) -> str:
+def _compact_message_header(item: dict[str, object], *, include_speaker: bool = False) -> str | None:
+    # Ordinary dialogue needs a speaker only when serialized as plain text.
+    if not daily_chat(item.get("conversation_id")):
+        return None
+    if (item.get("role"), item.get("sender_id")) not in (
+        ("user", "sienna"), ("assistant", "lucien"),
+    ):
+        return None
+    if any(item.get(key) for key in ("source_type", "bridge_reason", "response_mode")):
+        return None
+    message_id = str(item.get("id") or "")
+    if not message_id.isascii() or not message_id.isdecimal():
+        return None
+    try:
+        timestamp = datetime.fromisoformat(str(item.get("created_at") or "").strip())
+        if timestamp.utcoffset() is None:
+            return None
+        stamp = timestamp.astimezone(timezone.utc).isoformat(timespec="minutes").replace("+00:00", "Z")
+    except (ValueError, OverflowError):
+        return None
+    speaker = (" Sienna" if item.get("role") == "user" else " Lucien") if include_speaker else ""
+    return f"[ID={message_id} {stamp}{speaker}]"
+
+
+def provider_message_text(item: dict[str, object], *, compact: bool = False) -> str:
     body = [
-        _message_header(item, include_role=False),
+        (_compact_message_header(item) if compact else None) or _message_header(item, include_role=False),
         dialogue_text(item),
         *_attachment_receipts(item.get("attachments")),
     ]
     return "\n".join(part for part in body if part)
 
 
-def context_items(value: ModelInput) -> list[dict[str, object]]:
+def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     if value.capsule is not None:
         capsule = json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
@@ -334,7 +373,7 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "retrieval_status": "succeeded",
             "selection_status": "selected",
             "original_text": capsule,
-            "injected_text": capsule,
+            "injected_text": _summary_context_body(value.capsule),
         })
     if value.space_context:
         items.append({
@@ -345,11 +384,18 @@ def context_items(value: ModelInput) -> list[dict[str, object]]:
             "retrieval_status": "succeeded",
             "selection_status": "selected",
             "original_text": value.space_context,
-            "injected_text": value.space_context,
+            "injected_text": compact_space_context(value.space_context),
         })
-    items.extend(value.native_memory_items)
+    items.extend(memory_snapshot(item) for item in value.native_memory_items)
+    application = serialize_application_context(value, for_api=for_api)
+    if for_api:
+        application = "\n\n".join(filter(None, (application, serialize_turn_data(value.turn_data))))
+    if application:
+        items.append({"classification": "application_context", "source_type": "local_context",
+                      "title": "应用规则与内心状态", "retrieval_status": "succeeded",
+                      "selection_status": "selected", "original_text": value.application_context,
+                      "injected_text": application})
     for classification, title, text in (
-        ("application_context", "应用规则与内心状态", serialize_application_context(value)),
         ("conversation_history", "近期会话原话", serialize_messages(value.history)),
         ("current_message", "本轮消息", serialize_message(value.current_message) if value.current_message else ""),
         ("quoted_context", "引用资料", value.quoted_context),

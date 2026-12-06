@@ -833,7 +833,7 @@ class ReplyCoordinator:
                 except Exception:
                     _LOG.warning("Internal action context unavailable", exc_info=True)
             clock = "本轮服务器时间（UTC，+00:00）：" + datetime.now(timezone.utc).isoformat() + "。"
-            clock_rule = "消息 created_at 是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。"
+            clock_rule = "消息头时间戳（含 created_at）是原始发送时间，不是记忆写入时间；不要把历史事件当成现在。"
             action_rules = chat_action_rules() if offered_actions else ""
             action_data = json.dumps(offered_actions, ensure_ascii=False) if offered_actions else ""
             thought_rules = thought_instructions(active_drives(drive_config), include_drives=not drive_context) if memory_eligible and not independent_auto else ""
@@ -844,7 +844,7 @@ class ReplyCoordinator:
             leading_parts = (
                 (clock_rule, clock),
                 (
-                    "Conversation headers beginning [message_id= are internal metadata. "
+                    "Conversation headers [ID=... UTC timestamp] and [message_id=...] are internal metadata. Compact headers use Sienna/Lucien names in plain text, or the API roles user (Sienna) and assistant (Lucien). "
                     "Use them to identify messages and speakers. Keep them out of your reply."
                     if header_filter else "", "",
                 ),
@@ -862,7 +862,9 @@ class ReplyCoordinator:
                     if bridge_reason == "user_note" else "", "",
                 ),
             )
-            application_parts = ((application_context, ""), *leading_parts, (action_rules, action_data), *trailing_parts)
+            application_parts = ((application_context, ""), *leading_parts,
+                                 (action_rules, "本轮可用行动和已有意图：\n" + action_data if action_data else ""),
+                                 *trailing_parts)
             application_context = "\n\n".join(filter(None, (
                 clock + rule if data == clock else "\n".join(filter(None, (rule.rstrip("\n"), data)))
                 for rule, data in application_parts
@@ -934,7 +936,7 @@ class ReplyCoordinator:
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
                 if use_projection and projected_input is not None:
-                    context_prepared(model_input_context_items(projected_input))
+                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
                 result = await self.executor.execute(

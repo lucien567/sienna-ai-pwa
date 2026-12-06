@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 
 from server.storage import ChatStorage
-from server.summary_settings import DEFAULT_SUMMARY_RULES
+from server.summary_settings import DEFAULT_SUMMARY_RULES, _CONTINUITY_SUMMARY_RULES, normalize_summary_settings
 
 
 class SummarySettingsTest(unittest.TestCase):
@@ -32,6 +32,13 @@ class SummarySettingsTest(unittest.TestCase):
         # Reopening SQLite must preserve all user-edited preferences.
         again = ChatStorage(self.storage.path)
         self.assertEqual(again.get_summary_settings(), custom)
+
+    def test_only_unmodified_summary_default_gets_note_style_update(self):
+        self.assertEqual(normalize_summary_settings({"base_rules": _CONTINUITY_SUMMARY_RULES})["base_rules"],
+                         DEFAULT_SUMMARY_RULES)
+        custom = _CONTINUITY_SUMMARY_RULES + "自定义偏好"
+        self.assertEqual(normalize_summary_settings({"base_rules": custom})["base_rules"], custom)
+        self.assertIn("不逐条标注消息编号", DEFAULT_SUMMARY_RULES)
 
     def test_conversation_specific_prompts_are_isolated(self):
         self.storage.bind_conversation("main", "codex", "codex")

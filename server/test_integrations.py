@@ -923,6 +923,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     {
                         "id": 10, "role": "assistant", "sender_id": "lucien",
                         "text": "earlier assistant", "attachments": "[]",
+                        "created_at": "2026-12-05T12:37:20.123456Z",
                     },
                     {
                         "id": 11, "role": "user", "sender_id": "xinchao-bridge-cabin",
@@ -932,6 +933,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 current_message={
                     "id": 12, "role": "user", "sender_id": "sienna",
                     "text": "current text", "attachments": "[]",
+                    "created_at": "2026-12-05T12:38:49.044249Z",
                 },
                 api_application_context="trusted app rule",
                 turn_data="moving time A",
@@ -982,7 +984,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             "assistant", "user", "user", "user",
         ])
         self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][3]["content"])
-        self.assertIn("sender_id=sienna", anthropic["messages"][-1]["content"])
+        self.assertEqual(anthropic["messages"][2]["content"], "[ID=10 2026-12-05T12:37Z]\nearlier assistant")
+        self.assertEqual(anthropic["messages"][-1]["content"], "[ID=12 2026-12-05T12:38Z]\ncurrent text")
 
         openai = calls[1][1]
         self.assertEqual(openai["messages"][0]["role"], "system")
@@ -993,6 +996,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["role"] for item in openai["messages"][3:]], [
             "assistant", "user", "user", "user",
         ])
+        self.assertEqual(openai["messages"][-1], anthropic["messages"][-1])
         self.assertNotIn("(none)", json.dumps(openai, ensure_ascii=False))
         following = calls[2][1]
         self.assertEqual(openai["messages"][:-2], following["messages"][:5])
