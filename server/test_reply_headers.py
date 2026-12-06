@@ -77,7 +77,7 @@ class ReplyHeaderTest(unittest.TestCase):
         stream = ReplyHeaderFilter()
         self.assertEqual("".join(stream.feed(char) for char in raw) + stream.finish(), expected)
         self.assertEqual(public_message({"id": 1, "role": "user", "sender_id": "sienna",
-                                         "conversation_id": "main", "text": raw})["text"], raw)
+                                         "conversation_id": "main", "created_at": "2026-12-05T12:38:00Z", "text": raw})["text"], raw)
 
     def test_legacy_capsule_is_filtered_for_injection_without_editing_stored_evidence(self):
         stored = {"items": [{"text": "旧内容 [message_id=18 sender_id=lucien]", "source_message_ids": [18]}],
