@@ -63,30 +63,37 @@ class ChatStorage:
             ).rowcount
         return inserted > 0
 
+    @staticmethod
+    def _find_memory_retry(db, content: str, ids: list[int], kind: str, fields: dict) -> sqlite3.Row | None:
+        # Separate interactions can have identical content.
+        source_message_id = ids[0]
+        source_ids = set(ids)
+        candidates = db.execute(
+            """SELECT * FROM long_term_memories
+               WHERE (source_message_id=? OR id IN (SELECT memory_id FROM memory_sources WHERE message_id=?))
+                 AND content=? AND kind=? AND memory_type=?
+                 AND mood IS ? AND intensity IS ? AND title IS ?
+               ORDER BY id""",
+            (source_message_id, source_message_id, content, kind, fields["memory_type"],
+             fields["mood"], fields["intensity"], fields["title"]),
+        )
+        for existing in candidates:
+            existing_ids = {row["message_id"] for row in db.execute(
+                "SELECT message_id FROM memory_sources WHERE memory_id=?", (existing["id"],)
+            )}
+            if existing["source_message_id"] is not None:
+                existing_ids.add(existing["source_message_id"])
+            if existing_ids == source_ids:
+                return existing
+        return None
+
     def _create_memory(self, db, content: str, source_message_id: int | None,
                        ids: list[int], kind: str, now: str, metadata: dict | None = None) -> tuple[dict, bool]:
         fields = validate_memory_metadata(metadata or {}, legacy=metadata is None, moods=tuple(config_from_db(db)['moods']))
-        # Deduplicate only an identical record from the same source messages.
-        # Separate interactions (and independent source-less writes) are new records.
         if source_message_id is not None:
-            source_ids = set(ids)
-            candidates = db.execute(
-                """SELECT * FROM long_term_memories
-                   WHERE (source_message_id=? OR id IN (SELECT memory_id FROM memory_sources WHERE message_id=?))
-                     AND content=? AND kind=? AND memory_type=?
-                     AND mood IS ? AND intensity IS ? AND title IS ?
-                   ORDER BY id""",
-                (source_message_id, source_message_id, content, kind, fields["memory_type"],
-                 fields["mood"], fields["intensity"], fields["title"]),
-            )
-            for existing in candidates:
-                existing_ids = {row["message_id"] for row in db.execute(
-                    "SELECT message_id FROM memory_sources WHERE memory_id=?", (existing["id"],)
-                )}
-                if existing["source_message_id"] is not None:
-                    existing_ids.add(existing["source_message_id"])
-                if existing_ids == source_ids:
-                    return dict(existing), False
+            existing = self._find_memory_retry(db, content, ids, kind, fields)
+            if existing is not None:
+                return dict(existing), False
         if source_message_id is None:
             row = db.execute(
                 "INSERT INTO long_term_memories (content, kind, created_at, updated_at) VALUES (?, ?, ?, ?) RETURNING *",
@@ -2669,6 +2676,15 @@ class ChatStorage:
                 ).fetchone()
                 if current is None or current["completed_at"] != reply["organizer_completed_at"]:
                     raise ValueError("原始回复已变更")
+            # A revision can change the content or sources used for exact retries.
+            # Check parsed tags against the original records before applying any edits.
+            if any(action["action"] in {"supplement", "revise", "merge", "restore"} for action in actions):
+                actions = [
+                    action for action in actions
+                    if action["action"] != "rock_write" or self._find_memory_retry(
+                        db, action["content"], action["source_ids"], "experience", action["metadata"],
+                    ) is None
+                ]
             feels = []
             catchup = run["trigger_kind"] == "catchup"
             for action in actions:

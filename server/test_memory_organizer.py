@@ -176,6 +176,35 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.memory_history(feel["id"])[0]["content"], feel["content"])
         self.assertEqual(DriveEngine(self.storage).events(), [])
 
+    async def test_revision_does_not_recreate_or_settle_an_exact_feel_retry(self):
+        from server.drives import DriveEngine
+
+        user, reply = self.exchange()
+        source_ids = [user["id"], reply["id"]]
+        original = "在北岸灯塔我感到安静。"
+        revised = "在北岸灯塔我感到安静，也很珍惜那时的陪伴。"
+        feel = self.storage.create_memory(original, source_message_ids=source_ids,
+                                          metadata={"memory_type": "feel", "mood": "calm", "intensity": 5})
+
+        async def generate(*_):
+            edit = {"action": "revise", "memory_id": feel["id"], "content": revised}
+            def tag(body):
+                return "<feel>" + json.dumps({"body": body, "mood": "calm", "intensity": 5,
+                                              "source_ids": source_ids,
+                                              "drive_effects": {"intimacy": 0.04}}) + "</feel>"
+            return json.dumps({"actions": [edit]}) + tag(original) + tag(revised)
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        await organizer.run_next()
+
+        self.assertEqual(self.storage.memory_organizer_runs("main")[0]["status"], "succeeded")
+        record, = self.storage.search_memories("北岸灯塔", 10)
+        self.assertEqual((record["id"], record["content"]), (feel["id"], revised))
+        self.assertEqual(self.storage.memory_history(feel["id"])[0]["content"], original)
+        self.assertEqual({row["message_id"] for row in self.storage.memory_sources(feel["id"])}, set(source_ids))
+        self.assertEqual(DriveEngine(self.storage).events(), [])
+
     async def test_revision_with_only_new_sources_is_counted(self):
         user, reply = self.exchange()
         record = self.storage.create_memory("我记得北岸灯塔。", source_message_id=user["id"])
