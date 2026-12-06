@@ -2875,14 +2875,20 @@ class ChatStorage:
             rows = db.execute(
                 """
                 SELECT messages.*,
-                       xinchao_bridge_deliveries.reason AS bridge_reason
+                       xinchao_bridge_deliveries.reason AS bridge_reason,
+                       EXISTS (
+                           SELECT 1 FROM messages AS reply
+                           WHERE reply.reply_to_message_id = messages.id
+                             AND reply.conversation_id = messages.conversation_id
+                             AND reply.role = 'assistant' AND reply.id > ?
+                       ) AS has_later_reply
                 FROM messages
                 LEFT JOIN xinchao_bridge_deliveries
                   ON xinchao_bridge_deliveries.message_id = messages.id
                 WHERE messages.conversation_id = ? AND messages.id <= ?
                 ORDER BY messages.id ASC
                 """,
-                (conversation_id, through_message_id),
+                (through_message_id, conversation_id, through_message_id),
             ).fetchall()
             state_row = db.execute(
                 "SELECT context_state FROM conversations WHERE id = ?",
