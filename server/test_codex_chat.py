@@ -161,6 +161,8 @@ class CodexChatConfigurationTest(unittest.TestCase):
 class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
     async def test_collects_stream_events_inside_fastapi(self):
         calls = []
+        complete_reply = '你好！<feel>{"mood":"warm","intensity":4,"body":"私密感受"}</feel>'
+        streamed = []
         model_input = ModelInput(
             capsule=None,
             memories=(),
@@ -181,7 +183,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(current_message_id, 7)
             calls.append((message, [Path(path).read_bytes() for path in image_paths], model, reasoning_effort))
             yield {"type": "chunk", "content": "你好"}
-            yield {"type": "done", "ok": True}
+            yield {"type": "done", "ok": True, "text": complete_reply}
 
         with (
             patch("server.main.stream_chat_events", new=fake_stream),
@@ -198,9 +200,14 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         ):
             reply = await collect_codex_reply("main", 7, {
                 "_projected_input": model_input,
+                "_reply_delta_observer": streamed.append,
             }, [{"kind": "image", "path": r"C:\images\scan.png"}])
 
-        self.assertEqual(reply["text"], "你好")
+        self.assertEqual(reply["text"], complete_reply)
+        self.assertEqual(streamed, ["你好"])
+        self.assertEqual(reply["capture"]["mode"], "reconciled")
+        self.assertEqual(reply["capture"]["tags"]["feel"], {"open": 1, "close": 1})
+        self.assertNotIn("私密感受", repr(reply["capture"]))
         self.assertEqual(reply["route"]["provider_id"], "codex")
         self.assertEqual(reply["route"]["model"], "gpt-selected")
         self.assertEqual(calls, [(
@@ -214,7 +221,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         async def fake_events(*args, **kwargs):
             calls.append((args, kwargs))
             yield CodexAppServerEvent("text_delta", text="ok")
-            yield CodexAppServerEvent("completed")
+            yield CodexAppServerEvent("completed", text="complete reply")
 
         with patch("server.codex_chat._codex_events", new=fake_events):
             from server.codex_chat import stream_chat_events
@@ -224,6 +231,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             )]
 
         self.assertTrue(events[-1]["ok"])
+        self.assertEqual(events[-1]["text"], "complete reply")
         self.assertEqual(calls[0][1]["model"], "gpt-selected")
         self.assertEqual(calls[0][1]["reasoning_effort"], "xhigh")
 

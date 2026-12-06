@@ -203,15 +203,6 @@ async def _close_process(process, *, interrupt_turn: tuple[str, str] | None) -> 
             await process.wait()
 
 
-def _final_agent_text(message: dict) -> str:
-    if message.get("method") != "item/completed":
-        return ""
-    item = (message.get("params") or {}).get("item") or {}
-    if item.get("type") != "agentMessage":
-        return ""
-    return str(item.get("text") or "")
-
-
 async def stream_codex_app_server(
     command: list[str],
     *,
@@ -248,7 +239,8 @@ async def stream_codex_app_server(
     assembled_text = ""
     text_buffer = ""
     last_text_flush = time.monotonic()
-    final_text = ""
+    agent_messages: dict[str, str] = {}
+    has_completed_text = False
     reasoning_started = False
     raw_text_started = False
     reconnecting = False
@@ -366,6 +358,8 @@ async def stream_codex_app_server(
                     if not raw_text_started:
                         raw_text_started = True
                         yield CodexAppServerEvent("raw_first_text")
+                    item_id = str(params.get("itemId") or "")
+                    agent_messages[item_id] = agent_messages.get(item_id, "") + delta
                     assembled_text += delta
                     text_buffer += delta
                     now = time.monotonic()
@@ -429,9 +423,11 @@ async def stream_codex_app_server(
                             outcome = "completed"
                     yield CodexAppServerEvent("mcp_board_post", text=outcome)
 
-            completed_text = _final_agent_text(message)
-            if completed_text:
-                final_text = completed_text
+            if method == "item/completed" and item.get("type") == "agentMessage":
+                item_text = item.get("text")
+                if isinstance(item_text, str) and item_text:
+                    agent_messages[str(item.get("id") or "")] = item_text
+                    has_completed_text = True
 
             if method == "error":
                 error = params.get("error") or params
@@ -445,6 +441,9 @@ async def stream_codex_app_server(
                     error = turn.get("error") or {}
                     detail = error.get("message") if isinstance(error, dict) else str(error)
                     raise CodexAppServerError(detail or f"Codex turn {status or 'failed'}")
+                # Completed snapshots replace their own streamed item. The
+                # final reply can differ from what was already sent as deltas.
+                final_text = "".join(agent_messages.values())
                 if final_text.startswith(assembled_text):
                     suffix = final_text[len(assembled_text):]
                     if suffix:
@@ -454,7 +453,7 @@ async def stream_codex_app_server(
                     yield CodexAppServerEvent("text_delta", text=text_buffer)
                     text_buffer = ""
                 turn_completed = True
-                yield CodexAppServerEvent("completed")
+                yield CodexAppServerEvent("completed", text=final_text if has_completed_text else "")
                 break
 
             if method:

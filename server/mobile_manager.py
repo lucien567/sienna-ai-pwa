@@ -36,6 +36,7 @@ BACKUP_LIMIT = 5
 _BACKUP_NAME = re.compile(r"relay-[0-9A-Za-z_-]{1,64}\.sqlite3")
 _LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{40,64}$")
+_WORKSPACE_DIRTY = "开发工作区有未提交修改，无法切换或清理："
 _DEPLOY_STAGES = {
     "queued": "接收任务", "preflight": "检查发布条件", "fetch": "读取目标版本",
     "database_backup": "检查并备份数据库", "service_stop": "停止服务",
@@ -665,10 +666,23 @@ class MobileManager:
     def status(self):
         job = self.state.get("job")
         history = [dict(item, rollback_commit=self._rollback_commit(item)) for item in self.history[-20:]]
+        maintenance = self.state.get("maintenance")
+        if maintenance and maintenance.get("status") == "failed" and maintenance.get("workspace"):
+            previous, marker, _ = str(maintenance.get("message") or "").partition(_WORKSPACE_DIRTY)
+            if marker and self.project_root:
+                try:
+                    changed = self._workspace_changes(self.local_source(self.project_root))
+                except (OSError, ValueError, RuntimeError):
+                    pass
+                else:
+                    message = previous + marker + "\n" + changed if changed else (
+                        "上次操作因未提交修改中止。当前工作区已干净，可以重新同步。"
+                    )
+                    maintenance = {**maintenance, "message": message}
         return {
             "version": self._head(), "branch": self._branch(),
             "recent_commits": self._git("log", "-8", "--format=%H%x09%s").stdout.decode("utf-8", errors="replace").splitlines(),
-            "job": job, "history": history, "manager": "ready", "maintenance": self.state.get("maintenance"),
+            "job": job, "history": history, "manager": "ready", "maintenance": maintenance,
             "cleanup": self.state.get("cleanup"),
         }
 
@@ -782,15 +796,19 @@ class MobileManager:
             feedback["message"] = result["message"]
             return result
 
+    def _workspace_changes(self, source):
+        result = self._git("--no-optional-locks", "-c", "core.quotePath=false", "status",
+                           "--porcelain=v1", "--untracked-files=all", cwd=source)
+        return result.stdout.decode("utf-8", errors="replace").rstrip()
+
     def _shared_checkout(self, source_path):
         source = self.local_source(source_path)
         root = self._git("rev-parse", "--show-toplevel", cwd=source).stdout.decode().strip()
         if Path(root).resolve() != source or self._github_repo(cwd=source).lower() != self._github_repo().lower():
             raise RuntimeError("默认开发项目不是小家的同一 GitHub 仓库")
-        changed = self._git("-c", "core.quotePath=false", "status", "--porcelain=v1", "--untracked-files=all", cwd=source)
-        if changed.stdout:
-            files = changed.stdout.decode("utf-8", errors="replace").rstrip()
-            raise RuntimeError(f"开发工作区有未提交修改，无法切换或清理：\n{files}")
+        changed = self._workspace_changes(source)
+        if changed:
+            raise RuntimeError(f"{_WORKSPACE_DIRTY}\n{changed}")
         for name in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
             path = Path(self._git("rev-parse", "--git-path", name, cwd=source).stdout.decode().strip())
             if (source / path).exists():

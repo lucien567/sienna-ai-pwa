@@ -330,6 +330,33 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual("".join(text_events), "你好，宝宝。尾巴")
         self.assertLess(len(text_events), 3)
 
+    async def test_completed_reply_preserves_private_suffix_after_multiple_items(self):
+        private = '<feel>{"mood":"warm","intensity":4,"body":"感受"}</feel><satisfy>{"level":"light","drives":["social"]}</satisfy>'
+        messages = _happy_messages()
+        messages.insert(-1, {
+            "method": "item/agentMessage/delta",
+            "params": {"itemId": "msg_2", "delta": "第二段。"},
+        })
+        messages.insert(-1, {
+            "method": "item/completed",
+            "params": {"item": {"type": "agentMessage", "id": "msg_2", "text": "第二段。" + private}},
+        })
+        process = _FakeProcess(messages)
+
+        async def spawn(*_args, **_kwargs):
+            return process
+
+        events = [
+            event
+            async for event in stream_codex_app_server(
+                ["codex", "app-server"], env={}, cwd="workspace",
+                model="model", prompt="prompt", image_paths=[],
+                reasoning_summary="auto", spawn=spawn,
+            )
+        ]
+        self.assertEqual(events[-1].kind, "completed")
+        self.assertEqual(events[-1].text, "你好，宝宝。第二段。" + private)
+
     async def test_reconnecting_notice_does_not_abort_turn(self):
         messages = _happy_messages()
         messages.insert(
