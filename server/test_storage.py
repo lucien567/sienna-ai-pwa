@@ -58,6 +58,14 @@ class ChatStorageTest(unittest.TestCase):
         distinct, = self.storage.write_rock_records([{**record, "source_ids": [second["id"]]}])
         self.assertNotEqual(distinct["id"], original["id"])
 
+    def test_identical_retry_reuses_legacy_primary_source(self):
+        message = self.storage.save_message("main", "sienna", "codex", "user", "旧来源", [])
+        original = self.storage.create_memory("旧记录", message["id"])
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("DELETE FROM memory_sources WHERE memory_id=?", (original["id"],))
+        retry = self.storage.create_memory("旧记录", message["id"])
+        self.assertEqual(retry["id"], original["id"])
+
     def test_independent_sourceless_writes_are_not_merged(self):
         first = self.storage.create_memory("相同的记录")
         second = self.storage.create_memory("相同的记录")
