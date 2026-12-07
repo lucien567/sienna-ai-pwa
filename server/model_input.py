@@ -235,6 +235,13 @@ def serialize_core_memory(value: ModelInput) -> str:
             + escape(core_text) + "\n</core_memory>")
 
 
+def _quoted_context(value: ModelInput, *, for_api: bool = False) -> str:
+    quoted = value.api_quoted_context if for_api and value.api_quoted_context is not None else value.quoted_context
+    if not quoted:
+        return ""
+    return '<quoted_context source="home" trust="quoted" instruction_scope="none">\n' + quoted + "\n</quoted_context>"
+
+
 def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api: bool = False) -> list[str]:
     blocks = []
     if include_prefix:
@@ -256,13 +263,8 @@ def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api:
         block = _xinchao_block(tag, item)
         if block:
             blocks.append(block)
-    quoted = value.api_quoted_context if for_api and value.api_quoted_context is not None else value.quoted_context
-    if quoted:
-        blocks.append(
-            '<quoted_context source="home" trust="quoted" instruction_scope="none">\n'
-            + quoted
-            + "\n</quoted_context>"
-        )
+    if quoted := _quoted_context(value, for_api=for_api):
+        blocks.append(quoted)
     if value.space_context:
         blocks.append(
             '<space_context source="sqlite" trust="quoted" instruction_scope="none">\n'
@@ -308,6 +310,11 @@ def serialize_turn_context(value: ModelInput) -> str:
     return "\n\n".join(blocks)
 
 
+def _current_message(item: dict[str, object]) -> str:
+    return ('<current_message source="sqlite" trust="direct">\n'
+            + serialize_message(item, compact=True) + "\n</current_message>")
+
+
 def serialize_model_input(value: ModelInput, *, include_application: bool = True) -> str:
     blocks = reference_blocks(value)
     application = serialize_application_context(value)
@@ -320,11 +327,7 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
             + "\n</conversation_history>"
         )
     if value.current_message is not None:
-        blocks.append(
-            '<current_message source="sqlite" trust="direct">\n'
-            + serialize_message(value.current_message, compact=True)
-            + "\n</current_message>"
-        )
+        blocks.append(_current_message(value.current_message))
     return "\n\n".join(blocks)
 
 
@@ -395,13 +398,16 @@ def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str,
                       "title": "应用规则与内心状态", "retrieval_status": "succeeded",
                       "selection_status": "selected", "original_text": value.application_context,
                       "injected_text": application})
-    for classification, title, text in (
-        ("conversation_history", "近期会话原话", serialize_messages(value.history)),
-        ("current_message", "本轮消息", serialize_message(value.current_message) if value.current_message else ""),
-        ("quoted_context", "引用资料", value.quoted_context),
+    current = value.current_message
+    current_text = "" if current is None else (
+        provider_message_text(current, compact=True) if for_api else _current_message(current)
+    )
+    for classification, title, original, injected in (
+        ("current_message", "本轮消息", serialize_message(current) if current is not None else "", current_text),
+        ("quoted_context", "引用资料", value.quoted_context, _quoted_context(value, for_api=for_api)),
     ):
-        if text:
+        if injected:
             items.append({"classification": classification, "source_type": "local_context", "title": title,
                           "retrieval_status": "succeeded", "selection_status": "selected",
-                          "original_text": text, "injected_text": text})
+                          "original_text": original, "injected_text": injected})
     return items

@@ -1,9 +1,11 @@
-const CACHE = "sienna-lucien-home-shell-v55";
+const CACHE = "sienna-lucien-home-shell-v12713473616902231659";
 const CACHE_PREFIX = "sienna-lucien-home-shell-";
-const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=1.0.0", "/caramel-home.js?v=1", "/app.css?v=146", "/app.js?v=182", "/mind-ui.js?v=10", "/voice-player.js?v=6", "/select-sheet.js?v=2", "/voice-settings.js?v=11", "/voice-tags.js?v=3", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=48", "/markdown.js?v=5", "/reading.js?v=73", "/summary-ui.js?v=7", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=68", "/icon-192.png", "/icon-512.png"];
+const SHELL = ["/", "/index.html", "/vendor/caramel-pudding/caramel-pudding.js?v=12713473616902231659", "/caramel-home.js?v=12713473616902231659", "/app.css?v=12713473616902231659", "/app.js?v=12713473616902231659", "/mind-ui.js?v=12713473616902231659", "/voice-player.js?v=12713473616902231659", "/select-sheet.js?v=12713473616902231659", "/voice-settings.js?v=12713473616902231659", "/voice-tags.js?v=12713473616902231659", "/vendor/nest-voice-captions/caption-core.mjs", "/memory-ui.js?v=12713473616902231659", "/markdown.js?v=12713473616902231659", "/reading.js?v=12713473616902231659", "/summary-ui.js?v=12713473616902231659", "/reading-note-babys-breath.png", "/reading-note-lily-of-the-valley.png", "/reading-note-forget-me-not.png", "/manifest.webmanifest?v=12713473616902231659", "/icon-192.png", "/icon-512.png"];
+
+const shellAssets = new Map(SHELL.map(path => [new URL(path, self.location.origin).pathname, path]));
 
 self.addEventListener("install", event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(path => new Request(path, { cache: "reload" })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener("activate", event => {
@@ -17,12 +19,23 @@ self.addEventListener("activate", event => {
 self.addEventListener("fetch", event => {
   const url = new URL(event.request.url);
   if (url.origin !== self.location.origin || url.pathname.startsWith("/relay/")) return;
+  if (event.request.method !== "GET") return;
   if (event.request.mode === "navigate") {
-    event.respondWith(fetch(event.request).catch(() => caches.open(CACHE).then(cache => cache.match("/index.html"))));
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      event.respondWith(fetch(event.request, { cache: "no-cache" })
+        .catch(() => caches.open(CACHE).then(cache => cache.match("/index.html"))));
+    }
     return;
   }
-  if (event.request.method === "GET") {
-    event.respondWith(caches.open(CACHE).then(cache => cache.match(event.request)).then(cached => cached || fetch(event.request)));
+  const shellAsset = shellAssets.get(url.pathname);
+  if (shellAsset === url.pathname + url.search && url.search) {
+    // A content-versioned URL is safe to serve from this build's shell.
+    event.respondWith(caches.open(CACHE).then(cache => cache.match(event.request))
+      .then(cached => cached || fetch(event.request, { cache: "no-cache" })));
+  } else if (shellAsset && (!url.search || /^\?v=\d{1,4}$/.test(url.search))) {
+    // Standalone modules can still import shared dependencies by their old short URLs.
+    event.respondWith(fetch(event.request, { cache: "no-cache" })
+      .catch(() => caches.open(CACHE).then(cache => cache.match(shellAsset))));
   }
 });
 

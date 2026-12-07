@@ -29,6 +29,11 @@ For interaction design or UI changes, consult `docs/interaction-patterns.md` whe
 - 保留必要的权限校验、隐私与数据安全、并发保护、防重复执行、资源消耗控制和真实行动反馈。不得将未执行的行动记为已完成。
 - 优先复用已有能力和模型调用，避免重复建设。发现实际问题后再针对性调整，不为假设中的问题预设大量硬性门控，也不因本原则启动无关模块的审计或重构。
 
+### PWA release assets
+
+- After any change to shipped frontend assets, run `python scripts/build_web_app.py` and commit the generated bundle and updated shell references. The build derives the frontend version, entry URLs, and Service Worker cache name from the shipped content. `python scripts/build_web_app.py --check` must pass before pushing or deploying.
+- Verify the frontend build matches the running backend release after deployment. Keep reload user-initiated, and retire only obsolete PWA shell caches. Preserve browser storage and private data, including chats, databases, uploads, and model settings.
+
 ## GitHub and release workflow
 
 1. Fetch the latest `origin/main` and create a temporary task branch from it.

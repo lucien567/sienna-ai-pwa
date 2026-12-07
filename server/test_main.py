@@ -136,9 +136,9 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
     async def test_real_pwa_files_are_public_with_expected_types_and_cache_headers(self):
         cases = {
             "/": ("index.html", "text/html", "no-cache"),
-            "/app.js": ("app.js", "text/javascript", "public, max-age=86400"),
-            "/mind-ui.js": ("mind-ui.js", "text/javascript", "public, max-age=86400"),
-            "/app.css": ("app.css", "text/css", "public, max-age=86400"),
+            "/app.js": ("app.js", "text/javascript", "no-cache"),
+            "/mind-ui.js": ("mind-ui.js", "text/javascript", "no-cache"),
+            "/app.css": ("app.css", "text/css", "no-cache"),
             "/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json", "no-cache"),
             "/icon-192.png": ("icon-192.png", "image/png", "public, max-age=86400"),
             "/icon-512.png": ("icon-512.png", "image/png", "public, max-age=86400"),
@@ -338,14 +338,17 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         asset_versions = {
             "app.js": re.search(r'src="app\.js\?v=(\d+)"', html),
             "app.css": re.search(r'href="app\.css\?v=(\d+)"', html),
-            "markdown.js": re.search(r'from "\./markdown\.js\?v=(\d+)"', source),
-            "reading.js": re.search(r'from "\./reading\.js\?v=(\d+)"', source),
+            "markdown.js": re.search(r'from "\./markdown\.js\?v=(\d+)"', script),
+            "reading.js": re.search(r'from "\./reading\.js\?v=(\d+)"', script),
         }
         for asset, match in asset_versions.items():
             with self.subTest(asset=asset):
                 self.assertIsNotNone(match)
                 self.assertIn(f'"/{asset}?v={match.group(1)}"', worker)
-        self.assertRegex(worker, r'const CACHE = "sienna-lucien-home-shell-v\d+"')
+        build = re.search(r'const FRONTEND_BUILD = "(\d+)";', script)[1]
+        self.assertIn(f'<meta name="sienna-frontend" content="{build}">', html)
+        self.assertIn(f'const CACHE = "sienna-lucien-home-shell-v{build}";', worker)
+        self.assertTrue(all(match[1] == build for match in asset_versions.values()))
         self.assertIn('"/reading-note-babys-breath.png"', worker)
         self.assertIn('"/reading-note-lily-of-the-valley.png"', worker)
         self.assertIn('"/reading-note-forget-me-not.png"', worker)

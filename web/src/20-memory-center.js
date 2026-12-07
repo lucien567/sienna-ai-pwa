@@ -745,7 +745,7 @@ function memoryReadableSummary(item) {
 }
 
 function renderMemoryInjectionDetail(record) {
-  const items=Array.isArray(record.items)?record.items:[];
+  const items = Array.isArray(record.items) ? record.items.filter(item => item.classification !== "conversation_history") : [];
   const native=record.memory_delivery_mode==="native_local"||items.some(x=>["core_memory","native_memory_recall","native_long_term_memory","application_context"].includes(x.classification));
   if(!native)return renderLegacyMemoryInjectionDetail(record);
   memoryDetailBody.replaceChildren();
@@ -784,7 +784,7 @@ function renderMemoryInjectionDetail(record) {
   addGroup("核心记忆",core,"本轮没有核心记忆快照。");
   addGroup("Breath 浮现",selected,recall?.retrieval_status==="empty"?"本轮没有相关记忆。":"未选入普通记忆或历史日志未记录。");
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
-  addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
+  addGroup("本轮消息、摘要与引用",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
   if(app.length)memoryDetailBody.append(...memoryRunStateSections(app));else memoryDetailBody.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));
   const post=memoryElement("details","mind-config-section");post.append(memoryCardSummary("回复之后 · Inside 与 Action"));

@@ -489,6 +489,26 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(turn, snapshots["application_context"]["original_text"])
         self.assertIn("意图#12", snapshots["application_context"]["injected_text"])
 
+    def test_diagnostic_snapshot_omits_history_and_uses_provider_formats(self):
+        from server.model_input import provider_message_text, serialize_turn_context
+
+        current = {"id": 42, "role": "user", "sender_id": "sienna", "conversation_id": "main",
+                   "created_at": "2026-12-05T12:38:49Z", "text": "本轮消息"}
+        history = {**current, "id": 41, "text": "近期会话原话"}
+        value = build_model_input(ProjectionResult(None, [history], current, "plain"), {
+            "quoted_context": "CLI 引用", "api_quoted_context": "API 引用",
+        })
+        full = serialize_model_input(value)
+        self.assertIn(history["text"], full)
+        for for_api, sent in ((False, full), (True, serialize_turn_context(value))):
+            snapshot = {item["classification"]: item["injected_text"] for item in context_items(value, for_api=for_api)}
+            self.assertNotIn("conversation_history", snapshot)
+            self.assertIn(snapshot["quoted_context"], sent)
+            if for_api:
+                self.assertEqual(snapshot["current_message"], provider_message_text(value.current_message, compact=True))
+            else:
+                self.assertIn(snapshot["current_message"], sent)
+
     def test_final_input_keeps_types_until_codex_serialization(self):
         projection = ProjectionResult(
             capsule={"items": [], "bridge": "unfinished"},

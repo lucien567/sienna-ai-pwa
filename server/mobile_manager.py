@@ -38,11 +38,14 @@ _LOCAL_SESSION_ID = re.compile(r"^[0-9a-f]{32}$")
 _HASH = re.compile(r"^[0-9a-f]{40,64}$")
 _WORKSPACE_DIRTY = "开发工作区有未提交修改，无法切换或清理："
 _DEPLOY_STAGES = {
-    "queued": "接收任务", "preflight": "检查发布条件", "fetch": "读取目标版本",
-    "database_backup": "检查并备份数据库", "service_stop": "停止服务",
-    "checkout": "切换代码", "dependencies": "准备依赖", "service_start": "启动服务",
-    "health": "检查服务健康", "restoring": "恢复旧版本",
+    "queued": "接收任务", "preflight": "检查", "fetch": "获取版本",
+    "database_backup": "备份数据库", "service_stop": "停止服务",
+    "checkout": "更新代码", "dependencies": "准备依赖", "service_start": "重启服务",
+    "health": "验证健康", "restoring": "恢复旧版本",
 }
+_MERGE_STAGES = {"check": "核对 PR", "merge": "合并并确认"}
+_SYNC_STAGES = {"check": "检查", "fetch": "获取 main", "sync": "同步", "verify": "验证"}
+_CLEANUP_STAGES = {"check": "核对", "clean": "清理并核验分支"}
 
 _PREVIEW_PHASES = {
     "check": ("正在检查预览条件…", "无法检查预览条件"),
@@ -350,15 +353,26 @@ class MobileManager:
         self.preview_path = self.state_dir / "preview.json"
         self.preview = self._read_json(self.preview_path, {"id": None, "status": "stopped"})
         old_job = self.state.get("job")
-        if old_job and old_job.get("status") == "running":
+        update = self.state.get("update") or {}
+        queued_update = (old_job and update.get("id") == old_job.get("id")
+                         and old_job.get("phase") == "queued")
+        if old_job and old_job.get("status") == "running" and not queued_update:
             self.state["job"] = _reconcile_job(old_job)
             self._save_state()
         interrupted = self.state.get("maintenance")
         if interrupted and interrupted.get("status") == "running":
             interrupted.update(status="interrupted", message="管理进程已重启，请刷新并确认操作结果。")
+            if interrupted.get("phase"):
+                interrupted["stages"][interrupted["phase"]] = "failed"
             _interrupt_cleanup_rows(interrupted)
             if interrupted.get("cleanup_id"):
                 self.state["cleanup"] = interrupted
+            if interrupted.get("kind"):
+                self.state.setdefault("operations", {})[interrupted["kind"]] = interrupted
+            self._save_state()
+        cleanup = self.state.get("operations", {}).get("cleanup", {})
+        if cleanup.get("status") == "confirm" and not cleanup.get("update_id"):
+            cleanup.update(status="interrupted", message="管理进程已重启，请重新核对清理清单。")
             self._save_state()
         self._start_preview_watchdog()
 
@@ -574,7 +588,8 @@ class MobileManager:
             return fallback
 
     def _save_state(self):
-        _atomic_write(self.state_path, self.state)
+        with self.job_lock:
+            _atomic_write(self.state_path, self.state)
 
     def _save_history(self):
         self.history = self.history[-HISTORY_LIMIT:]
@@ -664,7 +679,6 @@ class MobileManager:
         return commit
 
     def status(self):
-        job = self.state.get("job")
         history = [dict(item, rollback_commit=self._rollback_commit(item)) for item in self.history[-20:]]
         maintenance = self.state.get("maintenance")
         if maintenance and maintenance.get("status") == "failed" and maintenance.get("workspace"):
@@ -679,12 +693,30 @@ class MobileManager:
                         "上次操作因未提交修改中止。当前工作区已干净，可以重新同步。"
                     )
                     maintenance = {**maintenance, "message": message}
+        progress = self.progress()
+        if maintenance and maintenance.get("kind") and maintenance.get("id") == (
+            progress["operations"].get(maintenance["kind"], {}).get("id")
+        ):
+            progress["operations"] = {**progress["operations"], maintenance["kind"]: maintenance}
         return {
             "version": self._head(), "branch": self._branch(),
             "recent_commits": self._git("log", "-8", "--format=%H%x09%s").stdout.decode("utf-8", errors="replace").splitlines(),
-            "job": job, "history": history, "manager": "ready", "maintenance": maintenance,
+            "history": history, "manager": "ready", "maintenance": maintenance,
             "cleanup": self.state.get("cleanup"),
+            **progress,
         }
+
+    def progress(self):
+        state = self._read_json(self.state_path, {}) if hasattr(self, "state_path") else self.state
+        return {
+            "job": state.get("job"), "operations": state.get("operations", {}),
+            "update": state.get("update"), "main_commit": state.get("main_commit"),
+            "main_checked_at": state.get("main_checked_at"),
+        }
+
+    def _remember_main(self, commit):
+        self.state.update(main_commit=commit, main_checked_at=_now())
+        self._save_state()
 
     def targets(self):
         def read_github(read):
@@ -698,24 +730,30 @@ class MobileManager:
                     raise
                 return read(timeout=remaining)
 
-        targets = {"branches": [], "pull_requests": [], "target_errors": []}
-        try:
-            targets["branches"], targets["main_commit"] = read_github(self._remote_branches)
-        except RuntimeError as error:
-            targets["target_errors"].append(f"GitHub 分支读取失败：{error}")
-        try:
+        def read_pulls(*, timeout):
             args = [
                 "gh", "pr", "list", "--repo", self._github_repo(), "--state", "all",
                 "--json", "number,title,state,headRefName,headRefOid,baseRefName,isDraft,url", "--limit", "50",
             ]
-            result = read_github(lambda *, timeout: self._run(args, timeout=timeout))
+            result = self._run(args, timeout=timeout)
             prs = json.loads(result.stdout)
             if not isinstance(prs, list):
                 raise ValueError("Invalid GitHub PR response")
-            targets["pull_requests"] = prs
-        except (RuntimeError, ValueError) as error:
-            reason = str(error) if isinstance(error, RuntimeError) else "GitHub 返回的数据无法读取"
-            targets["target_errors"].append(f"GitHub PR 读取失败：{reason}")
+            return prs
+
+        targets = {"branches": [], "pull_requests": [], "target_errors": []}
+        with ThreadPoolExecutor(max_workers=2) as readers:
+            branches = readers.submit(read_github, self._remote_branches)
+            pulls = readers.submit(read_github, read_pulls)
+            try:
+                targets["branches"], targets["main_commit"] = branches.result()
+            except RuntimeError as error:
+                targets["target_errors"].append(f"GitHub 分支读取失败：{error}")
+            try:
+                targets["pull_requests"] = pulls.result()
+            except (RuntimeError, ValueError) as error:
+                reason = str(error) if isinstance(error, RuntimeError) else "GitHub 返回的数据无法读取"
+                targets["target_errors"].append(f"GitHub PR 读取失败：{reason}")
         return targets
 
     def _github_repo(self, cwd=None, *, push=False):
@@ -731,11 +769,18 @@ class MobileManager:
     def _deploy_busy(job):
         return job.get("status") == "running" or (job.get("manager_update") or {}).get("status") == "restarting"
 
-    def _begin_maintenance(self, label, **fields):
+    def _update_active(self):
+        return (self.state.get("update") or {}).get("status") in {"running", "confirm"}
+
+    def _begin_maintenance(self, label, *, kind=None, update_id=None, **fields):
         with self.job_lock:
-            if self.maintenance_active or self._deploy_busy(self.state.get("job") or {}):
+            if (self.maintenance_active or self._deploy_busy(self.state.get("job") or {})
+                    or (self._update_active() and update_id != self.state["update"]["id"])):
                 raise RuntimeError("已有版本管理任务正在运行，请稍后重试")
             feedback = {"status": "running", "message": f"正在{label}…", **fields}
+            if kind:
+                feedback.update(id=uuid.uuid4().hex, kind=kind, update_id=update_id, stages={})
+                self.state.setdefault("operations", {})[kind] = feedback
             self.state["maintenance"] = feedback
             if feedback.get("cleanup_id"):
                 self.state["cleanup"] = feedback
@@ -744,9 +789,9 @@ class MobileManager:
             return feedback
 
     @contextmanager
-    def _version_maintenance(self, label, *, feedback=None, workspace=False):
+    def _version_maintenance(self, label, *, feedback=None, workspace=False, kind=None, update_id=None):
         if feedback is None:
-            feedback = self._begin_maintenance(label, workspace=workspace)
+            feedback = self._begin_maintenance(label, workspace=workspace, kind=kind, update_id=update_id)
         try:
             # A preview can hold this lock while doing network and startup work.
             if not self.lock.acquire(timeout=5):
@@ -757,14 +802,28 @@ class MobileManager:
                 self.lock.release()
             feedback.setdefault("result", "completed")
             feedback["status"] = feedback["result"]
+            self._finish_operation_stage(feedback, feedback["status"])
         except Exception as error:
-            feedback.update(status="failed", message=f"{label}失败：{error}" if isinstance(error, RuntimeError) else f"{label}失败")
+            feedback.update(status="failed", message=f"{label}失败：{error}" if isinstance(error, (RuntimeError, ValueError)) else f"{label}失败")
+            self._finish_operation_stage(feedback, "failed")
             _interrupt_cleanup_rows(feedback)
             raise
         finally:
             with self.job_lock:
                 self.maintenance_active = False
                 self._save_state()
+
+    @staticmethod
+    def _finish_operation_stage(feedback, result):
+        phase = feedback.get("phase")
+        if phase and feedback["stages"][phase] == "running":
+            feedback["stages"][phase] = "failed" if result == "failed" else "completed"
+
+    def _operation_phase(self, feedback, labels, phase):
+        self._finish_operation_stage(feedback, "completed")
+        feedback.update(phase=phase, stage_labels=labels)
+        feedback.setdefault("stages", {})[phase] = "running"
+        self._save_state()
 
     def _pull_details(self, number, expected):
         number = validate_target({"kind": "pr", "number": number})["number"]
@@ -781,19 +840,22 @@ class MobileManager:
         return repo, path, pr
 
     def merge_pull(self, number, expected):
-        with self._version_maintenance("合并 PR") as feedback:
+        with self._version_maintenance("合并 PR", kind="merge") as feedback:
+            self._operation_phase(feedback, _MERGE_STAGES, "check")
             _, path, pr = self._pull_details(number, expected)
             if pr.get("state") != "open" or pr.get("draft"):
                 raise RuntimeError("只能合并已准备好且仍开放的 PR")
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise RuntimeError("GitHub 尚未确认可合并，可能有冲突、检查未通过或权限限制；请刷新重试或交给 Agent 处理")
+            self._operation_phase(feedback, _MERGE_STAGES, "merge")
             result = self._run(["gh", "api", "--method", "PUT", path + "/merge",
                                 "-f", f"sha={expected}", "-f", "merge_method=merge"], timeout=60)
             merged = json.loads(result.stdout)
             if merged.get("merged") is not True:
                 raise RuntimeError("GitHub 未确认合并成功，请刷新 PR 状态")
             result = {"ok": True, "commit": merged.get("sha"), "message": f"PR #{number} 已在 GitHub 合并；正式小家尚未部署。"}
-            feedback["message"] = result["message"]
+            feedback.update(message=result["message"], number=number)
+            self._remember_main(result["commit"])
             return result
 
     def _workspace_changes(self, source):
@@ -822,17 +884,41 @@ class MobileManager:
     def _is_ancestor(self, source, revision, main):
         return self._git("merge-base", "--is-ancestor", revision, main, cwd=source, allow_failure=True).returncode == 0
 
-    def sync_workspace(self, source_path):
-        with self._version_maintenance("同步开发工作区", workspace=True) as feedback:
+    def sync_workspace(self, source_path, *, main=None, update_id=None, feedback=None):
+        with self._version_maintenance("同步开发工作区", workspace=True, kind="sync",
+                                       update_id=update_id, feedback=feedback) as feedback:
+            self._operation_phase(feedback, _SYNC_STAGES, "check")
+            if update_id and (self._head() != main or not self._wait_health()
+                              or (self._frontend_build() and not self._running_release_matches(main))):
+                raise RuntimeError("无法确认正式服务运行在本次部署的 main")
             source = self._shared_checkout(source_path)
-            main = self._fetch_main(source)
+            self._operation_phase(feedback, _SYNC_STAGES, "fetch")
+            if main is None:
+                main = self._fetch_main(source)
+                self._remember_main(main)
+            else:
+                # Import the exact commit already fetched and verified by the formal checkout.
+                tracking = self._git("rev-parse", "--verify", "refs/remotes/origin/main", cwd=source, allow_failure=True)
+                old_main = tracking.stdout.decode("ascii").strip()
+                if old_main != main:
+                    self._git("fetch", "--no-tags", "--no-write-fetch-head", str(self.root), main, cwd=source, timeout=120)
+                    if old_main and not self._is_ancestor(source, old_main, main):
+                        raise RuntimeError("开发工作区已看到不同的 GitHub main，请重新获取最新版本")
+                    self._git("update-ref", "refs/remotes/origin/main", main, old_main or "0" * len(main), cwd=source)
+            self._operation_phase(feedback, _SYNC_STAGES, "sync")
+            changed = self._workspace_changes(source)
+            if changed:
+                raise RuntimeError(f"{_WORKSPACE_DIRTY}\n{changed}")
             head_branch = self._git("symbolic-ref", "--quiet", "HEAD", cwd=source, allow_failure=True)
             if head_branch.returncode not in (0, 1):
                 raise RuntimeError("无法确认当前开发分支")
             if head_branch.returncode == 1 and not self._is_ancestor(source, "HEAD", main):
                 raise RuntimeError("当前处于游离 HEAD，且有独立提交。请先为这些提交创建分支。")
             local_main = self._git("show-ref", "--verify", "--quiet", "refs/heads/main", cwd=source, allow_failure=True)
-            if local_main.returncode == 0:
+            actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
+            if head_branch.stdout.strip() == b"refs/heads/main" and actual == main:
+                feedback.update(result="skipped", message=f"开发工作区已是 main {main[:12]}。")
+            elif local_main.returncode == 0:
                 if not self._is_ancestor(source, "refs/heads/main", main):
                     raise RuntimeError("本地 main 存在独立提交，已保留")
                 self._git("checkout", "--no-overwrite-ignore", "main", cwd=source)
@@ -841,12 +927,14 @@ class MobileManager:
                 self._git("checkout", "--no-overwrite-ignore", "-b", "main", main, cwd=source)
             else:
                 raise RuntimeError("无法确认本地 main 状态")
+            self._operation_phase(feedback, _SYNC_STAGES, "verify")
             actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode("ascii").strip()
-            if actual != main or not checkout_is_clean(source):
+            branch = self._git("symbolic-ref", "--quiet", "HEAD", cwd=source, allow_failure=True)
+            if actual != main or branch.stdout.strip() != b"refs/heads/main" or not checkout_is_clean(source):
                 raise RuntimeError("开发工作区同步未通过验证")
-            result = {"ok": True, "commit": main, "message": f"开发工作区已同步 main {main[:12]}，原有分支和文件未删除。"}
-            feedback["message"] = result["message"]
-            return result
+            if feedback.get("result") != "skipped":
+                feedback["message"] = f"开发工作区已同步 main {main[:12]}。"
+            return {"ok": True, "commit": main, "message": feedback["message"]}
 
     def cleanup_pull(self, number, expected, source_path):
         with self._version_maintenance("清理已合并分支", workspace=True) as feedback:
@@ -908,7 +996,9 @@ class MobileManager:
         actual = self._git("rev-parse", "HEAD", cwd=source).stdout.decode().strip()
         if not main or branch.stdout.strip() != b"refs/heads/main" or actual != main or self._head() != main:
             raise RuntimeError("请先部署最新 main 并同步开发工作区")
-        if not _health_probe(f"http://127.0.0.1:{self.port}"):
+        if not _health_probe(f"http://127.0.0.1:{self.port}") or (
+            self._frontend_build() and not self._running_release_matches(main)
+        ):
             raise RuntimeError("正式服务健康检查未通过")
         local = dict(
             (ref, sha) for ref, sha in (line.split() for line in self._git(
@@ -919,6 +1009,10 @@ class MobileManager:
             line.removeprefix("branch ") for line in self._git("worktree", "list", "--porcelain", cwd=source)
             .stdout.decode().splitlines() if line.startswith("branch ")
         }
+        existing_refs = local.keys() | remote.keys()
+        if not any(ref not in occupied and ref.lower() not in {"refs/heads/main", "refs/heads/master"}
+                   for ref in existing_refs):
+            return source, [], existing_refs
         pages = json.loads(self._run([
             "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=all&per_page=100",
         ], timeout=60).stdout)
@@ -938,13 +1032,21 @@ class MobileManager:
                     or (ref in local and not self._is_ancestor(source, local[ref], main))):
                 continue
             candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref)}
-        return source, sorted(candidates.values(), key=lambda item: item["name"]), local.keys() | remote.keys()
+        return source, sorted(candidates.values(), key=lambda item: item["name"]), existing_refs
 
-    def plan_cleanup(self, source_path):
-        source, branches, _ = self._cleanup_candidates(source_path)
-        plan = {"plan_id": uuid.uuid4().hex, "branches": branches}
-        with self.job_lock:
-            self.cleanup_confirmation = (source, time.monotonic() + 300, plan)
+    def plan_cleanup(self, source_path, *, update_id=None):
+        with self._version_maintenance("核对已合并分支", kind="cleanup", workspace=True,
+                                       update_id=update_id) as feedback:
+            self._operation_phase(feedback, _CLEANUP_STAGES, "check")
+            source, branches, _ = self._cleanup_candidates(source_path)
+            plan = {"plan_id": uuid.uuid4().hex, "branches": branches}
+            if branches:
+                feedback.update(result="confirm", message="等待确认清理清单。")
+                if update_id is None:
+                    with self.job_lock:
+                        self.cleanup_confirmation = (source, time.monotonic() + 300, plan)
+            else:
+                feedback.update(result="skipped", message="没有符合清理条件的分支。")
         return plan
 
     def enqueue_cleanup(self, source_path, plan_id):
@@ -956,21 +1058,37 @@ class MobileManager:
             _, _, plan = confirmation
             if not plan["branches"]:
                 raise RuntimeError("没有符合条件的分支")
-            feedback = self._begin_maintenance(
-                "清理已合并分支", workspace=True, cleanup_id=plan_id,
-                branches=[{"name": branch["name"], "status": "waiting"} for branch in plan["branches"]],
-            )
+            feedback = self._begin_cleanup(plan)
             self.cleanup_confirmation = None
         task = self._schedule_deployment(self._cleanup_confirmed, source_path, plan["branches"], feedback)
         self.tasks.add(task)
         task.add_done_callback(self.tasks.discard)
         return {"message": "已接受清理任务，正在重新检查确认清单。", "cleanup_id": plan_id}
 
+    def cancel_cleanup(self, plan_id):
+        with self.job_lock:
+            confirmation = self.cleanup_confirmation
+            if confirmation and confirmation[2]["plan_id"] == plan_id:
+                self.cleanup_confirmation = None
+                feedback = self.state.get("operations", {}).get("cleanup", {})
+                if feedback.get("status") == "confirm" and not feedback.get("update_id"):
+                    feedback.update(status="skipped", message="已取消清理。")
+                    self._save_state()
+        return {"message": "已取消清理。"}
+
+    def _begin_cleanup(self, plan, *, update_id=None):
+        return self._begin_maintenance(
+            "清理已合并分支", kind="cleanup", update_id=update_id, workspace=True, cleanup_id=plan["plan_id"],
+            branches=[{"name": branch["name"], "status": "waiting"} for branch in plan["branches"]],
+        )
+
     def _cleanup_confirmed(self, source_path, confirmed, feedback):
         try:
             with self._version_maintenance("清理已合并分支", feedback=feedback):
+                self._operation_phase(feedback, _CLEANUP_STAGES, "check")
                 source, eligible, existing_refs = self._cleanup_candidates(source_path)
                 current = {item["name"]: item for item in eligible}
+                self._operation_phase(feedback, _CLEANUP_STAGES, "clean")
                 completed = 0
                 for reviewed, row in zip(confirmed, feedback["branches"]):
                     name = reviewed["name"]
@@ -1014,10 +1132,10 @@ class MobileManager:
             logging.getLogger(__name__).exception("Confirmed branch cleanup failed")
 
     @staticmethod
-    def _schedule_deployment(operation, *args):
+    def _schedule_deployment(operation, *args, **kwargs):
         loop = asyncio.get_running_loop()
         executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="mobile-deploy")
-        task = loop.run_in_executor(executor, operation, *args)
+        task = loop.run_in_executor(executor, lambda: operation(*args, **kwargs))
         task.add_done_callback(lambda _: executor.shutdown(wait=False))
         return task
 
@@ -1031,19 +1149,125 @@ class MobileManager:
 
         task.add_done_callback(on_finished)
 
+    def enqueue_sync(self, source_path):
+        feedback = self._begin_maintenance("同步开发工作区", kind="sync", workspace=True)
+        def sync():
+            try:
+                self.sync_workspace(source_path, feedback=feedback)
+            except Exception:
+                logging.getLogger(__name__).exception("Workspace synchronization failed")
+
+        task = self._schedule_deployment(sync)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
+        return {"message": feedback["message"]}
+
+    def enqueue_main_update(self, source_path):
+        source = self.local_source(source_path)
+        with self.job_lock:
+            if self._update_active() or self.maintenance_active or self._deploy_busy(self.state.get("job") or {}):
+                raise RuntimeError("已有版本管理任务正在运行")
+            job = self._new_deployment({"kind": "branch", "name": "main"}, "正在获取最新 main。")
+            update = {"id": job["id"], "source": str(source), "status": "running", "phase": "deploy"}
+            operations = self.state.setdefault("operations", {})
+            operations.pop("sync", None)
+            operations.pop("cleanup", None)
+            self.state.pop("cleanup", None)
+            self.cleanup_confirmation = None
+            self.state.update(job=job, update=update)
+            self._save_state()
+        self.resume_main_update()
+        return {"message": job["message"]}
+
+    def resume_main_update(self):
+        update = self.state.get("update") or {}
+        if update.get("status") != "running":
+            return
+        task = self._schedule_deployment(self._run_main_update, update)
+        self._track_deployment(task, update["id"])
+
+    def _run_main_update(self, update):
+        try:
+            if update["phase"] == "deploy":
+                job = self.state["job"]
+                if job["id"] != update["id"]:
+                    raise RuntimeError("无法确认本次更新的部署结果")
+                if job["status"] == "running" and job["phase"] == "queued":
+                    with self.lock:
+                        self._deploy(job["id"], job["target"], None)
+                reload_status = (job.get("manager_update") or {}).get("status")
+                if reload_status == "restarting":
+                    return  # The completion callback reloads the manager before synchronization.
+                if reload_status == "failed":
+                    raise RuntimeError(job["manager_update"]["message"])
+                if job["status"] not in {"completed", "skipped"}:
+                    raise RuntimeError(job["message"])
+                update.update(phase="sync", main=job["target_commit"])
+                self._save_state()
+            if update["phase"] == "sync":
+                synced = self.state.get("operations", {}).get("sync", {})
+                if synced.get("update_id") != update["id"] or synced["status"] not in {"completed", "skipped"}:
+                    self.sync_workspace(update["source"], main=update["main"], update_id=update["id"])
+                update["phase"] = "plan"
+                self._save_state()
+            if update["phase"] == "plan":
+                plan = self.plan_cleanup(update["source"], update_id=update["id"])
+                if plan["branches"]:
+                    update.update(status="confirm", plan=plan)
+                else:
+                    update.update(status="completed")
+            elif update["phase"] == "clean":
+                feedback = self.state.get("cleanup") or {}
+                if feedback.get("cleanup_id") != update["plan"]["plan_id"] or feedback.get("status") != "completed":
+                    raise RuntimeError(feedback.get("message") or "清理中断，请重新核对分支清单")
+                update.update(status="completed")
+        except Exception as error:
+            message = str(error) if isinstance(error, (RuntimeError, ValueError)) else "版本管理任务遇到未预期错误"
+            update.update(status="failed", message=message)
+            logging.getLogger(__name__).exception("Main update failed during %s", update["phase"])
+        finally:
+            self._save_state()
+
+    def decide_main_cleanup(self, source_path, plan_id, *, confirm):
+        with self.job_lock:
+            update = self.state.get("update") or {}
+            plan = update.get("plan") or {}
+            if update.get("status") != "confirm" or plan_id != plan.get("plan_id"):
+                raise RuntimeError("清理清单已失效，请刷新任务状态")
+            if confirm:
+                if str(self.local_source(source_path)) != update["source"]:
+                    raise RuntimeError("开发工作区配置已变化，请取消本次清理")
+                feedback = self._begin_cleanup(plan, update_id=update["id"])
+                update.update(status="running", phase="clean")
+            else:
+                self.state["operations"]["cleanup"].update(status="skipped", message="已取消清理。")
+                update.update(status="cancelled", phase="plan")
+            self._save_state()
+        if confirm:
+            def clean():
+                self._cleanup_confirmed(source_path, plan["branches"], feedback)
+                self._run_main_update(update)
+
+            task = self._schedule_deployment(clean)
+            self.tasks.add(task)
+            task.add_done_callback(self.tasks.discard)
+        return {"message": feedback["message"] if confirm else "已取消清理。"}
+
+    @staticmethod
+    def _new_deployment(target, message):
+        return {
+            "id": uuid.uuid4().hex, "status": "running", "phase": "queued", "message": message,
+            "target": target, "started_at": _now(), "updated_at": _now(), "stages": {"queued": "running"},
+            "stage_labels": {key: label for key, label in _DEPLOY_STAGES.items() if key != "restoring"},
+        }
+
     def enqueue(self, target: dict):
         normalized = validate_target(target)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or self._deploy_busy(current):
+            if self._update_active() or self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
-            job = {
-                "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
-                "message": "部署任务已排队。", "target": normalized,
-                "started_at": _now(), "updated_at": _now(),
-            }
-            job.update(stages={"queued": "running"},
-                       stage_labels={key: label for key, label in _DEPLOY_STAGES.items() if key != "restoring"})
+            job = self._new_deployment(normalized, "部署任务已排队。")
             self.state["job"] = job
             self._save_state()
             task = self._schedule_deployment(self._deploy, job["id"], normalized, None)
@@ -1079,7 +1303,7 @@ class MobileManager:
         source = self.local_source(source_path)
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or self._deploy_busy(current):
+            if self._update_active() or self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
             job = {
                 "id": uuid.uuid4().hex, "status": "running", "phase": "queued",
@@ -1226,6 +1450,25 @@ class MobileManager:
                    str(self.root / "requirements.txt"), "-r", str(self.root / "requirements-reading-mcp.txt")],
                   timeout=900)
 
+    def _frontend_build(self):
+        entry = self.root / "web" / "index.html"
+        if entry.is_file():
+            return re.search(r'<meta name="sienna-frontend" content="(\d+)">', entry.read_text(encoding="utf-8"))
+        return None
+
+    def _running_release_matches(self, commit):
+        build = self._frontend_build()
+        if not build:
+            return _health_probe(f"http://127.0.0.1:{self.port}")
+        url = f"http://127.0.0.1:{self.port}"
+        request = urllib.request.Request(url + "/relay/app/frontend-version", headers={"Sec-Fetch-Site": "same-origin"})
+        try:
+            with urllib.request.urlopen(request, timeout=3) as response:
+                release = json.load(response)
+                return release == {"frontend": build[1], "backend": commit}
+        except (OSError, ValueError):
+            return False
+
     def _record_history(self, job):
         entry = {key: job.get(key) for key in (
             "id", "status", "target", "previous_commit", "deployed_commit", "database_backup", "local_base_commit",
@@ -1278,12 +1521,13 @@ class MobileManager:
         with self.job_lock:
             job = self.state.get("job") or {}
             if (
-                job.get("id") != job_id or job.get("status") != "completed"
+                job.get("id") != job_id or job.get("status") not in {"completed", "skipped"}
                 or (job.get("manager_update") or {}).get("status") != "restarting"
             ):
                 return
             if not self.lock.acquire(blocking=False):
                 self._set_manager_update_result(job, "failed", "预览操作仍在运行，版本管理服务暂未更新。")
+                self.resume_main_update()
                 return
             try:
                 # Keep the PID and the PRoot session that owns the PWA supervisor.
@@ -1293,6 +1537,7 @@ class MobileManager:
                 ])
             except OSError:
                 self._set_manager_update_result(job, "failed", "版本管理服务重启失败，当前服务仍在线。")
+                self.resume_main_update()
             finally:
                 self.lock.release()
 
@@ -1323,6 +1568,17 @@ class MobileManager:
             self._set_phase(job_id, stage, "正在读取目标版本。")
             target_commit = self._resolve_target(target, source)
             self._update_job(job_id, target_commit=target_commit)
+            if target == {"kind": "branch", "name": "main"}:
+                self._remember_main(target_commit)
+                if previous == target_commit and _health_probe(f"http://127.0.0.1:{self.port}") and (
+                    not self._frontend_build() or self._running_release_matches(target_commit)
+                ):
+                    self._set_phase(job_id, "complete", "正式服务已是最新 main。")
+                    update = self._prepare_manager_update()
+                    if update:
+                        job["manager_update"] = update
+                    self._update_job(job_id, status="skipped", deployed_commit=target_commit)
+                    return
             if target["kind"] == "local":
                 base = self._local_deploy_base(previous, source)
                 if self._git("merge-base", "--is-ancestor", base, target_commit, allow_failure=True).returncode:
@@ -1341,6 +1597,11 @@ class MobileManager:
             stage = "checkout"
             self._set_phase(job_id, stage, "正在切换代码版本。")
             self._git("checkout", "--detach", target_commit, timeout=60)
+            if self._frontend_build():
+                try:
+                    self._run([self.python, "scripts/build_web_app.py", "--check"], timeout=30)
+                except RuntimeError as error:
+                    raise RuntimeError(f"前端构建和缓存版本校验未通过：{error}") from error
             stage = "dependencies"
             self._set_phase(job_id, stage, "正在准备 Python 依赖。")
             self._install_dependencies()
@@ -1351,6 +1612,8 @@ class MobileManager:
             self._set_phase(job_id, stage, "正在检查新版本服务。")
             if not self._wait_health():
                 raise RuntimeError(f"新版本在 {self.service_timeout} 秒内未通过健康检查")
+            if self._frontend_build() and not self._running_release_matches(target_commit):
+                raise RuntimeError("正式服务返回的前端构建和后端提交与部署目标不一致")
             self._set_phase(job_id, "complete", "部署完成。")
             update = self._prepare_manager_update()
             job = self.state["job"]
@@ -1395,7 +1658,7 @@ class MobileManager:
     def _enqueue_commit(self, commit):
         with self.job_lock:
             current = self.state.get("job") or {}
-            if self.maintenance_active or self._deploy_busy(current):
+            if self._update_active() or self.maintenance_active or self._deploy_busy(current):
                 raise RuntimeError("已有版本管理任务正在运行")
             job = {"id": uuid.uuid4().hex, "status": "running", "phase": "queued",
                    "message": "版本回退任务已排队。", "target": {"kind": "rollback", "commit": commit},
@@ -1459,11 +1722,13 @@ async def recover_if_needed():
     manager._finish_manager_update()
     job = manager.state.get("job") or {}
     if job.get("status") != "recovery_required":
+        manager.resume_main_update()
         return
     if not job.get("previous_commit") or job.get("phase") in {"queued", "preflight", "fetch", "database_backup"}:
         job.update(status="failed", message="管理进程重启，发布中断。", updated_at=_now())
         manager._record_history(job)
         manager._save_state()
+        manager.resume_main_update()
         return
 
     def recover():
@@ -1483,6 +1748,7 @@ async def recover_if_needed():
     task = manager._schedule_deployment(recover)
     manager.tasks.add(task)
     task.add_done_callback(manager.tasks.discard)
+    task.add_done_callback(lambda _: manager.resume_main_update())
 
 
 @app.get("/health")
@@ -1506,6 +1772,11 @@ async def targets():
         raise HTTPException(503, str(error)) from None
 
 
+@app.get("/progress")
+async def progress():
+    return manager.progress()
+
+
 @app.post("/merge")
 async def merge_pull(body: PullVersionRequest):
     try:
@@ -1517,8 +1788,32 @@ async def merge_pull(body: PullVersionRequest):
 @app.post("/workspace/sync")
 async def sync_workspace(body: SharedWorkspaceRequest):
     try:
-        return await asyncio.to_thread(manager.sync_workspace, body.source_path)
+        return manager.enqueue_sync(body.source_path)
     except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/update-main")
+async def update_main(body: SharedWorkspaceRequest):
+    try:
+        return manager.enqueue_main_update(body.source_path)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/update-main/confirm")
+async def confirm_main_cleanup(body: WorkspaceCleanupConfirmation):
+    try:
+        return manager.decide_main_cleanup(body.source_path, body.plan_id, confirm=True)
+    except (ValueError, RuntimeError) as error:
+        raise HTTPException(409, str(error)) from None
+
+
+@app.post("/update-main/cancel")
+async def cancel_main_cleanup(body: CleanupConfirmation):
+    try:
+        return manager.decide_main_cleanup(None, body.plan_id, confirm=False)
+    except RuntimeError as error:
         raise HTTPException(409, str(error)) from None
 
 
@@ -1544,6 +1839,11 @@ async def cleanup_confirm(body: WorkspaceCleanupConfirmation):
         return manager.enqueue_cleanup(body.source_path, body.plan_id)
     except (ValueError, RuntimeError) as error:
         raise HTTPException(409, str(error)) from None
+
+
+@app.post("/workspace/cleanup/cancel")
+async def cleanup_cancel(body: CleanupConfirmation):
+    return manager.cancel_cleanup(body.plan_id)
 
 
 @app.get("/preview")
@@ -1623,7 +1923,8 @@ def mobile_manager_router(home_dir=None, workroom=None):
         except (OSError, ValueError):
             return False
         operation = state.get("maintenance") or {}
-        return operation.get("workspace") and operation.get("status") == "running"
+        return ((state.get("update") or {}).get("status") == "running"
+                or (operation.get("workspace") and operation.get("status") == "running"))
 
     if workroom is not None:
         workroom.workspace_busy = workspace_busy
@@ -1678,6 +1979,11 @@ def mobile_manager_router(home_dir=None, workroom=None):
             return {"branches": [], "pull_requests": [], "preview": True}
         return await proxy("GET", "/targets")
 
+    @router.get("/progress")
+    async def get_progress():
+        require_formal_version()
+        return await proxy("GET", "/progress")
+
     def require_formal_version():
         if os.environ.get("SIENNA_PREVIEW_ACTIVITY_FILE"):
             raise HTTPException(403, "隔离预览不能修改正式仓库")
@@ -1704,6 +2010,19 @@ def mobile_manager_router(home_dir=None, workroom=None):
     async def post_workspace_sync():
         return await maintain_workspace("/workspace/sync", {})
 
+    @router.post("/update-main")
+    async def post_update_main():
+        return await maintain_workspace("/update-main", {})
+
+    @router.post("/update-main/confirm")
+    async def post_confirm_main_cleanup(body: CleanupConfirmation):
+        return await maintain_workspace("/update-main/confirm", body.model_dump())
+
+    @router.post("/update-main/cancel")
+    async def post_cancel_main_cleanup(body: CleanupConfirmation):
+        require_formal_version()
+        return await proxy("POST", "/update-main/cancel", body.model_dump())
+
     @router.post("/workspace/cleanup")
     async def post_workspace_cleanup(body: PullVersionRequest):
         return await maintain_workspace("/workspace/cleanup", body.model_dump())
@@ -1715,6 +2034,11 @@ def mobile_manager_router(home_dir=None, workroom=None):
     @router.post("/workspace/cleanup/confirm")
     async def post_cleanup_confirm(body: CleanupConfirmation):
         return await maintain_workspace("/workspace/cleanup/confirm", body.model_dump())
+
+    @router.post("/workspace/cleanup/cancel")
+    async def post_cleanup_cancel(body: CleanupConfirmation):
+        require_formal_version()
+        return await proxy("POST", "/workspace/cleanup/cancel", body.model_dump())
 
     @router.get("/preview")
     async def get_preview_status():
