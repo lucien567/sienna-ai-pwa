@@ -635,7 +635,8 @@ test("native detail uses core/Breath and separates post-reply evidence", () => {
   ui.context.renderMemoryInjectionDetail({
     memory_delivery_mode:"native_local",provider_status:"succeeded",request_status:"attempted",
     items:[{classification:"core_memory",selection_status:"selected",title:"核心记忆 #1",injected_text:"核心正文"},
-      {classification:"native_memory_recall",retrieval_status:"empty"}],
+      {classification:"native_memory_recall",retrieval_status:"empty"},
+      {classification:"conversation_history",title:"近期会话原话",selection_status:"selected",injected_text:"不展示的近期原话"}],
     post_reply:{inside:[],receipts:[]}
   });
   const labels=ui.elements.map(x=>x.textContent).filter(Boolean);
@@ -643,6 +644,8 @@ test("native detail uses core/Breath and separates post-reply evidence", () => {
   assert.ok(labels.includes("Breath 浮现"));
   assert.ok(labels.includes("回复之后 · Inside 与 Action"));
   assert.ok(!labels.includes("心潮"));
+  assert.ok(!labels.includes("近期会话原话"));
+  assert.ok(!ui.textBlocks.some(block => block.text === "不展示的近期原话"));
 });
 
 

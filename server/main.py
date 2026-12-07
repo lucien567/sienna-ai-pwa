@@ -10,6 +10,7 @@ import json
 import io
 import re
 import sqlite3
+import subprocess
 import tempfile
 from datetime import datetime, timezone
 from functools import partial
@@ -78,6 +79,21 @@ from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
+
+
+def _frontend_release() -> dict:
+    html = (_ROOT / "web" / "index.html").read_text(encoding="utf-8")
+    build = re.search(r'<meta name="sienna-frontend" content="(\d+)">', html)
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=_ROOT, text=True, stderr=subprocess.DEVNULL, timeout=3,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+    return {"frontend": build[1] if build else None, "backend": commit}
+
+
+_FRONTEND_RELEASE = _frontend_release()
 _DATA_ROOT = Path(os.environ.get("SIENNA_DATA_DIR") or _ROOT / "backend")
 _MOBILE_PORT = os.environ.get("SIENNA_MOBILE_LOCAL_PORT", "")
 mobile_notifications = (
@@ -96,13 +112,19 @@ class PwaStaticFiles(StaticFiles):
         if response.status_code == 200:
             response.headers["Cache-Control"] = (
                 "no-cache"
-                if path in {"", ".", "index.html", "sw.js", "manifest.webmanifest", "workroom"} or path.startswith("workroom/")
+                if (path in {"", ".", "index.html", "manifest.webmanifest", "workroom"}
+                    or path.startswith("workroom/") or Path(path).suffix in {".js", ".mjs", ".css"})
                 else "public, max-age=86400"
             )
         return response
 
 
 app = FastAPI(title="Sienna × Lucien Home")
+
+
+@app.get("/relay/app/frontend-version")
+async def frontend_version():
+    return JSONResponse(_FRONTEND_RELEASE, headers={"Cache-Control": "no-store"})
 
 
 @app.middleware("http")

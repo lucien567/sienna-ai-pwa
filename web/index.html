@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="sienna-frontend" content="12713473616902231659">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=68">
+  <link rel="manifest" href="manifest.webmanifest?v=12713473616902231659">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=146">
+  <link rel="stylesheet" href="app.css?v=12713473616902231659">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -127,50 +128,54 @@
             </div>
             <div class="version-sync">
               <p id="githubSyncStatus" class="version-note" role="status">正在检查 GitHub…</p>
-              <button id="checkUpdates" type="button" class="secondary-button">刷新 GitHub</button>
+              <button id="checkUpdates" type="button" class="secondary-button">刷新版本</button>
+              <p id="frontendVersionStatus" class="version-note" role="status"></p>
+              <button id="refreshFrontend" type="button" hidden>刷新并加载新版</button>
             </div>
           </div>
-          <p id="updateStatus" class="version-note version-status" role="status"></p>
-          <details id="deploymentProgress" class="version-card version-category" hidden>
-            <summary>部署进度</summary>
-            <progress id="deploymentProgressBar" aria-label="已完成的部署阶段"></progress>
-            <ol id="deploymentStages" class="deployment-stages"></ol>
-          </details>
-          <p id="maintenanceStatus" class="version-note version-status" role="status"></p>
-          <div class="version-card version-group">
-            <details class="version-category">
-              <summary><span>待验收 PR</span><span id="versionPullCount" class="version-note"></span></summary>
-              <label for="updatePull" class="visually-hidden">选择 PR</label>
-              <select id="updatePull" data-picker-limit="5"></select>
-              <div class="version-actions version-pr-actions">
-                <button id="mergeUpdate" type="button" disabled>合并 PR</button>
-              </div>
-            </details>
-            <div class="version-actions">
-              <button id="previewUpdate" type="button" class="secondary-button" disabled>预览所选版本</button>
-              <button id="deployUpdate" type="button" class="secondary-button" disabled>部署所选版本</button>
+          <section class="version-card version-controls" aria-labelledby="versionPullTitle">
+            <h2 id="versionPullTitle">待验收 PR <span id="versionPullCount" class="version-note"></span></h2>
+            <label for="updatePull" class="visually-hidden">选择 PR</label>
+            <select id="updatePull" data-picker-limit="5"></select>
+            <div class="version-actions version-pr-actions">
+              <button id="previewUpdate" type="button" disabled>预览</button>
+              <button id="deployUpdate" type="button" disabled>试用部署</button>
+              <button id="mergeUpdate" type="button" disabled>合并 PR</button>
             </div>
+          </section>
+          <section class="version-card version-controls" aria-labelledby="versionMainTitle">
+            <h2 id="versionMainTitle">正式更新</h2>
+            <button id="updateMain" type="button" disabled>一键更新至最新 main</button>
             <div class="version-actions version-main-actions">
-              <button id="deployMain" type="button" disabled>部署最新 main</button>
-              <button id="syncWorkspace" type="button" disabled>同步开发工作区</button>
+              <button id="deployMain" type="button" disabled>部署 main</button>
+              <button id="syncWorkspace" type="button" disabled>同步工作区</button>
+              <button id="cleanupUpdate" type="button" disabled>清理分支</button>
             </div>
-            <div class="version-actions">
-              <button id="cleanupUpdate" type="button" disabled>清理已合并分支</button>
+          </section>
+          <section class="version-card version-controls" aria-labelledby="versionProgressTitle">
+            <h2 id="versionProgressTitle">运行进度</h2>
+            <p id="updateStatus" class="version-note version-status" role="status"></p>
+            <p id="mainUpdateStatus" class="version-note version-status" role="status"></p>
+            <div id="mainCleanupDecision" class="version-actions" hidden>
+              <button id="reviewMainCleanup" type="button">查看清理清单</button>
+              <button id="cancelMainCleanup" type="button">跳过清理</button>
             </div>
-            <details id="cleanupProgress" class="version-category" hidden>
-              <summary>分支清理记录</summary>
-              <p id="cleanupSummary" class="version-note"></p>
-              <progress id="cleanupProgressBar" aria-label="已处理的分支"></progress>
-              <ol id="cleanupBranches" class="deployment-stages"></ol>
-            </details>
-            <dialog id="cleanupConfirm" class="version-card" aria-labelledby="cleanupConfirmTitle">
-              <h2 id="cleanupConfirmTitle">确认清理已合并分支</h2>
-              <ul id="cleanupPlanBranches"></ul>
-              <form method="dialog" class="version-actions">
-                <button value="cancel" autofocus>取消</button>
-                <button value="confirm">确认清理</button>
-              </form>
-            </dialog>
+            <div id="versionProgress">
+              <details id="mergeProgress" class="version-category"><summary>合并 PR · 暂无任务</summary><ol class="deployment-stages"></ol></details>
+              <details id="deployProgress" class="version-category"><summary>部署 main · 暂无任务</summary><ol class="deployment-stages"></ol></details>
+              <details id="syncProgress" class="version-category"><summary>同步工作区 · 暂无任务</summary><ol class="deployment-stages"></ol></details>
+              <details id="cleanupProgress" class="version-category"><summary>清理分支 · 暂无任务</summary><ol class="deployment-stages"></ol></details>
+            </div>
+          </section>
+          <dialog id="cleanupConfirm" class="version-card" aria-labelledby="cleanupConfirmTitle">
+            <h2 id="cleanupConfirmTitle">确认清理已合并分支</h2>
+            <ul id="cleanupPlanBranches"></ul>
+            <form method="dialog" class="version-actions">
+              <button value="cancel" autofocus>关闭</button>
+              <button value="confirm">确认清理</button>
+            </form>
+          </dialog>
+          <div class="version-card version-group">
             <details class="version-category">
               <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
               <div id="rollbackBackups" class="settings-list"></div>
@@ -928,8 +933,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=1.0.0" defer></script>
-  <script src="caramel-home.js?v=1" defer></script>
-  <script type="module" src="app.js?v=182"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=12713473616902231659" defer></script>
+  <script src="caramel-home.js?v=12713473616902231659" defer></script>
+  <script type="module" src="app.js?v=12713473616902231659"></script>
 </body>
 </html>

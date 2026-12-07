@@ -398,10 +398,9 @@ class MobileTargetsTest(unittest.TestCase):
         manager.root = Path(".")
         manager._env = Mock(return_value={})
         manager._github_repo = Mock(return_value="owner/repo")
-        manager.command_runner = Mock(side_effect=[
-            failed, subprocess.CompletedProcess([], 0, stdout=f"{main}\trefs/heads/main\n".encode()),
-            failed, subprocess.CompletedProcess([], 0, stdout=b'[{"number": 90}]'),
-        ])
+        branches = iter([failed, subprocess.CompletedProcess([], 0, stdout=f"{main}\trefs/heads/main\n".encode())])
+        pulls = iter([failed, subprocess.CompletedProcess([], 0, stdout=b'[{"number": 90}]')])
+        manager.command_runner = Mock(side_effect=lambda args, **_: next(branches if args[0] == "git" else pulls))
 
         self.assertEqual(manager.targets(), {
             "branches": ["main"], "main_commit": main, "pull_requests": [{"number": 90}], "target_errors": [],
@@ -577,6 +576,8 @@ class NativeVersionControlTest(unittest.TestCase):
 
         manager = MobileManager.__new__(MobileManager)
         manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
+        manager._save_state = Mock()
+        manager.state = {}
         manager._github_repo = Mock(return_value="owner/repo")
         sha = "a" * 40
         pr = {"state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
@@ -615,12 +616,33 @@ class NativeVersionControlTest(unittest.TestCase):
             manager.command_runner = subprocess.run
             manager._env = Mock(return_value=os.environ.copy())
             manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
+            manager._save_state = Mock()
+            manager.state = {}
             manager._shared_checkout = Mock(return_value=source)
             manager._fetch_main = Mock(return_value=main)
 
             self.assertTrue(manager.sync_workspace(str(source))["ok"])
             self.assertEqual(git("branch", "--show-current"), "main")
             self.assertEqual(git("rev-parse", "development"), unique)
+
+    def test_workspace_sync_reuses_latest_main_from_formal_checkout(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        main, previous = "a" * 40, "b" * 40
+        manager = MobileManager.__new__(MobileManager)
+        manager.root = Path("/formal")
+        source = Path("/development")
+        git_result = lambda output: subprocess.CompletedProcess([], 0, stdout=output.encode())
+        manager._git = Mock(side_effect=[git_result(f"{main}\trefs/heads/main\n"), git_result(previous),
+                                         git_result(""), git_result("")])
+        manager._has_commit = Mock(side_effect=[False, True, False])
+        manager._is_ancestor = Mock(return_value=True)
+
+        self.assertEqual(manager._fetch_main(source), main)
+        manager._git.assert_any_call("fetch", "--no-tags", "--no-write-fetch-head", "/formal", main,
+                                     cwd=source, timeout=120)
+        manager._git.assert_called_with("update-ref", "refs/remotes/origin/main", main, previous, cwd=source)
 
     def test_dirty_workspace_names_blocking_files(self):
         from unittest.mock import Mock
@@ -670,6 +692,7 @@ class NativeVersionControlTest(unittest.TestCase):
 
         main, merged, independent = ("a" * 40, "b" * 40, "c" * 40)
         manager = MobileManager.__new__(MobileManager)
+        manager.root = Path("/work")
         manager._shared_checkout = Mock(return_value=Path("/work"))
         manager._github_repo = Mock(return_value="owner/repo")
         manager._head = Mock(return_value=main)
@@ -682,7 +705,7 @@ class NativeVersionControlTest(unittest.TestCase):
             f"refs/heads/diverged {independent}\n",
             "branch refs/heads/occupied\n",
         ]
-        manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs])
+        manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs * 2])
         pulls = [
             {"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
              "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}
@@ -692,7 +715,12 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([pulls]).encode()))
         with patch("server.mobile_manager._health_probe", return_value=True):
             _, plan, _ = manager._cleanup_candidates("/work")
-        self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged}])
+            self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged, "merged_head": merged}])
+            reopened = {**pulls[0], "state": "open", "merged_at": None}
+            manager._run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps([[reopened]]).encode())
+            _, verified, _ = manager._cleanup_candidates("/work", confirmed=plan)
+        self.assertEqual(verified, [])
+        self.assertIn("?state=open&", manager._run.call_args.args[0][-1])
 
     def test_batch_cleanup_reports_partial_result_and_rejects_changed_ref(self):
         from contextlib import nullcontext
@@ -794,3 +822,84 @@ class NativeVersionControlTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 manager.cleanup_pull(97, "a" * 40, "/example")
         manager._shared_checkout.assert_not_called()
+
+
+class MainUpdateTest(unittest.TestCase):
+    def manager(self, root):
+        from server.mobile_manager import MobileManager
+
+        return MobileManager(
+            root / "code", root / "data", root / "data" / "relay.db", root
+        )
+
+    def test_healthy_latest_main_skips_backup_and_service_restart(self):
+        from unittest.mock import Mock, patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(Path(directory))
+            main = "a" * 40
+            target = {"kind": "branch", "name": "main"}
+            job = manager._new_deployment(target, "已排队")
+            manager.state["job"] = job
+            manager._head = Mock(return_value=main)
+            manager._resolve_target = Mock(return_value=main)
+            manager._stop_service = Mock()
+            with (patch("server.mobile_manager.checkout_is_clean", return_value=True),
+                  patch("server.mobile_manager._health_probe", return_value=True),
+                  patch("server.mobile_manager.backup_database") as backup):
+                manager._deploy(job["id"], target, None)
+
+            self.assertEqual(manager.progress()["job"]["status"], "skipped")
+            self.assertEqual(manager.progress()["main_commit"], main)
+            backup.assert_not_called()
+            manager._stop_service.assert_not_called()
+
+    def test_restarted_update_uses_deployed_commit_and_persists_cleanup_confirmation(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            first = self.manager(root)
+            main = "a" * 40
+            target = {"kind": "branch", "name": "main"}
+            job = first._new_deployment(target, "部署完成")
+            job.update(status="completed", phase="complete", target_commit=main)
+            first.state.update(job=job, update={
+                "id": job["id"], "source": "/workspace", "status": "running", "phase": "deploy",
+            })
+            first._save_state()
+
+            restarted = self.manager(root)
+            restarted._deploy = Mock()
+            restarted.sync_workspace = Mock()
+            restarted.plan_cleanup = Mock(return_value={
+                "plan_id": "plan", "branches": [{"name": "merged", "local": main, "remote": None}],
+            })
+            restarted._run_main_update(restarted.state["update"])
+
+            restarted._deploy.assert_not_called()
+            restarted.sync_workspace.assert_called_once_with("/workspace", main=main, update_id=job["id"])
+            reopened = self.manager(root)
+            self.assertEqual(reopened.progress()["update"]["status"], "confirm")
+            self.assertEqual(reopened.progress()["update"]["plan"]["branches"][0]["name"], "merged")
+
+    def test_sync_failure_keeps_deployment_and_stops_before_cleanup(self):
+        from unittest.mock import Mock
+
+        with tempfile.TemporaryDirectory() as directory:
+            manager = self.manager(Path(directory))
+            job = manager._new_deployment({"kind": "branch", "name": "main"}, "正式服务已是最新 main")
+            job.update(status="skipped", target_commit="a" * 40)
+            update = {"id": job["id"], "source": "/workspace", "status": "running", "phase": "deploy"}
+            manager.state.update(job=job, update=update)
+            manager._deploy = Mock()
+            manager.sync_workspace = Mock(side_effect=RuntimeError("工作区有未提交修改"))
+            manager.plan_cleanup = Mock()
+            with self.assertLogs("server.mobile_manager", level="ERROR"):
+                manager._run_main_update(update)
+
+            manager._deploy.assert_not_called()
+            manager.plan_cleanup.assert_not_called()
+            self.assertEqual(manager.progress()["job"]["status"], "skipped")
+            self.assertEqual(manager.progress()["update"]["phase"], "sync")
+            self.assertEqual(manager.progress()["update"]["status"], "failed")

@@ -424,7 +424,9 @@ document.addEventListener("visibilitychange", () => {
   else history().then(connectStream).catch(() => status.textContent = "暂时离线");
 });
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
+}
 const oldSecret = localStorage.getItem(SECRET_KEY);
 localStorage.removeItem(SECRET_KEY);
 localStorage.removeItem("sienna_speak_replies");

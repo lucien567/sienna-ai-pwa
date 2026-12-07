@@ -1,10 +1,11 @@
-import { createSummaryUi } from "./summary-ui.js?v=7";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
-import { createReadingRoom } from "./reading.js?v=73";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
-import { createVoiceSettings } from "./voice-settings.js?v=11";
-import { installSelectSheet } from "./select-sheet.js?v=2";
+const FRONTEND_BUILD = "12713473616902231659";
+import { createSummaryUi } from "./summary-ui.js?v=12713473616902231659";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12713473616902231659";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=12713473616902231659";
+import { createReadingRoom } from "./reading.js?v=12713473616902231659";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12713473616902231659";
+import { createVoiceSettings } from "./voice-settings.js?v=12713473616902231659";
+import { installSelectSheet } from "./select-sheet.js?v=12713473616902231659";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -416,7 +417,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=10";
+import { createMindUI } from "./mind-ui.js?v=12713473616902231659";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1163,7 +1164,7 @@ function memoryReadableSummary(item) {
 }
 
 function renderMemoryInjectionDetail(record) {
-  const items=Array.isArray(record.items)?record.items:[];
+  const items = Array.isArray(record.items) ? record.items.filter(item => item.classification !== "conversation_history") : [];
   const native=record.memory_delivery_mode==="native_local"||items.some(x=>["core_memory","native_memory_recall","native_long_term_memory","application_context"].includes(x.classification));
   if(!native)return renderLegacyMemoryInjectionDetail(record);
   memoryDetailBody.replaceChildren();
@@ -1202,7 +1203,7 @@ function renderMemoryInjectionDetail(record) {
   addGroup("核心记忆",core,"本轮没有核心记忆快照。");
   addGroup("Breath 浮现",selected,recall?.retrieval_status==="empty"?"本轮没有相关记忆。":"未选入普通记忆或历史日志未记录。");
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
-  addGroup("近期原话与摘要",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
+  addGroup("本轮消息、摘要与引用",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
   if(app.length)memoryDetailBody.append(...memoryRunStateSections(app));else memoryDetailBody.append(memoryElement("p","mind-caption","旧日志未保存内心状态快照，不能用当前状态反推。"));
   const post=memoryElement("details","mind-config-section");post.append(memoryCardSummary("回复之后 · Inside 与 Action"));
@@ -3227,7 +3228,7 @@ document.querySelector("#avatarEditorSave").addEventListener("click", async even
 async function mobileManagerRequest(path, method = "GET", body) {
   const response = await fetch(`/relay/mobile-manager${path}`, {
     method, cache: "no-store",
-    signal: method === "GET" && (path === "/status" || path.startsWith("/jobs/")) ? AbortSignal.timeout(15000) : undefined,
+    signal: method === "GET" && path !== "/targets" ? AbortSignal.timeout(15000) : undefined,
     headers: body === undefined ? {} : { "Content-Type": "application/json" },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -3244,12 +3245,61 @@ const updatePull = document.querySelector("#updatePull");
 let updateRequest = 0;
 let targetsRequest = 0;
 let runningVersion;
-let latestTargets;
+let latestTargets = { pull_requests: [] };
+let mainObservation;
+let targetError = "";
+let checkingTargets = false;
+let versionReady = false;
+let versionPreview = false;
 let versionOperation = false;
-const DEPLOYMENT_JOB_KEY = "sienna-deployment-job";
-let deploymentPoll;
-let maintenanceRunning = false;
+let versionProgress = {};
 let versionStatusRetry;
+let historyJob;
+let startingSelectedPreview = false;
+let frontendRequest = 0;
+
+async function checkFrontendVersion() {
+  const request = ++frontendRequest;
+  const status = document.querySelector("#frontendVersionStatus");
+  const refresh = document.querySelector("#refreshFrontend");
+  try {
+    const response = await fetch("/relay/app/frontend-version", {
+      cache: "no-store", headers: auth(), signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) throw new Error("无法核对前端版本");
+    const release = await response.json();
+    if (!release.frontend) throw new Error("无法核对前端版本");
+    if (request !== frontendRequest) return;
+    const matches = release.frontend === FRONTEND_BUILD;
+    status.textContent = matches ? "前端与后端配套版本一致"
+      : `当前页面仍是旧前端${release.backend ? `，服务已运行 ${release.backend.slice(0, 12)}` : ""}。`;
+    refresh.hidden = matches;
+  } catch {
+    if (request === frontendRequest) status.textContent = "暂时无法核对前端版本";
+  }
+}
+
+document.querySelector("#refreshFrontend")?.addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const status = document.querySelector("#frontendVersionStatus");
+  const busy = () => versionOperation || versionTaskRunning() || startingSelectedPreview
+    || send.disabled || typingIndicator || editingMessage || input.value || selectedFiles.length;
+  if (busy()) {
+    status.textContent = "请等当前任务结束，并先发送或保存聊天草稿。";
+    return;
+  }
+  button.disabled = true;
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (registration) await registration.update();
+    if (!busy()) location.reload();
+    else status.textContent = "当前有未完成的操作，请稍后再刷新。";
+  } catch {
+    status.textContent = "暂时无法下载新版，请检查连接后重试。";
+  } finally {
+    button.disabled = false;
+  }
+});
 
 function selectedMobileTarget() {
   const raw = updatePull?.value;
@@ -3258,28 +3308,44 @@ function selectedMobileTarget() {
 
 function selectedPullInfo() {
   const target = selectedMobileTarget();
-  return target?.kind === "pr" ? latestTargets?.pull_requests?.find(pr => pr.number === target.number) : null;
+  return target?.kind === "pr" ? latestTargets.pull_requests.find(pr => pr.number === target.number) : null;
+}
+
+function deploymentInProgress(job) {
+  return job?.status === "running" || job?.manager_update?.status === "restarting";
+}
+
+function versionTaskRunning() {
+  return deploymentInProgress(versionProgress.job) || versionProgress.update?.status === "running"
+    || Object.values(versionProgress.operations || {}).some(operation => operation.status === "running");
 }
 
 function syncVersionActions() {
-  const busy = versionOperation || maintenanceRunning || Boolean(deploymentPoll);
-  const disabled = busy || !selectedMobileTarget();
-  const ready = !busy && Boolean(latestTargets?.main_commit) && !latestTargets?.preview;
+  const awaiting = versionProgress.update?.status === "confirm";
+  const busy = versionOperation || versionTaskRunning() || startingSelectedPreview;
+  const ready = versionReady && !versionPreview && !busy && !awaiting;
   const pr = selectedPullInfo();
-  const valid = ready && pr?.baseRefName === "main" && /^[0-9a-f]{40,64}$/.test(pr?.headRefOid || "");
-  document.querySelector("#deployUpdate").disabled = disabled;
-  document.querySelector("#previewUpdate").disabled = disabled;
-  document.querySelector("#mergeUpdate").disabled = !valid || pr.state !== "OPEN" || pr.isDraft;
-  document.querySelector("#cleanupUpdate").disabled = !ready;
-  document.querySelector("#deployMain").disabled = !ready;
-  document.querySelector("#syncWorkspace").disabled = !ready;
+  document.querySelector("#deployUpdate").disabled = !ready || !pr;
+  document.querySelector("#previewUpdate").disabled = !ready || !pr;
+  document.querySelector("#mergeUpdate").disabled = !ready || pr?.baseRefName !== "main"
+    || pr.state !== "OPEN" || pr.isDraft || !/^[0-9a-f]{40,64}$/.test(pr.headRefOid || "");
+  for (const id of ["updateMain", "deployMain", "syncWorkspace", "cleanupUpdate"]) {
+    document.getElementById(id).disabled = !ready;
+  }
+  document.querySelectorAll("#rollbackBackups button").forEach(button => { button.disabled = !ready; });
+  document.querySelector("#mainCleanupDecision").hidden = !awaiting;
+  for (const id of ["reviewMainCleanup", "cancelMainCleanup"]) {
+    document.getElementById(id).disabled = !versionReady || busy;
+  }
 }
 
 updatePull?.addEventListener("change", syncVersionActions);
 
-function renderMobileTargets(targets) {
+function renderMobileTargets() {
   const selected = updatePull.value;
-  const open = targets.pull_requests.filter(pr => pr.state === "OPEN");
+  const merged = versionProgress.operations?.merge;
+  const open = latestTargets.pull_requests.filter(pr => pr.state === "OPEN" &&
+    !(merged?.status === "completed" && pr.number === merged.number));
   updatePull.replaceChildren(new Option("选择待验收 PR", ""), ...open.map(pr =>
     new Option(`#${pr.number} · ${pr.title}`, JSON.stringify({ kind: "pr", number: pr.number }))));
   if ([...updatePull.options].some(option => option.value === selected)) updatePull.value = selected;
@@ -3287,40 +3353,48 @@ function renderMobileTargets(targets) {
   syncVersionActions();
 }
 
-function displayGitHubSync(targets) {
-  if (targets.preview) return "隔离预览未连接 GitHub";
-  if (targets.target_errors?.length) return targets.target_errors.join(" ");
-  if (targets.main_commit && runningVersion) {
-    return targets.main_commit === runningVersion ? "与 GitHub main 一致" : "与 GitHub main 不同";
+function observeMain(commit, checkedAt) {
+  if (commit && (!mainObservation || checkedAt >= mainObservation.checkedAt)) {
+    mainObservation = { commit, checkedAt };
   }
-  return "已获取 GitHub 版本";
+}
+
+function renderGitHubSync() {
+  const comparison = mainObservation && runningVersion
+    ? `上次核对 ${mainObservation.commit.slice(0, 12)} · ${mainObservation.commit === runningVersion ? "与 GitHub main 一致" : "与 GitHub main 不同"}`
+    : "尚未核对 GitHub main";
+  document.querySelector("#githubSyncStatus").textContent = versionPreview ? "隔离预览未连接 GitHub"
+    : [comparison, checkingTargets ? "正在刷新…" : targetError].filter(Boolean).join(" · ");
 }
 
 async function refreshMobileTargets() {
   const request = ++targetsRequest;
-  const status = document.querySelector("#githubSyncStatus");
+  const checkedAt = Date.now();
   const refresh = document.querySelector("#checkUpdates");
-  refresh.disabled = true;
-  latestTargets = undefined;
-  syncVersionActions();
-  status.textContent = "正在检查 GitHub…";
+  refresh.disabled = checkingTargets = true;
+  targetError = "";
+  renderGitHubSync();
   try {
     const targets = await mobileManagerRequest("/targets");
     if (request !== targetsRequest) return;
-    latestTargets = targets;
-    renderMobileTargets(targets);
-    status.textContent = displayGitHubSync(targets);
+    const errors = targets.target_errors || [];
+    if (!errors.some(error => error.startsWith("GitHub PR"))) latestTargets = targets;
+    observeMain(targets.main_commit, checkedAt);
+    renderMobileTargets();
+    targetError = errors.join(" ");
   } catch (error) {
-    if (request === targetsRequest) status.textContent = error.message;
+    if (request === targetsRequest) targetError = error.message;
   } finally {
-    if (request === targetsRequest) refresh.disabled = false;
+    if (request === targetsRequest) {
+      refresh.disabled = checkingTargets = false;
+      renderGitHubSync();
+    }
   }
 }
 
 function renderDeploymentHistory(version) {
   const history = document.querySelector("#deploymentHistory");
   const backups = document.querySelector("#rollbackBackups");
-  const status = document.querySelector("#updateStatus");
   history.replaceChildren();
   backups.replaceChildren();
   let count = 0;
@@ -3350,14 +3424,8 @@ function renderDeploymentHistory(version) {
     const rollback = document.createElement("button");
     rollback.type = "button";
     rollback.textContent = "回退";
-    rollback.addEventListener("click", async () => {
-      if (!window.confirm(`确认回退到 ${commit.slice(0, 12)}？小家会短暂重启，聊天、模型配置和附件数据会保留。`)) return;
-      try {
-        const job = await mobileManagerRequest("/rollback", "POST", { commit });
-        status.textContent = job.message;
-        pollMobileDeployment(job.id);
-      } catch (error) { status.textContent = error.message; }
-    });
+    rollback.addEventListener("click", () => runVersionOperation("/rollback", { commit },
+      `确认回退到 ${commit.slice(0, 12)}？小家会备份当前数据库、切换代码并短暂重启。`));
     backup.append(name, rollback);
     backups.append(backup);
   }
@@ -3381,99 +3449,141 @@ function renderDeploymentStages(list, job) {
   }));
 }
 
-function deploymentInProgress(job) {
-  return job.status === "running" || job.manager_update?.status === "restarting";
-}
+const versionTaskLabels = {
+  running: "进行中", completed: "完成", skipped: "已跳过", confirm: "待确认",
+  failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待",
+};
 
-function showDeploymentResult(status, job) {
-  const panel = document.querySelector("#deploymentProgress");
-  const stages = Object.keys(job.stage_labels || {});
-  panel.hidden = !stages.length;
-  if (stages.length) {
-    if (panel.dataset.job !== job.id) panel.open = deploymentInProgress(job);
-    panel.dataset.job = job.id;
-    const progress = document.querySelector("#deploymentProgressBar");
-    progress.max = stages.length;
-    progress.value = stages.filter(key => job.stages?.[key] === "completed").length;
-    renderDeploymentStages(document.querySelector("#deploymentStages"), job);
+function renderVersionTask(kind, title, task) {
+  const panel = document.getElementById(`${kind}Progress`);
+  const state = deploymentInProgress(task) ? "running" : task?.status;
+  const list = panel.querySelector("ol");
+  const rows = task?.branches || [];
+  const count = rows.filter(branch => ["completed", "failed"].includes(branch.status)).length;
+  const message = [task?.message, task?.manager_update?.message].filter(Boolean).join(" ");
+  const signature = JSON.stringify([title, task]);
+  if (panel.dataset.signature === signature) return;
+  panel.dataset.signature = signature;
+  if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state) {
+    panel.open = ["running", "failed", "interrupted", "recovery_required"].includes(state);
   }
-  if (job.status === "completed") {
-    const commit = job.deployed_commit?.slice(0, 12);
-    const deployed = commit ? `部署成功，运行版本 ${commit}。` : "部署成功。";
-    status.textContent = deployed + (job.manager_update?.message || "");
-  } else if (job.status === "running") {
-    status.textContent = job.message || "部署任务正在运行…";
-  } else {
-    const stage = job.stage_labels?.[job.failed_stage];
-    status.textContent = `部署失败${stage ? ` · ${stage}` : ""}。${job.message || "请查看部署记录。"}`;
+  panel.dataset.taskId = task?.id || "";
+  panel.dataset.status = state || "";
+  panel.querySelector("summary").textContent = `${title} · ${versionTaskLabels[state] || "暂无任务"}${rows.length ? ` · ${count}/${rows.length} 个` : ""}`;
+  renderDeploymentStages(list, task || {});
+  if (message) {
+    const row = document.createElement("li");
+    row.className = "version-note";
+    row.textContent = message;
+    list.prepend(row);
   }
-}
-
-function showMaintenance(maintenance, cleanup) {
-  document.querySelector("#maintenanceStatus").textContent = maintenance?.cleanup_id ? "" : maintenance?.message || "";
-  const operation = cleanup || (maintenance?.cleanup_id ? maintenance : null);
-  const panel = document.querySelector("#cleanupProgress");
-  const branches = operation?.branches;
-  panel.hidden = !branches;
-  if (!branches) return;
-  if (panel.dataset.operation !== operation.cleanup_id) panel.open = true;
-  panel.dataset.operation = operation.cleanup_id;
-  document.querySelector("#cleanupSummary").textContent = operation.message;
-  const progress = document.querySelector("#cleanupProgressBar");
-  const labels = { waiting: "○ 等待", running: "◉ 进行中", completed: "✓ 已完成", failed: "× 失败", interrupted: "× 中断" };
-  progress.max = branches.length;
-  progress.value = branches.filter(branch => ["completed", "failed", "interrupted"].includes(branch.status)).length;
-  document.querySelector("#cleanupBranches").replaceChildren(...branches.map(branch => {
+  for (const branch of rows) {
     const row = document.createElement("li");
     row.dataset.status = branch.status;
-    row.textContent = `${labels[branch.status]} · ${branch.name}${branch.message ? ` · ${branch.message}` : ""}`;
-    return row;
-  }));
+    row.textContent = `${versionTaskLabels[branch.status]} · ${branch.name}${branch.message ? ` · ${branch.message}` : ""}`;
+    list.append(row);
+  }
 }
 
-async function loadMobileUpdates({ refreshTargets = true } = {}) {
-  if (!updatePull) return;
-  clearTimeout(versionStatusRetry);
-  const request = ++updateRequest;
-  const status = document.querySelector("#updateStatus");
-  const pending = sessionStorage.getItem(DEPLOYMENT_JOB_KEY);
-  if (pending) void pollMobileDeployment(pending);
-  if (refreshTargets) void refreshMobileTargets();
+function renderVersionProgress(data) {
+  const previousMerge = versionProgress.operations?.merge;
+  versionProgress = data;
+  const { job, update, operations = {} } = data;
+  observeMain(data.main_commit, Date.parse(data.main_checked_at));
+  if (operations.merge?.status === "completed" && operations.merge.id !== previousMerge?.id) {
+    renderMobileTargets();
+  }
+  renderGitHubSync();
+  renderVersionTask("merge", "合并 PR", operations.merge);
+  const deployTitle = job?.target?.kind === "pr" ? "试用部署"
+    : job?.target?.kind === "rollback" ? "版本回退"
+    : job?.target?.kind === "local" ? "本地部署" : "部署 main";
+  renderVersionTask("deploy", deployTitle, job);
+  renderVersionTask("sync", "同步工作区", operations.sync);
+  renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup);
+  const step = { deploy: "部署 main", sync: "同步工作区", plan: "核对分支", clean: "清理分支" };
+  document.querySelector("#mainUpdateStatus").textContent = ({
+    running: `一键更新正在进行 · ${step[update?.phase]}`,
+    confirm: "部署和同步已核验，请确认清理清单。",
+    completed: "一键更新完成。",
+    cancelled: "部署和同步已核验，已跳过清理。",
+    failed: `一键更新停在「${step[update?.phase]}」。${update?.message || ""}可用上方按钮单独重试。`,
+  })[update?.status] || "";
+  syncVersionActions();
+}
+
+function showRunningVersion(version) {
+  runningVersion = version.version;
+  versionPreview = Boolean(version.preview);
+  document.querySelector("#runningVersion").textContent = version.version.slice(0, 12);
+  document.querySelector("#runningBranch").textContent = versionPreview ? "隔离预览" : version.branch;
+  renderGitHubSync();
+  renderDeploymentHistory(version);
+}
+
+async function refreshVersionHistory(jobId) {
   try {
     const version = await mobileManagerRequest("/status");
-    if (request !== updateRequest) return;
-    runningVersion = version.version;
-    document.querySelector("#runningVersion").textContent = version.version.slice(0, 12);
-    if (latestTargets) document.querySelector("#githubSyncStatus").textContent = displayGitHubSync(latestTargets);
-    document.querySelector("#runningBranch").textContent = version.preview ? "隔离预览" : version.branch;
-    renderDeploymentHistory(version);
-    showMaintenance(version.maintenance, version.cleanup);
-    const wasMaintaining = maintenanceRunning;
-    maintenanceRunning = version.maintenance?.status === "running";
+    if (versionProgress.job?.id !== jobId || version.job?.id !== jobId) return;
+    showRunningVersion(version);
     syncVersionActions();
-    if (maintenanceRunning) {
-      versionStatusRetry = setTimeout(() => void loadMobileUpdates({ refreshTargets: false }), 2500);
-    } else if (wasMaintaining && !refreshTargets && !versionOperation) {
-      void refreshMobileTargets();
-    }
-    if (!deploymentPoll && version.job) {
-      showDeploymentResult(status, version.job);
-      if (deploymentInProgress(version.job)) void pollMobileDeployment(version.job.id);
-    }
-  } catch (error) {
-    if (request !== updateRequest || deploymentPoll) return;
-    status.textContent = error.message;
-    if (!error.status || error.status >= 500) {
-      versionStatusRetry = setTimeout(() => {
-        if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
-      }, 3000);
-    }
+  } catch {
+    // The latest task state remains available and a manual refresh can retry history.
   }
 }
 
 function versionUpdatesVisible() {
   return !document.hidden && !document.querySelector("#mobileUpdates").classList.contains("hidden")
     && !document.querySelector("#settingsView").classList.contains("hidden");
+}
+
+function scheduleVersionStatus(delay = 1800) {
+  clearTimeout(versionStatusRetry);
+  versionStatusRetry = setTimeout(() => {
+    if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+  }, delay);
+}
+
+async function loadMobileUpdates({ refreshTargets = true, progressOnly = false } = {}) {
+  if (!updatePull) return;
+  clearTimeout(versionStatusRetry);
+  const request = ++updateRequest;
+  if (refreshTargets) void refreshMobileTargets();
+  if (!progressOnly) void checkFrontendVersion();
+  const status = document.querySelector("#updateStatus");
+  try {
+    const data = await mobileManagerRequest(progressOnly && !versionPreview ? "/progress" : "/status");
+    if (request !== updateRequest) return;
+    const nextHistoryJob = data.job && !deploymentInProgress(data.job)
+      ? `${data.job.id}:${data.job.status}` : null;
+    if (data.version) {
+      showRunningVersion(data);
+      historyJob = nextHistoryJob;
+    } else if (!runningVersion || nextHistoryJob && nextHistoryJob !== historyJob) {
+      historyJob = nextHistoryJob;
+      if (["completed", "skipped"].includes(data.job?.status) && data.job.deployed_commit) {
+        runningVersion = data.job.deployed_commit;
+        document.querySelector("#runningVersion").textContent = runningVersion.slice(0, 12);
+        if (data.job.status === "completed") document.querySelector("#runningBranch").textContent = "(detached)";
+      }
+      void refreshVersionHistory(data.job?.id);
+      void checkFrontendVersion();
+    }
+    versionReady = true;
+    if (status.dataset.reconnecting) {
+      status.textContent = "";
+      delete status.dataset.reconnecting;
+    }
+    renderVersionProgress(data);
+    if (!versionPreview && (versionTaskRunning() || versionOperation)) scheduleVersionStatus();
+  } catch (error) {
+    if (request !== updateRequest) return;
+    versionReady = false;
+    status.dataset.reconnecting = "true";
+    status.textContent = `暂时无法读取任务状态，正在重连。 ${error.message}`;
+    syncVersionActions();
+    scheduleVersionStatus(3000);
+  }
 }
 
 document.addEventListener("visibilitychange", () => {
@@ -3483,150 +3593,100 @@ window.addEventListener("pageshow", event => {
   if (event.persisted && versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
 });
 
-function pollMobileDeployment(id) {
-  if (deploymentPoll?.id === id) return deploymentPoll.promise;
-  const poll = { id };
-  deploymentPoll = poll;
-  sessionStorage.setItem(DEPLOYMENT_JOB_KEY, id);
-  syncVersionActions();
-  const status = document.querySelector("#updateStatus");
-
-  poll.promise = (async () => {
-    let delay = 0;
-    while (deploymentPoll === poll) {
-      if (delay) await new Promise(resolve => setTimeout(resolve, delay));
-      if (deploymentPoll !== poll) return;
-      try {
-        const job = await mobileManagerRequest(`/jobs/${encodeURIComponent(id)}`);
-        if (deploymentPoll !== poll) return;
-        showDeploymentResult(status, job);
-        if (!deploymentInProgress(job)) {
-          sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
-          deploymentPoll = undefined;
-          syncVersionActions();
-          await loadMobileUpdates({ refreshTargets: false });
-          return;
-        }
-        delay = 2000;
-      } catch (error) {
-        if (deploymentPoll !== poll) return;
-        if (error.status === 404 || error.status === 422) {
-          sessionStorage.removeItem(DEPLOYMENT_JOB_KEY);
-          deploymentPoll = undefined;
-          syncVersionActions();
-          status.textContent = "正在重新查询版本管理任务…";
-          await loadMobileUpdates();
-          return;
-        }
-        status.textContent = "暂时无法读取部署状态，正在自动重连…";
-        delay = 3000;
-      }
-    }
-  })();
-  return poll.promise;
-}
-
-async function runVersionOperation(path, body, message) {
-  if (versionOperation || maintenanceRunning || deploymentPoll || !window.confirm(message)) return;
+async function submitVersionOperation(operation) {
+  if (versionOperation) return;
   versionOperation = true;
   syncVersionActions();
   const status = document.querySelector("#updateStatus");
-  const feedback = path.startsWith("/workspace") || path === "/merge"
-    ? document.querySelector("#maintenanceStatus") : status;
-  feedback.textContent = "正在向管理进程提交操作…";
+  status.textContent = "";
+  scheduleVersionStatus(350);
   try {
-    const result = await mobileManagerRequest(path, "POST", body);
-    feedback.textContent = result.message;
-    if (result.id) {
-      await pollMobileDeployment(result.id);
-    } else {
-      await Promise.all([refreshMobileTargets(), loadMobileUpdates({ refreshTargets: false })]);
-    }
+    await operation();
   } catch (error) {
-    feedback.textContent = error.message;
-    await loadMobileUpdates({ refreshTargets: false });
-    if (!deploymentPoll && !maintenanceRunning) feedback.textContent = error.message;
+    status.textContent = error.message;
+    delete status.dataset.reconnecting;
   } finally {
     versionOperation = false;
+    // If the connection dropped before the reply, the manager's persisted state is authoritative.
+    await loadMobileUpdates({ refreshTargets: false, progressOnly: true });
     syncVersionActions();
   }
+}
+
+function runVersionOperation(path, body, message) {
+  if (!versionReady || versionOperation || versionTaskRunning() || !window.confirm(message)) return;
+  return submitVersionOperation(() => mobileManagerRequest(path, "POST", body));
 }
 
 document.querySelector("#mergeUpdate")?.addEventListener("click", () => {
   const pr = selectedPullInfo();
-  if (!pr || document.querySelector("#mergeUpdate").disabled) return;
-  runVersionOperation("/merge", { number: pr.number, expected: pr.headRefOid },
-    `确认已验收 PR #${pr.number}「${pr.title}」并将提交 ${pr.headRefOid.slice(0, 12)} 合并到 GitHub main？不会自动部署。`);
+  if (!pr) return;
+  void runVersionOperation("/merge", { number: pr.number, expected: pr.headRefOid },
+    `确认已验收 PR #${pr.number}「${pr.title}」，将提交 ${pr.headRefOid.slice(0, 12)} 合并到 GitHub main？`);
+});
+document.querySelector("#updateMain")?.addEventListener("click", () => {
+  void runVersionOperation("/update-main", undefined,
+    "将获取最新 main，依次部署正式小家、同步开发工作区、核对已合并分支。已最新的步骤会跳过，有分支可清理时会列出清单供你确认。部署可能短暂重启小家。");
 });
 document.querySelector("#deployMain")?.addEventListener("click", () => {
-  if (document.querySelector("#deployMain").disabled) return;
-  runVersionOperation("/deploy", { kind: "branch", name: "main" },
-    "确认部署 GitHub 最新 main？小家将备份数据并短暂重启。");
+  void runVersionOperation("/deploy", { kind: "branch", name: "main" },
+    "确认部署 GitHub 最新 main？如需更新，小家会备份数据库并短暂重启。");
 });
 document.querySelector("#syncWorkspace")?.addEventListener("click", () => {
-  if (document.querySelector("#syncWorkspace").disabled) return;
-  runVersionOperation("/workspace/sync", {}, "将开发工作区切换到最新 main？当前分支及其提交会保留。未提交修改会阻止同步。");
-});
-const cleanupDialog = document.querySelector("#cleanupConfirm");
-document.querySelector("#cleanupUpdate")?.addEventListener("click", async () => {
-  if (document.querySelector("#cleanupUpdate").disabled) return;
-  versionOperation = true;
-  syncVersionActions();
-  const feedback = document.querySelector("#maintenanceStatus");
-  feedback.textContent = "正在核对已合并分支…";
-  try {
-    const plan = await mobileManagerRequest("/workspace/cleanup/plan", "POST");
-    if (!plan.branches.length) {
-      feedback.textContent = "没有符合清理条件的已合并分支。";
-      return;
-    }
-    document.querySelector("#cleanupPlanBranches").replaceChildren(...plan.branches.map(branch => {
-      const row = document.createElement("li");
-      const locations = [branch.local && "本地", branch.remote && "远程"].filter(Boolean);
-      row.textContent = `${branch.name} · ${locations.join("、")}`;
-      return row;
-    }));
-    cleanupDialog.returnValue = "";
-    cleanupDialog.showModal();
-    await new Promise(resolve => cleanupDialog.addEventListener("close", resolve, { once: true }));
-    if (cleanupDialog.returnValue !== "confirm") {
-      feedback.textContent = "已取消清理。";
-      return;
-    }
-    feedback.textContent = "正在提交清理清单…";
-    const started = await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
-    feedback.textContent = started.message;
-    maintenanceRunning = true;
-    await loadMobileUpdates({ refreshTargets: false });
-    if (!maintenanceRunning) void refreshMobileTargets();
-  } catch (error) {
-    await loadMobileUpdates({ refreshTargets: false });
-    if (!maintenanceRunning) feedback.textContent = error.message;
-  } finally {
-    versionOperation = false;
-    syncVersionActions();
-  }
+  void runVersionOperation("/workspace/sync", undefined,
+    "将开发工作区同步到最新 main？当前分支及其提交会保留。未提交修改会阻止同步。");
 });
 
-document.querySelector("#checkUpdates")?.addEventListener("click", refreshMobileTargets);
+const cleanupDialog = document.querySelector("#cleanupConfirm");
+function confirmBranchList(plan) {
+  document.querySelector("#cleanupPlanBranches").replaceChildren(...plan.branches.map(branch => {
+    const row = document.createElement("li");
+    const locations = [branch.local && "本地", branch.remote && "远程"].filter(Boolean);
+    row.textContent = `${branch.name} · ${locations.join("、")}`;
+    return row;
+  }));
+  cleanupDialog.returnValue = "";
+  cleanupDialog.showModal();
+  return new Promise(resolve => cleanupDialog.addEventListener("close",
+    () => resolve(cleanupDialog.returnValue === "confirm"), { once: true }));
+}
+
+document.querySelector("#cleanupUpdate")?.addEventListener("click", () => void submitVersionOperation(async () => {
+  const plan = await mobileManagerRequest("/workspace/cleanup/plan", "POST");
+  if (!plan.branches.length) return;
+  if (await confirmBranchList(plan)) {
+    await mobileManagerRequest("/workspace/cleanup/confirm", "POST", { plan_id: plan.plan_id });
+  } else {
+    await mobileManagerRequest("/workspace/cleanup/cancel", "POST", { plan_id: plan.plan_id });
+  }
+}));
+document.querySelector("#reviewMainCleanup")?.addEventListener("click", () => void submitVersionOperation(async () => {
+  const plan = versionProgress.update.plan;
+  if (await confirmBranchList(plan)) {
+    await mobileManagerRequest("/update-main/confirm", "POST", { plan_id: plan.plan_id });
+  }
+}));
+document.querySelector("#cancelMainCleanup")?.addEventListener("click", () => {
+  const plan_id = versionProgress.update.plan.plan_id;
+  void submitVersionOperation(() => mobileManagerRequest("/update-main/cancel", "POST", { plan_id }));
+});
+
+document.querySelector("#checkUpdates")?.addEventListener("click", () => void loadMobileUpdates());
 document.querySelector("#deployUpdate")?.addEventListener("click", () => {
   const target = selectedMobileTarget();
-  if (!target || deploymentPoll) return;
-  const label = target.kind === "pr" ? `PR #${target.number}` : `分支 ${target.name}`;
-  void runVersionOperation("/deploy", target, `确认部署${label}？小家会短暂重启，聊天记录、记忆、模型配置、图片和附件将保留。`);
+  if (!target) return;
+  void runVersionOperation("/deploy", target, `确认试用部署 PR #${target.number}？小家会备份数据库并短暂重启。`);
 });
-let startingSelectedPreview = false;
-document.querySelector("#previewUpdate")?.addEventListener("click", async event => {
+document.querySelector("#previewUpdate")?.addEventListener("click", async () => {
   const status = document.querySelector("#updateStatus");
   const target = selectedMobileTarget();
   if (!target || startingSelectedPreview) return;
-  const button = event.currentTarget;
   const requestId = crypto.randomUUID().replaceAll("-", "");
   let lastStage = "正在等待版本管理进程接收预览请求…";
   let pollTimer;
   let active = true;
   startingSelectedPreview = true;
-  button.disabled = true;
+  syncVersionActions();
   status.textContent = lastStage;
 
   async function pollProgress() {
@@ -3654,7 +3714,7 @@ document.querySelector("#previewUpdate")?.addEventListener("click", async event 
     active = false;
     startingSelectedPreview = false;
     window.clearTimeout(pollTimer);
-    button.disabled = false;
+    syncVersionActions();
   }
 });
 
@@ -6575,7 +6635,9 @@ document.addEventListener("visibilitychange", () => {
   else history().then(connectStream).catch(() => status.textContent = "暂时离线");
 });
 
-if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js");
+if ("serviceWorker" in navigator) {
+  navigator.serviceWorker.register("/sw.js", { updateViaCache: "none" }).catch(() => {});
+}
 const oldSecret = localStorage.getItem(SECRET_KEY);
 localStorage.removeItem(SECRET_KEY);
 localStorage.removeItem("sienna_speak_replies");
