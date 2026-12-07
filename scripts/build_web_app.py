@@ -42,13 +42,16 @@ def build_outputs():
     digest = sha256()
     for name, source in templates.items():
         digest.update(name.encode() + b"\0" + source.encode() + b"\0")
-    for path in sorted(WEB.rglob("*")):
+    for path in sorted(WEB.rglob("*"), key=lambda item: item.relative_to(WEB).as_posix()):
         relative = path.relative_to(WEB)
         if (not path.is_file() or relative.parts[0] == "src" or relative.as_posix() in templates
                 or path.name.startswith("test_")
                 or path.suffix not in {".js", ".mjs", ".css", ".html", ".png", ".svg", ".webmanifest"}):
             continue
-        digest.update(relative.as_posix().encode() + b"\0" + sha256(path.read_bytes()).digest())
+        content = path.read_bytes()
+        if path.suffix != ".png":
+            content = content.replace(b"\r\n", b"\n")
+        digest.update(relative.as_posix().encode() + b"\0" + sha256(content).digest())
     version = str(int(digest.hexdigest()[:16], 16))
     return {
         "app.js": f'const FRONTEND_BUILD = "{version}";\n' + with_version(ASSET_VERSION, templates["app.js"], version),
