@@ -625,6 +625,25 @@ class NativeVersionControlTest(unittest.TestCase):
             self.assertEqual(git("branch", "--show-current"), "main")
             self.assertEqual(git("rev-parse", "development"), unique)
 
+    def test_workspace_sync_reuses_latest_main_from_formal_checkout(self):
+        from unittest.mock import Mock
+        from server.mobile_manager import MobileManager
+
+        main, previous = "a" * 40, "b" * 40
+        manager = MobileManager.__new__(MobileManager)
+        manager.root = Path("/formal")
+        source = Path("/development")
+        git_result = lambda output: subprocess.CompletedProcess([], 0, stdout=output.encode())
+        manager._git = Mock(side_effect=[git_result(f"{main}\trefs/heads/main\n"), git_result(previous),
+                                         git_result(""), git_result("")])
+        manager._has_commit = Mock(side_effect=[False, True, False])
+        manager._is_ancestor = Mock(return_value=True)
+
+        self.assertEqual(manager._fetch_main(source), main)
+        manager._git.assert_any_call("fetch", "--no-tags", "--no-write-fetch-head", "/formal", main,
+                                     cwd=source, timeout=120)
+        manager._git.assert_called_with("update-ref", "refs/remotes/origin/main", main, previous, cwd=source)
+
     def test_dirty_workspace_names_blocking_files(self):
         from unittest.mock import Mock
         from server.mobile_manager import MobileManager
@@ -686,7 +705,7 @@ class NativeVersionControlTest(unittest.TestCase):
             f"refs/heads/diverged {independent}\n",
             "branch refs/heads/occupied\n",
         ]
-        manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs])
+        manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs * 2])
         pulls = [
             {"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
              "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}
@@ -696,7 +715,12 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([pulls]).encode()))
         with patch("server.mobile_manager._health_probe", return_value=True):
             _, plan, _ = manager._cleanup_candidates("/work")
-        self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged}])
+            self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged, "merged_head": merged}])
+            reopened = {**pulls[0], "state": "open", "merged_at": None}
+            manager._run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps([[reopened]]).encode())
+            _, verified, _ = manager._cleanup_candidates("/work", confirmed=plan)
+        self.assertEqual(verified, [])
+        self.assertIn("?state=open&", manager._run.call_args.args[0][-1])
 
     def test_batch_cleanup_reports_partial_result_and_rejects_changed_ref(self):
         from contextlib import nullcontext

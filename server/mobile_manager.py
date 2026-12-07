@@ -878,8 +878,30 @@ class MobileManager:
         return source
 
     def _fetch_main(self, source):
+        ref = "refs/heads/main"
+        remote = self._git("ls-remote", "--exit-code", "--heads", "origin", ref, cwd=source).stdout.decode("ascii").strip()
+        main, _, name = remote.partition("\t")
+        if name != ref or not _HASH.fullmatch(main):
+            raise RuntimeError("GitHub 未返回有效的 main 提交")
+        if any(self._has_commit(main, cwd=checkout) for checkout in (source, self.root)):
+            self._import_workspace_main(source, main)
+            return main
         self._git("fetch", "--no-tags", "origin", "refs/heads/main:refs/remotes/origin/main", cwd=source, timeout=120)
         return self._git("rev-parse", "refs/remotes/origin/main", cwd=source).stdout.decode("ascii").strip()
+
+    def _has_commit(self, main, *, cwd):
+        return self._git("cat-file", "-e", f"{main}^{{commit}}", cwd=cwd, allow_failure=True).returncode == 0
+
+    def _import_workspace_main(self, source, main):
+        tracking = "refs/remotes/origin/main"
+        old = self._git("rev-parse", "--verify", tracking, cwd=source, allow_failure=True).stdout.decode("ascii").strip()
+        if old == main:
+            return
+        if not self._has_commit(main, cwd=source):
+            self._git("fetch", "--no-tags", "--no-write-fetch-head", str(self.root), main, cwd=source, timeout=120)
+        if old and not self._is_ancestor(source, old, main):
+            raise RuntimeError("开发工作区已看到不同的 GitHub main，请重新获取最新版本")
+        self._git("update-ref", tracking, main, old or "0" * len(main), cwd=source)
 
     def _is_ancestor(self, source, revision, main):
         return self._git("merge-base", "--is-ancestor", revision, main, cwd=source, allow_failure=True).returncode == 0
@@ -897,14 +919,7 @@ class MobileManager:
                 main = self._fetch_main(source)
                 self._remember_main(main)
             else:
-                # Import the exact commit already fetched and verified by the formal checkout.
-                tracking = self._git("rev-parse", "--verify", "refs/remotes/origin/main", cwd=source, allow_failure=True)
-                old_main = tracking.stdout.decode("ascii").strip()
-                if old_main != main:
-                    self._git("fetch", "--no-tags", "--no-write-fetch-head", str(self.root), main, cwd=source, timeout=120)
-                    if old_main and not self._is_ancestor(source, old_main, main):
-                        raise RuntimeError("开发工作区已看到不同的 GitHub main，请重新获取最新版本")
-                    self._git("update-ref", "refs/remotes/origin/main", main, old_main or "0" * len(main), cwd=source)
+                self._import_workspace_main(source, main)
             self._operation_phase(feedback, _SYNC_STAGES, "sync")
             changed = self._workspace_changes(source)
             if changed:
@@ -982,7 +997,7 @@ class MobileManager:
             feedback["message"] = result["message"]
             return result
 
-    def _cleanup_candidates(self, source_path):
+    def _cleanup_candidates(self, source_path, *, confirmed=None):
         source = self._shared_checkout(source_path)
         repo = self._github_repo()
         if self._github_repo(cwd=source, push=True).lower() != repo.lower():
@@ -1010,28 +1025,36 @@ class MobileManager:
             .stdout.decode().splitlines() if line.startswith("branch ")
         }
         existing_refs = local.keys() | remote.keys()
-        if not any(ref not in occupied and ref.lower() not in {"refs/heads/main", "refs/heads/master"}
-                   for ref in existing_refs):
+        eligible_refs = {
+            ref for ref in existing_refs - occupied
+            if ref.lower() not in {"refs/heads/main", "refs/heads/master"}
+            and all(self._is_ancestor(source, sha, main) for sha in {local.get(ref), remote.get(ref)} if sha)
+        }
+        if confirmed is not None:
+            eligible_refs &= {f"refs/heads/{branch['name']}" for branch in confirmed}
+        if not eligible_refs:
             return source, [], existing_refs
+        # Merged PR evidence belongs to the reviewed plan. Recheck live refs and open PRs on confirmation.
+        has_evidence = confirmed is not None and all(branch.get("merged_head") for branch in confirmed)
+        pull_state = "open" if has_evidence else "all"
         pages = json.loads(self._run([
-            "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state=all&per_page=100",
+            "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state={pull_state}&per_page=100",
         ], timeout=60).stdout)
         pulls = [pr for page in pages for pr in page
                  if ((pr.get("head") or {}).get("repo") or {}).get("full_name", "").lower() == repo.lower()]
         opened = {pr["head"]["ref"] for pr in pulls if pr.get("state") == "open"}
+        merged = ((branch["name"], branch["merged_head"]) for branch in confirmed) if has_evidence else (
+            (pr["head"]["ref"], pr["head"]["sha"]) for pr in pulls
+            if pr.get("merged_at") and pr["base"]["ref"] == "main"
+        )
         candidates = {}
-        for pr in pulls:
-            name = pr["head"]["ref"]
+        for name, sha in merged:
             ref = f"refs/heads/{name}"
-            sha = pr["head"]["sha"]
-            if (name in candidates or name in opened or name.lower() in {"main", "master"}
-                    or ref in occupied or not pr.get("merged_at") or pr["base"]["ref"] != "main"
-                    or not _HASH.fullmatch(sha) or not (ref in local or ref in remote)
+            if (name in candidates or name in opened or ref not in eligible_refs or not _HASH.fullmatch(sha)
                     or remote.get(ref, sha) != sha
-                    or not self._is_ancestor(source, sha, main)
-                    or (ref in local and not self._is_ancestor(source, local[ref], main))):
+                    or (sha not in {local.get(ref), remote.get(ref)} and not self._is_ancestor(source, sha, main))):
                 continue
-            candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref)}
+            candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref), "merged_head": sha}
         return source, sorted(candidates.values(), key=lambda item: item["name"]), existing_refs
 
     def plan_cleanup(self, source_path, *, update_id=None):
@@ -1086,7 +1109,7 @@ class MobileManager:
         try:
             with self._version_maintenance("清理已合并分支", feedback=feedback):
                 self._operation_phase(feedback, _CLEANUP_STAGES, "check")
-                source, eligible, existing_refs = self._cleanup_candidates(source_path)
+                source, eligible, existing_refs = self._cleanup_candidates(source_path, confirmed=confirmed)
                 current = {item["name"]: item for item in eligible}
                 self._operation_phase(feedback, _CLEANUP_STAGES, "clean")
                 completed = 0
