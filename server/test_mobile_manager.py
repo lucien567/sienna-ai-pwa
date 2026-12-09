@@ -740,9 +740,63 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._cleanup_confirmed("/work", [old, changed], feedback)
 
         manager._git.assert_called_once_with("push", f"--force-with-lease=refs/heads/merged:{sha}",
-                                             "origin", ":refs/heads/merged", cwd=Path("/work"), timeout=60)
+                                             "origin", ":refs/heads/merged", cwd=Path("/work"), timeout=120)
         self.assertEqual([branch["status"] for branch in feedback["branches"]], ["completed", "failed"])
         self.assertIn("分支状态已改变", feedback["branches"][1]["message"])
+
+    def test_cleanup_read_retries_only_transient_errors_and_reports_progress(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        manager = MobileManager.__new__(MobileManager)
+        manager._save_state = Mock()
+        timeout = RuntimeError("gh 命令超过 180 秒")
+        timeout.__cause__ = subprocess.TimeoutExpired("gh", 180)
+        read = Mock(side_effect=[timeout, timeout, "ok"])
+        feedback = {}
+        with patch("server.mobile_manager.time.sleep") as sleep:
+            self.assertEqual(manager._cleanup_read(read, "查询 PR 记录失败", feedback), "ok")
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [3, 10])
+        self.assertEqual(read.call_count, 3)
+        self.assertIn("第 3/3 次", feedback["message"])
+        denied = Mock(side_effect=RuntimeError("身份验证或访问权限失败"))
+        with patch("server.mobile_manager.time.sleep") as sleep:
+            with self.assertRaises(RuntimeError):
+                manager._cleanup_read(denied, "查询 PR 记录失败", feedback)
+            sleep.assert_not_called()
+        self.assertEqual(denied.call_count, 1)
+
+    def test_cleanup_remote_timeout_checks_result_before_repeating_delete(self):
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        source = Path("/work")
+        ref = "refs/heads/merged"
+        sha = "a" * 40
+        reviewed = {"name": "merged", "local": None, "remote": sha, "merged_head": sha}
+        timeout = RuntimeError("git 命令超过 120 秒")
+        timeout.__cause__ = subprocess.TimeoutExpired("git", 120)
+        for scenario in ("gone", "same", "changed"):
+            with self.subTest(scenario=scenario), patch("server.mobile_manager.time.sleep"):
+                manager = MobileManager.__new__(MobileManager)
+                manager._save_state = Mock()
+                manager._git = Mock(side_effect=[timeout, None])
+                fresh = (source, [], set()) if scenario == "gone" else (
+                    source, [reviewed] if scenario == "same" else [], {ref}
+                )
+                manager._cleanup_candidates = Mock(return_value=fresh)
+                feedback = {}
+                if scenario == "changed":
+                    with self.assertRaisesRegex(RuntimeError, "分支状态已改变"):
+                        manager._cleanup_delete_remote(source, reviewed, reviewed, feedback)
+                else:
+                    result = manager._cleanup_delete_remote(source, reviewed, reviewed, feedback)
+                    self.assertEqual(result["remote"], None if scenario == "gone" else sha)
+                self.assertEqual(manager._git.call_count, 2 if scenario == "same" else 1)
+                manager._cleanup_candidates.assert_called_once_with(source, confirmed=[reviewed], feedback=feedback)
+                for call in manager._git.call_args_list:
+                    self.assertEqual(call.args, ("push", f"--force-with-lease={ref}:{sha}", "origin", f":{ref}"))
+                    self.assertEqual(call.kwargs["timeout"], 120)
 
     def test_cleanup_deletes_unchanged_local_branch_when_approved_remote_is_already_gone(self):
         import json
