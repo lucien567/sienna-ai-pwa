@@ -81,7 +81,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    updateCabinTargetButton(false, true);
+    summaryUi.refreshProgress(true);
     status.textContent = "等待模型响应";
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
@@ -96,7 +96,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       files.value = "";
       showSelectedFiles();
       conversationBound = true;
-      updateCabinTargetButton(false, true);
+      summaryUi.refreshProgress(true);
       showTypingIndicator();
       status.textContent = "等待模型响应";
     } else {

@@ -1,6 +1,6 @@
 // Summary presentation only; the existing summary APIs and persistence remain unchanged.
 import { renderMarkdown } from "./markdown.js?v=5";
-export function createSummaryUi({ api, entryButton, dialog, getConversationId, getReadingConversationId }) {
+export function createSummaryUi({ api, entryButton, dialog, getConversationId, getReadingConversationId, chatEntry, ring, notify = () => {} }) {
   const el = id => dialog.querySelector("#" + id);
   const listView = el("summaryListView");
   const detailView = el("summaryDetailView");
@@ -34,6 +34,51 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   const chatTab = el("summaryChatTab");
   const readingTab = el("summaryReadingTab");
   let listScroll = 0;
+  let directEntry = false;
+  let progressId = "";
+  let progressSequence = 0;
+  let progressAvailable = false;
+  let progressTimer = null;
+
+  function paintProgress(data = null) {
+    if (!ring) return;
+    const known = Number.isFinite(data?.working_tokens) && Number.isFinite(data?.trigger_tokens) && data.trigger_tokens > 0;
+    const ratio = known ? Math.max(0, data.working_tokens / data.trigger_tokens) : 0;
+    ring.dataset.level = !known ? "unknown" : ratio >= 1 ? "full" : ratio >= .8 ? "near" : "normal";
+    ring.querySelector(".summary-ring-value").setAttribute("stroke-dasharray", Math.min(100, ratio * 100) + " 100");
+    const label = known
+      ? "摘要进度：" + data.working_tokens + " / " + data.trigger_tokens + " Token" + (data.automatic_enabled ? "" : "（自动摘要已关闭）") + "；点击压缩"
+      : "摘要进度未知；点击尝试压缩";
+    ring.title = label;
+    ring.setAttribute("aria-label", label);
+  }
+  function updateProgressControls() {
+    if (chatEntry) chatEntry.disabled = !progressAvailable || pending;
+    if (ring) {
+      ring.disabled = !progressAvailable || pending;
+      ring.setAttribute("aria-busy", String(pending));
+    }
+  }
+  function refreshProgress(available = progressAvailable) {
+    if (!ring) return;
+    const id = available ? getConversationId() : "";
+    if (id !== progressId) paintProgress();
+    progressId = id;
+    progressAvailable = Boolean(id);
+    updateProgressControls();
+    const sequence = ++progressSequence;
+    clearTimeout(progressTimer);
+    if (!id) return;
+    progressTimer = setTimeout(async () => {
+      try {
+        const data = await request("/app/conversations/" + encodeURIComponent(id) + "/summary/progress", { cache: "no-store" });
+        if (sequence === progressSequence && id === getConversationId()) paintProgress(data);
+      } catch {
+        if (sequence === progressSequence && id === getConversationId()) paintProgress();
+      }
+    }, 120);
+  }
+
 
   function setTab(scope) {
     const reading = scope === "reading";
@@ -107,6 +152,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   }
   function setBusy(busy) {
     pending = busy;
+    updateProgressControls();
     compress.disabled = busy;
     regenerate.disabled = busy || !current?.updated_at;
     save.disabled = busy || !current?.updated_at;
@@ -237,6 +283,8 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     }
   }
   async function openFromMemory() {
+    if (pending) return;
+    directEntry = false;
     if (!dialog.open) dialog.showModal();
     listScroll = 0;
     showList();
@@ -264,7 +312,35 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   entryButton.addEventListener("click", () => {
     openFromMemory().catch(error => { listStatus.textContent = "打开摘要失败：" + error.message; });
   });
-  back.addEventListener("click", () => { if (!pending) showList(); });
+  chatEntry?.addEventListener("click", () => {
+    if (!progressAvailable || pending) return;
+    const id = getConversationId();
+    if (!id) return;
+    directEntry = true;
+    if (!dialog.open) dialog.showModal();
+    showGlobal(false);
+    showDetail({ id, title: "当前会话摘要", scope: "chat" });
+  });
+  back.addEventListener("click", () => {
+    if (pending) return;
+    if (directEntry) openFromMemory().catch(error => { listStatus.textContent = error.message; });
+    else showList();
+  });
+  ring?.addEventListener("click", async () => {
+    if (pending || !progressAvailable) return;
+    const id = getConversationId();
+    if (!id) return;
+    setBusy(true);
+    try {
+      const data = await request("/app/conversations/" + encodeURIComponent(id) + "/summary/compress", { method: "POST" });
+      notify(data.changed ? "摘要已更新" : "没有足够的较早消息需要压缩。");
+    } catch (error) {
+      notify("压缩未完成：" + error.message, true);
+    } finally {
+      setBusy(false);
+      refreshProgress();
+    }
+  });
   chatTab.addEventListener("click", () => setTab("chat"));
   readingTab.addEventListener("click", () => setTab("reading"));
   for (const tab of [chatTab, readingTab]) tab.addEventListener("keydown", event => {
@@ -290,6 +366,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   dialog.addEventListener("close", () => {
     activeId = "";
     clearPreview();
+    refreshProgress();
   });
   el("summaryRestoreRules").addEventListener("click", () => {
     el("summaryBaseRules").value = defaultRules;
@@ -419,4 +496,6 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       if (id === activeId) status.textContent = "保存失败：" + error.message;
     } finally { setBusy(false); }
   });
+  return { refreshProgress };
+
 }

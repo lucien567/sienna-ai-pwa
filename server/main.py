@@ -45,7 +45,7 @@ from server.codex_chat import (
 )
 from server.context_projection import (
     SummaryProblem, SummaryRequest, _valid_capsule, capsule_as_text, estimate_text_tokens,
-    generate_summary, project_context, validated_summary_state,
+    generate_summary, project_context, summary_working_tokens, validated_summary_state,
 )
 from server.events import EventHub
 from server.provider_usage import normalize_codex_usage
@@ -1167,8 +1167,9 @@ def get_reply_actions(message_id: int):
     return {"items": reply_receipts(storage, message_id)}
 
 @app.get("/relay/app/memory-center/actions")
-def get_inner_actions():
-    return action_service.list()
+def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,
+                      before_notes: int | None = None, before_receipts: int | None = None):
+    return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
 
 @app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
 def cancel_inner_intent(intent_id: int):
@@ -1451,6 +1452,30 @@ async def update_summary_settings(body: SummarySettingsUpdate):
     settings = body.model_dump()
     _validate_text_model_selection(settings, storage.get_summary_settings())
     return {"summary": storage.set_summary_settings(settings)}
+
+
+@app.get("/relay/app/conversations/{conversation_id}/summary/progress")
+def get_conversation_summary_progress(conversation_id: str):
+    """Read-only estimate, including the latest saved reply for the next turn."""
+    if storage.get_conversation(conversation_id) is None:
+        raise HTTPException(status_code=404, detail="会话不存在")
+    latest_id = storage.latest_user_message_id(conversation_id)
+    options = storage.get_summary_settings()
+    working_tokens = 0
+    if latest_id is not None:
+        messages, prior = storage.load_projection_inputs(conversation_id, latest_id, include_following=True)
+        # Validate against the same user boundary as the real compression.
+        state = validated_summary_state([row for row in messages if int(row["id"]) <= latest_id], prior)
+        covered = int(state["covered_through_message_id"]) if state else 0
+        messages = _reading_projection_messages(conversation_id, latest_id, messages)
+        if daily_chat(conversation_id):
+            messages = [dict(item, text=dialogue_text(item)) for item in messages]
+        working_tokens = summary_working_tokens(
+            [row for row in messages if int(row["id"]) > covered],
+            state["capsule"] if state else None,
+        )
+    return {"working_tokens": working_tokens, "trigger_tokens": options["trigger_tokens"],
+            "automatic_enabled": options["enabled"]}
 
 
 @app.get("/relay/app/conversations/{conversation_id}/summary")

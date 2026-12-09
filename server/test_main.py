@@ -165,7 +165,6 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         worker = (WEB_ROOT / "sw.js").read_text(encoding="utf-8")
         for pattern in (
             r"/app/upload", r"/app/push_test", r"/app/conversations",
-            r"/app/xinchao/cabin-target",
             r"claude_code_cli", r"anthropic_compatible", r"openai_compatible",
             r"messageVoicePlayer", r"clearVoicePlayers", r"body,",
             r"/models", r"获取模型",
@@ -200,7 +199,13 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('id="newChat"', html)
         self.assertNotIn('id="agentButton"', html)
         self.assertIn('id="backHome"', html)
-        self.assertIn('id="cabinTargetButton"', html)
+        self.assertNotIn('id="cabinTargetButton"', html)
+        self.assertNotIn("/app/xinchao/cabin-target", script)
+        self.assertIn('id="chatSummaryButton"', html)
+        self.assertIn('id="chatSummaryRing"', html)
+        summary_ui = (WEB_ROOT / "summary-ui.js").read_text(encoding="utf-8")
+        self.assertIn("/summary/progress", summary_ui)
+        self.assertIn("/summary/compress", summary_ui)
         self.assertIn('id="chatSettingsButton"', html)
         self.assertIn('id="settingsDrawer"', html)
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
