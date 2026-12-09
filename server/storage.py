@@ -2932,6 +2932,7 @@ class ChatStorage:
         self,
         conversation_id: str,
         through_message_id: int,
+        *, include_following: bool = False,
     ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
         self.initialize()
         with self._database() as db:
@@ -2956,10 +2957,10 @@ class ChatStorage:
                 FROM messages
                 LEFT JOIN xinchao_bridge_deliveries
                   ON xinchao_bridge_deliveries.message_id = messages.id
-                WHERE messages.conversation_id = ? AND messages.id <= ?
+                WHERE messages.conversation_id = ? AND (? OR messages.id <= ?)
                 ORDER BY messages.id ASC
                 """,
-                (through_message_id, conversation_id, through_message_id),
+                (through_message_id, conversation_id, int(include_following), through_message_id),
             ).fetchall()
             state_row = db.execute(
                 "SELECT context_state FROM conversations WHERE id = ?",

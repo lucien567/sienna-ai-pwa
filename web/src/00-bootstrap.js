@@ -54,7 +54,6 @@ let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
-const cabinTargetButton = document.querySelector("#cabinTargetButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const settingsDrawer = document.querySelector("#settingsDrawer");
@@ -119,6 +118,9 @@ const readingRoom = createReadingRoom({
 const summaryUi = createSummaryUi({
   api: API,
   entryButton: document.querySelector("#openConversationSummary"),
+  chatEntry: document.querySelector("#chatSummaryButton"),
+  ring: document.querySelector("#chatSummaryRing"),
+  notify: (message, failed = false) => showMemoryToast(message, failed, 3000),
   dialog: document.querySelector("#summaryDialog"),
   getConversationId: () => conversationId,
   getReadingConversationId: () => readingRoom.activeConversationId(),

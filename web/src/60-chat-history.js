@@ -18,6 +18,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   rebuildMessageTimeline();
   if (scrollAfterLoad) scrollToLatest(false);
   else updateScrollButton();
+  if (result.conversation) summaryUi.refreshProgress(true);
   return result.conversation;
 }
 
@@ -115,7 +116,11 @@ function connectStream() {
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
-  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onmessage = event => {
+    const message = JSON.parse(event.data);
+    render(message);
+    if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
+  };
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
@@ -220,13 +225,13 @@ async function loadConversation() {
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
   status.textContent = "连接中";
-  updateCabinTargetButton(false, false);
+  summaryUi.refreshProgress(false);
   try {
     const conversation = await history(true, true);
     if (requestedId !== conversationId) return;
     if (conversation) {
       setRoute(conversation.agent_id, conversation.provider_id, true);
-      updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
+      summaryUi.refreshProgress(true);
     }
     connectStream();
     return conversation;

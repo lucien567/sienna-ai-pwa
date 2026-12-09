@@ -7,37 +7,6 @@ const activeConversationList = document.querySelector("#activeConversationList")
 const archivedConversationList = document.querySelector("#archivedConversationList");
 const archivedConversationCount = document.querySelector("#archivedConversationCount");
 
-function updateCabinTargetButton(isTarget, available = conversationBound) {
-  cabinTargetButton.dataset.active = String(Boolean(isTarget));
-  cabinTargetButton.setAttribute("aria-pressed", String(Boolean(isTarget)));
-  cabinTargetButton.setAttribute("aria-label", isTarget
-    ? "当前是小屋收件窗口"
-    : "将当前对话设为小屋收件窗口");
-  cabinTargetButton.title = isTarget ? "当前是小屋收件窗口" : "设为小屋收件窗口";
-  cabinTargetButton.disabled = !available;
-}
-
-async function selectCurrentConversationForCabin() {
-  if (!conversationBound || cabinTargetButton.dataset.active === "true") return;
-  cabinTargetButton.disabled = true;
-  try {
-    const response = await fetch(`${API}/app/xinchao/cabin-target`, {
-      method: "PUT",
-      headers: { ...auth(), "Content-Type": "application/json" },
-      body: JSON.stringify({ conversation_id: conversationId }),
-    });
-    const result = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(result?.error || "小屋收件窗口切换失败");
-    updateCabinTargetButton(true, true);
-    showMemoryToast("以后的小屋来信会送到这里", false, 2600);
-  } catch (error) {
-    cabinTargetButton.disabled = false;
-    showMemoryToast(error.message, true, 2600);
-  }
-}
-
-cabinTargetButton.addEventListener("click", selectCurrentConversationForCabin);
-
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
 }

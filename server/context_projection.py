@@ -88,6 +88,11 @@ def _capsule_tokens(value: dict[str, object]) -> int:
     return estimate_text_tokens(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
+def summary_working_tokens(uncovered: list[dict[str, object]], capsule: dict[str, object] | None) -> int:
+    """Use the exact same token estimate for progress and compression."""
+    return _messages_tokens(uncovered) + (_capsule_tokens(capsule) if capsule else 0)
+
+
 def capsule_as_text(value: dict[str, object] | None) -> str:
     """Render either the legacy structured capsule or a new free-text summary."""
     if not value:
@@ -343,9 +348,7 @@ async def project_context(
     covered = int(current_state["covered_through_message_id"]) if current_state else 0
     uncovered = [item for item in messages if int(item["id"]) > covered]
     current_capsule = current_state["capsule"] if current_state else None
-    working_tokens = _messages_tokens(uncovered)
-    if current_capsule:
-        working_tokens += _capsule_tokens(current_capsule)
+    working_tokens = summary_working_tokens(uncovered, current_capsule)
     if not force and not options["enabled"]:
         return ProjectionResult(current_capsule, uncovered, None, "plain", "disabled")
     if not force and working_tokens < options["trigger_tokens"]:

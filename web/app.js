@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "12713473616902231659";
-import { createSummaryUi } from "./summary-ui.js?v=12713473616902231659";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12713473616902231659";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=12713473616902231659";
-import { createReadingRoom } from "./reading.js?v=12713473616902231659";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12713473616902231659";
-import { createVoiceSettings } from "./voice-settings.js?v=12713473616902231659";
-import { installSelectSheet } from "./select-sheet.js?v=12713473616902231659";
+const FRONTEND_BUILD = "7127214347218752767";
+import { createSummaryUi } from "./summary-ui.js?v=7127214347218752767";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7127214347218752767";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=7127214347218752767";
+import { createReadingRoom } from "./reading.js?v=7127214347218752767";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7127214347218752767";
+import { createVoiceSettings } from "./voice-settings.js?v=7127214347218752767";
+import { installSelectSheet } from "./select-sheet.js?v=7127214347218752767";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -55,7 +55,6 @@ let summarySettingsData = {};
 let codexModels = [];
 let codexModelCapabilities = [];
 const conversationsButton = document.querySelector("#conversationsButton");
-const cabinTargetButton = document.querySelector("#cabinTargetButton");
 const conversationDialog = document.querySelector("#conversationDialog");
 const conversationList = document.querySelector("#conversationList");
 const settingsDrawer = document.querySelector("#settingsDrawer");
@@ -120,6 +119,9 @@ const readingRoom = createReadingRoom({
 const summaryUi = createSummaryUi({
   api: API,
   entryButton: document.querySelector("#openConversationSummary"),
+  chatEntry: document.querySelector("#chatSummaryButton"),
+  ring: document.querySelector("#chatSummaryRing"),
+  notify: (message, failed = false) => showMemoryToast(message, failed, 3000),
   dialog: document.querySelector("#summaryDialog"),
   getConversationId: () => conversationId,
   getReadingConversationId: () => readingRoom.activeConversationId(),
@@ -350,6 +352,7 @@ function showView() {
   }else update();
 }
 function renderActiveView(active) {
+  if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);
@@ -417,7 +420,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=12713473616902231659";
+import { createMindUI } from "./mind-ui.js?v=7127214347218752767";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -4570,37 +4573,6 @@ const activeConversationList = document.querySelector("#activeConversationList")
 const archivedConversationList = document.querySelector("#archivedConversationList");
 const archivedConversationCount = document.querySelector("#archivedConversationCount");
 
-function updateCabinTargetButton(isTarget, available = conversationBound) {
-  cabinTargetButton.dataset.active = String(Boolean(isTarget));
-  cabinTargetButton.setAttribute("aria-pressed", String(Boolean(isTarget)));
-  cabinTargetButton.setAttribute("aria-label", isTarget
-    ? "当前是小屋收件窗口"
-    : "将当前对话设为小屋收件窗口");
-  cabinTargetButton.title = isTarget ? "当前是小屋收件窗口" : "设为小屋收件窗口";
-  cabinTargetButton.disabled = !available;
-}
-
-async function selectCurrentConversationForCabin() {
-  if (!conversationBound || cabinTargetButton.dataset.active === "true") return;
-  cabinTargetButton.disabled = true;
-  try {
-    const response = await fetch(`${API}/app/xinchao/cabin-target`, {
-      method: "PUT",
-      headers: { ...auth(), "Content-Type": "application/json" },
-      body: JSON.stringify({ conversation_id: conversationId }),
-    });
-    const result = await response.json().catch(() => null);
-    if (!response.ok) throw new Error(result?.error || "小屋收件窗口切换失败");
-    updateCabinTargetButton(true, true);
-    showMemoryToast("以后的小屋来信会送到这里", false, 2600);
-  } catch (error) {
-    cabinTargetButton.disabled = false;
-    showMemoryToast(error.message, true, 2600);
-  }
-}
-
-cabinTargetButton.addEventListener("click", selectCurrentConversationForCabin);
-
 function drawerButton(dialog) {
   return dialog === conversationDialog ? conversationsButton : chatSettingsButton;
 }
@@ -5395,6 +5367,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   rebuildMessageTimeline();
   if (scrollAfterLoad) scrollToLatest(false);
   else updateScrollButton();
+  if (result.conversation) summaryUi.refreshProgress(true);
   return result.conversation;
 }
 
@@ -5492,7 +5465,11 @@ function connectStream() {
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
-  stream.onmessage = event => render(JSON.parse(event.data));
+  stream.onmessage = event => {
+    const message = JSON.parse(event.data);
+    render(message);
+    if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
+  };
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
@@ -5597,13 +5574,13 @@ async function loadConversation() {
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
   status.textContent = "连接中";
-  updateCabinTargetButton(false, false);
+  summaryUi.refreshProgress(false);
   try {
     const conversation = await history(true, true);
     if (requestedId !== conversationId) return;
     if (conversation) {
       setRoute(conversation.agent_id, conversation.provider_id, true);
-      updateCabinTargetButton(Boolean(conversation.xinchao_cabin_target), true);
+      summaryUi.refreshProgress(true);
     }
     connectStream();
     return conversation;
@@ -6292,7 +6269,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
-    updateCabinTargetButton(false, true);
+    summaryUi.refreshProgress(true);
     status.textContent = "等待模型响应";
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
@@ -6307,7 +6284,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       files.value = "";
       showSelectedFiles();
       conversationBound = true;
-      updateCabinTargetButton(false, true);
+      summaryUi.refreshProgress(true);
       showTypingIndicator();
       status.textContent = "等待模型响应";
     } else {

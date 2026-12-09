@@ -76,6 +76,20 @@ class SummaryRuleSettingsTest(unittest.TestCase):
 
 
 class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
+    async def test_progress_matches_projection_and_excludes_covered_history(self):
+        from server.context_projection import summary_working_tokens
+        rows = [message(1, "user", "旧原话"), message(2, "assistant", "旧回复"),
+                message(3, "user", "新消息"), message(4, "assistant", "新回复")]
+        previous = state(2)
+        previous.update(version=2, capsule={"text": "已有摘要"})
+        async def summarize(_request):
+            self.fail("short history must not call the summary model")
+        result = await project_context(rows, previous, summarize)
+        self.assertEqual([row["id"] for row in result.tail], [3, 4])
+        self.assertEqual(summary_working_tokens(result.tail, result.capsule),
+                         3 + 8 + 3 + 8 + estimate_text_tokens('{"text":"已有摘要"}'))
+        self.assertEqual(summary_working_tokens([], None), 0)
+
     async def test_estimator_and_plain_projection_keep_only_uncovered_raw_messages(self):
         self.assertEqual(estimate_text_tokens("abcd你"), 2)
         messages = [
