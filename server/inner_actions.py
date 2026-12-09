@@ -205,19 +205,31 @@ class ActionService:
                     )
                 """, [(stamp(now()), hook_id, hook_id) for hook_id in changed_hooks])
             return c
-    def list(self):
+    def list(self, before_intents=None, before_decisions=None, before_notes=None, before_receipts=None):
         self.storage.initialize()
         with self.storage._database() as db:
             schema(db)
+            cursors = {}
+
+            def page(name, sql, before, id_column="id"):
+                where = "" if before is None else f" WHERE {id_column} < ?"
+                args = () if before is None else (before,)
+                rows = db.execute(sql + where + f" ORDER BY {id_column} DESC LIMIT 101", args).fetchall()
+                cursors[name] = rows[99]["id"] if len(rows) > 100 else None
+                return rows[:100]
+
             decisions = [dict(id=row["id"], intent_id=row["intent_id"], occurred_at=row["occurred_at"],
-                              **json.loads(row["details"] or '{"status":"unrecorded"}')) for row in db.execute("""
-                SELECT d.*, x.details FROM action_decisions d
-                LEFT JOIN action_decision_details x ON x.decision_id=d.id ORDER BY d.id DESC LIMIT 100
-            """)]
-            return {"intents":[dict(r,trigger=json.loads(r["trigger"])) for r in db.execute("SELECT * FROM action_intents ORDER BY id DESC LIMIT 100")],
-                    "decisions": decisions, "quota": decision_quota(db, config(db), now()),
-                    "receipts":[dict(r,payload=json.loads(r["payload"])) for r in db.execute("SELECT * FROM action_receipts ORDER BY id DESC LIMIT 100")],
-                    "notes":[dict(r) for r in db.execute("SELECT * FROM inner_notes ORDER BY id DESC LIMIT 100")]}
+                              **json.loads(row["details"] or '{"status":"unrecorded"}')) for row in page(
+                "decisions", "SELECT d.*, x.details FROM action_decisions d LEFT JOIN action_decision_details x ON x.decision_id=d.id",
+                before_decisions, "d.id")]
+            intents = [dict(r, trigger=json.loads(r["trigger"])) for r in page(
+                "intents", "SELECT * FROM action_intents", before_intents)]
+            receipts = [dict(r, payload=json.loads(r["payload"])) for r in page(
+                "receipts", "SELECT * FROM action_receipts", before_receipts)]
+            notes = [dict(r) for r in page("notes", "SELECT * FROM inner_notes", before_notes)]
+            return {"intents": intents, "decisions": decisions, "quota": decision_quota(db, config(db), now()),
+                    "receipts": receipts, "notes": notes, "next_cursors": cursors}
+
     def cancel(self,i):
         with self.storage._database() as db:
             schema(db)

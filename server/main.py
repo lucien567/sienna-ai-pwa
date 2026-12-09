@@ -1167,8 +1167,9 @@ def get_reply_actions(message_id: int):
     return {"items": reply_receipts(storage, message_id)}
 
 @app.get("/relay/app/memory-center/actions")
-def get_inner_actions():
-    return action_service.list()
+def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,
+                      before_notes: int | None = None, before_receipts: int | None = None):
+    return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
 
 @app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
 def cancel_inner_intent(intent_id: int):
