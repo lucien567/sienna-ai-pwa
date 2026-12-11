@@ -2580,22 +2580,15 @@ class ChatStorage:
                 (json.dumps(value, ensure_ascii=False),),
             )
 
-    def queue_memory_organizer_run(self, conversation_id: str, trigger: str) -> int:
+    def queue_manual_memory_organizer_run(self, conversation_id: str) -> int:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             self._retire_memory_organizer_runs(db, now)
-            row = db.execute(
-                "INSERT INTO memory_organizer_runs (conversation_id, trigger_kind, status, queued_at) "
-                "VALUES (?, ?, 'queued', ?) ON CONFLICT DO NOTHING RETURNING id",
-                (conversation_id, trigger, now),
-            ).fetchone()
-            if row is None and trigger == "manual":
-                db.execute(
-                    "UPDATE memory_organizer_runs SET trigger_kind='manual' WHERE conversation_id=? "
-                    "AND status='queued' AND trigger_kind='tokens'",
-                    (conversation_id,),
-                )
+            row = db.execute("""
+                INSERT INTO memory_organizer_runs (conversation_id, trigger_kind, status, queued_at)
+                VALUES (?, 'manual_requested', 'queued', ?) ON CONFLICT DO NOTHING RETURNING id
+            """, (conversation_id, now)).fetchone()
             if row is None:
                 row = db.execute(
                     "SELECT id FROM memory_organizer_runs WHERE conversation_id=? AND status IN ('queued','running')",
@@ -2611,8 +2604,10 @@ class ChatStorage:
             WHERE status='running' AND lease_until<?
         """, (now, now))
         db.execute("""
-            UPDATE memory_organizer_runs SET status='cancelled', finished_at=?, error='旧版自动任务已停用'
-            WHERE status='queued' AND trigger_kind IN ('idle','catchup')
+            UPDATE memory_organizer_runs SET status='cancelled', finished_at=?, error='旧版排队任务已停用，请重新发起'
+            WHERE status='queued' AND (
+                trigger_kind NOT IN ('manual_requested','catchup_manual') OR started_at IS NOT NULL
+            )
         """, (now,))
 
     def queued_memory_organizer_runs(self) -> list[dict]:
@@ -2621,8 +2616,7 @@ class ChatStorage:
         with self._database() as db:
             self._retire_memory_organizer_runs(db, now)
             rows = db.execute("""
-                SELECT * FROM memory_organizer_runs WHERE status='queued'
-                ORDER BY trigger_kind IN ('manual','catchup_manual') DESC, id
+                SELECT * FROM memory_organizer_runs WHERE status='queued' ORDER BY id
             """).fetchall()
             return [dict(row) for row in rows]
 
@@ -2646,21 +2640,43 @@ class ChatStorage:
         with self._database() as db:
             return db.execute(self._MEMORY_ORGANIZER_AUTOMATIC_RUN + " LIMIT 1", bounds).fetchone() is not None
 
+    def start_automatic_memory_organizer_run(self, conversation_id: str) -> dict | None:
+        self.initialize()
+        current = datetime.now(timezone.utc)
+        now = current.isoformat().replace("+00:00", "Z")
+        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        with self._database() as db:
+            row = db.execute("""
+                INSERT INTO memory_organizer_runs
+                    (conversation_id, trigger_kind, status, queued_at, started_at, lease_until)
+                SELECT ?, 'tokens', 'running', ?, ?, ?
+                WHERE EXISTS (
+                    SELECT 1 FROM app_preferences WHERE key='memory_organizer'
+                      AND json_type(value, '$.enabled')='true'
+                      AND json_type(value, '$.idle_seconds') IS NULL
+                )
+                  AND NOT EXISTS (""" + self._MEMORY_ORGANIZER_AUTOMATIC_RUN + """)
+                  AND COALESCE((
+                      SELECT status FROM memory_organizer_runs
+                      WHERE conversation_id=? AND started_at IS NOT NULL
+                        AND trigger_kind NOT IN ('catchup','catchup_manual')
+                      ORDER BY id DESC LIMIT 1
+                  ), '') != 'failed'
+                ON CONFLICT DO NOTHING RETURNING *
+            """, (conversation_id, now, now, lease, *self._memory_organizer_day_bounds(current), conversation_id)).fetchone()
+            return dict(row) if row else None
+
     def claim_memory_organizer_run(self, run_id: int) -> dict | None:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat().replace("+00:00", "Z")
         lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
         with self._database() as db:
-            row = db.execute(
-                """
+            row = db.execute("""
                 UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
-                WHERE id=? AND status='queued' AND (
-                    trigger_kind!='tokens' OR NOT EXISTS (""" + self._MEMORY_ORGANIZER_AUTOMATIC_RUN + """)
-                ) RETURNING *
-                """,
-                (now, lease, run_id, *self._memory_organizer_day_bounds(current)),
-            ).fetchone()
+                WHERE id=? AND status='queued' AND started_at IS NULL
+                  AND trigger_kind IN ('manual_requested','catchup_manual') RETURNING *
+            """, (now, lease, run_id)).fetchone()
             return dict(row) if row else None
 
     def memory_organizer_runs(self, conversation_id: str) -> list[dict]:

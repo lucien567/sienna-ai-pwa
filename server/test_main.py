@@ -1418,7 +1418,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         result = await get_conversation_memory_organizer("main")
         self.assertEqual(result["instructions"], "整理规则")
         self.assertEqual(result["runs"][0]["id"], queued["run_id"])
-        self.assertEqual(result["runs"][0]["trigger_kind"], "manual")
+        self.assertEqual(result["runs"][0]["trigger_kind"], "manual_requested")
         conversation = self.storage.get_conversation("main")
         self.assertEqual(conversation["summary_additional_prompt"], "摘要规则")
         self.assertEqual(json.loads(conversation["context_state"]), {"summary": "保留现有摘要"})

@@ -386,24 +386,19 @@ class MemoryOrganizer:
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
         queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
-        automatic_available = settings["enabled"] and not await asyncio.to_thread(
-            self.storage.memory_organizer_automatic_attempt_used,
-        )
-        chosen = next((row["id"] for row in queued
-                       if not self.busy(row["conversation_id"])
-                       and (row["trigger_kind"] != "tokens" or automatic_available)), None)
-        if chosen is None and automatic_available:
+        chosen = next((row["id"] for row in queued if not self.busy(row["conversation_id"])), None)
+        run = None
+        if chosen is not None:
+            run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
+        elif settings["enabled"] and not await asyncio.to_thread(self.storage.memory_organizer_automatic_attempt_used):
             for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
                 conversation_id = candidate["conversation_id"]
                 if self.busy(conversation_id):
                     continue
                 if not await asyncio.to_thread(self._tokens_ready, conversation_id, settings["trigger_tokens"]):
                     continue
-                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conversation_id, "tokens")
+                run = await asyncio.to_thread(self.storage.start_automatic_memory_organizer_run, conversation_id)
                 break
-        if chosen is None:
-            return False
-        run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
         if run is None:
             return False
         try:

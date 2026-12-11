@@ -1084,7 +1084,7 @@ async def update_conversation_memory_organizer(conversation_id: str, body: Organ
 async def queue_conversation_memory_organizer(conversation_id: str):
     if await asyncio.to_thread(storage.get_conversation, conversation_id) is None:
         raise HTTPException(status_code=404, detail="会话不存在")
-    run_id = await asyncio.to_thread(storage.queue_memory_organizer_run, conversation_id, "manual")
+    run_id = await asyncio.to_thread(storage.queue_manual_memory_organizer_run, conversation_id)
     memory_organizer.wake()
     return {"run_id": run_id}
 
