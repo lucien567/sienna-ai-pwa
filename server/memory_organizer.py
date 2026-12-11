@@ -185,6 +185,7 @@ class MemoryOrganizer:
         return {
             "pending_turns": turns, "pending_tokens": tokens,
             "threshold_tokens": settings["trigger_tokens"], "automatic": settings["enabled"],
+            "automatic_attempt_used": settings["enabled"] and self.storage.memory_organizer_automatic_attempt_used(),
         }
 
     def _tokens_ready(self, conversation_id: str, threshold: int) -> bool:
@@ -385,10 +386,13 @@ class MemoryOrganizer:
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
         queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
+        automatic_available = settings["enabled"] and not await asyncio.to_thread(
+            self.storage.memory_organizer_automatic_attempt_used,
+        )
         chosen = next((row["id"] for row in queued
                        if not self.busy(row["conversation_id"])
-                       and (row["trigger_kind"] != "tokens" or settings["enabled"])), None)
-        if chosen is None and settings["enabled"]:
+                       and (row["trigger_kind"] != "tokens" or automatic_available)), None)
+        if chosen is None and automatic_available:
             for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
                 conversation_id = candidate["conversation_id"]
                 if self.busy(conversation_id):

@@ -2626,6 +2626,26 @@ class ChatStorage:
             """).fetchall()
             return [dict(row) for row in rows]
 
+    _MEMORY_ORGANIZER_AUTOMATIC_RUN = """
+        SELECT 1 FROM memory_organizer_runs
+        WHERE trigger_kind IN ('tokens','idle') AND started_at>=? AND started_at<?
+    """
+
+    @staticmethod
+    def _memory_organizer_day_bounds(now: datetime) -> tuple[str, str]:
+        local = now.astimezone(ZoneInfo("Asia/Shanghai"))
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0)
+        return tuple(
+            boundary.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
+            for boundary in (start, start + timedelta(days=1))
+        )
+
+    def memory_organizer_automatic_attempt_used(self) -> bool:
+        self.initialize()
+        bounds = self._memory_organizer_day_bounds(datetime.now(timezone.utc))
+        with self._database() as db:
+            return db.execute(self._MEMORY_ORGANIZER_AUTOMATIC_RUN + " LIMIT 1", bounds).fetchone() is not None
+
     def claim_memory_organizer_run(self, run_id: int) -> dict | None:
         self.initialize()
         current = datetime.now(timezone.utc)
@@ -2635,9 +2655,11 @@ class ChatStorage:
             row = db.execute(
                 """
                 UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
-                WHERE id=? AND status='queued' RETURNING *
+                WHERE id=? AND status='queued' AND (
+                    trigger_kind!='tokens' OR NOT EXISTS (""" + self._MEMORY_ORGANIZER_AUTOMATIC_RUN + """)
+                ) RETURNING *
                 """,
-                (now, lease, run_id),
+                (now, lease, run_id, *self._memory_organizer_day_bounds(current)),
             ).fetchone()
             return dict(row) if row else None
 

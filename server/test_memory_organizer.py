@@ -3,7 +3,9 @@ import json
 import re
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest.mock import patch
 
 from server.memory_organizer import MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
 from server.space_context import SpaceContinuity
@@ -393,6 +395,41 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(calls), 2)
         self.assertEqual(organizer.progress("main")["pending_turns"], 0)
 
+    async def test_failed_automatic_attempt_spends_global_daily_quota_across_restart(self):
+        for conversation in ("main", "second", "third"):
+            self.exchange("蓝门和灯塔。" * 100, conversation)
+        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
+        calls = []
+
+        async def generate(_prompt, conversation, _settings):
+            calls.append(conversation)
+            if conversation == "main":
+                raise RuntimeError("Provider unavailable")
+            return '{"actions":[]}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertTrue(await organizer.run_next())
+        reopened = ChatStorage(self.storage.path)
+        organizer = MemoryOrganizer(reopened, SpaceContinuity(reopened, None), generate)
+        self.assertFalse(await organizer.run_next())
+        reopened.queue_memory_organizer_run("second", "manual")
+        self.assertTrue(await organizer.run_next())
+        self.assertFalse(await organizer.run_next())
+        with patch("server.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
+            self.assertTrue(await organizer.run_next())
+        self.assertEqual(calls, ["main", "second", "third"])
+
+    async def test_claim_enforces_global_quota_for_already_queued_runs(self):
+        first = self.storage.queue_memory_organizer_run("main", "tokens")
+        second = self.storage.queue_memory_organizer_run("second", "tokens")
+        reopened = ChatStorage(self.storage.path)
+        results = await asyncio.gather(
+            asyncio.to_thread(self.storage.claim_memory_organizer_run, first),
+            asyncio.to_thread(reopened.claim_memory_organizer_run, second),
+        )
+        self.assertEqual(sum(run is not None for run in results), 1)
+
     async def test_automatic_batch_does_not_drain_backlog_without_new_interaction(self):
         for _ in range(25):
             self.exchange("蓝门和灯塔。" * 30)
@@ -406,7 +443,10 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.assertGreaterEqual(organizer.progress("main")["pending_tokens"], 128)
         self.assertFalse(await organizer.run_next())
         self.exchange("新消息")
-        self.assertTrue(await organizer.run_next())
+        self.assertFalse(await organizer.run_next())
+        with patch("server.storage.datetime", wraps=datetime) as clock:
+            clock.now.return_value = datetime.now(timezone.utc) + timedelta(days=1)
+            self.assertTrue(await organizer.run_next())
 
 
 class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):

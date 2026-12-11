@@ -2137,7 +2137,9 @@ async function updateConversationOrganizer(method = "GET") {
     progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
     const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
     const manualReminder = !progress.automatic && progress.pending_tokens >= progress.threshold_tokens;
-    progressText.textContent = manualReminder ? pending + " · 已达阈值，可手动整理" : pending;
+    const reminder = progress.automatic_attempt_used ? "今日已自动尝试，可手动整理"
+      : manualReminder ? "已达阈值，可手动整理" : "";
+    progressText.textContent = [pending, reminder].filter(Boolean).join(" · ");
     if (method !== "POST") fields.instructions.value = instructions;
     const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {

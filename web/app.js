@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "11098271230971951090";
-import { createSummaryUi } from "./summary-ui.js?v=11098271230971951090";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=11098271230971951090";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=11098271230971951090";
-import { createReadingRoom } from "./reading.js?v=11098271230971951090";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=11098271230971951090";
-import { createVoiceSettings } from "./voice-settings.js?v=11098271230971951090";
-import { installSelectSheet } from "./select-sheet.js?v=11098271230971951090";
+const FRONTEND_BUILD = "16591623150475160461";
+import { createSummaryUi } from "./summary-ui.js?v=16591623150475160461";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16591623150475160461";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=16591623150475160461";
+import { createReadingRoom } from "./reading.js?v=16591623150475160461";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16591623150475160461";
+import { createVoiceSettings } from "./voice-settings.js?v=16591623150475160461";
+import { installSelectSheet } from "./select-sheet.js?v=16591623150475160461";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -420,7 +420,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=11098271230971951090";
+import { createMindUI } from "./mind-ui.js?v=16591623150475160461";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -4250,7 +4250,9 @@ async function updateConversationOrganizer(method = "GET") {
     progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
     const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
     const manualReminder = !progress.automatic && progress.pending_tokens >= progress.threshold_tokens;
-    progressText.textContent = manualReminder ? pending + " · 已达阈值，可手动整理" : pending;
+    const reminder = progress.automatic_attempt_used ? "今日已自动尝试，可手动整理"
+      : manualReminder ? "已达阈值，可手动整理" : "";
+    progressText.textContent = [pending, reminder].filter(Boolean).join(" · ");
     if (method !== "POST") fields.instructions.value = instructions;
     const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {
