@@ -109,6 +109,7 @@ async def request_json(
     *,
     follow_redirects: bool = True,
     ca_file: str | None = None,
+    drain_on_cancel: bool = False,
 ) -> dict[str, object]:
     def send() -> dict[str, object]:
         # Xinchao 3.3.9 concatenates incoming request chunks as strings. ASCII
@@ -135,7 +136,16 @@ async def request_json(
             raise RuntimeError("internal service returned invalid JSON")
         return result
 
-    return await asyncio.to_thread(send)
+    if not drain_on_cancel:
+        return await asyncio.to_thread(send)
+    pending = asyncio.create_task(asyncio.to_thread(send))
+    try:
+        return await asyncio.shield(pending)
+    except asyncio.CancelledError:
+        # Keep the dream claim active until this blocking request has actually exited.
+        with suppress(Exception):
+            await pending
+        raise
 
 
 class MemoryService:
@@ -1969,9 +1979,13 @@ class LocalExecutor:
                 "text": reply, "thread_id": thread_id,
                 "usage": accumulate_usage(usage_calls),
             }
+        dream_only = job.get("_dream_only") is True
         if native_result is None:
             try:
-                result = await observe_request(body, lambda: self.request(endpoint, method="POST", body=body, headers=headers, timeout=120))
+                request_options = {"timeout": 75, "drain_on_cancel": True} if dream_only else {"timeout": 120}
+                result = await observe_request(body, lambda: self.request(
+                    endpoint, method="POST", body=body, headers=headers, **request_options,
+                ))
             except json.JSONDecodeError as error:
                 if not callable(job.get("_action_call_observer")):
                     raise
@@ -1985,6 +1999,8 @@ class LocalExecutor:
             except (URLError, OSError) as error:
                 raise _connection_error(error) from error
         if anthropic:
+            if dream_only and result.get("stop_reason") not in ("end_turn", "stop_sequence"):
+                raise ProviderError("梦境模型未正常结束")
             content = result.get("content")
             reply = "\n".join(
                 str(item.get("text")) for item in content or []
@@ -1993,6 +2009,8 @@ class LocalExecutor:
         else:
             choices = result.get("choices")
             first = choices[0] if isinstance(choices, list) and choices else {}
+            if dream_only and (not isinstance(first, dict) or first.get("finish_reason") != "stop"):
+                raise ProviderError("梦境模型未正常结束")
             message = first.get("message") if isinstance(first, dict) else {}
             reply = str(message.get("content") or "") if isinstance(message, dict) else ""
         if callable(job.get("_action_call_observer")):
@@ -2111,6 +2129,11 @@ class LocalExecutor:
             attempt.response(result.get("usage"), resolved_model)
             if result.get("is_error"):
                 raise UpstreamModelError(result.get("error") or reply)
+            if job.get("_dream_only") is True and (
+                result.get("subtype") != "success" or result.get("is_error") is not False
+                or result.get("stop_reason") not in ("end_turn", "stop_sequence")
+            ):
+                raise ProviderError("梦境模型未正常结束")
             if not reply or not next_thread:
                 raise ProviderError("Claude CLI returned no reply or session id")
             usage = normalize_usage(result.get("usage"), anthropic=True)

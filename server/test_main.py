@@ -1399,6 +1399,24 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
 
+    async def test_codex_dream_uses_completed_snapshot_and_rejects_missing_snapshot(self):
+        from server.codex_app_server import CodexAppServerEvent
+        from server.main import _generate_dream_text
+
+        settings = {"model_provider": "codex", "profile_id": "", "model": "mock"}
+        final = '<dream>{"title":"海边","body":"我走到了海边。"}</dream>'
+        for completed_text in (final, ""):
+            async def events(*args, **kwargs):
+                yield CodexAppServerEvent("text_delta", "<dream>{")
+                yield CodexAppServerEvent("completed", completed_text)
+
+            with patch("server.main._codex_events", events), patch("server.main.build_policy_command"):
+                if completed_text:
+                    self.assertEqual(await _generate_dream_text("prompt", "main", settings), final)
+                else:
+                    with self.assertRaises(ProviderError):
+                        await _generate_dream_text("prompt", "main", settings)
+
     async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
         from server.main import (
             MemoryOrganizerSettings, OrganizerConversationSettings,

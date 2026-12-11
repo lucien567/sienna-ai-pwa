@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
+from unittest.mock import patch
 from server.storage import ChatStorage
 from server.dreams import DEFAULTS, DreamService, decay_dreams, parse_topics, stamp, window
 from server.thoughts import ThoughtPool
@@ -58,13 +59,53 @@ class DreamTests(unittest.TestCase):
         c.update(start_hour=0,end_hour=23,interval_hours=20)
         service.save_settings(c)
         self.assertIsNone(service._claim(False,datetime.now(timezone.utc)))
-    def test_failure_retry(self):
-        async def generate(*args): return "bad response"
-        service=DreamService(self.storage,generate)
-        t=datetime.now(timezone.utc)-timedelta(hours=4)
+    def test_automatic_failure_spends_quota_across_restart_but_manual_remains_available(self):
+        now = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
+        calls = []
+
+        async def generate(*args):
+            calls.append(1)
+            raise TimeoutError("mock timeout")
+
+        original = DreamService(self.storage, generate)
         with self.storage._database() as db:
-            db.execute("INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES('main','sienna','user','你好',?)",(stamp(t),))
-        result=asyncio.run(service.tick(manual=True))
-        self.assertEqual(result["status"],"failed")
-        self.assertEqual(service.history()[0]["status"],"failed")
-        self.assertIsNone(service._claim(False,datetime.now(timezone.utc)))
+            db.execute(
+                "INSERT INTO messages(conversation_id,sender_id,role,text,created_at) "
+                "VALUES('main','sienna','user','你好',?)", (stamp(now - timedelta(hours=4)),),
+            )
+        with patch("server.dreams.now_utc", return_value=now):
+            self.assertEqual(asyncio.run(original.tick())["status"], "failed")
+        reopened = DreamService(ChatStorage(Path(self.tmp.name) / "test.sqlite"), generate)
+        with patch("server.dreams.now_utc", return_value=now + timedelta(hours=1)):
+            self.assertEqual(asyncio.run(reopened.tick())["status"], "not_eligible")
+            self.assertEqual(asyncio.run(reopened.tick(manual=True))["status"], "failed")
+            self.assertEqual(asyncio.run(reopened.tick())["status"], "not_eligible")
+        with patch("server.dreams.now_utc", return_value=now + timedelta(days=1)):
+            self.assertEqual(asyncio.run(reopened.tick())["status"], "failed")
+        self.assertEqual(calls, [1, 1, 1])
+
+    def test_malformed_dream_is_not_recovered_and_saved(self):
+        async def generate(*args):
+            return '<dream>{"title":"图书馆","body":"我在图书馆。",</dream>'
+
+        service = DreamService(self.storage, generate)
+        with self.storage._database() as db:
+            db.execute(
+                "INSERT INTO messages(conversation_id,sender_id,role,text,created_at) "
+                "VALUES('main','sienna','user','你好',?)", (stamp(datetime.now(timezone.utc)),),
+            )
+        self.assertEqual(asyncio.run(service.tick(manual=True))["status"], "failed")
+        self.assertIsNone(service.history()[0]["memory_id"])
+
+    def test_automatic_and_manual_claims_use_same_database_lock(self):
+        now = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
+        service = DreamService(self.storage, None)
+        another = DreamService(ChatStorage(Path(self.tmp.name) / "test.sqlite"), None)
+        with self.storage._database() as db:
+            db.execute(
+                "INSERT INTO messages(conversation_id,sender_id,role,text,created_at) "
+                "VALUES('main','sienna','user','你好',?)", (stamp(now - timedelta(hours=4)),),
+            )
+        automatic = service._claim(False, now)
+        self.assertIsNotNone(automatic)
+        self.assertIsNone(another._claim(True, now))
