@@ -331,12 +331,12 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                              [record["source_message_id"]])
         self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
-    async def test_idle_organizer_uses_original_exchange_and_preserves_summary_settings(self):
+    async def test_token_organizer_uses_original_exchange_and_preserves_summary_settings(self):
         user, _ = self.exchange()
         self.storage.bind_conversation("main", "codex", "codex")
         self.storage.set_summary_additional_prompt("main", "仅用于会话摘要的指令")
         self.storage.set_memory_organizer_instructions("main", "整理专用指令")
-        self.storage.save_memory_organizer_settings({"enabled": True, "idle_seconds": 0})
+        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
         summary = self.storage.get_summary_settings()
 
         async def generate(prompt, *_):
@@ -350,15 +350,67 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
             return '{"actions":[]}'
 
         organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertFalse(await organizer.run_next())
+        self.exchange("蓝门和灯塔。" * 100)
         self.assertTrue(await organizer.run_next())
         run = self.storage.memory_organizer_runs("main")[0]
-        self.assertEqual((run["trigger_kind"], run["status"], run["processed_count"]), ("idle", "succeeded", 1))
+        self.assertEqual((run["trigger_kind"], run["status"], run["processed_count"]), ("tokens", "succeeded", 2))
         self.assertEqual(self.storage.get_summary_settings(), summary)
         self.assertEqual(self.storage.get_conversation("main")["summary_additional_prompt"], "仅用于会话摘要的指令")
 
+    async def test_manual_mode_reports_progress_without_calling_model(self):
+        self.assertEqual(organizer_settings(self.storage)["trigger_tokens"], 8000)
+        self.exchange("蓝门和灯塔。" * 100)
+        self.storage.save_memory_organizer_settings({"trigger_tokens": 128})
+
+        async def generate(*_):
+            self.fail("Manual mode started a model call")
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        progress = organizer.progress("main")
+        self.assertGreaterEqual(progress["pending_tokens"], 128)
+        self.assertEqual(progress["pending_turns"], 1)
+        self.assertFalse(await organizer.run_next())
+
+    async def test_failed_automatic_batch_requires_manual_retry(self):
+        self.exchange("蓝门和灯塔。" * 100)
+        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
+        calls = []
+
+        async def generate(*_):
+            calls.append(1)
+            if len(calls) == 1:
+                raise RuntimeError("Provider unavailable")
+            return '{"actions":[]}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertTrue(await organizer.run_next())
+        self.exchange("新一轮对话。" * 100)
+        self.assertFalse(await organizer.run_next())
+        self.assertEqual(organizer.progress("main")["pending_turns"], 2)
+        self.storage.queue_memory_organizer_run("main", "manual")
+        self.assertTrue(await organizer.run_next())
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(organizer.progress("main")["pending_turns"], 0)
+
+    async def test_automatic_batch_does_not_drain_backlog_without_new_interaction(self):
+        for _ in range(25):
+            self.exchange("蓝门和灯塔。" * 30)
+        self.storage.save_memory_organizer_settings({"enabled": True, "trigger_tokens": 128})
+
+        async def generate(*_):
+            return '{"actions":[]}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertTrue(await organizer.run_next())
+        self.assertGreaterEqual(organizer.progress("main")["pending_tokens"], 128)
+        self.assertFalse(await organizer.run_next())
+        self.exchange("新消息")
+        self.assertTrue(await organizer.run_next())
+
 
 class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):
-    async def test_old_unindexed_turn_pause_resume_and_idempotent_completion(self):
+    async def test_old_unindexed_turn_requires_explicit_manual_batch(self):
         from server.drives import DriveEngine
         with tempfile.TemporaryDirectory() as directory:
             storage = ChatStorage(Path(directory) / "home.db")
@@ -383,23 +435,25 @@ class HistoricalCatchupTest(unittest.IsolatedAsyncioTestCase):
             organizer = MemoryOrganizer(storage, continuity, generate)
             self.assertEqual(storage.memory_catchup_status()["available"], 1)
             self.assertEqual(list(storage.unorganized_memory_interactions("old-window")), [])
-            storage.control_memory_catchup("start", 2)
-            storage.control_memory_catchup("pause")
+            storage.control_memory_catchup("start")
             self.assertFalse(await organizer.run_next())
             self.assertEqual(calls, [])
-            storage.control_memory_catchup("resume")
+            self.assertEqual(storage.memory_catchup_status()["pending"], 1)
+            storage.control_memory_catchup("run")
             self.assertTrue(await organizer.run_next())
             failed = storage.memory_catchup_status()
             self.assertFalse(failed["enabled"])
             self.assertIn("source_ids", failed["error"])
             self.assertEqual(failed["pending"], 1)
-            storage.control_memory_catchup("resume")
+            self.assertFalse(await organizer.run_next())
+            storage.control_memory_catchup("run")
             self.assertTrue(await organizer.run_next())
             self.assertEqual(storage.memory_catchup_status()["done"], 1)
             records = continuity.search_memories("灯塔")
             self.assertEqual(len(records),1)
             self.assertEqual(records[0]["occurred_at"],"2025-01-01T12:00:00Z")
             self.assertEqual(DriveEngine(storage).events(), [])
-            storage.control_memory_catchup("start", 1)
+            storage.control_memory_catchup("start")
+            storage.control_memory_catchup("run")
             self.assertFalse(await organizer.run_next())
             self.assertEqual(len(calls), 2)

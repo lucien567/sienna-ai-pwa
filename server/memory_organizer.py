@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import closing, suppress
-from datetime import datetime, timezone
 import json
 import logging
 import re
@@ -31,8 +30,7 @@ DEFAULT_ORGANIZER_RULES = (
 )
 DEFAULT_ORGANIZER_SETTINGS = {
     "enabled": False,
-    "trigger_tokens": 2400,
-    "idle_seconds": 900,
+    "trigger_tokens": 8000,
     "model_provider": "follow",
     "profile_id": "",
     "model": "",
@@ -65,6 +63,11 @@ class OrganizerPlanError(ValueError):
 
 def organizer_settings(storage) -> dict:
     settings = {**DEFAULT_ORGANIZER_SETTINGS, **storage.memory_organizer_settings()}
+    # The old switch also authorized idle scheduling. Require a fresh opt-in.
+    if settings.pop("idle_seconds", None) is not None:
+        settings["enabled"] = False
+        if settings["trigger_tokens"] == 2400:
+            settings["trigger_tokens"] = DEFAULT_ORGANIZER_SETTINGS["trigger_tokens"]
     # Upgrade only the unmodified old default; preserve customized rules.
     if settings["rules"] == _PREVIOUS_DEFAULT_ORGANIZER_RULES:
         settings["rules"] = DEFAULT_ORGANIZER_RULES
@@ -171,6 +174,18 @@ class MemoryOrganizer:
                 evidence.append(exchange)
                 total += tokens
         return replies, evidence
+
+    def progress(self, conversation_id: str) -> dict:
+        settings = organizer_settings(self.storage)
+        turns, tokens = 0, 0
+        with closing(self.storage.unorganized_memory_interactions(conversation_id)) as pending:
+            for reply in pending:
+                turns += 1
+                tokens += sum(estimate_text_tokens(item["text"]) for item in self._evidence(reply))
+        return {
+            "pending_turns": turns, "pending_tokens": tokens,
+            "threshold_tokens": settings["trigger_tokens"], "automatic": settings["enabled"],
+        }
 
     def _tokens_ready(self, conversation_id: str, threshold: int) -> bool:
         total = 0
@@ -298,7 +313,7 @@ class MemoryOrganizer:
 
     async def _execute(self, run: dict, settings: dict) -> None:
         conversation_id = run["conversation_id"]
-        catchup = run["trigger_kind"] == "catchup"
+        catchup = run["trigger_kind"] == "catchup_manual"
         replies, evidence = await asyncio.to_thread(self._batch, conversation_id, catchup)
         if not replies:
             await self._finish(run, [], [])
@@ -370,26 +385,18 @@ class MemoryOrganizer:
     async def run_next(self) -> bool:
         settings = await asyncio.to_thread(organizer_settings, self.storage)
         queued = await asyncio.to_thread(self.storage.queued_memory_organizer_runs)
-        catchup_state = await asyncio.to_thread(self.storage.memory_catchup_status, False)
         chosen = next((row["id"] for row in queued
-                       if not self.busy(row["conversation_id"]) and ((row["trigger_kind"] == "catchup" and catchup_state["enabled"] and catchup_state["used_24h"] < catchup_state["daily_limit"]) or (row["trigger_kind"] != "catchup" and (settings["enabled"] or row["trigger_kind"] == "manual")))), None)
+                       if not self.busy(row["conversation_id"])
+                       and (row["trigger_kind"] != "tokens" or settings["enabled"])), None)
         if chosen is None and settings["enabled"]:
             for candidate in await asyncio.to_thread(self.storage.pending_memory_organizer_conversations):
                 conversation_id = candidate["conversation_id"]
                 if self.busy(conversation_id):
                     continue
-                last = datetime.fromisoformat(candidate["last_completed"])
-                idle = (datetime.now(timezone.utc) - last).total_seconds()
-                trigger = "idle" if idle >= settings["idle_seconds"] else "tokens"
-                if trigger == "tokens":
-                    if not await asyncio.to_thread(self._tokens_ready, conversation_id, settings["trigger_tokens"]):
-                        continue
-                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conversation_id, trigger)
+                if not await asyncio.to_thread(self._tokens_ready, conversation_id, settings["trigger_tokens"]):
+                    continue
+                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conversation_id, "tokens")
                 break
-        if chosen is None and catchup_state["enabled"]:
-            conv = await asyncio.to_thread(self.storage.next_memory_catchup_conversation)
-            if conv and not self.busy(conv):
-                chosen = await asyncio.to_thread(self.storage.queue_memory_organizer_run, conv, "catchup")
         if chosen is None:
             return False
         run = await asyncio.to_thread(self.storage.claim_memory_organizer_run, chosen)
@@ -398,11 +405,9 @@ class MemoryOrganizer:
         try:
             await self._execute(run, settings)
         except asyncio.CancelledError:
-            await asyncio.to_thread(self.storage.requeue_memory_organizer_run, run)
+            await asyncio.to_thread(self.storage.fail_memory_organizer_run, run, "整理中断，请手动重试")
             raise
         except Exception as error:
             detail = str(error) if isinstance(error, OrganizerPlanError) else f"整理准备失败（{type(error).__name__}）"
             await asyncio.to_thread(self.storage.fail_memory_organizer_run, run, detail)
-            if run["trigger_kind"] == "catchup":
-                await asyncio.to_thread(self.storage.pause_memory_catchup_error, detail)
         return True

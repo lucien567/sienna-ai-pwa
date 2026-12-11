@@ -1135,7 +1135,7 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "自动整理",
+  overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "记忆整理",
   thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
   "index-breath": "Breath 记忆索引", "index-history": "历史原话索引", "recall-test": "检索测试",

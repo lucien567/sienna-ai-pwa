@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="10012523992938127475">
+  <meta name="sienna-frontend" content="11098271230971951090">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=10012523992938127475">
+  <link rel="manifest" href="manifest.webmanifest?v=11098271230971951090">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=10012523992938127475">
+  <link rel="stylesheet" href="app.css?v=11098271230971951090">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -443,7 +443,7 @@
             <button type="button" data-memory-target="mind-settings">内心调节器</button>
             <span class="mind-menu-label">技术设置与运行详情</span>
             <button type="button" data-memory-target="recent">近期原话</button>
-            <button type="button" data-memory-target="organizer">自动整理 / 历史追赶</button>
+            <button type="button" data-memory-target="organizer">记忆整理</button>
             <button type="button" data-memory-target="recall">检索与注入</button>
             <button type="button" data-memory-target="index">索引管理</button>
             <button type="button" data-memory-target="transfer">导入与导出</button>
@@ -485,37 +485,42 @@
           <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
           <form id="memoryOrganizerForm" autocomplete="off">
             <fieldset disabled>
-              <label class="pill-switch-row"><span>自动整理长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
-              <label>待整理内容达到多少 Token 时运行 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" required></label>
-              <label>会话空闲多少秒后运行 <input type="number" autocomplete="off" name="idle_seconds" min="30" max="86400" required></label>
-              <label>自动整理模型 <select name="route"></select></label>
+              <label class="pill-switch-row"><span>达到阈值后自动整理</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
+              <label>待整理内容的 Token 阈值 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" value="8000" required></label>
+              <label>整理模型 <select name="route"></select></label>
               <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
               <button class="secondary-button" type="submit">保存设置</button>
             </fieldset>
             <p class="muted" role="status" id="memoryOrganizerStatus"></p>
           </form>
-          <section class="mind-paper" id="memoryCatchupPanel">
-            <h3>历史记忆追赶</h3><p class="mind-caption">补记旧会话中尚未整理的互动。只写入历史普通记忆，不改变当前驱力与核心约定。</p>
-            <label class="mind-field"><span>追赶范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
-            <label class="mind-field"><span>每24小时批次上限</span><input id="catchupLimit" type="number" autocomplete="off" min="1" max="50" value="8"></label>
-            <progress id="catchupProgress" max="1" value="0"></progress><p id="catchupStatus" class="mind-caption" role="status"></p>
-            <div class="mind-inline"><button id="catchupStart" class="secondary-button" type="button">开始 / 纳入历史</button><button id="catchupPause" class="secondary-button" type="button">暂停</button><button id="catchupResume" class="secondary-button" type="button">继续</button><button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button></div>
-            <p class="mind-caption">每批沿用后台整理模型，可能产生费用。暂停后不再开始新批次，正在执行的一批可完成。</p>
-          </section>
           <form id="conversationOrganizerForm" autocomplete="off">
             <h2>会话整理</h2>
             <label>会话 <select name="conversation" disabled></select></label>
+            <progress id="conversationOrganizerProgress" max="8000" value="0" aria-label="待整理 Token 进度"></progress>
+            <p id="conversationOrganizerProgressText" class="muted" role="status"></p>
             <fieldset disabled>
               <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
               <div class="conversation-organizer-actions">
                 <button class="secondary-button" type="submit">保存要求</button>
-                <button class="secondary-button" type="button" name="run">立即整理</button>
+                <button class="secondary-button" type="button" name="run">整理一批</button>
               </div>
               <div class="conversation-organizer-record-head"><strong>整理记录</strong><button class="secondary-button" type="button" name="refresh">刷新记录</button></div>
             </fieldset>
             <p class="muted" role="status" id="conversationOrganizerStatus"></p>
             <ul id="memoryOrganizerRuns"></ul>
           </form>
+          <section class="mind-paper" id="memoryCatchupPanel">
+            <h3>历史补整理</h3>
+            <p class="mind-caption">补记旧会话中尚未整理的互动。每次手动处理一批。</p>
+            <label class="mind-field"><span>会话范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
+            <progress id="catchupProgress" max="1" value="0" aria-label="历史补整理进度"></progress>
+            <p id="catchupStatus" class="mind-caption" role="status"></p>
+            <div class="mind-inline">
+              <button id="catchupStart" class="secondary-button" type="button">纳入待整理</button>
+              <button id="catchupRun" class="secondary-button" type="button">整理一批</button>
+              <button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button>
+            </div>
+          </section>
         </section>
         <section class="memory-panel hidden" data-memory-page="recall">
           <details class="memory-panel-group">
@@ -934,8 +939,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=10012523992938127475" defer></script>
-  <script src="caramel-home.js?v=10012523992938127475" defer></script>
-  <script type="module" src="app.js?v=10012523992938127475"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=11098271230971951090" defer></script>
+  <script src="caramel-home.js?v=11098271230971951090" defer></script>
+  <script type="module" src="app.js?v=11098271230971951090"></script>
 </body>
 </html>

@@ -282,7 +282,6 @@ class RecallModelRoute(BaseModel):
 class MemoryOrganizerSettings(BaseModel):
     enabled: bool = DEFAULT_ORGANIZER_SETTINGS["enabled"]
     trigger_tokens: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["trigger_tokens"], ge=128, le=8000)
-    idle_seconds: int = Field(default=DEFAULT_ORGANIZER_SETTINGS["idle_seconds"], ge=30, le=86400)
     model_provider: Literal["follow", "codex", "claude_code_cli", "openai_compatible", "anthropic_compatible"] = "follow"
     profile_id: str = Field(default="", max_length=100)
     model: str = Field(default="", max_length=200)
@@ -1034,7 +1033,7 @@ async def get_memory_catchup():
 @app.post("/relay/app/memory-center/catchup")
 async def control_memory_catchup(body: dict):
     try:
-        result = await asyncio.to_thread(storage.control_memory_catchup, body.get("action"), body.get("daily_limit"), body.get("conversation_id",""))
+        result = await asyncio.to_thread(storage.control_memory_catchup, body.get("action"), body.get("conversation_id", ""))
     except (ValueError, TypeError) as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
     memory_organizer.wake()
@@ -1068,6 +1067,7 @@ async def get_conversation_memory_organizer(conversation_id: str):
     return {
         "instructions": conversation["memory_organizer_instructions"],
         "runs": await asyncio.to_thread(storage.memory_organizer_runs, conversation_id),
+        "progress": await asyncio.to_thread(memory_organizer.progress, conversation_id),
     }
 
 

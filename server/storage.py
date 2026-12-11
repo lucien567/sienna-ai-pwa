@@ -2457,7 +2457,7 @@ class ChatStorage:
         db.execute("INSERT INTO app_preferences(key,value) VALUES('memory_catchup',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
                    (json.dumps(state, ensure_ascii=False),))
 
-    def memory_catchup_status(self, include_available=True):
+    def memory_catchup_status(self):
         self.initialize()
         with self._database() as db:
             state = self._catchup_state(db)
@@ -2466,80 +2466,86 @@ class ChatStorage:
                 FROM memory_catchup_targets t LEFT JOIN memory_organized_interactions d
                 ON d.assistant_message_id=t.assistant_message_id
             """).fetchone()
-            available = db.execute("SELECT count(*) "+self._CATCHUP_SOURCE+" AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)").fetchone()[0] if include_available else None
-            used = db.execute("SELECT count(*) FROM memory_organizer_runs WHERE trigger_kind='catchup' AND started_at>=?", ((datetime.now(timezone.utc)-timedelta(hours=24)).isoformat().replace("+00:00","Z"),)).fetchone()[0]
-            running = db.execute("SELECT count(*) FROM memory_organizer_runs WHERE trigger_kind='catchup' AND status='running'").fetchone()[0]
-            return {**state,"total":total,"done":done,"pending":total-done,"available":available,
-                    "used_24h":used,"running":bool(running)}
+            available = db.execute(
+                "SELECT count(*) " + self._CATCHUP_SOURCE +
+                " AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)"
+            ).fetchone()[0]
+            run = db.execute("""
+                SELECT status, error FROM memory_organizer_runs
+                WHERE trigger_kind='catchup_manual' ORDER BY id DESC LIMIT 1
+            """).fetchone()
+            run_status = run["status"] if run else None
+            return {**state, "enabled": False, "total": total, "done": done, "pending": total - done,
+                    "available": available, "running": run_status in ("queued", "running"),
+                    "run_status": run_status, "error": run["error"] if run else state.get("error")}
 
-    def control_memory_catchup(self, action, daily_limit=None, conversation_id=""):
+    def control_memory_catchup(self, action, conversation_id=""):
         self.initialize()
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            state=self._catchup_state(db)
-            if daily_limit is not None:
-                if type(daily_limit) is not int or not 1<=daily_limit<=50: raise ValueError("每日批次须为1至50")
-                state["daily_limit"]=daily_limit
-            if action=="start":
-                if conversation_id and not db.execute("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)).fetchone():
-                    raise ValueError("会话不存在")
-                # Snapshot only existing, eligible, unprocessed linked turns; never rewrite raw messages.
-                rows=db.execute("SELECT reply.id, reply.conversation_id, reply.created_at "+self._CATCHUP_SOURCE+
-                                " AND (?='' OR reply.conversation_id=?) ORDER BY reply.id",(conversation_id,conversation_id)).fetchall()
+            state = self._catchup_state(db)
+            if not isinstance(conversation_id, str):
+                raise ValueError("会话范围无效")
+            if conversation_id and not db.execute("SELECT 1 FROM conversations WHERE id=?", (conversation_id,)).fetchone():
+                raise ValueError("会话不存在")
+            if action == "start":
+                rows = db.execute("SELECT reply.id, reply.conversation_id, reply.created_at " + self._CATCHUP_SOURCE +
+                                  " AND (?='' OR reply.conversation_id=?) ORDER BY reply.id",
+                                  (conversation_id, conversation_id)).fetchall()
                 for row in rows:
                     db.execute("INSERT OR IGNORE INTO completed_interactions(assistant_message_id,space,completed_at) VALUES(?,?,?)",
-                               (row["id"],"reading" if row["conversation_id"].startswith("reading-") else "chat",row["created_at"]))
-                    db.execute("INSERT OR IGNORE INTO memory_catchup_targets VALUES(?)",(row["id"],))
-                state.update(enabled=True,started=True,error="")
-            elif action=="resume":
-                if not state["started"]: raise ValueError("请先开始历史追赶")
-                state.update(enabled=True,error="")
-            elif action=="pause": state["enabled"]=False
-            else: raise ValueError("无效追赶操作")
-            self._save_catchup(db,state)
+                               (row["id"], "reading" if row["conversation_id"].startswith("reading-") else "chat", row["created_at"]))
+                    db.execute("INSERT OR IGNORE INTO memory_catchup_targets VALUES(?)", (row["id"],))
+                state.update(enabled=False, started=True, error="")
+            elif action == "run":
+                now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+                self._retire_memory_organizer_runs(db, now)
+                active = db.execute("""
+                    SELECT 1 FROM memory_organizer_runs
+                    WHERE trigger_kind='catchup_manual' AND status IN ('queued','running') LIMIT 1
+                """).fetchone()
+                if not active:
+                    row = db.execute("SELECT reply.conversation_id " + self._UNORGANIZED_INTERACTIONS + """
+                        AND EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
+                        AND (?='' OR reply.conversation_id=?)
+                        AND NOT EXISTS (SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
+                                        AND r.status IN ('queued','running'))
+                        ORDER BY reply.created_at, reply.id LIMIT 1
+                    """, (conversation_id, conversation_id)).fetchone()
+                    if row:
+                        db.execute("""
+                            INSERT INTO memory_organizer_runs(conversation_id, trigger_kind, status, queued_at)
+                            VALUES (?, 'catchup_manual', 'queued', ?)
+                        """, (row[0], now))
+                        state.update(enabled=False, error="")
+            else:
+                raise ValueError("无效历史补整理操作")
+            self._save_catchup(db, state)
         return self.memory_catchup_status()
-
-    def pause_memory_catchup_error(self,error):
-        with self._database() as db:
-            db.execute("BEGIN IMMEDIATE")
-            state=self._catchup_state(db)
-            state.update(enabled=False,error=error)
-            self._save_catchup(db,state)
-
-    def next_memory_catchup_conversation(self):
-        self.initialize()
-        with self._database() as db:
-            state=self._catchup_state(db)
-            if not state["enabled"]: return None
-            cutoff=(datetime.now(timezone.utc)-timedelta(hours=24)).isoformat().replace("+00:00","Z")
-            if db.execute("SELECT count(*) FROM memory_organizer_runs WHERE trigger_kind='catchup' AND started_at>=?",(cutoff,)).fetchone()[0]>=state["daily_limit"]:
-                return None
-            row=db.execute("SELECT reply.conversation_id "+self._UNORGANIZED_INTERACTIONS+"""
-                AND EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
-                AND NOT EXISTS (SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id AND r.status IN ('queued','running'))
-                ORDER BY reply.created_at, reply.id LIMIT 1
-            """).fetchone()
-            return row[0] if row else None
 
     def pending_memory_organizer_conversations(self) -> list[dict]:
         self.initialize()
-        retry_before = (datetime.now(timezone.utc) - timedelta(seconds=60)).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             rows = db.execute(
-                "SELECT reply.conversation_id, MAX(c.completed_at) AS last_completed "
-                + self._UNORGANIZED_INTERACTIONS + """
+                "WITH candidates AS (SELECT reply.conversation_id, MIN(c.completed_at) AS first_completed, "
+                "MAX(c.completed_at) AS last_completed " + self._UNORGANIZED_INTERACTIONS + """
                 AND NOT EXISTS (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)
                 AND NOT EXISTS (
-                  SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
-                  AND (r.status IN ('queued','running') OR
-                       (r.status='failed' AND r.finished_at>? AND r.id=(
-                         SELECT MAX(latest.id) FROM memory_organizer_runs latest
-                         WHERE latest.conversation_id=r.conversation_id
-                       )))
+                    SELECT 1 FROM memory_organizer_runs r WHERE r.conversation_id=reply.conversation_id
+                    AND r.status IN ('queued','running')
                 )
-                GROUP BY reply.conversation_id ORDER BY MIN(c.completed_at)
-                """,
-                (retry_before,),
+                GROUP BY reply.conversation_id)
+                SELECT candidate.conversation_id FROM candidates candidate
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM memory_organizer_runs r WHERE r.id=(
+                        SELECT MAX(latest.id) FROM memory_organizer_runs latest
+                        WHERE latest.conversation_id=candidate.conversation_id
+                          AND latest.trigger_kind NOT IN ('catchup','catchup_manual')
+                          AND latest.started_at IS NOT NULL
+                    ) AND (r.status='failed' OR r.started_at>=candidate.last_completed)
+                )
+                ORDER BY candidate.first_completed
+                """
             ).fetchall()
             return [dict(row) for row in rows]
 
@@ -2578,6 +2584,7 @@ class ChatStorage:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
+            self._retire_memory_organizer_runs(db, now)
             row = db.execute(
                 "INSERT INTO memory_organizer_runs (conversation_id, trigger_kind, status, queued_at) "
                 "VALUES (?, ?, 'queued', ?) ON CONFLICT DO NOTHING RETURNING id",
@@ -2586,8 +2593,8 @@ class ChatStorage:
             if row is None and trigger == "manual":
                 db.execute(
                     "UPDATE memory_organizer_runs SET trigger_kind='manual' WHERE conversation_id=? "
-                    "AND (status='queued' OR (status='running' AND lease_until<?))",
-                    (conversation_id, now),
+                    "AND status='queued' AND trigger_kind='tokens'",
+                    (conversation_id,),
                 )
             if row is None:
                 row = db.execute(
@@ -2596,17 +2603,27 @@ class ChatStorage:
                 ).fetchone()
             return row["id"]
 
+    @staticmethod
+    def _retire_memory_organizer_runs(db, now: str) -> None:
+        # An interrupted model call may already have reached the provider.
+        db.execute("""
+            UPDATE memory_organizer_runs SET status='failed', finished_at=?, error='整理中断，请手动重试'
+            WHERE status='running' AND lease_until<?
+        """, (now, now))
+        db.execute("""
+            UPDATE memory_organizer_runs SET status='cancelled', finished_at=?, error='旧版自动任务已停用'
+            WHERE status='queued' AND trigger_kind IN ('idle','catchup')
+        """, (now,))
+
     def queued_memory_organizer_runs(self) -> list[dict]:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
-            rows = db.execute(
-                """
-                SELECT * FROM memory_organizer_runs WHERE status='queued' OR (status='running' AND lease_until<?)
-                ORDER BY trigger_kind='manual' DESC, id
-                """,
-                (now,),
-            ).fetchall()
+            self._retire_memory_organizer_runs(db, now)
+            rows = db.execute("""
+                SELECT * FROM memory_organizer_runs WHERE status='queued'
+                ORDER BY trigger_kind IN ('manual','catchup_manual') DESC, id
+            """).fetchall()
             return [dict(row) for row in rows]
 
     def claim_memory_organizer_run(self, run_id: int) -> dict | None:
@@ -2618,9 +2635,9 @@ class ChatStorage:
             row = db.execute(
                 """
                 UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
-                WHERE id=? AND (status='queued' OR (status='running' AND lease_until<?)) RETURNING *
+                WHERE id=? AND status='queued' RETURNING *
                 """,
-                (now, lease, run_id, now),
+                (now, lease, run_id),
             ).fetchone()
             return dict(row) if row else None
 
@@ -2632,15 +2649,6 @@ class ChatStorage:
                 (conversation_id,),
             ).fetchall()
             return [dict(row) for row in rows]
-
-    def requeue_memory_organizer_run(self, run: dict) -> None:
-        self.initialize()
-        with self._database() as db:
-            db.execute(
-                "UPDATE memory_organizer_runs SET status='queued', started_at=NULL, lease_until=NULL "
-                "WHERE id=? AND status='running' AND started_at=?",
-                (run["id"], run["started_at"]),
-            )
 
     def fail_memory_organizer_run(self, run: dict, error: str) -> None:
         self.initialize()
@@ -2686,7 +2694,7 @@ class ChatStorage:
                     ) is None
                 ]
             feels = []
-            catchup = run["trigger_kind"] == "catchup"
+            catchup = run["trigger_kind"] == "catchup_manual"
             for action in actions:
                 kind, content, ids = action["action"], action["content"], action["source_ids"]
                 if catchup and kind != "rock_write":

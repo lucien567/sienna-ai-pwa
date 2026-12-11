@@ -396,7 +396,7 @@ test("memory center opens one panel and loads only its associated data", () => {
   ui.context.showMemoryPage("organizer", { animate: false });
   assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
   assert.deepEqual(loaded, ["organizer"]);
-  assert.equal(title.textContent, "自动整理");
+  assert.equal(title.textContent, "记忆整理");
   assert.equal(back.label, "返回记忆中心");
 });
 

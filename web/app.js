@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "10012523992938127475";
-import { createSummaryUi } from "./summary-ui.js?v=10012523992938127475";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10012523992938127475";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=10012523992938127475";
-import { createReadingRoom } from "./reading.js?v=10012523992938127475";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10012523992938127475";
-import { createVoiceSettings } from "./voice-settings.js?v=10012523992938127475";
-import { installSelectSheet } from "./select-sheet.js?v=10012523992938127475";
+const FRONTEND_BUILD = "11098271230971951090";
+import { createSummaryUi } from "./summary-ui.js?v=11098271230971951090";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=11098271230971951090";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=11098271230971951090";
+import { createReadingRoom } from "./reading.js?v=11098271230971951090";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=11098271230971951090";
+import { createVoiceSettings } from "./voice-settings.js?v=11098271230971951090";
+import { installSelectSheet } from "./select-sheet.js?v=11098271230971951090";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -420,7 +420,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=10012523992938127475";
+import { createMindUI } from "./mind-ui.js?v=11098271230971951090";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1557,7 +1557,7 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "自动整理",
+  overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "记忆整理",
   thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
   "index-breath": "Breath 记忆索引", "index-history": "历史原话索引", "recall-test": "检索测试",
@@ -4183,7 +4183,7 @@ async function loadMemoryOrganizerSettings() {
       organizerRequest(organizerPath), refreshModelPickerSettings(),
     ]);
     fields.enabled.checked = settings.enabled;
-    for (const key of ["trigger_tokens", "idle_seconds", "rules"]) fields[key].value = settings[key];
+    for (const key of ["trigger_tokens", "rules"]) fields[key].value = settings[key];
     const items = availableChatModels();
     if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
     renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
@@ -4193,9 +4193,13 @@ async function loadMemoryOrganizerSettings() {
     fieldset.disabled = false;
     status.textContent = "";
     const scope = document.querySelector("#catchupScope");
-    if(scope){const selectedScope=scope.value;scope.replaceChildren(new Option("全部会话",""),...conversations.map(row=>new Option(row.title,row.id)));if(conversations.some(row=>row.id===selectedScope))scope.value=selectedScope;}
+    if (scope) {
+      const selectedScope = scope.value;
+      scope.replaceChildren(new Option("全部会话", ""), ...conversations.map(row => new Option(row.title, row.id)));
+      if (conversations.some(row => row.id === selectedScope)) scope.value = selectedScope;
+    }
     await updateConversationOrganizer();
-    void loadCatchupStatus(true);
+    void loadCatchupStatus();
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -4210,10 +4214,11 @@ memoryOrganizerForm?.addEventListener("submit", async event => {
   try {
     await organizerRequest(organizerPath, "PUT", {
       enabled: fields.enabled.checked, ...selection,
-      trigger_tokens: fields.trigger_tokens.valueAsNumber, idle_seconds: fields.idle_seconds.valueAsNumber,
+      trigger_tokens: fields.trigger_tokens.valueAsNumber,
       rules: fields.rules.value,
     });
     status.textContent = "已保存";
+    await updateConversationOrganizer();
   } catch (error) { status.textContent = error.message; }
   finally { fieldset.disabled = false; }
 });
@@ -4223,10 +4228,14 @@ async function updateConversationOrganizer(method = "GET") {
   const fieldset = conversationOrganizerForm.querySelector("fieldset");
   const status = document.querySelector("#conversationOrganizerStatus");
   const list = document.querySelector("#memoryOrganizerRuns");
+  const progressBar = document.querySelector("#conversationOrganizerProgress");
+  const progressText = document.querySelector("#conversationOrganizerProgressText");
   const id = fields.conversation.value;
   fieldset.disabled = true;
   list.replaceChildren();
   if (!id) {
+    progressText.textContent = "";
+    progressBar.value = 0;
     status.textContent = "暂无可整理的会话";
     return;
   }
@@ -4236,9 +4245,14 @@ async function updateConversationOrganizer(method = "GET") {
   try {
     if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
     if (method === "POST") await organizerRequest(path, method);
-    const { instructions, runs } = await organizerRequest(path);
+    const { instructions, runs, progress } = await organizerRequest(path);
+    progressBar.max = progress.threshold_tokens;
+    progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
+    const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
+    const manualReminder = !progress.automatic && progress.pending_tokens >= progress.threshold_tokens;
+    progressText.textContent = manualReminder ? pending + " · 已达阈值，可手动整理" : pending;
     if (method !== "POST") fields.instructions.value = instructions;
-    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败" };
+    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {
       const item = document.createElement("li");
       const time = new Date(run.finished_at || run.started_at || run.queued_at).toLocaleString();
@@ -4265,21 +4279,33 @@ conversationOrganizerForm?.addEventListener("submit", event => {
   updateConversationOrganizer("PUT");
 });
 
-async function loadCatchupStatus(loadLimit=false,action=""){
-  const status=document.querySelector("#catchupStatus"),limit=document.querySelector("#catchupLimit"),progress=document.querySelector("#catchupProgress");if(!status||!limit)return;
-  const controls=["catchupStart","catchupPause","catchupResume","catchupRefresh"].map(id=>document.querySelector("#"+id));
-  if(action)controls.forEach(b=>b.disabled=true);
-  try{
-    const r=await fetch(API+"/app/memory-center/catchup",{method:action?"POST":"GET",headers:{"Content-Type":"application/json"},...(action?{body:JSON.stringify({action,...(action==="pause"?{}:{daily_limit:limit.valueAsNumber}),conversation_id:document.querySelector("#catchupScope").value})}:{})});
-    const data=await r.json();if(!r.ok)throw Error(data.detail||"无法读取追赶状态");
-    if(loadLimit)limit.value=data.daily_limit;
-    progress.max=Math.max(1,data.total);progress.value=data.done;
-    status.textContent=(data.running?"正在整理一批":data.pending===0?(data.started?"已完成当前范围":"尚未开始"):!data.enabled?"已暂停":data.used_24h>=data.daily_limit?"已达到24小时额度":"等待 / 追赶中")+" · "+data.done+"/"+data.total+"轮 · 未纳入 "+data.available+"轮 · 24小时 "+data.used_24h+"/"+data.daily_limit+"批"+(data.error?" · "+data.error:"");
-    controls[1].disabled=!data.enabled;controls[2].disabled=!data.started||data.enabled||!data.pending;controls[0].disabled=false;controls[3].disabled=false;
-  }catch(e){status.textContent=e.message;controls.forEach(b=>b.disabled=false);}
+async function loadCatchupStatus(action = "") {
+  const status = document.querySelector("#catchupStatus");
+  const scope = document.querySelector("#catchupScope");
+  const progress = document.querySelector("#catchupProgress");
+  const start = document.querySelector("#catchupStart");
+  const run = document.querySelector("#catchupRun");
+  const refresh = document.querySelector("#catchupRefresh");
+  start.disabled = run.disabled = refresh.disabled = scope.disabled = true;
+  try {
+    const data = await organizerRequest("/app/memory-center/catchup", action ? "POST" : "GET",
+      action ? { action, conversation_id: scope.value } : undefined);
+    progress.max = Math.max(1, data.total);
+    progress.value = data.done;
+    const state = { queued: "已排队", running: "正在整理一批" }[data.run_status];
+    const counts = `已整理 ${data.done} / ${data.total} 轮 · 未纳入 ${data.available} 轮`;
+    status.textContent = [state, counts, data.error].filter(Boolean).join(" · ");
+    run.disabled = data.running || !data.pending;
+  } catch (error) {
+    status.textContent = error.message;
+    run.disabled = false;
+  } finally {
+    start.disabled = refresh.disabled = scope.disabled = false;
+  }
 }
-for(const [id,action] of [["catchupStart","start"],["catchupPause","pause"],["catchupResume","resume"],["catchupRefresh",""]]){
-  document.querySelector("#"+id)?.addEventListener("click",()=>loadCatchupStatus(!action,action));
+
+for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["catchupRefresh", ""]]) {
+  document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
 /* Local-only usage analytics: query lightweight metrics aggregates, never message text. */
 let usageStatsRequest = 0;
