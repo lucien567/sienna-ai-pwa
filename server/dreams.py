@@ -13,7 +13,7 @@ from server.thoughts import ThoughtPool, THOUGHT_BODY_RULE
 
 LOG=logging.getLogger(__name__)
 DEFAULTS=dict(enabled=True, timezone="Asia/Shanghai", start_hour=2, end_hour=13,
-              idle_hours=3, interval_hours=20, retry_minutes=30, daily_limit=1,
+              idle_hours=3, interval_hours=20,
               decay_enabled=True, decay_hours=12, floor=.15, initial_weight=.5,
               conversation_id="", model_provider="follow", profile_id="", model="",
               themes={"intimacy":"亲昵与靠近","possess":"寻找与专属相处",
@@ -26,13 +26,15 @@ def dt(s):
 
 def settings_from_db(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='dream_settings'").fetchone()
-    return {**copy.deepcopy(DEFAULTS), **(json.loads(row[0]) if row else {})}
+    saved = json.loads(row[0]) if row else {}
+    return {key: saved.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
 def validate_settings(raw,drives):
-    if not isinstance(raw,dict) or set(raw)-set(DEFAULTS): raise ValueError("未知梦境设置")
-    c={**copy.deepcopy(DEFAULTS),**raw}
+    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS) - {"retry_minutes", "daily_limit"}:
+        raise ValueError("未知梦境设置")
+    c = {key: raw.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
     for k in ("enabled","decay_enabled"):
         if type(c[k]) is not bool: raise ValueError("开关无效")
-    for k,a,b in [("start_hour",0,23),("end_hour",0,23),("retry_minutes",1,1440),("daily_limit",1,5)]:
+    for k,a,b in [("start_hour",0,23),("end_hour",0,23)]:
         if type(c[k]) is not int or not a<=c[k]<=b: raise ValueError("整数参数越界")
     for k,a,b in [("idle_hours",0,72),("interval_hours",0,168),("decay_hours",.1,720),("floor",0,1),("initial_weight",0,1)]:
         if type(c[k]) not in (int,float) or not math.isfinite(c[k]) or not a<=c[k]<=b: raise ValueError("数值参数越界")
@@ -137,11 +139,11 @@ class DreamService:
             if db.execute("SELECT 1 FROM dream_runs WHERE status='running'").fetchone(): return None
             day=now.astimezone(ZoneInfo(c["timezone"])).date().isoformat()
             if not manual:
-                last=db.execute("SELECT * FROM dream_runs ORDER BY id DESC LIMIT 1").fetchone()
-                if last and last["status"]=="failed" and (now-dt(last["finished_at"] or last["started_at"])).total_seconds()<c["retry_minutes"]*60: return None
+                # The persisted claim spends the local day's automatic attempt.
+                if db.execute("SELECT 1 FROM dream_runs WHERE manual=0 AND local_day=? LIMIT 1", (day,)).fetchone():
+                    return None
                 success=db.execute("SELECT finished_at FROM dream_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
                 if success and (now-dt(success[0])).total_seconds()<c["interval_hours"]*3600: return None
-                if db.execute("SELECT count(*) FROM dream_runs WHERE status='succeeded' AND local_day=?",(day,)).fetchone()[0]>=c["daily_limit"]: return None
             messages=list(reversed(db.execute("""SELECT id,role,text,created_at FROM messages
                 WHERE conversation_id=? AND ((role='user' AND sender_id='sienna') OR (role='assistant' AND reply_status='succeeded'))
                 AND trim(text)!='' ORDER BY id DESC LIMIT 20""",(conv,)).fetchall()))
@@ -197,7 +199,16 @@ class DreamService:
                     "不生成聊天消息、不执行工具、不编造实际发生的事情。\n")+json.dumps(payload,ensure_ascii=False)
                 async with asyncio.timeout(90):
                     answer=await self.generate(prompt,run["conversation_id"],c)
-                records,errors=parse_memory_tags(answer,source_ids=[r["id"] for r in run["messages"]])
+                document = answer.strip()
+                fenced = re.fullmatch(r"```(?:xml)?[ \t]*\r?\n(.*?)\r?\n```", document, re.S)
+                if fenced:
+                    document = fenced[1].strip()
+                dream = re.fullmatch(r"<dream>(.*?)</dream>(?:\s*<topics>.*?</topics>)?", document, re.S)
+                if not dream:
+                    raise ValueError("梦境输出不完整")
+                # The shared tag parser can repair malformed JSON. Dreams require the complete reply.
+                json.loads(dream[1])
+                records,errors=parse_memory_tags(document,source_ids=[r["id"] for r in run["messages"]])
                 dreams=[r for r in records if r["metadata"]["memory_type"]=="dream"]
                 if len(dreams)!=1 or errors or len(records)!=1: raise ValueError("梦境格式无效")
                 record=dreams[0]

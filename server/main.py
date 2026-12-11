@@ -484,6 +484,7 @@ async def _generate_isolated_text(
             action_observer({"provider_id": "codex", "model": selected})
         parts = []
         completed = False
+        final_text = ""
         policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
         async for event in _codex_events(
             prompt, command=build_policy_command(policy, disable_mcp=True), model=selected,
@@ -494,10 +495,15 @@ async def _generate_isolated_text(
                     raise ValueError("memory action output exceeded the limit")
             elif event.kind == "completed":
                 completed = True
+                final_text = event.text
             elif action_observer is not None and event.kind == "usage" and event.usage is not None:
                 action_observer({"usage": event.usage})
         if not completed:
             raise RuntimeError("memory organizer did not complete")
+        if dream:
+            if not final_text.strip():
+                raise ProviderError("梦境模型未返回完整正文")
+            return final_text
         return "".join(parts)
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")

@@ -17,6 +17,37 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dream_requires_normal_provider_finish_even_with_closed_tags(self):
+        text = '<dream>{"title":"海边","body":"我走到了海边。"}</dream>'
+        for provider, reasons in (
+            ("openai_compatible", ("stop", "length", None)),
+            ("anthropic_compatible", ("end_turn", "max_tokens", None)),
+            ("claude_code_cli", ("end_turn", "max_tokens", None)),
+        ):
+            for reason in reasons:
+                with self.subTest(provider=provider, reason=reason), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+
+                    async def request(*_, **__):
+                        if provider == "anthropic_compatible":
+                            return {"stop_reason": reason, "content": [{"type": "text", "text": text}]}
+                        return {"choices": [{"finish_reason": reason, "message": {"content": text}}]}
+
+                    async def process(*_):
+                        return {"subtype": "success", "is_error": False, "stop_reason": reason,
+                                "result": text, "session_id": "mock"}
+
+                    executor = LocalExecutor(ChatStorage(root / "test.db"), root / "providers.json", {
+                        provider: {"base_url": "https://mock.test/v1", "api_key": "test", "model": "mock"},
+                    }, request=request, run_process=process)
+                    job = {"provider_id": provider, "_summary_only": True, "_organizer_only": True,
+                           "_dream_only": True, "text": "dream"}
+                    if reason in {"stop", "end_turn"}:
+                        self.assertEqual((await executor.execute(job))["text"], text)
+                    else:
+                        with self.assertRaises(ProviderError):
+                            await executor.execute(job)
+
     async def test_tool_fallback_records_the_completed_api_request(self):
         for provider in ("openai_compatible", "anthropic_compatible"):
             for stream in (False, True):
