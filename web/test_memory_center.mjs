@@ -44,6 +44,7 @@ function fixture(data, { waitForInjections } = {}) {
   const dialog = { open: false, showModal() { this.open = true; } };
   const context = vm.createContext({
     API: "/relay", createMindUI,
+    refreshModelPickerSettings: async () => {}, renderTextModelSelect() {}, textModelSelection: JSON.parse,
     auth: () => ({}),
     memoryTab: "all", memoryFeed: null, memoryLoadToken: 0, memoryLoading: false,
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
@@ -572,7 +573,8 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   const root = new Element("main");
   let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
   const writes = [];
-  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24 } };
+  const follow = { model_provider: "follow", profile_id: "", model: "" };
+  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24, ...follow } };
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
@@ -581,7 +583,7 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     fetch: async (url, request) => {
       const section = url.split("/").at(-1);
       if (section in defaults) {
-        const settings = request.method === "PUT" ? JSON.parse(request.body) : { edited: true };
+        const settings = request.method === "PUT" ? JSON.parse(request.body) : { ...defaults[section] };
         if (request.method === "PUT") writes.push({ section, settings });
         return { ok: true, json: async () => ({ settings, defaults: defaults[section] }) };
       }
@@ -599,7 +601,9 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     },
   });
   const mind = vm.runInContext(mindSource.replace("export function", "function") +
-    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+    `\ncreateMindUI({api: "/relay", headers: () => ({}), refreshModelPickerSettings: async () => {},
+      renderTextModelSelect: (field, data, label) => { field.value = data.model_provider; field.followLabel = label; },
+      textModelSelection: JSON.parse})`, context);
   await mind.settingsPage();
   const initial = root.querySelectorAll("input").find(input => input.type === "number");
   assert.equal(initial.value, 0.3);
@@ -624,6 +628,16 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
+    if (section === "inner-actions") {
+      const picker = root.querySelectorAll("select")[0];
+      assert.equal(picker.value, "follow");
+      assert.equal(picker.followLabel, "跟随聊天模型");
+      const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
+      picker.value = JSON.stringify(selection);
+      picker.handlers.change();
+      await click("保存配置");
+      assert.deepEqual(writes.at(-1), { section, settings: { daily_limit: 24, ...selection } });
+    }
     await click("恢复默认（保留历史）");
     assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
   }

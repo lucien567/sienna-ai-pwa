@@ -1684,7 +1684,11 @@ librarySearch?.addEventListener("submit", event => {
 libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
 document.querySelector("#newLibraryMemory")?.classList.add("hidden");
 
-const mind = createMindUI({api: API, headers: auth, formatTime: formatMemoryTime, openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage});
+const mind = createMindUI({
+  api: API, headers: auth, formatTime: formatMemoryTime,
+  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage,
+  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+});
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
 document.querySelector("#mindMenu")?.addEventListener("keydown",e=>{if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary").focus();}});
 document.addEventListener("click",e=>{const menu=document.querySelector("#mindMenu");if(menu?.open&&!menu.contains(e.target))menu.open=false;});

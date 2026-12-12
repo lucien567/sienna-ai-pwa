@@ -7,8 +7,11 @@ function field(label,input,hint=""){const row=el("label","mind-field");row.appen
 function meter(label,value){const row=el("div","mind-meter"),p=el("progress");p.max=1;p.value=Number(value)||0;row.append(el("span","",label),el("span","",p.value.toFixed(2)),p);return row;}
 const MOOD_PALETTE={warm:"#A3B7C4",sweet:"#C9A7B6",calm:"#A5B8AC",flutter:"#B6A8C6",fire:"#C38C86",hope:"#C1B480",joy:"#D2B380",yearn:"#B99BAA",fresh:"#A0BDB8",rain:"#97A9BD",night:"#9D9AB8",weary:"#A5A8AB",stuffy:"#B5A79B",grit:"#B2AE90",jolt:"#CEA38D",ache:"#BE9AA3",awkward:"#B0A5BB",sour:"#BAB18C",anger:"#B88D88",grieve:"#A3A6B8"};
 const DRIVE_PALETTE={explore:"#C6AB78",reflection:"#9CAFA0",social:"#C8B698",intimacy:"#BD8991",duty:"#83A2BB",possess:"#AD95AB",boredom:"#A5AAA9",solitude:"#A6B0C6",attention:"#9BAEB9",share:"#D0A084",grieve:"#929CAD",anger:"#B39891",fatigue:"#A4ADB5"};
-const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"触发后进入判断队列。可指定能力，也可交由模型选择已启用能力或不行动。",enabled_actions:"仅列出当前真正接通的内部行动。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
-export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,openPage}){
+const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"可指定能力，也可交由模型选择已启用能力或不行动。自主状态 Hook 在同一次持续达标期间只触发一次。",enabled_actions:"仅列出当前真正接通的内部行动。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
+export function createMindUI({
+ api, headers, formatTime, openLibrary, reloadLibrary, openPage,
+ refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+}){
  let registry=null, category="",layer="",section="drives",seq=0,overviewSeq=0,thoughtsSeq=0;
  const label=k=>registry?.drives?.[k]?.label||registry?.moods?.[k]?.label||registry?.actions?.[k]?.label||names[k]||k||"想";
  async function request(path,method="GET",body){const r=await fetch(api+"/app/"+path,{method,cache:"no-store",headers:{...headers(),"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:data.error||"请求失败");return data;}
@@ -118,6 +121,7 @@ export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,o
    });
    if(type==="decisions")return actionEntry("意图 #"+x.intent_id+" · "+(actionStates[x.status]||label(x.status)),[x.reason,x.error].filter(Boolean).join("\n"),[formatTime(x.occurred_at),x.provider_id,x.connection_name||x.provider_host,x.model].filter(Boolean).join(" · "),actionStatus(x,type),content=>{
     if(x.execution)content.append(el("p","mind-caption","执行结果 · "+label(x.execution.status)+" · "+(x.execution.result||"")));
+    if(x.codex_reconnect_notices)content.append(el("p","mind-caption","Codex 重连通知："+x.codex_reconnect_notices));
     if(x.usage)content.append(el("pre","memory-text",JSON.stringify(x.usage,null,2)));else content.append(el("p","mind-caption","Token 用量：未知"));
     if(x.response_excerpt)content.append(el("pre","memory-text",x.response_excerpt));
    });
@@ -188,7 +192,31 @@ export function createMindUI({api,headers,formatTime,openLibrary,reloadLibrary,o
   if(choices)return field(name,select(choices,v,a=>{obj[k]=a===""?null:a;if(k==="type"){Object.assign(obj,{drive:obj.drive||"*",threshold:obj.threshold??.6,hour:obj.hour??12,minute:obj.minute??0,event:obj.event||"reply",silence_minutes:obj.silence_minutes??180});render();}}),HELP[k]);
   const n=el("input");n.type=typeof v==="boolean"?"checkbox":typeof v==="number"?"number":k==="color"?"color":"text";if(n.type==="number"){n.step="any";n.autocomplete="off";}if(n.type==="checkbox"){n.checked=v;n.className="pill-switch";n.setAttribute("role","switch");}else n.value=v??"";n.addEventListener("input",()=>obj[k]=n.type==="checkbox"?n.checked:n.type==="number"?Number(n.value):n.value);return field(name,n,HELP[k]);
  }
- async function settingsPage(){const root=document.querySelector("#mindSettings"),requestId=++seq;root.replaceChildren();const nav=el("div","mind-tabs"),opts=[["drives","情绪与驱力"],["thoughts","念头"],["dreams","梦境"],["inner-actions","Hook 与行动"]];tabs(nav,opts,section,v=>{section=v;settingsPage();});root.append(nav);const area=el("div","mind-paper");root.append(area);try{await loadRegistry();const selected=section,r=await settings(selected);if(requestId!==seq)return;let data=JSON.parse(JSON.stringify(r.settings)),notice="";function render(){if(requestId!==seq)return;const opened=[...area.querySelectorAll("details")].map(d=>d.open);if(selected==="drives")registry=data;area.replaceChildren(el("h3","",opts.find(x=>x[0]===selected)[1]));for(const k of Object.keys(data))area.append(edit(data,k,[],render));const status=el("p","mind-caption",notice),row=el("div","mind-inline");row.append(button("保存配置",async e=>{e.currentTarget.disabled=true;try{data=(await settings(selected,"PUT",data)).settings;notice="已保存";}catch(e){notice=e.message;}render();}),button("重新读取",()=>settingsPage()));row.append(button("恢复默认（保留历史）",async e=>{
+ async function settingsPage(){const root=document.querySelector("#mindSettings"),requestId=++seq;root.replaceChildren();const nav=el("div","mind-tabs"),opts=[["drives","情绪与驱力"],["thoughts","念头"],["dreams","梦境"],["inner-actions","Hook 与行动"]];tabs(nav,opts,section,v=>{section=v;settingsPage();});root.append(nav);const area=el("div","mind-paper");root.append(area);const selected=section;
+ try{
+  await loadRegistry();
+  const r=await settings(selected);
+  let data=JSON.parse(JSON.stringify(r.settings)),notice="";
+  if (selected==="inner-actions") {
+   try { await refreshModelPickerSettings(); }
+   catch (error) { notice="模型列表读取失败："+error.message; }
+  }
+  function render(){
+   if(requestId!==seq)return;
+   const opened=[...area.querySelectorAll("details")].map(d=>d.open);
+   if(selected==="drives")registry=data;
+   area.replaceChildren(el("h3","",opts.find(x=>x[0]===selected)[1]));
+   if (selected==="inner-actions") {
+    const picker=el("select");
+    renderTextModelSelect(picker,data,"跟随聊天模型");
+    picker.addEventListener("change",()=>Object.assign(data,textModelSelection(picker.value)));
+    area.append(field("Hook 模型",picker));
+   }
+   for(const k of Object.keys(data)){
+    if(selected==="inner-actions"&&["model_provider","profile_id","model"].includes(k))continue;
+    area.append(edit(data,k,[],render));
+   }
+   const status=el("p","mind-caption",notice),row=el("div","mind-inline");row.append(button("保存配置",async e=>{e.currentTarget.disabled=true;try{data=(await settings(selected,"PUT",data)).settings;notice="已保存";}catch(e){notice=e.message;}render();}),button("重新读取",()=>settingsPage()));row.append(button("恢复默认（保留历史）",async e=>{
    e.currentTarget.disabled=true;
    try {
     const restored=selected==="drives"

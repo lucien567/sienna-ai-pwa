@@ -95,7 +95,9 @@ def build_codex_command(
     return build_codex_app_server_command(executable, None, overrides)
 
 
-def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]:
+def build_policy_command(
+    policy: str, *, disable_mcp: bool = False, bounded_connection_retries: bool = False,
+) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -117,6 +119,8 @@ def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]
     ]
     if disable_mcp:
         overrides.append("mcp_servers={}")
+    if bounded_connection_retries:
+        overrides.append("features.unbounded_connection_retries=false")
     return build_codex_app_server_command(executable, None, overrides)
 
 

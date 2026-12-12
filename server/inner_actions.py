@@ -21,9 +21,13 @@ CAPABILITIES = {
     "recall": "用 body 在未归档长期记忆中查找原文关键词，最多 200 字，返回匹配的记忆 ID。",
 }
 SUPPORTED = set(CAPABILITIES)
+MODEL_FIELDS = ("model_provider", "profile_id", "model")
+STATE_ACTIVE = "state:active"
+STATE_INACTIVE = "state:inactive"
 DEFAULTS=dict(enabled=True, decision_interval=15, action_cooldown=30, daily_limit=24,
               timezone="Asia/Shanghai", night_start=0, night_end=6, allow_night=False,
               conversation_id="", enabled_actions=["write","recall"],
+              model_provider="follow", profile_id="", model="",
               hooks=[{"id":"drive","enabled":True,"type":"state","drive":"*","threshold":.60,"action":"auto","delay_minutes":0,"expires_minutes":60,"cooldown_minutes":15}])
 INSIDE_INSTRUCTIONS=(
     "可自主书写私密内心信笺，记录自己的感受与想法，不虚构实际事件。"
@@ -132,6 +136,12 @@ def validate_config(value,registry):
     try: ZoneInfo(c["timezone"])
     except (KeyError,TypeError,ValueError): raise ValueError("时区无效")
     c["conversation_id"]=text_field(c["conversation_id"],200)
+    for field in MODEL_FIELDS:
+        c[field] = text_field(c[field], 200)
+    if c["model_provider"] not in {"follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"}:
+        raise ValueError("模型来源无效")
+    if c["model_provider"] == "follow":
+        c.update(profile_id="", model="")
     if not isinstance(c["enabled_actions"],list) or any(not isinstance(k,str) or k not in SUPPORTED for k in c["enabled_actions"]):
         raise ValueError("行动尚未接入执行器")
     if not isinstance(c["hooks"],list) or len(c["hooks"])>50: raise ValueError("Hook 列表无效")
@@ -183,12 +193,14 @@ class ActionService:
     def settings(self):
         self.storage.initialize()
         with self.storage._database() as db: return config(db)
-    def save_settings(self,value):
+    def save_settings(self,value, *, validate_model=None):
         self.storage.initialize()
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
             previous = config(db)
             c=validate_config({**previous,**value},config_from_db(db))
+            if validate_model is not None and any(c[field] != previous[field] for field in MODEL_FIELDS):
+                validate_model(c, previous)
             if c["conversation_id"] and not db.execute("SELECT 1 FROM conversations WHERE id=?",(c["conversation_id"],)).fetchone(): raise ValueError("会话不存在")
             db.execute("INSERT INTO app_preferences VALUES('inner_actions',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(json.dumps(c,ensure_ascii=False),))
             current_hooks = {hook["id"]: hook for hook in c["hooks"]}
@@ -204,6 +216,14 @@ class ActionService:
                         EXISTS (SELECT 1 FROM json_each(trigger, '$.hook_ids') WHERE value=?)
                     )
                 """, [(stamp(now()), hook_id, hook_id) for hook_id in changed_hooks])
+                changed_state_conditions = []
+                for old in previous["hooks"]:
+                    new = current_hooks.get(old["id"])
+                    if new and new["type"] == "state" and new["action"] == "auto" and any(
+                        old.get(key) != new[key] for key in ("type", "action", "drive", "threshold")
+                    ):
+                        changed_state_conditions.append((STATE_INACTIVE, old["id"]))
+                db.executemany("UPDATE hook_receipts SET marker=? WHERE hook_id=?", changed_state_conditions)
             return c
     def list(self, before_intents=None, before_decisions=None, before_notes=None, before_receipts=None):
         self.storage.initialize()
@@ -280,9 +300,20 @@ class ActionService:
                 if reason:
                     db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                                (stamp(at), reason, pending["id"]))
-            if not c["enabled"] or not c["enabled_actions"] or not decision_quota(db, c, at)["remaining"]:
+            if not c["enabled"]:
                 return None
             local=at.astimezone(ZoneInfo(c["timezone"]))
+            state_hooks = {
+                h["id"]: self._hook_marker(db, h, at, local, state, registry)
+                for h in c["hooks"] if h["enabled"] and h["type"] == "state" and h["action"] == "auto"
+            }
+            # Remember a return below threshold even while calls are paused by quota or cooldown.
+            db.executemany("UPDATE hook_receipts SET marker=? WHERE hook_id=? AND marker!=?", [
+                (STATE_INACTIVE, hook_id, STATE_INACTIVE) for hook_id, (marker, _) in state_hooks.items()
+                if marker is None
+            ])
+            if not c["enabled_actions"] or not decision_quota(db, c, at)["remaining"]:
+                return None
             a,b=c["night_start"],c["night_end"]
             if not c["allow_night"] and (a<=local.hour<b if a<=b else local.hour>=a or local.hour<b): return None
             conv=c["conversation_id"]
@@ -293,11 +324,15 @@ class ActionService:
             if self.busy(conv): return None
             for h in c["hooks"]:
                 if not h["enabled"]: continue
-                marker, drives = self._hook_marker(db,h,at,local,state,registry)
+                state_hook = h["id"] in state_hooks
+                marker, drives = state_hooks[h["id"]] if state_hook else self._hook_marker(db, h, at, local, state, registry)
                 action = h["action"]
                 if marker is None or (action != "auto" and action not in c["enabled_actions"]):
                     continue
                 previous=db.execute("SELECT * FROM hook_receipts WHERE hook_id=?",(h["id"],)).fetchone()
+                # A legacy receipt also represents an already offered opportunity.
+                if state_hook and previous and previous["marker"] != STATE_INACTIVE:
+                    continue
                 if previous and (previous["marker"]==marker or (at-dt(previous["fired_at"])).total_seconds()<h["cooldown_minutes"]*60): continue
                 if db.execute("""SELECT 1 FROM action_intents WHERE status IN ('pending','running')
                     AND (json_extract(trigger,'$.hook_id')=?
@@ -314,7 +349,7 @@ class ActionService:
                                     earliest_at=stamp(at+timedelta(minutes=h["delay_minutes"])),
                                     expires_at=stamp(at+timedelta(minutes=h["expires_minutes"])),at=at)
                 if intent_id is not None:
-                    db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),marker))
+                    db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),STATE_ACTIVE if state_hook else marker))
             if db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone(): return None
             last=db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
             if last and (at-dt(last[0])).total_seconds()<c["decision_interval"]*60: return None
@@ -337,6 +372,7 @@ class ActionService:
                 db.execute("INSERT INTO action_decision_details VALUES(?,?)", (decision_id, '{"status":"running"}'))
                 msgs=db.execute("SELECT id,role,text FROM messages WHERE conversation_id=? AND (role='user' OR reply_status='succeeded') ORDER BY id DESC LIMIT 12",(row["conversation_id"],)).fetchall()
                 return dict(row, decision_id=decision_id, automatic=automatic,
+                            model_options={field: c[field] for field in MODEL_FIELDS},
                             capabilities=available if automatic else {row["action"]: available[row["action"]]},
                             drive=model_drive_state(state, registry), messages=[dict(m,text=m["text"][-1000:]) for m in reversed(msgs)],
                             last_user=latest_user)
@@ -390,7 +426,7 @@ class ActionService:
                           + choice + DECISION_FORMAT + "\n" + json.dumps(payload, ensure_ascii=False))
                 async with asyncio.timeout(90):
                     answer = await self.generate(prompt, item["conversation_id"], {
-                        "model_provider": "follow", "profile_id": "", "model": "",
+                        **item["model_options"],
                         "hook_turn_data": {**payload, "automatic": item["automatic"]},
                         "observe": details.update,
                     })
@@ -413,10 +449,6 @@ class ActionService:
                 return
             status = {"none":"skipped", "defer":"deferred", "cancel":"cancelled", "execute":"execute"}[decision]
             details.update(status=status, action=action, reason=reason)
-            if decision == "none" and item["automatic"] and (
-                item["action"] != "auto" or item["result"] is not None or trigger.get("type") == "chat"
-            ):
-                status = "deferred"
             try:
                 await asyncio.to_thread(self._finish, item, details, status, reason, action, body)
             except Exception as exc:

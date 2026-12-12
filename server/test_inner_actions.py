@@ -33,7 +33,7 @@ class InnerActionTests(unittest.TestCase):
     def test_exhausted_daily_quota_blocks_new_intents_until_local_midnight(self):
         generate = AsyncMock(return_value='```json\n{"decision":"none"}\n```')
         service = ActionService(self.storage, generate)
-        hook = {**service.settings()["hooks"][0], "threshold": 0}
+        hook = {**service.settings()["hooks"][0], "threshold": 0, "action": "write"}
         service.save_settings({"allow_night": True, "daily_limit": 1, "hooks": [hook]})
         midnight = datetime(2026, 12, 6, 16, tzinfo=timezone.utc)
         self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
@@ -189,32 +189,69 @@ class InnerActionTests(unittest.TestCase):
         self.assertEqual(records["receipts"], [])
         self.assertEqual(DriveEngine(self.storage).events(), [])
 
-    def test_deferred_intent_can_change_ability_and_survives_no_action_decision(self):
+    def test_deferred_intent_can_change_ability_and_none_ends_it(self):
         from unittest.mock import AsyncMock, patch
 
         self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
         generate = AsyncMock(side_effect=[
             '{"decision":"defer","action":"recall","reason":"稍后查找"}',
             '{"decision":"none"}',
-            '{"decision":"cancel","reason":"不再需要"}',
         ])
         service = ActionService(self.storage, generate)
         service.save_settings({"allow_night": True, "hooks": [], "decision_interval": 1, "daily_limit": 3})
         at = datetime.now(timezone.utc)
         with self.storage._database() as db:
             intent_id = enqueue(db, source="chosen", conversation_id="main", action="write",
-                                reason="先考虑随记", trigger={"autonomous": True},
+                                reason="先考虑随记", trigger={"type": "state", "autonomous": True},
                                 earliest_at=stamp(at), expires_at=stamp(at+timedelta(hours=1)), at=at)
 
-        for minutes, expected in enumerate(("pending", "pending", "cancelled")):
+        for minutes, expected in enumerate(("pending", "skipped", "skipped")):
             with patch("server.inner_actions.now", return_value=at+timedelta(minutes=minutes)):
                 asyncio.run(service.tick())
             row, = service.list()["intents"]
             self.assertEqual((row["id"], row["action"], row["status"]), (intent_id, "recall", expected))
 
-        self.assertEqual(generate.await_count, 3)
-        self.assertEqual([row["status"] for row in service.list()["decisions"]], ["cancelled", "skipped", "deferred"])
+        self.assertEqual(generate.await_count, 2)
+        self.assertEqual([row["status"] for row in service.list()["decisions"]], ["skipped", "deferred"])
         self.assertEqual(service.list()["receipts"], [])
+
+    def test_autonomous_state_hook_requires_a_new_crossing_after_restart(self):
+        from server.drives import DriveEngine
+
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        hook = {**service.settings()["hooks"][0], "drive": "social", "threshold": .6}
+        service.save_settings({"allow_night": True, "hooks": [hook]})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        state = DriveEngine(self.storage).snapshot()
+        at = datetime.now(timezone.utc)
+        reopened = ActionService(ChatStorage(self.storage.path), generate)
+        for scheduler, minutes, value, calls in (
+            (service, 0, .7, 1), (reopened, 30, .7, 1),
+            (reopened, 31, .5, 1), (reopened, 32, .7, 2),
+        ):
+            state["values"]["social"] = value
+            with patch("server.inner_actions.now", return_value=at + timedelta(minutes=minutes)), \
+                 patch.object(DriveEngine, "snapshot", return_value=state):
+                asyncio.run(scheduler.tick())
+            self.assertEqual(generate.await_count, calls)
+
+    def test_hook_model_selection_is_persisted_and_used_for_the_decision(self):
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        self.assertEqual(service.settings()["model_provider"], "follow")
+        selection = {"model_provider": "openai_compatible", "profile_id": "hook-profile", "model": "hook-model"}
+        hook = {**service.settings()["hooks"][0], "threshold": 0}
+        service.save_settings({"allow_night": True, "hooks": [hook], **selection})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        reopened = ActionService(ChatStorage(self.storage.path), generate)
+        asyncio.run(reopened.tick())
+        generate.assert_awaited_once()
+        options = generate.call_args.args[2]
+        self.assertEqual({key: options[key] for key in selection}, selection)
+        settings = reopened.save_settings({"model_provider": "follow"})
+        self.assertEqual({key: settings[key] for key in selection},
+                         {"model_provider": "follow", "profile_id": "", "model": ""})
 
     def test_fixed_event_hook_cannot_switch_ability(self):
         from unittest.mock import AsyncMock

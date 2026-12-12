@@ -483,9 +483,12 @@ async def _generate_isolated_text(
             action_observer({"provider_id": "codex", "model": selected})
         parts = []
         completed = False
+        reconnect_notices = 0
         policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
         async for event in _codex_events(
-            prompt, command=build_policy_command(policy, disable_mcp=True), model=selected,
+            prompt, command=build_policy_command(
+                policy, disable_mcp=True, bounded_connection_retries=action_observer is not None,
+            ), model=selected,
         ):
             if event.kind == "text_delta":
                 parts.append(event.text)
@@ -495,6 +498,9 @@ async def _generate_isolated_text(
                 completed = True
             elif action_observer is not None and event.kind == "usage" and event.usage is not None:
                 action_observer({"usage": event.usage})
+            elif action_observer is not None and event.kind == "reconnect_started":
+                reconnect_notices += 1
+                action_observer({"codex_reconnect_notices": reconnect_notices})
         if not completed:
             raise RuntimeError("memory organizer did not complete")
         return "".join(parts)
@@ -1184,7 +1190,7 @@ def get_inner_action_settings():
 @app.put("/relay/app/settings/inner-actions")
 def update_inner_action_settings(body: dict):
     try:
-        result = action_service.save_settings(body)
+        result = action_service.save_settings(body, validate_model=_validate_text_model_selection)
         memory_organizer.wake()
         return {"settings": result}
     except (ValueError, TypeError, KeyError) as error:

@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "16591623150475160461";
-import { createSummaryUi } from "./summary-ui.js?v=16591623150475160461";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16591623150475160461";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=16591623150475160461";
-import { createReadingRoom } from "./reading.js?v=16591623150475160461";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16591623150475160461";
-import { createVoiceSettings } from "./voice-settings.js?v=16591623150475160461";
-import { installSelectSheet } from "./select-sheet.js?v=16591623150475160461";
+const FRONTEND_BUILD = "10648033426148729805";
+import { createSummaryUi } from "./summary-ui.js?v=10648033426148729805";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10648033426148729805";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=10648033426148729805";
+import { createReadingRoom } from "./reading.js?v=10648033426148729805";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10648033426148729805";
+import { createVoiceSettings } from "./voice-settings.js?v=10648033426148729805";
+import { installSelectSheet } from "./select-sheet.js?v=10648033426148729805";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -420,7 +420,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=16591623150475160461";
+import { createMindUI } from "./mind-ui.js?v=10648033426148729805";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2106,7 +2106,11 @@ librarySearch?.addEventListener("submit", event => {
 libraryMore?.addEventListener("click", () => loadMemoryLibrary(true));
 document.querySelector("#newLibraryMemory")?.classList.add("hidden");
 
-const mind = createMindUI({api: API, headers: auth, formatTime: formatMemoryTime, openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage});
+const mind = createMindUI({
+  api: API, headers: auth, formatTime: formatMemoryTime,
+  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage,
+  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+});
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
 document.querySelector("#mindMenu")?.addEventListener("keydown",e=>{if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary").focus();}});
 document.addEventListener("click",e=>{const menu=document.querySelector("#mindMenu");if(menu?.open&&!menu.contains(e.target))menu.open=false;});
