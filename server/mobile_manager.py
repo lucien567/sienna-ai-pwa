@@ -24,6 +24,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from urllib.parse import urlencode
 import uuid
 
 from fastapi import APIRouter, FastAPI, Header, HTTPException
@@ -1035,6 +1036,42 @@ class MobileManager:
                 )
                 time.sleep(delay)
 
+    def _cleanup_branch_pulls(self, repo, name, state, feedback):
+        query = urlencode({"state": state, "head": f"{repo.split('/', 1)[0]}:{name}", "per_page": 100})
+        result = self._cleanup_read(
+            lambda: self._run([
+                "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?{query}",
+            ], timeout=_CLEANUP_PULL_TIMEOUT),
+            f"查询 {name} 的 PR 失败", feedback,
+        )
+        invalid_response = "GitHub PR 响应格式异常"
+        try:
+            pages = json.loads(result.stdout)
+        except ValueError as error:
+            raise RuntimeError(invalid_response) from error
+        if not isinstance(pages, list) or not pages or any(not isinstance(page, list) for page in pages):
+            raise RuntimeError(invalid_response)
+
+        pulls = []
+        for page in pages:
+            for pr in page:
+                head = pr.get("head") if isinstance(pr, dict) else None
+                if not isinstance(head, dict) or not isinstance(head.get("ref"), str) or "repo" not in head:
+                    raise RuntimeError(invalid_response)
+                head_repo = head["repo"]
+                if head_repo is None:  # GitHub can retain a PR from a deleted fork.
+                    continue
+                if not isinstance(head_repo, dict) or not isinstance(head_repo.get("full_name"), str):
+                    raise RuntimeError(invalid_response)
+                if head["ref"] != name or head_repo["full_name"].lower() != repo.lower():
+                    continue
+                if pr.get("state") not in ("open", "closed") or (
+                    pr.get("merged_at") and not isinstance(pr.get("base"), dict)
+                ):
+                    raise RuntimeError(invalid_response)
+                pulls.append(pr)
+        return pulls
+
     def _cleanup_candidates(self, source_path, *, confirmed=None, feedback=None):
         source = self._shared_checkout(source_path)
         repo = self._github_repo()
@@ -1071,36 +1108,37 @@ class MobileManager:
             if ref.lower() not in {"refs/heads/main", "refs/heads/master"}
             and all(self._is_ancestor(source, sha, main) for sha in {local.get(ref), remote.get(ref)} if sha)
         }
+        reviewed_heads = {}
         if confirmed is not None:
-            eligible_refs &= {f"refs/heads/{branch['name']}" for branch in confirmed}
-        if not eligible_refs:
-            return source, [], existing_refs
-        # Merged PR evidence belongs to the reviewed plan. Recheck live refs and open PRs on confirmation.
-        has_evidence = confirmed is not None and all(branch.get("merged_head") for branch in confirmed)
-        pull_state = "open" if has_evidence else "all"
-        self._cleanup_progress_message(feedback, "正在核对 GitHub PR 记录…")
-        pages = json.loads(self._cleanup_read(
-            lambda: self._run([
-                "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?state={pull_state}&per_page=100",
-            ], timeout=_CLEANUP_PULL_TIMEOUT),
-            "查询 PR 记录失败", feedback,
-        ).stdout)
-        pulls = [pr for page in pages for pr in page
-                 if ((pr.get("head") or {}).get("repo") or {}).get("full_name", "").lower() == repo.lower()]
-        opened = {pr["head"]["ref"] for pr in pulls if pr.get("state") == "open"}
-        merged = ((branch["name"], branch["merged_head"]) for branch in confirmed) if has_evidence else (
-            (pr["head"]["ref"], pr["head"]["sha"]) for pr in pulls
-            if pr.get("merged_at") and pr["base"]["ref"] == "main"
-        )
-        candidates = {}
-        for name, sha in merged:
-            ref = f"refs/heads/{name}"
-            if (name in candidates or name in opened or ref not in eligible_refs or not _HASH.fullmatch(sha)
-                    or remote.get(ref, sha) != sha
-                    or (sha not in {local.get(ref), remote.get(ref)} and not self._is_ancestor(source, sha, main))):
+            reviewed_heads = {f"refs/heads/{branch['name']}": branch.get("merged_head") for branch in confirmed}
+            eligible_refs &= reviewed_heads.keys()
+
+        candidates = []
+        for ref in sorted(eligible_refs):
+            name = ref.removeprefix("refs/heads/")
+            # Confirmation reuses the reviewed merge evidence and checks for a live PR.
+            reviewed_head = reviewed_heads.get(ref)
+            state = "open" if reviewed_head else "all"
+            self._cleanup_progress_message(feedback, f"正在核对 {name} 的 GitHub PR…")
+            try:
+                pulls = self._cleanup_branch_pulls(repo, name, state, feedback)
+            except RuntimeError as error:
+                logging.getLogger(__name__).warning("保留分支 %s：%s", name, error)
                 continue
-            candidates[name] = {"name": name, "local": local.get(ref), "remote": remote.get(ref), "merged_head": sha}
-        return source, sorted(candidates.values(), key=lambda item: item["name"]), existing_refs
+            if any(pr["state"] == "open" for pr in pulls):
+                continue
+
+            merged_heads = [reviewed_head] if reviewed_head else [
+                pr["head"].get("sha") for pr in pulls if pr.get("merged_at") and pr["base"].get("ref") == "main"
+            ]
+            for sha in merged_heads:
+                if (not isinstance(sha, str) or not _HASH.fullmatch(sha)
+                        or remote.get(ref, sha) != sha
+                        or (sha not in {local.get(ref), remote.get(ref)} and not self._is_ancestor(source, sha, main))):
+                    continue
+                candidates.append({"name": name, "local": local.get(ref), "remote": remote.get(ref), "merged_head": sha})
+                break
+        return source, candidates, existing_refs
 
     def plan_cleanup(self, source_path, *, update_id=None):
         with self._version_maintenance("核对已合并分支", kind="cleanup", workspace=True,
