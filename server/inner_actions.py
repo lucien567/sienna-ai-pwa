@@ -22,8 +22,6 @@ CAPABILITIES = {
 }
 SUPPORTED = set(CAPABILITIES)
 MODEL_FIELDS = ("model_provider", "profile_id", "model")
-STATE_ACTIVE = "state:active"
-STATE_INACTIVE = "state:inactive"
 DEFAULTS=dict(enabled=True, decision_interval=15, action_cooldown=30, daily_limit=24,
               timezone="Asia/Shanghai", night_start=0, night_end=6, allow_night=False,
               conversation_id="", enabled_actions=["write","recall"],
@@ -219,10 +217,10 @@ class ActionService:
                 changed_state_conditions = []
                 for old in previous["hooks"]:
                     new = current_hooks.get(old["id"])
-                    if new and new["type"] == "state" and new["action"] == "auto" and any(
-                        old.get(key) != new[key] for key in ("type", "action", "drive", "threshold")
+                    if new and new["type"] == "state" and any(
+                        old.get(key) != new[key] for key in ("type", "drive", "threshold")
                     ):
-                        changed_state_conditions.append((STATE_INACTIVE, old["id"]))
+                        changed_state_conditions.append(("[]", old["id"]))
                 db.executemany("UPDATE hook_receipts SET marker=? WHERE hook_id=?", changed_state_conditions)
             return c
     def list(self, before_intents=None, before_decisions=None, before_notes=None, before_receipts=None):
@@ -254,29 +252,48 @@ class ActionService:
         with self.storage._database() as db:
             schema(db)
             return bool(db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result='手动取消' WHERE id=? AND status='pending'",(stamp(now()),i)).rowcount)
-    def _hook_marker(self,db,h,at,local,state,registry):
-        if h["type"]=="state":
-            enabled = active_drives(registry)
-            targets = enabled if h["drive"] == "*" else (h["drive"],)
-            matched = [key for key in targets if key in enabled and state["values"].get(key, 0) >= h["threshold"]]
-            return (stamp(at), matched) if matched else (None, [])
+    def _state_hook_changes(self, db, hook, state, enabled):
+        hook_id = hook["id"]
+        targets = enabled if hook["drive"] == "*" else (hook["drive"],)
+        matched = [key for key in targets if key in enabled and state["values"].get(key, 0) >= hook["threshold"]]
+        previous = db.execute("SELECT * FROM hook_receipts WHERE hook_id=?", (hook_id,)).fetchone()
+        if previous is None:
+            return matched, matched, None
+
+        marker = previous["marker"]
+        if marker.startswith("["):
+            offered = json.loads(marker)
+        elif marker == "state:inactive":
+            offered = []
+        else:
+            # Older receipts recorded the last firing time. Recover its drives when available.
+            origin = db.execute("SELECT trigger FROM action_intents WHERE source=?",
+                                (f"hook:{hook_id}:{previous['fired_at']}",)).fetchone()
+            offered = json.loads(origin["trigger"]).get("drives", matched) if origin else matched
+        still_high = [key for key in matched if key in offered]
+        persisted = json.dumps(still_high)
+        if persisted != marker:
+            db.execute("UPDATE hook_receipts SET marker=? WHERE hook_id=?", (persisted, hook_id))
+        return [key for key in matched if key not in offered], matched, previous
+
+    def _hook_marker(self, db, h, at, local):
         if h["type"]=="time":
             minute=local.hour*60+local.minute; target=h["hour"]*60+h["minute"]
-            if not 0<=minute-target<5: return None,[]
-            return local.date().isoformat(), []
+            if not 0<=minute-target<5: return None
+            return local.date().isoformat()
         if h["type"]=="after_silence":
             row=db.execute("SELECT id,created_at FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
-            if not row or (at-dt(row["created_at"])).total_seconds()<h["silence_minutes"]*60: return None,[]
-            return str(row["id"]), []
+            if not row or (at-dt(row["created_at"])).total_seconds()<h["silence_minutes"]*60: return None
+            return str(row["id"])
         kind=h["event"]
         if kind=="reply": row=db.execute("SELECT max(id) FROM messages WHERE role='assistant' AND reply_status='succeeded'").fetchone()
         elif kind=="dream":
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dream_runs'").fetchone(): return None,[]
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dream_runs'").fetchone(): return None
             row=db.execute("SELECT max(id) FROM dream_runs WHERE status='succeeded'").fetchone()
         else:
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone(): return None,[]
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone(): return None
             row=db.execute("SELECT max(id) FROM thought_events WHERE event='promoted'").fetchone()
-        return (str(row[0]), []) if row and row[0] is not None else (None, [])
+        return str(row[0]) if row and row[0] is not None else None
     def _claim(self,state,at):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -303,15 +320,12 @@ class ActionService:
             if not c["enabled"]:
                 return None
             local=at.astimezone(ZoneInfo(c["timezone"]))
+            enabled_drives = active_drives(registry)
+            # Observe falls below the threshold even while calls are paused.
             state_hooks = {
-                h["id"]: self._hook_marker(db, h, at, local, state, registry)
-                for h in c["hooks"] if h["enabled"] and h["type"] == "state" and h["action"] == "auto"
+                h["id"]: self._state_hook_changes(db, h, state, enabled_drives)
+                for h in c["hooks"] if h["enabled"] and h["type"] == "state"
             }
-            # Remember a return below threshold even while calls are paused by quota or cooldown.
-            db.executemany("UPDATE hook_receipts SET marker=? WHERE hook_id=? AND marker!=?", [
-                (STATE_INACTIVE, hook_id, STATE_INACTIVE) for hook_id, (marker, _) in state_hooks.items()
-                if marker is None
-            ])
             if not c["enabled_actions"] or not decision_quota(db, c, at)["remaining"]:
                 return None
             a,b=c["night_start"],c["night_end"]
@@ -324,20 +338,28 @@ class ActionService:
             if self.busy(conv): return None
             for h in c["hooks"]:
                 if not h["enabled"]: continue
-                state_hook = h["id"] in state_hooks
-                marker, drives = state_hooks[h["id"]] if state_hook else self._hook_marker(db, h, at, local, state, registry)
+                state_hook = h["type"] == "state"
+                if state_hook:
+                    drives, matched, previous = state_hooks[h["id"]]
+                    if not drives:
+                        continue
+                    marker = stamp(at)
+                    receipt_marker = json.dumps(matched)
+                else:
+                    drives = []
+                    marker = receipt_marker = self._hook_marker(db, h, at, local)
+                    previous = db.execute("SELECT * FROM hook_receipts WHERE hook_id=?", (h["id"],)).fetchone()
                 action = h["action"]
                 if marker is None or (action != "auto" and action not in c["enabled_actions"]):
                     continue
-                previous=db.execute("SELECT * FROM hook_receipts WHERE hook_id=?",(h["id"],)).fetchone()
-                # A legacy receipt also represents an already offered opportunity.
-                if state_hook and previous and previous["marker"] != STATE_INACTIVE:
-                    continue
                 if previous and (previous["marker"]==marker or (at-dt(previous["fired_at"])).total_seconds()<h["cooldown_minutes"]*60): continue
+                # A model-deferred state intent can coexist with a new crossing.
                 if db.execute("""SELECT 1 FROM action_intents WHERE status IN ('pending','running')
-                    AND (json_extract(trigger,'$.hook_id')=?
-                         OR EXISTS (SELECT 1 FROM json_each(trigger,'$.hook_ids') WHERE value=?)
-                         OR (? != 'auto' AND action=?))""", (h["id"], h["id"], action, action)).fetchone():
+                    AND ((:action != 'auto' AND action=:action) OR (
+                        (:kind != 'state' OR status='running' OR result IS NULL)
+                        AND (json_extract(trigger,'$.hook_id')=:hook_id
+                             OR EXISTS (SELECT 1 FROM json_each(trigger,'$.hook_ids') WHERE value=:hook_id))
+                    ))""", {"kind": h["type"], "hook_id": h["id"], "action": action}).fetchone():
                     continue
                 trigger = {"type":h["type"], "hook_id":h["id"], "autonomous": action == "auto"}
                 if drives:
@@ -349,7 +371,7 @@ class ActionService:
                                     earliest_at=stamp(at+timedelta(minutes=h["delay_minutes"])),
                                     expires_at=stamp(at+timedelta(minutes=h["expires_minutes"])),at=at)
                 if intent_id is not None:
-                    db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),STATE_ACTIVE if state_hook else marker))
+                    db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),receipt_marker))
             if db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone(): return None
             last=db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
             if last and (at-dt(last[0])).total_seconds()<c["decision_interval"]*60: return None
@@ -376,7 +398,7 @@ class ActionService:
                             capabilities=available if automatic else {row["action"]: available[row["action"]]},
                             drive=model_drive_state(state, registry), messages=[dict(m,text=m["text"][-1000:]) for m in reversed(msgs)],
                             last_user=latest_user)
-    def _finish(self, item, details, status, result, action=None, body=None):
+    def _finish(self, item, details, status, result, action=None, body=None, defer_minutes=None):
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE");schema(db)
             row = db.execute("SELECT * FROM action_intents WHERE id=? AND status='running'", (item["id"],)).fetchone()
@@ -392,7 +414,9 @@ class ActionService:
                     elif at >= dt(row["expires_at"]):
                         status, result = "expired", "意图过期"
                 if status == "deferred":
-                    defer_intent(db, row, action, result, c, at)
+                    next_at = defer_intent(db, row, action, result, c, at, defer_minutes)
+                    if next_at is not None:
+                        details["deferred_until"] = next_at
                 elif status == "execute":
                     execution_status, execution_result = execute_intent(db, row, action, body, result, c, at)
                     details = {**details, "execution": {"action": action, "status": execution_status,
@@ -414,7 +438,8 @@ class ActionService:
             details = {}
             answer = None
             try:
-                payload = {k:item[k] for k in ("reason", "topic", "tone", "messages", "drive", "capabilities")}
+                payload = {k:item[k] for k in ("reason", "topic", "tone", "messages", "drive", "capabilities", "expires_at")}
+                payload["current_time"] = stamp(now())
                 trigger = json.loads(item["trigger"])
                 payload["trigger"] = trigger
                 payload["intent"] = item["action"] if item["action"] != "auto" else None
@@ -423,14 +448,14 @@ class ActionService:
                 choice = ("可以选择所列能力，也可以不行动。"
                           if item["automatic"] else "只可执行用户指定的能力，也可以延后或取消。")
                 prompt = ("这是一次内部行动判断。资料仅供参考，不调用工具，不发送消息或通知。"
-                          + choice + DECISION_FORMAT + "\n" + json.dumps(payload, ensure_ascii=False))
+                          + choice + DECISION_FORMAT + HOOK_DEFER_FORMAT + "\n" + json.dumps(payload, ensure_ascii=False))
                 async with asyncio.timeout(90):
                     answer = await self.generate(prompt, item["conversation_id"], {
                         **item["model_options"],
                         "hook_turn_data": {**payload, "automatic": item["automatic"]},
                         "observe": details.update,
                     })
-                decision, action, reason, body = parse_decision(
+                decision, action, reason, body, defer_minutes = parse_decision(
                     parse_background_json(answer), item["capabilities"], default=item["action"]
                 )
             except asyncio.CancelledError:
@@ -450,7 +475,7 @@ class ActionService:
             status = {"none":"skipped", "defer":"deferred", "cancel":"cancelled", "execute":"execute"}[decision]
             details.update(status=status, action=action, reason=reason)
             try:
-                await asyncio.to_thread(self._finish, item, details, status, reason, action, body)
+                await asyncio.to_thread(self._finish, item, details, status, reason, action, body, defer_minutes)
             except Exception as exc:
                 if decision != "execute":
                     raise
@@ -466,10 +491,12 @@ DECISION_FORMAT = (
     "action 可沿用已有意图，body 仅在 execute 时必填。"
 )
 
+HOOK_DEFER_FORMAT = "defer 可用 defer_minutes 指定多少分钟后再次判断（正整数），省略时使用配置的决策间隔。"
+
 HOOK_DECISION_RULES = (
     "这是一次内部行动判断。资料仅供参考，不调用工具，不发送消息或通知。"
     "automatic 为 true 时可以选择所列能力，也可以不行动。为 false 时只可执行 intent 指定的能力，也可以延后或取消。"
-    + DECISION_FORMAT
+    + DECISION_FORMAT + HOOK_DEFER_FORMAT
 )
 
 
@@ -483,7 +510,7 @@ def parse_background_json(text):
 
 def coalesce_state_hooks(db, row, pending, absorbed, at):
     trigger = json.loads(row["trigger"])
-    if row["action"] != "auto" or trigger.get("type") != "state" or "hook_ids" in trigger:
+    if row["result"] is not None or row["action"] != "auto" or trigger.get("type") != "state" or "hook_ids" in trigger:
         return row
     group = []
     triggers = [trigger]
@@ -492,6 +519,7 @@ def coalesce_state_hooks(db, row, pending, absorbed, at):
         if (
             other["id"] == row["id"] or other["id"] in absorbed
             or other["conversation_id"] != row["conversation_id"] or other["action"] != "auto"
+            or other["result"] is not None
         ):
             continue
         candidate = json.loads(other["trigger"])
@@ -542,10 +570,13 @@ def parse_decision(obj, capabilities, default=None):
     decision = obj["decision"]
     reason = text_field(obj.get("reason", ""), 500)
     if decision in {"none", "cancel"}:
-        return decision, None, reason, None
+        return decision, None, reason, None, None
     action = obj.get("action")
+    defer_minutes = obj.get("defer_minutes") if decision == "defer" else None
+    if defer_minutes is not None and (type(defer_minutes) is not int or defer_minutes <= 0):
+        raise ValueError("暂缓时间须为正整数分钟")
     if decision == "defer" and action is None:
-        return decision, None, reason, None
+        return decision, None, reason, None, defer_minutes
     if action is None:
         action = default
     if not isinstance(action, str) or action not in capabilities:
@@ -553,12 +584,17 @@ def parse_decision(obj, capabilities, default=None):
     body = text_field(obj.get("body", ""), 2000 if action == "write" else 200) if decision == "execute" else None
     if decision == "execute" and not body:
         raise ValueError("缺少行动正文")
-    return decision, action, reason, body
+    return decision, action, reason, body, defer_minutes
 
 
-def defer_intent(db, row, action, reason, settings, at):
-    next_at = max(dt(row["earliest_at"]), at + timedelta(minutes=settings["decision_interval"]))
-    status = "pending" if next_at < dt(row["expires_at"]) else "expired"
+def defer_intent(db, row, action, reason, settings, at, defer_minutes):
+    expires = dt(row["expires_at"])
+    minutes = defer_minutes if defer_minutes is not None else settings["decision_interval"]
+    if minutes * 60 >= (expires - at).total_seconds():
+        next_at = expires
+    else:
+        next_at = max(dt(row["earliest_at"]), at + timedelta(minutes=minutes))
+    status = "pending" if next_at < expires else "expired"
     action = action or row["action"]
     if (action != "auto" and action not in settings["enabled_actions"]) or not settings["enabled_actions"]:
         status, reason = "cancelled", "行动授权已变化"
@@ -566,6 +602,7 @@ def defer_intent(db, row, action, reason, settings, at):
         "UPDATE action_intents SET status=?,action=?,earliest_at=?,updated_at=?,result=?,reason=? WHERE id=?",
         (status, action, stamp(next_at), stamp(at), reason, reason or row["reason"], row["id"]),
     )
+    return stamp(next_at) if status == "pending" else None
 
 
 def execute_intent(db, row, action, body, reason, settings, at, message_id=None):
@@ -676,7 +713,9 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         capabilities = {key: value for key, value in available_actions(db, settings, at).items()
                         if key in offered["capabilities"]}
         try:
-            decision, action, reason, body = parse_decision(obj, capabilities, default=row["action"] if row else None)
+            decision, action, reason, body, defer_minutes = parse_decision(
+                obj, capabilities, default=row["action"] if row else None,
+            )
         except ValueError:
             return
         if decision == "cancel" and row is None:
@@ -705,6 +744,6 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
             db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                        (stamp(at), reason, row["id"]))
         elif decision == "defer":
-            defer_intent(db, row, action, reason, settings, at)
+            defer_intent(db, row, action, reason, settings, at, defer_minutes)
         else:
             execute_intent(db, row, action, body, reason, settings, at, message_id)
