@@ -596,6 +596,47 @@ class NativeVersionControlTest(unittest.TestCase):
                 manager.merge_pull(97, sha)
             self.assertEqual(manager._run.call_count, 1)
 
+    def test_merge_retries_transient_detail_reads_but_never_repeats_the_write(self):
+        import json
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        sha = "a" * 40
+        path = "repos/owner/repo/pulls/97"
+        details = subprocess.CompletedProcess([], 0, stdout=json.dumps({
+            "state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
+            "base": {"ref": "main"}, "head": {"sha": sha},
+        }).encode())
+        timeout = subprocess.TimeoutExpired("gh", 45)
+        gateway_error = subprocess.CompletedProcess([], 1, stderr=b"gh: HTTP 503")
+        denied = subprocess.CompletedProcess([], 1, stderr=b"gh: HTTP 403")
+        for responses, reads, writes, delays, error in (
+            ([timeout, gateway_error, details, timeout], 3, 1, [3, 10], "gh 命令超过 60 秒"),
+            ([timeout, timeout, timeout], 3, 0, [3, 10], "gh 命令超过 45 秒"),
+            ([denied], 1, 0, [], "身份验证或访问权限失败"),
+        ):
+            with self.subTest(error=error), patch("server.mobile_manager.time.sleep") as sleep:
+                manager = MobileManager.__new__(MobileManager)
+                manager.root = Path("/work")
+                manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
+                manager._save_state = Mock()
+                manager._env = Mock(return_value={})
+                manager._github_repo = Mock(return_value="owner/repo")
+                manager.command_runner = Mock(side_effect=responses)
+
+                with self.assertRaisesRegex(RuntimeError, error):
+                    manager.merge_pull(97, sha)
+
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
+                self.assertEqual(
+                    [(call.args[0], call.kwargs["timeout"]) for call in manager.command_runner.call_args_list],
+                    [(["gh", "api", path], 45)] * reads + [
+                        (["gh", "api", "--method", "PUT", f"{path}/merge",
+                          "-f", f"sha={sha}", "-f", "merge_method=merge"], 60),
+                    ] * writes,
+                )
+
     def test_workspace_sync_preserves_named_branch_with_unique_commit(self):
         from unittest.mock import Mock
         from contextlib import nullcontext
@@ -788,14 +829,14 @@ class NativeVersionControlTest(unittest.TestCase):
         read = Mock(side_effect=[timeout, timeout, "ok"])
         feedback = {}
         with patch("server.mobile_manager.time.sleep") as sleep:
-            self.assertEqual(manager._cleanup_read(read, "查询 PR 记录失败", feedback), "ok")
+            self.assertEqual(manager._retry_github_read(read, "查询 PR 记录失败", feedback), "ok")
             self.assertEqual([call.args[0] for call in sleep.call_args_list], [3, 10])
         self.assertEqual(read.call_count, 3)
         self.assertIn("第 3/3 次", feedback["message"])
         denied = Mock(side_effect=RuntimeError("身份验证或访问权限失败"))
         with patch("server.mobile_manager.time.sleep") as sleep:
             with self.assertRaises(RuntimeError):
-                manager._cleanup_read(denied, "查询 PR 记录失败", feedback)
+                manager._retry_github_read(denied, "查询 PR 记录失败", feedback)
             sleep.assert_not_called()
         self.assertEqual(denied.call_count, 1)
 

@@ -44,12 +44,19 @@ _DEPLOY_STAGES = {
     "checkout": "更新代码", "dependencies": "准备依赖", "service_start": "重启服务",
     "health": "验证健康", "restoring": "恢复旧版本",
 }
+_MERGE_DETAILS_TIMEOUT = 45
+_MERGE_WRITE_TIMEOUT = 60
 _MERGE_STAGES = {"check": "核对 PR", "merge": "合并并确认"}
 _SYNC_STAGES = {"check": "检查", "fetch": "获取 main", "sync": "同步", "verify": "验证"}
 _CLEANUP_STAGES = {"check": "核对", "clean": "清理并核验分支"}
 _CLEANUP_REMOTE_TIMEOUT = 120
 _CLEANUP_PULL_TIMEOUT = 180
-_CLEANUP_RETRY_DELAYS = (3, 10)
+_GITHUB_RETRY_DELAYS = (3, 10)
+# Allow for the local origin lookup, the bounded GitHub calls, and response overhead.
+_MERGE_REQUEST_TIMEOUT = (
+    42 + _MERGE_DETAILS_TIMEOUT * (1 + len(_GITHUB_RETRY_DELAYS))
+    + sum(_GITHUB_RETRY_DELAYS) + _MERGE_WRITE_TIMEOUT
+)
 
 _PREVIEW_PHASES = {
     "check": ("正在检查预览条件…", "无法检查预览条件"),
@@ -643,8 +650,8 @@ class MobileManager:
             )
             reason = next((label for patterns, label in causes if any(item in output for item in patterns)), "命令返回错误")
             error = RuntimeError(f"{Path(args[0]).name}：{reason}（退出码 {result.returncode}）")
-            # Only cleanup opts into retries; preserve other operations' error behavior.
-            error.cleanup_transient = reason in {"DNS 无法解析主机", "到远程主机的连接失败"} or (
+            # Classify errors for callers that explicitly opt into retries.
+            error.github_transient = reason in {"DNS 无法解析主机", "到远程主机的连接失败"} or (
                 reason == "命令返回错误" and any(marker in output for marker in (
                     "connection refused", "connection closed", "unexpected eof", "early eof",
                     "remote end hung up", "network is unreachable", "temporary failure",
@@ -839,13 +846,20 @@ class MobileManager:
         feedback.setdefault("stages", {})[phase] = "running"
         self._save_state()
 
-    def _pull_details(self, number, expected):
+    def _pull_details(self, number, expected, *, retry_feedback=None):
         number = validate_target({"kind": "pr", "number": number})["number"]
         if not isinstance(expected, str) or not _HASH.fullmatch(expected):
             raise ValueError("请刷新 GitHub 后重新选择 PR")
         repo = self._github_repo()
         path = f"repos/{repo}/pulls/{number}"
-        result = self._run(["gh", "api", path])
+        args = ["gh", "api", path]
+        if retry_feedback is None:
+            result = self._run(args)
+        else:
+            result = self._retry_github_read(
+                lambda: self._run(args, timeout=_MERGE_DETAILS_TIMEOUT),
+                f"读取 PR #{number} 详情失败", retry_feedback,
+            )
         pr = json.loads(result.stdout)
         if pr.get("base", {}).get("ref") != "main":
             raise RuntimeError("只支持以 main 为目标的 PR")
@@ -856,14 +870,14 @@ class MobileManager:
     def merge_pull(self, number, expected):
         with self._version_maintenance("合并 PR", kind="merge") as feedback:
             self._operation_phase(feedback, _MERGE_STAGES, "check")
-            _, path, pr = self._pull_details(number, expected)
+            _, path, pr = self._pull_details(number, expected, retry_feedback=feedback)
             if pr.get("state") != "open" or pr.get("draft"):
                 raise RuntimeError("只能合并已准备好且仍开放的 PR")
             if pr.get("mergeable") is not True or pr.get("mergeable_state") != "clean":
                 raise RuntimeError("GitHub 尚未确认可合并，可能有冲突、检查未通过或权限限制；请刷新重试或交给 Agent 处理")
             self._operation_phase(feedback, _MERGE_STAGES, "merge")
             result = self._run(["gh", "api", "--method", "PUT", path + "/merge",
-                                "-f", f"sha={expected}", "-f", "merge_method=merge"], timeout=60)
+                                "-f", f"sha={expected}", "-f", "merge_method=merge"], timeout=_MERGE_WRITE_TIMEOUT)
             merged = json.loads(result.stdout)
             if merged.get("merged") is not True:
                 raise RuntimeError("GitHub 未确认合并成功，请刷新 PR 状态")
@@ -1012,33 +1026,33 @@ class MobileManager:
             return result
 
     @staticmethod
-    def _cleanup_retryable(error):
+    def _github_retryable(error):
         return isinstance(error.__cause__, subprocess.TimeoutExpired) or bool(
-            getattr(error, "cleanup_transient", False)
+            getattr(error, "github_transient", False)
         )
 
-    def _cleanup_progress_message(self, feedback, message):
+    def _maintenance_message(self, feedback, message):
         if feedback is not None:
             feedback["message"] = message
             self._save_state()
 
-    def _cleanup_read(self, read, label, feedback):
+    def _retry_github_read(self, read, label, feedback):
         """Retry only transient errors on read-only GitHub operations."""
-        for attempt in range(len(_CLEANUP_RETRY_DELAYS) + 1):
+        for attempt in range(len(_GITHUB_RETRY_DELAYS) + 1):
             try:
                 return read()
             except RuntimeError as error:
-                if not self._cleanup_retryable(error) or attempt >= len(_CLEANUP_RETRY_DELAYS):
+                if not self._github_retryable(error) or attempt >= len(_GITHUB_RETRY_DELAYS):
                     raise
-                delay = _CLEANUP_RETRY_DELAYS[attempt]
-                self._cleanup_progress_message(
-                    feedback, f"{label}：{error}；{delay} 秒后重试（第 {attempt + 2}/3 次）",
+                delay = _GITHUB_RETRY_DELAYS[attempt]
+                self._maintenance_message(
+                    feedback, f"{label}：{error}；{delay} 秒后重试（第 {attempt + 2}/{len(_GITHUB_RETRY_DELAYS) + 1} 次）",
                 )
                 time.sleep(delay)
 
     def _cleanup_branch_pulls(self, repo, name, state, feedback):
         query = urlencode({"state": state, "head": f"{repo.split('/', 1)[0]}:{name}", "per_page": 100})
-        result = self._cleanup_read(
+        result = self._retry_github_read(
             lambda: self._run([
                 "gh", "api", "--paginate", "--slurp", f"repos/{repo}/pulls?{query}",
             ], timeout=_CLEANUP_PULL_TIMEOUT),
@@ -1077,8 +1091,8 @@ class MobileManager:
         repo = self._github_repo()
         if self._github_repo(cwd=source, push=True).lower() != repo.lower():
             raise RuntimeError("开发项目的推送仓库与小家不一致")
-        self._cleanup_progress_message(feedback, "正在核对 GitHub 远程分支…")
-        remote_result = self._cleanup_read(
+        self._maintenance_message(feedback, "正在核对 GitHub 远程分支…")
+        remote_result = self._retry_github_read(
             lambda: self._git("ls-remote", "--heads", "origin", cwd=source, timeout=_CLEANUP_REMOTE_TIMEOUT),
             "读取远程分支失败", feedback,
         )
@@ -1119,7 +1133,7 @@ class MobileManager:
             # Confirmation reuses the reviewed merge evidence and checks for a live PR.
             reviewed_head = reviewed_heads.get(ref)
             state = "open" if reviewed_head else "all"
-            self._cleanup_progress_message(feedback, f"正在核对 {name} 的 GitHub PR…")
+            self._maintenance_message(feedback, f"正在核对 {name} 的 GitHub PR…")
             try:
                 pulls = self._cleanup_branch_pulls(repo, name, state, feedback)
             except RuntimeError as error:
@@ -1192,20 +1206,20 @@ class MobileManager:
         """Never repeat a delete until the reviewed revision is revalidated."""
         name = reviewed["name"]
         ref = f"refs/heads/{name}"
-        for attempt in range(len(_CLEANUP_RETRY_DELAYS) + 1):
+        for attempt in range(len(_GITHUB_RETRY_DELAYS) + 1):
             try:
                 self._git("push", f"--force-with-lease={ref}:{remaining['remote']}", "origin",
                           f":{ref}", cwd=source, timeout=_CLEANUP_REMOTE_TIMEOUT)
                 return remaining
             except RuntimeError as error:
-                if not self._cleanup_retryable(error):
+                if not self._github_retryable(error):
                     raise
                 # A timeout can happen after the server accepted the deletion.
                 # Revalidate current main, worktrees, ancestry, and open PRs,
                 # and restrict any retry to this exact confirmed branch/SHA.
-                self._cleanup_progress_message(feedback, f"{name} 删除响应异常：{error}；重新核对远程状态…")
-                if attempt < len(_CLEANUP_RETRY_DELAYS):
-                    time.sleep(_CLEANUP_RETRY_DELAYS[attempt])
+                self._maintenance_message(feedback, f"{name} 删除响应异常：{error}；重新核对远程状态…")
+                if attempt < len(_GITHUB_RETRY_DELAYS):
+                    time.sleep(_GITHUB_RETRY_DELAYS[attempt])
                 _, eligible, existing = self._cleanup_candidates(
                     source, confirmed=[reviewed], feedback=feedback,
                 )
@@ -1216,10 +1230,10 @@ class MobileManager:
                     raise RuntimeError("分支状态已改变或已不符合清理条件") from error
                 if not fresh["remote"]:
                     return fresh
-                if attempt >= len(_CLEANUP_RETRY_DELAYS):
+                if attempt >= len(_GITHUB_RETRY_DELAYS):
                     raise
                 remaining = fresh
-                self._cleanup_progress_message(feedback, f"正在重新删除 {name}（第 {attempt + 2}/3 次）…")
+                self._maintenance_message(feedback, f"正在重新删除 {name}（第 {attempt + 2}/3 次）…")
 
     def _cleanup_confirmed(self, source_path, confirmed, feedback):
         try:
@@ -2079,7 +2093,7 @@ def mobile_manager_router(home_dir=None, workroom=None):
         )
         try:
             def send():
-                timeout = {"/targets": 65, "/preview/start": 330, "/merge": 110,
+                timeout = {"/targets": 65, "/preview/start": 330, "/merge": _MERGE_REQUEST_TIMEOUT,
                            "/workspace/sync": 300, "/workspace/cleanup": 360, "/workspace/cleanup/plan": 1200}.get(path, 10)
                 with urllib.request.urlopen(request, timeout=timeout) as response:
                     return json.load(response)
