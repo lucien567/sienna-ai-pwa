@@ -96,11 +96,13 @@ export function createMindUI({
   const controls=el("section","mind-action-control"),status=el("p","mind-action-meta"),toggle=el("input");
   toggle.type="checkbox";toggle.className="pill-switch";toggle.setAttribute("role","switch");toggle.setAttribute("aria-label","自主行动总开关");
   const quota=el("p","mind-action-quota"),notice=el("p","mind-action-meta");notice.setAttribute("role","status");
-  controls.append(field("自主行动",toggle),status,el("p","mind-action-meta","关闭后暂停后台模型判断，同时关闭聊天中的自主行动能力。梦境、记忆整理独立设置。"),quota,notice,button("详细设置",()=>{section="inner-actions";openPage("mind-settings");},"mind-text-link"));
+  controls.append(field("自主行动",toggle),status,el("p","mind-action-meta","关闭后暂停后台模型判断，同时关闭聊天中的自主行动能力。梦境、记忆整理独立设置。"),quota,
+    el("p","mind-action-meta","失败、超时和暂缓后的再次判断均计入每日上限。"),notice,
+    button("详细设置",()=>{section="inner-actions";openPage("mind-settings");},"mind-text-link"));
   function updateControls(){
    toggle.checked=config?.enabled===true;toggle.disabled=busy||!config;
    status.textContent=config?(config.enabled?"已启用":"已暂停"):"无法读取开关";notice.textContent=configError;
-   const q=records.quota;quota.textContent=q?"今日后台决策 "+q.used+" / "+q.limit+" · "+formatTime(q.resets_at)+" 重置":"";
+   const q=records.quota;quota.textContent=q?"今日模型判断尝试 "+q.used+" / "+q.limit+" · "+formatTime(q.resets_at)+" 重置":"";
   }
   toggle.addEventListener("change",async()=>{
    if(busy||!config)return;

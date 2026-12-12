@@ -87,6 +87,75 @@ class InnerActionTests(unittest.TestCase):
         self.assertIn("JSONDecodeError", decision["error"])
         self.assertEqual(decision["response_excerpt"], raw[:400])
         self.assertEqual(records["receipts"], [])
+
+    def test_failed_and_timed_out_attempts_use_quota_without_retrying(self):
+        attempted = []
+
+        async def respond(_prompt, _conversation, options):
+            attempted.append(options["hook_turn_data"]["reason"])
+            if attempted[-1] == "provider-error":
+                raise RuntimeError("fixture failure")
+            if attempted[-1] == "timeout":
+                await asyncio.Event().wait()
+            return '{"decision":"none"}'
+
+        service = ActionService(self.storage, respond)
+        service.save_settings({"allow_night": True, "hooks": [], "daily_limit": 2, "decision_interval": 1})
+        midnight = datetime(2026, 12, 6, 16, tzinfo=timezone.utc)
+        at = midnight - timedelta(minutes=10)
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            for name in ("provider-error", "timeout", "new-intent"):
+                enqueue(db, source=name, conversation_id="main", action="write", reason=name,
+                        earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+
+        with self.assertLogs("server.inner_actions", "WARNING"):
+            with patch("server.inner_actions.now", return_value=at):
+                asyncio.run(service.tick())
+                self.assertEqual(service.list()["quota"]["used"], 1)
+            timeout = asyncio.timeout
+            with patch("server.inner_actions.now", return_value=at + timedelta(minutes=1)), \
+                 patch("server.inner_actions.asyncio.timeout", side_effect=lambda _: timeout(0)):
+                asyncio.run(service.tick())
+                self.assertEqual(service.list()["quota"]["used"], 2)
+
+        with patch("server.inner_actions.now", return_value=midnight - timedelta(minutes=1)):
+            asyncio.run(service.tick())
+            self.assertEqual(attempted, ["provider-error", "timeout"])
+            self.assertEqual(service.list()["quota"]["remaining"], 0)
+        with patch("server.inner_actions.now", return_value=midnight):
+            asyncio.run(service.tick())
+            records = service.list()
+        self.assertEqual(attempted, ["provider-error", "timeout", "new-intent"])
+        self.assertEqual(records["quota"]["used"], 1)
+        self.assertEqual([row["status"] for row in records["intents"]], ["skipped", "failed", "failed"])
+        self.assertEqual([row.get("error") for row in records["decisions"]], [None, "TimeoutError", "RuntimeError"])
+
+    def test_execution_failure_is_terminal_and_recorded_as_failed(self):
+        generate = AsyncMock(return_value='{"decision":"execute","body":"一条随记"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": []})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        at = datetime(2026, 12, 7, 1, tzinfo=timezone.utc)
+        with self.storage._database() as db:
+            enqueue(db, source="execution-failure", conversation_id="main", action="write", reason="测试",
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+
+        with patch("server.inner_actions.now", return_value=at), \
+             patch("server.inner_actions.execute_intent", side_effect=RuntimeError("fixture failure")), \
+             self.assertLogs("server.inner_actions", "WARNING"):
+            asyncio.run(service.tick())
+        with patch("server.inner_actions.now", return_value=at + timedelta(minutes=20)):
+            asyncio.run(service.tick())
+            records = service.list()
+
+        generate.assert_awaited_once()
+        self.assertEqual(records["intents"][0]["status"], "failed")
+        self.assertEqual(records["decisions"][0]["status"], "failed")
+        self.assertEqual(records["decisions"][0]["execution"]["status"], "failed")
+        self.assertEqual(records["quota"]["used"], 1)
+        self.assertEqual(records["receipts"], [])
+
     def test_disabled_and_silence_invalidation(self):
         async def generate(*args):
             self.fail("disabled action must not call model")
@@ -271,10 +340,12 @@ class InnerActionTests(unittest.TestCase):
         ):
             with patch("server.inner_actions.now", return_value=time):
                 asyncio.run(service.tick())
+                records = service.list()
             self.assertEqual(generate.await_count, calls)
-            self.assertEqual(service.list()["intents"][0]["status"], expected)
+            self.assertEqual(records["intents"][0]["status"], expected)
+            self.assertEqual(records["quota"]["used"], 1)
 
-    def test_time_and_silence_hooks_offer_each_event_once_and_honor_cancel(self):
+    def test_time_and_silence_hooks_offer_each_event_once_and_accept_legacy_cancel_as_skip(self):
         generate = AsyncMock(return_value='{"decision":"cancel","reason":"取消这次意图"}')
         service = ActionService(self.storage, generate)
         service.save_settings({"hooks": [
@@ -291,7 +362,7 @@ class InnerActionTests(unittest.TestCase):
                 asyncio.run(service.tick())
         self.assertEqual([call.args[2]["hook_turn_data"]["trigger"]["type"] for call in generate.call_args_list],
                          ["time", "after_silence"])
-        self.assertEqual([row["status"] for row in service.list()["intents"]], ["cancelled", "cancelled"])
+        self.assertEqual([row["status"] for row in service.list()["intents"]], ["skipped", "skipped"])
         self.assertEqual(service.list()["receipts"], [])
 
     def test_hook_model_selection_is_persisted_and_used_for_the_decision(self):

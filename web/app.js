@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "1390648231562559070";
-import { createSummaryUi } from "./summary-ui.js?v=1390648231562559070";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1390648231562559070";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=1390648231562559070";
-import { createReadingRoom } from "./reading.js?v=1390648231562559070";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1390648231562559070";
-import { createVoiceSettings } from "./voice-settings.js?v=1390648231562559070";
-import { installSelectSheet } from "./select-sheet.js?v=1390648231562559070";
+const FRONTEND_BUILD = "9842193937847241379";
+import { createSummaryUi } from "./summary-ui.js?v=9842193937847241379";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9842193937847241379";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=9842193937847241379";
+import { createReadingRoom } from "./reading.js?v=9842193937847241379";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9842193937847241379";
+import { createVoiceSettings } from "./voice-settings.js?v=9842193937847241379";
+import { installSelectSheet } from "./select-sheet.js?v=9842193937847241379";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -420,7 +420,7 @@ function openMemoryCenter(page = "overview") {
   else { memoryPage=page; go("memory"); }
 }
 
-import { createMindUI } from "./mind-ui.js?v=1390648231562559070";
+import { createMindUI } from "./mind-ui.js?v=9842193937847241379";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",

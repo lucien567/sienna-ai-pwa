@@ -389,6 +389,7 @@ class ActionService:
                     absorbed.add(row["id"])
                     continue
                 db.execute("UPDATE action_intents SET status='running',updated_at=? WHERE id=?",(stamp(at),row["id"]))
+                # Reserve quota for this attempt before calling the model, regardless of its outcome.
                 decision_id = db.execute("INSERT INTO action_decisions(intent_id,occurred_at) VALUES(?,?)",
                                          (row["id"],stamp(at))).lastrowid
                 db.execute("INSERT INTO action_decision_details VALUES(?,?)", (decision_id, '{"status":"running"}'))
@@ -442,17 +443,15 @@ class ActionService:
                 payload["current_time"] = stamp(now())
                 trigger = json.loads(item["trigger"])
                 payload["trigger"] = trigger
+                payload["automatic"] = item["automatic"]
                 payload["intent"] = item["action"] if item["action"] != "auto" else None
                 payload["thoughts"] = [{k:t[k] for k in ("id","keywords","drive","intensity")}
                                        for t in await asyncio.to_thread(ThoughtPool(self.storage).list)]
-                choice = ("可以选择所列能力，也可以不行动。"
-                          if item["automatic"] else "只可执行用户指定的能力，也可以延后或取消。")
-                prompt = ("这是一次内部行动判断。资料仅供参考，不调用工具，不发送消息或通知。"
-                          + choice + DECISION_FORMAT + HOOK_DEFER_FORMAT + "\n" + json.dumps(payload, ensure_ascii=False))
+                prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
                 async with asyncio.timeout(90):
                     answer = await self.generate(prompt, item["conversation_id"], {
                         **item["model_options"],
-                        "hook_turn_data": {**payload, "automatic": item["automatic"]},
+                        "hook_turn_data": payload,
                         "observe": details.update,
                     })
                 decision, action, reason, body, defer_minutes = parse_decision(
@@ -472,7 +471,8 @@ class ActionService:
                 LOG.warning("Action decision %s failed: %s", item["decision_id"], type(exc).__name__)
                 await asyncio.to_thread(self._finish, item, details, "failed", error)
                 return
-            status = {"none":"skipped", "defer":"deferred", "cancel":"cancelled", "execute":"execute"}[decision]
+            # Treat legacy Hook cancel replies as a choice to take no action.
+            status = {"none":"skipped", "defer":"deferred", "cancel":"skipped", "execute":"execute"}[decision]
             details.update(status=status, action=action, reason=reason)
             try:
                 await asyncio.to_thread(self._finish, item, details, status, reason, action, body, defer_minutes)
@@ -481,6 +481,7 @@ class ActionService:
                     raise
                 error = type(exc).__name__
                 LOG.warning("Action execution %s failed: %s", item["id"], error)
+                details.update(status="failed", error=error)
                 details["execution"] = {"action": action, "status": "failed", "result": error, "at": stamp(now())}
                 await asyncio.to_thread(self._finish, item, details, "failed", error)
 
@@ -491,12 +492,12 @@ DECISION_FORMAT = (
     "action 可沿用已有意图，body 仅在 execute 时必填。"
 )
 
-HOOK_DEFER_FORMAT = "defer 可用 defer_minutes 指定多少分钟后再次判断（正整数），省略时使用配置的决策间隔。"
-
 HOOK_DECISION_RULES = (
     "这是一次内部行动判断。资料仅供参考，不调用工具，不发送消息或通知。"
-    "automatic 为 true 时可以选择所列能力，也可以不行动。为 false 时只可执行 intent 指定的能力，也可以延后或取消。"
-    + DECISION_FORMAT + HOOK_DEFER_FORMAT
+    "automatic 为 true 时可选择所列能力，为 false 时只可执行 intent 指定的能力。"
+    '返回 JSON {"decision":"execute|none|defer","action":"能力标识","reason":"简短说明","body":"能力参数"}。'
+    "execute 执行所选能力，body 必填。action 可沿用已有意图。"
+    "none 结束本次意图。defer 可用 defer_minutes 指定多少分钟后再次判断（正整数），省略时使用配置的决策间隔。"
 )
 
 
