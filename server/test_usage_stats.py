@@ -58,6 +58,40 @@ class UsageStatsTest(unittest.TestCase):
         saved = next(row for row in history if row["id"] == first)
         self.assertEqual(public_message(saved)["meta"]["usage"]["cached_input_tokens"], 25)
 
+    def test_attempt_failures_and_paged_details_share_deduplicated_filters(self):
+        from server.model_calls import ModelAttempt, call_scope
+
+        self.add_reply("codex", "fixture", {"input_tokens": 90}, status="failed")
+        route = {"provider_id": "codex", "model": "fixture"}
+        for index in range(21):
+            with call_scope("chat", "c1", task_id=f"turn-{index}"):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+                    attempt.response({"inputTokens": index})
+        with call_scope("chat", "c1", task_id="timed-out"):
+            with self.assertRaises(TimeoutError), ModelAttempt(self.storage, route) as attempt:
+                attempt.submitted()
+                attempt.observe_usage({"inputTokens": 7})
+                raise TimeoutError
+        self.add_reply("codex", "fixture", {"model_call_task_id": "turn-0", "input_tokens": 80})
+        # Give every attempt the same timestamp to exercise the ordering tie-break.
+        with self.storage._database() as db:
+            db.execute("UPDATE model_call_attempts SET started_at='2026-06-01T00:00:00Z'")
+
+        summary = self.storage.usage_overview(0)["summary"]
+        self.assertEqual((summary["attempts"], summary["failed_attempts"], summary["failed"]), (22, 1, 2))
+        filters = {"source": "chat", "connection": "codex::", "model": "fixture"}
+        first = self.storage.usage_overview(0, detail_page=1, **filters)
+        second = self.storage.usage_overview(0, detail_page=2, **filters)
+        self.assertEqual((len(first["items"]), first["has_more"], second["has_more"]), (20, True, False))
+        self.assertEqual([item["input_tokens"] for item in second["items"]], [1, 0])
+        self.assertEqual(first["items"][0]["status"], "timeout")
+        self.assertNotIn("summary", first)
+        self.assertNotIn("conversation_id", first["items"][0])
+        self.assertNotIn("raw_usage", first["items"][0])
+        legacy = self.storage.usage_overview(0, source="legacy_chat", detail_page=1)
+        self.assertEqual([item["input_tokens"] for item in legacy["items"]], [90])
+
     def test_detail_toggle_preserves_basic_stats(self):
         self.assertTrue(self.storage.get_reply_detail_logging())
         self.assertFalse(self.storage.set_reply_detail_logging(False))

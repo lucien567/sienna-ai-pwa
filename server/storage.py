@@ -1916,9 +1916,11 @@ class ChatStorage:
 
     def usage_overview(
         self, days: int = 30, provider: str = "", model: str = "",
-        tz_name: str = "UTC", *, source: str = "", connection: str = "",
+        tz_name: str = "UTC", *, source: str = "", connection: str = "", detail_page: int | None = None,
     ) -> dict[str, object]:
-        """Summarize model attempts and historical replies by the device's calendar day."""
+        """Summarize or page through the same deduplicated set of usage records."""
+        if detail_page is not None and not 1 <= detail_page <= 100_000:
+            raise ValueError("invalid detail page")
         if days not in {0, 7, 30, 90, 365}:
             raise ValueError("invalid days")
         if not isinstance(tz_name, str) or not tz_name or len(tz_name) > 100:
@@ -1953,14 +1955,14 @@ class ChatStorage:
             args.append(connection)
         calls = """
             WITH calls AS (
-                SELECT conversation_id, provider_id, model_id, status, elapsed_ms,
+                SELECT id AS call_id, conversation_id, provider_id, model_id, status, elapsed_ms,
                        started_at AS recorded_at, input_tokens, cached_input_tokens, output_tokens,
                        total_tokens, cache_creation_input_tokens, source, task_id, transport_retries,
                        provider_id || ':' || connection_id || ':' || destination_fingerprint AS connection_id,
                        connection_name
                 FROM model_call_attempts
                 UNION ALL
-                SELECT conversation_id, provider_id, model_id, status, elapsed_ms, recorded_at,
+                SELECT assistant_message_id, conversation_id, provider_id, model_id, status, elapsed_ms, recorded_at,
                        input_tokens, cached_input_tokens, output_tokens, NULL, NULL,
                        'legacy_chat', 'legacy:' || assistant_message_id, 0,
                        provider_id || '::legacy', ''
@@ -1981,6 +1983,8 @@ class ChatStorage:
           SUM(CASE WHEN status = 'succeeded' AND source != 'legacy_chat' THEN 1 ELSE 0 END) AS succeeded_attempts,
           SUM(CASE WHEN source = 'legacy_chat' THEN 1 ELSE 0 END) AS historical_replies,
           SUM(CASE WHEN status IN ('failed','timeout','interrupted','incomplete') THEN 1 ELSE 0 END) AS failed,
+          SUM(CASE WHEN source != 'legacy_chat' AND status IN ('failed','timeout','interrupted','incomplete')
+                   THEN 1 ELSE 0 END) AS failed_attempts,
           SUM(total_tokens) AS total_tokens,
           SUM(cache_creation_input_tokens) AS cache_creation_input_tokens,
           SUM(input_tokens) AS input_tokens,
@@ -1997,7 +2001,7 @@ class ChatStorage:
         """
         def normalize(record: object) -> dict[str, object]:
             item = dict(record)
-            for key in ("replies", "tasks", "attempts", "transport_retries", "conversations", "succeeded", "succeeded_attempts", "historical_replies", "failed",
+            for key in ("replies", "tasks", "attempts", "transport_retries", "conversations", "succeeded", "succeeded_attempts", "historical_replies", "failed", "failed_attempts",
                         "input_reported", "output_reported",
                         "cache_eligible_tokens", "cache_reported"):
                 item[key] = int(item.get(key) or 0)
@@ -2016,6 +2020,16 @@ class ChatStorage:
 
         with self._database() as db:
             model_calls.expire_interrupted_attempts(db)
+            if detail_page is not None:
+                page_size = 20
+                rows = db.execute(
+                    calls + "SELECT recorded_at, source, provider_id, model_id, connection_name, status, "
+                    "elapsed_ms, input_tokens, output_tokens, transport_retries "
+                    f"FROM calls{where} ORDER BY recorded_at DESC, source, call_id DESC LIMIT ? OFFSET ?",
+                    [*args, page_size + 1, (detail_page - 1) * page_size],
+                ).fetchall()
+                return {"page": detail_page, "has_more": len(rows) > page_size,
+                        "items": [dict(row) for row in rows[:page_size]]}
             db.create_function("usage_local_day", 1, local_day, deterministic=True)
             total = normalize(db.execute(
                 calls + f"SELECT {aggregates} FROM calls{where}", args

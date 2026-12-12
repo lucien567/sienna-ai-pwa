@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="5154306056595021022">
+  <meta name="sienna-frontend" content="3390031352315762264">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=5154306056595021022">
+  <link rel="manifest" href="manifest.webmanifest?v=3390031352315762264">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=5154306056595021022">
+  <link rel="stylesheet" href="app.css?v=3390031352315762264">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -643,6 +643,15 @@
         <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label><label>调用来源<select id="statsSourceFilter"><option value="">全部来源</option></select></label><label>渠道<select id="statsConnectionFilter"><option value="">全部渠道</option></select></label></div>
         <p id="statsNotice" class="stats-notice" role="status">正在读取使用数据…</p>
         <div id="statsSummary" class="stats-summary-grid"></div>
+        <section class="stats-panel" aria-labelledby="statsCallsTitle">
+          <h2 id="statsCallsTitle">调用明细</h2>
+          <div id="statsCalls"></div>
+          <div class="stats-model-detail">
+            <button id="statsCallsPrev" class="secondary-button" type="button" disabled>上一页</button>
+            <span id="statsCallsStatus" role="status"></span>
+            <button id="statsCallsNext" class="secondary-button" type="button" disabled>下一页</button>
+          </div>
+        </section>
         <section class="stats-panel"><h2>缓存命中率趋势</h2><p class="stats-hint">按日汇总实际报告缓存用量的请求；未报告缓存数据的不参与比例计算。</p><div id="statsCacheTrend"></div></section>
         <section class="stats-panel"><h2>耗时趋势</h2><p class="stats-hint">成功调用的平均耗时。历史记录沿用原来的回复耗时。</p><div id="statsLatencyTrend"></div></section>
         <section class="stats-panel"><h2>模型使用分布</h2><p class="stats-hint">按实际调用时使用的模型分别记录，不随会话切换而改变。</p><div id="statsModelSplit"></div></section>
@@ -945,8 +954,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=5154306056595021022" defer></script>
-  <script src="caramel-home.js?v=5154306056595021022" defer></script>
-  <script type="module" src="app.js?v=5154306056595021022"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=3390031352315762264" defer></script>
+  <script src="caramel-home.js?v=3390031352315762264" defer></script>
+  <script type="module" src="app.js?v=3390031352315762264"></script>
 </body>
 </html>

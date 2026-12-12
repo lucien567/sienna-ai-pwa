@@ -244,9 +244,92 @@ function usageHistoryTable(target, days) {
   }
   target.append(table);
 }
+const usageCalls = document.querySelector("#statsCalls");
+const usageCallsStatus = document.querySelector("#statsCallsStatus");
+const usageCallsPrev = document.querySelector("#statsCallsPrev");
+const usageCallsNext = document.querySelector("#statsCallsNext");
+let usageCallParams;
+let usageCallPage = 1;
+let usageCallsHaveMore = false;
+
+async function loadUsageCallDetails(page) {
+  const params = usageCallParams;
+  if (!params || currentView() !== "stats") return;
+  usageCallsPrev.disabled = usageCallsNext.disabled = true;
+  usageCallsStatus.textContent = "正在读取…";
+  const query = new URLSearchParams(params);
+  query.set("detail_page", page);
+  try {
+    const response = await fetch(API + "/app/usage-stats?" + query.toString());
+    if (!response.ok) throw new Error("调用明细暂时无法读取");
+    const result = await response.json();
+    if (params !== usageCallParams || currentView() !== "stats") return;
+    usageCallPage = result.page;
+    usageCallsHaveMore = result.has_more;
+    usageCallsStatus.textContent = "第 " + usageCallPage + " 页";
+    usageCalls.replaceChildren();
+    if (!result.items.length) usagePanelMessage(usageCalls, "所选范围暂无调用记录。");
+    const statuses = {
+      succeeded: "成功", failed: "失败", timeout: "超时", interrupted: "中断",
+      incomplete: "未完成", blocked: "已阻止", running: "进行中",
+    };
+    for (const item of result.items) {
+      const row = document.createElement("div");
+      row.className = "stats-model-row";
+      const head = document.createElement("div");
+      head.className = "stats-model-head";
+      const model = document.createElement("strong");
+      model.textContent = usageModelName(item.provider_id, item.model_id);
+      const status = document.createElement("span");
+      status.textContent = statuses[item.status] || "状态未知";
+      head.append(model, status);
+      const context = document.createElement("small");
+      context.className = "stats-model-detail";
+      context.textContent = [
+        new Date(item.recorded_at).toLocaleString(),
+        usageSources[item.source] || item.source,
+        item.connection_name,
+      ].filter(Boolean).join(" · ");
+      const usage = document.createElement("small");
+      usage.className = "stats-model-detail";
+      const tokens = value => Number.isFinite(value) ? usageNumber(value) : "未提供";
+      usage.textContent = "输入 " + tokens(item.input_tokens) + " · 输出 " + tokens(item.output_tokens)
+        + " · " + usageSeconds(item.elapsed_ms)
+        + (item.transport_retries ? " · 渠道重试 " + usageNumber(item.transport_retries) : "");
+      row.append(head, context, usage);
+      usageCalls.append(row);
+    }
+  } catch {
+    if (params !== usageCallParams || currentView() !== "stats") return;
+    usageCallsStatus.textContent = "调用明细读取失败";
+    if (page === 1 && !usageCalls.childElementCount) {
+      const retry = document.createElement("button");
+      retry.className = "secondary-button";
+      retry.type = "button";
+      retry.textContent = "重试";
+      retry.addEventListener("click", () => {
+        retry.remove();
+        void loadUsageCallDetails(1);
+      });
+      usageCalls.append(retry);
+    }
+  }
+  usageCallsPrev.disabled = usageCallPage <= 1;
+  usageCallsNext.disabled = !usageCallsHaveMore;
+}
+
+usageCallsPrev.addEventListener("click", () => void loadUsageCallDetails(usageCallPage - 1));
+usageCallsNext.addEventListener("click", () => void loadUsageCallDetails(usageCallPage + 1));
+
 async function loadUsageStats() {
   if (currentView() !== "stats") return;
   const token = ++usageStatsRequest;
+  usageCallParams = null;
+  usageCallPage = 1;
+  usageCallsHaveMore = false;
+  usageCalls.replaceChildren();
+  usageCallsStatus.textContent = "";
+  usageCallsPrev.disabled = usageCallsNext.disabled = true;
   const notice = document.querySelector("#statsNotice");
   notice.textContent = "正在读取本地统计…";
   let provider = "", model = "";
@@ -289,6 +372,7 @@ async function loadUsageStats() {
     tiles.replaceChildren(
       usageTile("模型调用尝试", usageNumber(summary.attempts)),
       usageTile("成功调用", usageNumber(summary.succeeded_attempts)),
+      usageTile("失败调用", usageNumber(summary.failed_attempts)),
       usageTile("历史回复记录", usageNumber(summary.historical_replies)),
       usageTile("已记录任务", usageNumber(summary.tasks)),
       usageTile("渠道重试", usageNumber(summary.transport_retries)),
@@ -308,6 +392,8 @@ async function loadUsageStats() {
     usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [],
       result.start_day, result.end_day, Number(usagePeriod.value), result.time_zone);
     usageHistoryTable(document.querySelector("#statsCacheHistory"), result.days || []);
+    usageCallParams = params;
+    void loadUsageCallDetails(1);
   } catch (error) {
     if (token === usageStatsRequest) notice.textContent = "读取失败：" + error.message;
   }
