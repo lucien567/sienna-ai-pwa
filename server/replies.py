@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 from collections import deque
 from collections.abc import Awaitable, Callable
+from uuid import uuid4
 
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
@@ -20,6 +21,7 @@ from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
+from server.model_calls import call_scope
 from server.provider_usage import USAGE_FIELDS, accumulate_usage
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
@@ -568,6 +570,8 @@ class ReplyCoordinator:
         bridge_turn: bool = False,
     ) -> None:
         reply_started = time.monotonic()
+        model_task = uuid4().hex
+        model_source = "reading_auto" if independent_auto else "chat"
         phase_times: dict[str, float] = {}
         projection_diagnostics: dict[str, object] = {}
         chat_usage_calls: list[dict[str, object]] = []
@@ -652,7 +656,7 @@ class ReplyCoordinator:
             try:
                 self.storage.record_reply_metric(
                     assistant_id, conversation_id, message_id, provider_id,
-                    str(route.get("model") or ""), diagnostic,
+                    str(route.get("model") or ""), {**diagnostic, "model_call_task_id": model_task},
                 )
             except Exception:
                 _LOG.warning("Reply metrics write failed; chat reply remains available", exc_info=True)
@@ -900,9 +904,8 @@ class ReplyCoordinator:
 
             projected_input: ModelInput | None = None
             if self.context_prompt is not None:
-                projected_input = await self.context_prompt(
-                    conversation_id, message_id, external,
-                )
+                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                    projected_input = await self.context_prompt(conversation_id, message_id, external)
                 external["_projected_input"] = projected_input
 
             prior, vision_attachments = self._history_with_vision(
@@ -910,9 +913,8 @@ class ReplyCoordinator:
             )
             phase_times["provider_started"] = time.monotonic()
             if provider_id == "codex":
-                result = await self.codex_reply(
-                    conversation_id, message_id, external, vision_attachments,
-                )
+                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                    result = await self.codex_reply(conversation_id, message_id, external, vision_attachments)
                 reply_text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
                 if isinstance(result, dict) and isinstance(result.get("capture"), dict):
                     projection_diagnostics["codex_reply_capture"] = result["capture"]
@@ -941,47 +943,48 @@ class ReplyCoordinator:
                     context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
-                result = await self.executor.execute(
-                    {
-                        "conversation_id": conversation_id,
-                        "current_message_id": message_id,
-                        "_allow_local_memory": external["_allow_local_memory"],
-                        "agent_id": agent_id,
-                        "provider_id": provider_id,
-                        "text": text,
-                        "model_input": projected_input if use_projection else None,
-                        "current_message": (
-                            projected_input.current_message
-                            if provider_id == "claude_code_cli"
-                            and thread_id
-                            and projected_input is not None
-                            else None
-                        ),
-                        "thread_id": "" if reset_claude else thread_id,
-                        "include_memory": include_memory and not use_projection,
-                        "personalization": external["personalization"],
-                        "home_memory": "" if use_projection else home,
-                        "ob_memory": "" if use_projection else ob,
-                        "xinchao_session": (
-                            {}
-                            if use_projection or (provider_id == "claude_code_cli" and thread_id)
-                            else session_result
-                        ),
-                        "xinchao_now": {} if use_projection else now_result,
-                        "application_context": "" if use_projection else application_context,
-                        "api_application_context": api_application,
-                        "turn_data": external["turn_data"],
-                        "api_quoted_context": api_quoted,
-                        "quoted_context": "" if use_projection else quoted_context,
-                        "history": [] if use_projection else prior,
-                        "attachments": vision_attachments if use_projection else attachments,
-                        "_context_prepared_observer": context_prepared,
-                        "_submission_observer": submission_attempted,
-                        "_reply_delta_observer": reply_delta,
-                        "_projection_observer": projection_prepared,
-                        "_usage_observer": chat_usage_calls.append,
-                    }
-                )
+                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                    result = await self.executor.execute(
+                        {
+                            "conversation_id": conversation_id,
+                            "current_message_id": message_id,
+                            "_allow_local_memory": external["_allow_local_memory"],
+                            "agent_id": agent_id,
+                            "provider_id": provider_id,
+                            "text": text,
+                            "model_input": projected_input if use_projection else None,
+                            "current_message": (
+                                projected_input.current_message
+                                if provider_id == "claude_code_cli"
+                                and thread_id
+                                and projected_input is not None
+                                else None
+                            ),
+                            "thread_id": "" if reset_claude else thread_id,
+                            "include_memory": include_memory and not use_projection,
+                            "personalization": external["personalization"],
+                            "home_memory": "" if use_projection else home,
+                            "ob_memory": "" if use_projection else ob,
+                            "xinchao_session": (
+                                {}
+                                if use_projection or (provider_id == "claude_code_cli" and thread_id)
+                                else session_result
+                            ),
+                            "xinchao_now": {} if use_projection else now_result,
+                            "application_context": "" if use_projection else application_context,
+                            "api_application_context": api_application,
+                            "turn_data": external["turn_data"],
+                            "api_quoted_context": api_quoted,
+                            "quoted_context": "" if use_projection else quoted_context,
+                            "history": [] if use_projection else prior,
+                            "attachments": vision_attachments if use_projection else attachments,
+                            "_context_prepared_observer": context_prepared,
+                            "_submission_observer": submission_attempted,
+                            "_reply_delta_observer": reply_delta,
+                            "_projection_observer": projection_prepared,
+                            "_usage_observer": chat_usage_calls.append,
+                        }
+                    )
                 reply_text = str(result["text"])
                 route = dict(result.get("route") or {
                     "provider_id": provider_id,

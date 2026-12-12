@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="9842193937847241379">
+  <meta name="sienna-frontend" content="4029003582500548887">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=9842193937847241379">
+  <link rel="manifest" href="manifest.webmanifest?v=4029003582500548887">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=9842193937847241379">
+  <link rel="stylesheet" href="app.css?v=4029003582500548887">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -324,6 +324,12 @@
           <button id="saveSummaryModel" class="secondary-button" type="button">保存摘要模型</button>
         </section>
         <section class="settings-section hidden" data-settings-category="advanced">
+          <h2>后台模型调用</h2>
+          <label class="privacy-confirm pill-switch-row"><input id="backgroundModelCalls" type="checkbox" class="pill-switch" role="switch" disabled><span>允许后台自动调用模型</span></label>
+          <p class="muted">控制自动记忆整理、自动梦境、Hook 判断和后台向量索引。聊天、手动操作和本地维护可以继续。</p>
+          <p id="backgroundModelCallsStatus" class="muted" role="status"></p>
+        </section>
+        <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
           <p class="muted">仅记录耗时和用量；未提供的缓存数据不会估算。</p>
           <div class="usage-actions"><button id="refreshReplyDiagnostics" class="secondary-button" type="button">刷新最近回复</button><button id="openUsageStats" class="primary-button" type="button">查看使用统计</button></div>
@@ -634,15 +640,15 @@
     <section id="statsView" class="view stats-view hidden" aria-labelledby="statsTitle">
       <header class="page-header"><button id="statsBack" class="plain-button" type="button" aria-label="返回诊断设置">‹</button><h1 id="statsTitle">使用统计</h1><span aria-hidden="true"></span></header>
       <div class="stats-body">
-        <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label></div>
+        <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label><label>调用来源<select id="statsSourceFilter"><option value="">全部来源</option></select></label><label>渠道<select id="statsConnectionFilter"><option value="">全部渠道</option></select></label></div>
         <p id="statsNotice" class="stats-notice" role="status">正在读取使用数据…</p>
         <div id="statsSummary" class="stats-summary-grid"></div>
         <section class="stats-panel"><h2>缓存命中率趋势</h2><p class="stats-hint">按日汇总实际报告缓存用量的请求；未报告缓存数据的不参与比例计算。</p><div id="statsCacheTrend"></div></section>
-        <section class="stats-panel"><h2>回复耗时趋势</h2><p class="stats-hint">成功回复的平均完整等待时间。</p><div id="statsLatencyTrend"></div></section>
+        <section class="stats-panel"><h2>耗时趋势</h2><p class="stats-hint">成功调用的平均耗时。历史记录沿用原来的回复耗时。</p><div id="statsLatencyTrend"></div></section>
         <section class="stats-panel"><h2>模型使用分布</h2><p class="stats-hint">按实际调用时使用的模型分别记录，不随会话切换而改变。</p><div id="statsModelSplit"></div></section>
-        <section class="stats-panel"><h2>每日回复活跃度</h2><div id="statsActivity"></div></section>
+        <section class="stats-panel"><h2>每日调用活跃度</h2><div id="statsActivity"></div></section>
         <section class="stats-panel"><h2>缓存历史分析</h2><div id="statsCacheHistory"></div></section>
-        <p class="stats-footnote">统计来自本地 SQLite 中已记录的 AI 回复。升级前未保存的 Token 用量无法补回；模型未提供的缓存数据不会视为 0%。</p>
+        <p class="stats-footnote">包含可用的历史聊天统计。Token 仅汇总渠道报告的用量，服务商账单请以服务商为准。</p>
       </div>
     </section>
 
@@ -939,8 +945,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=9842193937847241379" defer></script>
-  <script src="caramel-home.js?v=9842193937847241379" defer></script>
-  <script type="module" src="app.js?v=9842193937847241379"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=4029003582500548887" defer></script>
+  <script src="caramel-home.js?v=4029003582500548887" defer></script>
+  <script type="module" src="app.js?v=4029003582500548887"></script>
 </body>
 </html>

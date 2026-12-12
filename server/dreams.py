@@ -7,6 +7,7 @@ import math
 import re
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
+from server.model_calls import background_state_from_db, call_scope
 from server.drives import DriveEngine, active_drives, config_from_db
 from server.memory_tags import parse_memory_tags, MEMORY_WRITING_RULES
 from server.thoughts import ThoughtPool, THOUGHT_BODY_RULE
@@ -86,10 +87,11 @@ def parse_topics(text):
     return [dict(x,action="create") for x in raw[:3] if isinstance(x,dict)]
 
 class DreamService:
-    def __init__(self,storage,generate,busy=None):
+    def __init__(self,storage,generate,busy=None, *, route_paused=None):
         self.storage=storage
         self.generate=generate
         self.busy=busy or (lambda _:False)
+        self.route_paused = route_paused
         self.lock=asyncio.Lock()
     def settings(self):
         self.storage.initialize()
@@ -125,6 +127,12 @@ class DreamService:
             if not manual and (not c["enabled"] or not window(now,c)): return None
             last_user=db.execute("SELECT id,created_at,conversation_id FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
             if not last_user: return None
+            if not manual:
+                background = background_state_from_db(db)
+                if not background["enabled"] or (
+                    background["resumed_at"] and dt(last_user["created_at"]) <= dt(background["resumed_at"])
+                ):
+                    return None
             if not manual and (now-dt(last_user["created_at"])).total_seconds()<c["idle_hours"]*3600: return None
             conv=c["conversation_id"]
             if not conv:
@@ -132,6 +140,7 @@ class DreamService:
                 if not row: return None
                 conv=row[0]
             if self.busy(conv): return None
+            if not manual and self.route_paused and self.route_paused(conv, c): return None
             # A crashed lease is treated as failed; a live lease prevents duplicates.
             db.execute("UPDATE dream_runs SET status='failed',finished_at=?,error='生成中断' WHERE status='running' AND started_at<?",(stamp(now),stamp(now-timedelta(minutes=5))))
             if db.execute("SELECT 1 FROM dream_runs WHERE status='running'").fetchone(): return None
@@ -151,7 +160,7 @@ class DreamService:
             memories=db.execute("""SELECT id,content,weight,pinned FROM long_term_memories WHERE memory_type='memory'
                 AND archived=0 AND (pinned=1 OR weight>=.5) ORDER BY pinned DESC,weight DESC,id DESC LIMIT 12""").fetchall()
             run=db.execute("INSERT INTO dream_runs(conversation_id,status,started_at,local_day,manual) VALUES(?,'running',?,?,?)",(conv,stamp(now),day,int(manual))).lastrowid
-            return dict(id=run,conversation_id=conv,settings=c,last_user=last_user["id"],
+            return dict(id=run,conversation_id=conv,settings=c,last_user=last_user["id"],started_at=stamp(now),
                         messages=[dict(r,text=r["text"][-1500:]) for r in messages],
                         feels=[dict(r,content=r["content"][:800]) for r in feels],
                         memories=[dict(r,content=r["content"][:800]) for r in memories])
@@ -195,8 +204,11 @@ class DreamService:
                     '可选 <topics>[{"body":"醒后想继续思考的方向","keywords":["关键词"],"drive":"explore"}]</topics>，最多三个，'
                     + THOUGHT_BODY_RULE + "drive 只选当前启用项："+", ".join(drives)+"。没有就省略。"
                     "不生成聊天消息、不执行工具、不编造实际发生的事情。\n")+json.dumps(payload,ensure_ascii=False)
-                async with asyncio.timeout(90):
-                    answer=await self.generate(prompt,run["conversation_id"],c)
+                async with asyncio.timeout(90) as timer:
+                    with call_scope("dream_manual" if manual else "dream_auto", run["conversation_id"], run["last_user"],
+                                    related_id=run["id"], automatic=not manual, deadline=timer.when(),
+                                    eligible_at=run["started_at"], storage=self.storage):
+                        answer=await self.generate(prompt,run["conversation_id"],c)
                 records,errors=parse_memory_tags(answer,source_ids=[r["id"] for r in run["messages"]])
                 dreams=[r for r in records if r["metadata"]["memory_type"]=="dream"]
                 if len(dreams)!=1 or errors or len(records)!=1: raise ValueError("梦境格式无效")

@@ -1357,7 +1357,6 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch("server.main.local_executor", executor),
             patch("server.main.memory_organizer.wake"),
-            patch("server.main.memory_organizer.retry_index"),
         ):
             invalid = [
                 (update_summary_settings, SummarySettingsUpdate(
@@ -1718,7 +1717,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             prompt = serialize_model_input(model_input)
 
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
-        raw_ids = [int(value) for value in re.findall(r"message_id=(\d+)", prompt)]
+        raw_ids = [int(item["id"]) for item in model_input.history]
         self.assertEqual(saved_state, existing_state)
         self.assertTrue(raw_ids)
         self.assertTrue(all(message_id > messages[4]["id"] for message_id in raw_ids))

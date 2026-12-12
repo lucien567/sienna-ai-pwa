@@ -1,0 +1,218 @@
+import asyncio
+import tempfile
+import unittest
+from pathlib import Path
+from urllib.error import HTTPError
+
+from server.storage import ChatStorage
+from server.model_calls import ModelAttempt, call_scope, set_background_enabled, background_state
+
+
+class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.storage = ChatStorage(Path(folder.name) / "test.sqlite")
+
+    async def test_attempts_preserve_raw_usage_and_unknown_fields(self):
+        route = {"provider_id": "openai_compatible", "model": "model-a", "profile_id": "a"}
+        with call_scope("summary_preview", "conv", task_id="request"):
+            with ModelAttempt(self.storage, route) as attempt:
+                attempt.submitted()
+                attempt.reconnect()
+                attempt.response({"prompt_tokens": 7})
+            with self.assertRaises(TimeoutError):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+                    raise TimeoutError()
+        result = self.storage.usage_overview(0, source="summary_preview", connection="openai_compatible:a:")
+        self.assertEqual(result["summary"]["replies"], 2)
+        self.assertEqual(result["summary"]["input_reported"], 1)
+        self.assertIsNone(result["summary"]["output_tokens"])
+        with self.storage._database() as db:
+            rows = db.execute("SELECT * FROM model_call_attempts ORDER BY id").fetchall()
+        self.assertEqual([row["status"] for row in rows], ["succeeded", "timeout"])
+        self.assertEqual(rows[0]["transport_retries"], 1)
+        self.assertEqual(rows[0]["raw_usage"], '{"prompt_tokens":7}')
+        self.assertIsNone(rows[1]["raw_usage"])
+
+    async def test_automatic_call_is_blocked_and_manual_can_restore_connection(self):
+        route = {"provider_id": "openai_compatible", "model": "model-a", "profile_id": "a"}
+        set_background_enabled(self.storage, False)
+        with call_scope("embedding_index", automatic=True):
+            with self.assertRaisesRegex(RuntimeError, "后台模型调用已关闭"):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+        self.assertTrue(set_background_enabled(self.storage, True)["resumed_at"])
+        self.assertEqual(set_background_enabled(self.storage, True), background_state(self.storage))
+        with call_scope("embedding_index", automatic=True):
+            with self.assertRaises(HTTPError):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+                    raise HTTPError("https://example.invalid", 402, "", {}, None)
+            with self.assertRaisesRegex(RuntimeError, "连接已暂停"):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+        with call_scope("embedding_index_manual"):
+            with ModelAttempt(self.storage, route) as attempt:
+                attempt.submitted()
+                attempt.response()
+        with call_scope("embedding_index", automatic=True):
+            with ModelAttempt(self.storage, route) as attempt:
+                attempt.submitted()
+                attempt.response()
+
+    async def test_deadline_records_timeout_without_fabricating_usage(self):
+        with self.assertRaises(TimeoutError):
+            with call_scope("chat", task_id="x"):
+                async with asyncio.timeout(0):
+                    with ModelAttempt(self.storage, {"provider_id": "codex", "model": "test"}) as attempt:
+                        attempt.submitted()
+                        await asyncio.sleep(0)
+        with self.storage._database() as db:
+            row = db.execute("SELECT * FROM model_call_attempts").fetchone()
+        self.assertEqual(row["status"], "interrupted")
+        self.assertIsNone(row["raw_usage"])
+
+    async def test_api_retry_is_one_model_attempt_with_a_separate_transport_count(self):
+        from unittest.mock import AsyncMock, patch
+        from urllib.error import URLError
+
+        from server.integrations import LocalExecutor
+
+        send = AsyncMock(side_effect=[
+            URLError(ConnectionRefusedError()),
+            {"choices": [{"message": {"content": "ok"}}], "model": "actual-model", "usage": {"prompt_tokens": 11}},
+        ])
+        executor = LocalExecutor(self.storage, self.storage.path.with_suffix(".json"), {
+            "openai_compatible": {"model": "requested", "base_url": "https://example.invalid", "api_key": "fake"},
+        }, request=send)
+        with call_scope("memory_auto", "c", related_id=3, automatic=True), patch(
+            "server.model_calls.asyncio.sleep", new_callable=AsyncMock,
+        ) as sleep:
+            await executor.execute({"provider_id": "openai_compatible", "text": "test", "_summary_only": True})
+        sleep.assert_awaited_once_with(1)
+        self.assertEqual(send.await_count, 2)
+        with self.storage._database() as db:
+            rows = db.execute("SELECT * FROM model_call_attempts").fetchall()
+        self.assertEqual(len(rows), 1)
+        row = rows[0]
+        self.assertEqual((row["model_id"], row["source"], row["related_id"]), ("actual-model", "memory_auto", "3"))
+        self.assertEqual((row["transport_retries"], row["input_tokens"], row["status"]), (1, 11, "succeeded"))
+
+    async def test_chat_ledger_replaces_only_the_matching_reply_metric(self):
+        self.storage.bind_conversation("c", "codex", "codex")
+        original = self.storage.save_message("c", "sienna", "codex", "user", "first", [])
+        latest = self.storage.save_message("c", "sienna", "codex", "user", "second", [])
+        for user, task, tokens in [(original, None, 4), (latest, "turn", 15)]:
+            assistant = self.storage.save_message("c", "lucien", "codex", "assistant", "reply", [],
+                                                  reply_to_message_id=user["id"], reply_status="succeeded")
+            if task:
+                with call_scope("chat", "c", user["id"], task_id=task):
+                    for value in (10, 5):
+                        with ModelAttempt(self.storage, {"provider_id": "codex", "model": "fixture"}) as attempt:
+                            attempt.submitted()
+                            attempt.response({"inputTokens": value})
+            self.storage.record_reply_metric(assistant["id"], "c", user["id"], "codex", "fixture",
+                                             {"status": "succeeded", "model_call_task_id": task, "input_tokens": tokens})
+
+        overview = self.storage.usage_overview(0)
+        self.assertEqual(overview["summary"]["input_tokens"], 19)
+        self.assertEqual(overview["summary"]["attempts"], 2)
+        self.assertEqual(overview["summary"]["replies"], 3)
+        self.assertEqual(len(self.storage.recent_reply_metrics()), 2)
+
+    async def test_disabling_index_keeps_vectors_and_manual_resume_processes_only_pending(self):
+        from server.memory_recall import MemoryRecall
+
+        calls = []
+
+        async def embed(_route, _task, payload, _timeout):
+            calls.extend(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(payload["input"]))]}
+
+        self.storage.set_memory_recall_settings({"embedding": {"model": "embed"}})
+        with self.storage._database() as db:
+            for body in ("indexed", "pending"):
+                row, _ = self.storage._create_memory(db, body, None, [], "experience",
+                                                      "2026-01-01T00:00:00Z", {"memory_type": "memory", "mood": "calm"})
+                if body == "indexed":
+                    indexed = (row["id"], row["updated_at"], body, [1, 0])
+        self.storage.save_memory_vectors("fixture", [indexed], 0)
+
+        recall = MemoryRecall(self.storage, model=embed, index_key=lambda _: "fixture")
+        set_background_enabled(self.storage, False)
+        self.assertEqual(await recall.refresh_index(), 0)
+        status = await recall.index_status()
+        self.assertEqual((status["status"], status["indexed"], status["pending"]), ("paused", 1, 1))
+        self.assertEqual(calls, [])
+        recall.retry_index()
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertEqual(calls, ["pending"])
+        self.assertEqual((await recall.index_status())["indexed"], 2)
+
+    async def test_dream_background_resume_requires_new_user_activity(self):
+        from datetime import datetime, timedelta, timezone
+        from unittest.mock import AsyncMock, patch
+
+        from server.dreams import DreamService, stamp
+
+        now = datetime(2026, 1, 1, 9, tzinfo=timezone.utc)
+        model = AsyncMock(return_value='<dream>{"title":"梦","body":"走进图书馆。"}</dream>')
+        dreams = DreamService(self.storage, model)
+        dreams.save_settings({**dreams.settings(), "timezone": "UTC", "start_hour": 0,
+                              "end_hour": 23, "idle_hours": 0, "interval_hours": 0})
+        with self.storage._database() as db:
+            db.execute("""INSERT INTO messages(conversation_id,sender_id,role,text,created_at)
+                VALUES('main','sienna','user','原来的对话',?)""", (stamp(now - timedelta(hours=1)),))
+        with patch("server.dreams.now_utc", return_value=now):
+            set_background_enabled(self.storage, False)
+            self.assertEqual((await dreams.tick())["status"], "not_eligible")
+            model.assert_not_awaited()
+            self.assertEqual((await dreams.tick(manual=True))["status"], "succeeded")
+            with patch("server.model_calls.utc_stamp", return_value=stamp(now)):
+                set_background_enabled(self.storage, True)
+            self.assertEqual((await dreams.tick())["status"], "not_eligible")
+            model.assert_awaited_once()
+
+    async def test_resumed_organizer_counts_only_new_interactions_but_manual_keeps_old(self):
+        from server.memory_organizer import MemoryOrganizer
+        from server.space_context import SpaceContinuity
+
+        self.storage.bind_conversation("c", "codex", "codex")
+
+        def exchange(text):
+            user = self.storage.save_message("c", "sienna", "codex", "user", text, [])
+            reply = self.storage.save_message("c", "lucien", "codex", "assistant", "ok", [],
+                                              reply_to_message_id=user["id"], reply_status="succeeded")
+            self.storage.record_completed_interaction("c", user["id"], reply["id"], "chat")
+            return reply["id"]
+
+        set_background_enabled(self.storage, False)
+        old = exchange("长" * 500)
+        resumed = set_background_enabled(self.storage, True)["resumed_at"]
+        fresh = exchange("你好")
+        organizer = MemoryOrganizer(self.storage, SpaceContinuity(self.storage, None), None)
+        self.assertTrue(organizer._tokens_ready("c", 50))
+        self.assertFalse(organizer._tokens_ready("c", 50, completed_after=resumed))
+        self.assertEqual([row["id"] for row in organizer._batch("c", completed_after=resumed)[0]], [fresh])
+        self.assertEqual([row["id"] for row in organizer._batch("c")[0]], [old, fresh])
+
+    async def test_failed_stream_keeps_reported_usage_and_the_actual_model(self):
+        from io import BytesIO
+        from unittest.mock import patch
+
+        from server.integrations import LocalExecutor, ProviderError
+
+        executor = LocalExecutor(self.storage, self.storage.path.with_suffix(".json"), {
+            "openai_compatible": {"model": "requested", "base_url": "https://example.invalid", "api_key": "fake"},
+        })
+        executor.chat["claude_stream_enabled"] = True
+        data = b'data: {"model":"stream-model","choices":[],"usage":{"prompt_tokens":9}}\n\n'
+        with call_scope("summary_auto", "c"), patch("server.integrations.urlopen", return_value=BytesIO(data)):
+            with self.assertRaises(ProviderError):
+                await executor.execute({"provider_id": "openai_compatible", "text": "fixture", "_summary_only": True})
+        with self.storage._database() as db:
+            row = db.execute("SELECT * FROM model_call_attempts").fetchone()
+        self.assertEqual((row["status"], row["model_id"], row["input_tokens"]), ("failed", "stream-model", 9))
+        self.assertIsNone(row["output_tokens"])

@@ -14,6 +14,7 @@ import time
 import uuid
 import re
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
@@ -25,6 +26,10 @@ from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_too
 from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
+from server.model_calls import (
+    BackgroundCallBlocked, ModelAttempt, UpstreamModelError, call_scope, connection_pause_reason,
+    current_call, error_details, observe_stream_usage,
+)
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
 
@@ -1010,13 +1015,20 @@ class LocalExecutor:
         if selected is None or _model_kind(selected, provider, recall) != expected:
             raise ProviderError(f"请选择模型库中用途为「{_MODEL_KINDS[expected]}」的模型")
 
-    def _recall_model_route(self, route: dict, task: str) -> tuple[str, str, dict]:
+    def _recall_route_config(self, route) -> tuple[str, dict]:
         provider = route["provider"]
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported recall provider")
         saved = self.saved.get(provider, {})
         profile_id = route.get("profile_id") or saved.get("recall_profile_id", "")
+        if not profile_id and "recall_profile_id" not in saved:
+            profile_id = saved.get("active_profile_id") or ""
         config = self._config(provider, profile_id, require=True, use_active="recall_profile_id" not in saved)
+        return profile_id, config
+
+    def _recall_model_route(self, route: dict, task: str) -> tuple[str, str, dict]:
+        provider = route["provider"]
+        _, config = self._recall_route_config(route)
         model = route.get("model") or config["model"]
         kind = {"embeddings": "embedding", "rerank": "reranker"}.get(task)
         if kind is None:
@@ -1042,10 +1054,62 @@ class LocalExecutor:
         identity = [route["provider"], route.get("profile_id", ""), endpoint, model]
         return hashlib.sha256(json.dumps(identity).encode()).hexdigest()
 
+    def recall_pause_reason(self, route):
+        profile_id, config = self._recall_route_config(route)
+        reference = self._model_attempt_route(route["provider"], route.get("model") or config["model"], profile_id, config)
+        return connection_pause_reason(self.storage, reference)
+
+    def text_pause_reason(self, provider, model, profile_id):
+        profile_id = profile_id or self.saved.get(provider, {}).get("active_profile_id") or ""
+        config = self._config(provider, profile_id, require=True)
+        return connection_pause_reason(self.storage, self._model_attempt_route(provider, model, profile_id, config))
+
     async def request_recall_model(self, route: dict, task: str, payload: dict, timeout: float) -> dict:
-        endpoint, model, headers = self._recall_model_route(route, task)
-        return await self.request(endpoint, method="POST", body={**payload, "model": model},
-                                  headers=headers, timeout=timeout)
+        context = current_call.get()
+        if context and context.source.startswith("embedding_index"):
+            return await self._request_recall_attempt(route, task, payload, timeout)
+        with call_scope("embedding" if task == "embeddings" else "rerank",
+                        context.conversation_id if context else None,
+                        context.message_id if context else None,
+                        task_id=context.task_id if context else None,
+                        deadline=asyncio.get_running_loop().time() + timeout):
+            return await self._request_recall_attempt(route, task, payload, timeout)
+
+    async def _request_recall_attempt(self, route, task, payload, timeout):
+        provider = route["provider"]
+        try:
+            endpoint, model, headers = self._recall_model_route(route, task)
+            profile_id, config = self._recall_route_config(route)
+            reference = self._model_attempt_route(provider, model, profile_id, config)
+        except ProviderError:
+            with ModelAttempt(self.storage, RouteSnapshot(provider, route.get("model", ""), route.get("profile_id", "")).public()):
+                raise
+        with ModelAttempt(self.storage, reference) as attempt:
+            attempt.submitted()
+            try:
+                response = await self.request(endpoint, method="POST", body={**payload, "model": model},
+                                              headers=headers, timeout=timeout)
+            except HTTPError as error:
+                await asyncio.to_thread(error_details, error)
+                raise
+            raw_usage = response.get("usage")
+            meta = response.get("meta")
+            if not raw_usage and isinstance(meta, dict):
+                raw_usage = {key: meta[key] for key in ("tokens", "billed_units") if key in meta} or raw_usage
+            attempt.observe_usage(raw_usage, response.get("model"))
+            if response.get("error"):
+                raise UpstreamModelError(response["error"])
+            attempt.response()
+            return response
+
+    @staticmethod
+    def _model_attempt_route(provider, model, profile_id, config):
+        destination = str(config.get("base_url") or provider).rstrip("/")
+        route = RouteSnapshot(provider, model, profile_id,
+                              hashlib.sha256(f"{provider}\0{destination}".encode()).hexdigest()).public()
+        route["connection_id"] = str(config.get("connection_id") or profile_id)
+        route["connection_name"] = str(config.get("connection_name") or urlsplit(destination).hostname or "")
+        return route
 
     async def claude_cli_status(self) -> str:
         def logged_out(output: bytes) -> bool:
@@ -1077,12 +1141,16 @@ class LocalExecutor:
             saved = self.saved.get(provider, {})
             if isinstance(saved, dict):
                 profile_id = str(saved.get("active_profile_id") or "")
-        config = self._config(provider, profile_id, require=True) or {}
-        model = str(job.get("model") or config.get("model") or "").strip()
-        if len(model) > 200 or "\r" in model or "\n" in model:
-            raise ProviderError("invalid model")
-        self._validate_invoked_model(provider, config, model, "llm")
-        config = {**config, "model": model}
+        try:
+            config = self._config(provider, profile_id, require=True) or {}
+            model = str(job.get("model") or config.get("model") or "").strip()
+            if len(model) > 200 or "\r" in model or "\n" in model:
+                raise ProviderError("invalid model")
+            self._validate_invoked_model(provider, config, model, "llm")
+        except ProviderError:
+            with ModelAttempt(self.storage, RouteSnapshot(provider, str(job.get("model") or ""), profile_id).public()):
+                raise
+        config = {**config, "model": model, "_attempt_route": self._model_attempt_route(provider, model, profile_id, config)}
         destination = str(config.get("base_url") or provider).rstrip("/")
         image_count = sum(
             len(_images(item.get("attachments")))
@@ -1117,7 +1185,7 @@ class LocalExecutor:
                 hashlib.sha256(f"{provider}\0{destination}".encode()).hexdigest(),
             )
             return {**result, "route": route.public()}
-        except ProviderError:
+        except (ProviderError, BackgroundCallBlocked):
             raise
         except Exception as error:
             raise ProviderError("provider unavailable") from error
@@ -1387,7 +1455,8 @@ class LocalExecutor:
                 if not isinstance(item, dict):
                     return
                 if item.get("error"):
-                    raise ProviderError("provider streaming error")
+                    observe_stream_usage(item.get("usage") or usage, item.get("model"))
+                    raise UpstreamModelError(item["error"])
                 text = None
                 if anthropic:
                     kind = str(item.get("type") or event_type)
@@ -1409,6 +1478,8 @@ class LocalExecutor:
                     text = delta.get("content") if isinstance(delta, dict) else None
                     if isinstance(item.get("usage"), dict):
                         merge_usage_event(usage, item["usage"])
+                start = item.get("message") if anthropic else item
+                observe_stream_usage(usage, start.get("model") if isinstance(start, dict) else None)
                 if isinstance(text, str) and text:
                     chunks.append(text)
                     if on_delta is not None:
@@ -1468,7 +1539,9 @@ class LocalExecutor:
                 if not isinstance(event, dict):
                     return
                 if event.get("error"):
-                    raise ProviderError("provider streamed tool-call error")
+                    observe_stream_usage(event.get("usage") or usage, event.get("model"))
+                    raise UpstreamModelError(event["error"])
+                observe_stream_usage(usage, event.get("model"))
                 if anthropic:
                     kind = str(event.get("type") or "")
                     index = event.get("index")
@@ -1477,6 +1550,7 @@ class LocalExecutor:
                         message = event.get("message")
                         if isinstance(message, dict) and isinstance(message.get("usage"), dict):
                             merge_usage_event(usage, message["usage"])
+                            observe_stream_usage(usage, message.get("model"))
                     elif kind == "content_block_start":
                         block = event.get("content_block")
                         if isinstance(block, dict):
@@ -1499,12 +1573,14 @@ class LocalExecutor:
                                 raise ProviderError("invalid streamed tool arguments") from error
                     elif kind == "message_delta" and isinstance(event.get("usage"), dict):
                         merge_usage_event(usage, event["usage"])
+                        observe_stream_usage(usage)
                     elif kind == "message_stop":
                         finished = True
                     return
 
                 if isinstance(event.get("usage"), dict):
                     merge_usage_event(usage, event["usage"])
+                    observe_stream_usage(usage)
                 choices = event.get("choices")
                 first = choices[0] if isinstance(choices, list) and choices else {}
                 if not isinstance(first, dict):
@@ -1635,17 +1711,18 @@ class LocalExecutor:
                 # An explicit text turn avoids an endless tool loop.
                 request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
             try:
-                request = (
-                    asyncio.to_thread(
-                        self._stream_api_tool_turn,
-                        endpoint, headers, request_body, anthropic, on_delta,
+                def request():
+                    return (
+                        asyncio.to_thread(
+                            self._stream_api_tool_turn,
+                            endpoint, headers, request_body, anthropic, on_delta,
+                        )
+                        if callable(on_delta) else
+                        self.request(
+                            endpoint, method="POST", body=request_body, headers=headers, timeout=120,
+                        )
                     )
-                    if callable(on_delta) else
-                    self.request(
-                        endpoint, method="POST", body=request_body, headers=headers, timeout=120,
-                    )
-                )
-                response = await (observe_request(request_body, request) if observe_request else request)
+                response = await (observe_request(request_body, request) if observe_request else request())
             except HTTPError as error:
                 # Not every OpenAI-compatible endpoint implements function calling.
                 if step == 0 and error.code in {400, 422}:
@@ -1830,15 +1907,23 @@ class LocalExecutor:
         async def observe_request(request_body, request):
             nonlocal completed_request
             usage = normalize_usage(None, anthropic=anthropic)
-            try:
-                response = await request
-                raw = response[1] if isinstance(response, tuple) else response.get("usage")
-                usage = normalize_usage(raw, anthropic=anthropic)
-                completed_request = request_body
-                return response
-            finally:
-                usage_calls.append(usage)
-                _job_callback(job, "_usage_observer", usage)
+            with ModelAttempt(self.storage, config.get("_attempt_route") or
+                              self._model_attempt_route(provider, config["model"], "", config)) as attempt:
+                try:
+                    response = await attempt.request(request)
+                    raw = response[1] if isinstance(response, tuple) else response.get("usage")
+                    model = None if isinstance(response, tuple) else response.get("model")
+                    attempt.observe_usage(raw, model)
+                    usage = normalize_usage(raw, anthropic=anthropic)
+                    if isinstance(response, dict) and response.get("error"):
+                        raise UpstreamModelError(response["error"])
+                    attempt.response()
+                    completed_request = request_body
+                    return response
+                finally:
+                    if attempt.submission != "not_submitted":
+                        usage_calls.append(usage)
+                        _job_callback(job, "_usage_observer", usage)
 
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
@@ -1869,7 +1954,7 @@ class LocalExecutor:
         elif streaming:
             try:
                 stream_body = {**body, "stream": True}
-                reply, _ = await observe_request(stream_body, asyncio.to_thread(
+                reply, _ = await observe_request(stream_body, lambda: asyncio.to_thread(
                     self._stream_api_response, endpoint, headers, stream_body, anthropic, on_delta,
                 ))
                 if not reply.strip() and not summary_request:
@@ -1886,7 +1971,7 @@ class LocalExecutor:
             }
         if native_result is None:
             try:
-                result = await observe_request(body, self.request(endpoint, method="POST", body=body, headers=headers, timeout=120))
+                result = await observe_request(body, lambda: self.request(endpoint, method="POST", body=body, headers=headers, timeout=120))
             except json.JSONDecodeError as error:
                 if not callable(job.get("_action_call_observer")):
                     raise
@@ -2004,31 +2089,37 @@ class LocalExecutor:
             args.append(prompt)
         _job_callback(job, "_context_prepared_observer")
         _job_callback(job, "_submission_observer")
-        if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
-            args[args.index("json")] = "stream-json"
-            args.extend(("--verbose", "--include-partial-messages"))
-            result = await self._run_process_stream(args, input_data, job["_reply_delta_observer"])
-        else:
-            result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
-        reply = str(result.get("result") or "").strip()
-        next_thread = str(result.get("session_id") or thread_id)
-        usage = result.get("modelUsage") or result.get("model_usage")
-        reported_models = list(usage) if isinstance(usage, dict) else []
-        resolved_model = reported_models[0] if len(reported_models) == 1 else config.get("model", "")
-        if callable(job.get("_action_call_observer")):
-            _job_callback(job, "_action_call_observer", {
-                **({"model": resolved_model} if resolved_model else {}),
-                **({"usage": result["usage"]} if isinstance(result.get("usage"), dict) else {}),
-            })
-        if not reply or not next_thread:
-            raise ProviderError("Claude CLI returned no reply or session id")
-        usage = normalize_usage(result.get("usage"), anthropic=True)
-        return {
-            "text": reply,
-            "thread_id": next_thread,
-            "resolved_model": resolved_model,
-            "usage": usage,
-        }
+        with ModelAttempt(self.storage, config.get("_attempt_route") or
+                          self._model_attempt_route("claude_code_cli", config.get("model", ""), "", config)) as attempt:
+            attempt.submitted()
+            if config.get("stream_enabled") is True and callable(job.get("_reply_delta_observer")):
+                args[args.index("json")] = "stream-json"
+                args.extend(("--verbose", "--include-partial-messages"))
+                result = await self._run_process_stream(args, input_data, job["_reply_delta_observer"])
+            else:
+                result = await self.run_process(args, input_data) if input_data is not None else await self.run_process(args)
+            reply = str(result.get("result") or "").strip()
+            next_thread = str(result.get("session_id") or thread_id)
+            usage = result.get("modelUsage") or result.get("model_usage")
+            reported_models = list(usage) if isinstance(usage, dict) else []
+            resolved_model = reported_models[0] if len(reported_models) == 1 else config.get("model", "")
+            if callable(job.get("_action_call_observer")):
+                _job_callback(job, "_action_call_observer", {
+                    **({"model": resolved_model} if resolved_model else {}),
+                    **({"usage": result["usage"]} if isinstance(result.get("usage"), dict) else {}),
+                })
+            attempt.response(result.get("usage"), resolved_model)
+            if result.get("is_error"):
+                raise UpstreamModelError(result.get("error") or reply)
+            if not reply or not next_thread:
+                raise ProviderError("Claude CLI returned no reply or session id")
+            usage = normalize_usage(result.get("usage"), anthropic=True)
+            return {
+                "text": reply,
+                "thread_id": next_thread,
+                "resolved_model": resolved_model,
+                "usage": usage,
+            }
 
     @staticmethod
     async def _run_process_stream(
@@ -2068,14 +2159,13 @@ class LocalExecutor:
         try:
             await asyncio.wait_for(consume(), timeout=120)
         except (TimeoutError, asyncio.CancelledError):
-            process.kill()
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
             raise
-        if process.returncode:
-            raise ProviderError(f"Claude CLI streaming exited with {process.returncode}")
-        if not isinstance(result, dict) or result.get("is_error"):
-            raise ProviderError("Claude CLI stream returned no successful result")
-        return result
+        if not isinstance(result, dict):
+            raise ProviderError(f"Claude CLI stream returned no result (exit {process.returncode})")
+        return {**result, "is_error": True} if process.returncode else result
 
     @staticmethod
     async def _run_process(args: list[str], input_data: bytes | None = None) -> dict[str, object]:
@@ -2089,18 +2179,22 @@ class LocalExecutor:
             stdout, stderr = await asyncio.wait_for(
                 process.communicate(input=input_data), timeout=120,
             )
-        except TimeoutError:
-            process.kill()
+        except (TimeoutError, asyncio.CancelledError):
+            with suppress(ProcessLookupError):
+                process.kill()
             await process.wait()
-            raise ProviderError("Claude CLI timed out")
-        if process.returncode:
-            raise ProviderError(f"Claude CLI exited with {process.returncode}: {stderr.decode(errors='replace').strip()}")
+            raise
         try:
             result = json.loads(stdout.decode("utf-8"))
-        except json.JSONDecodeError as error:
+        except (json.JSONDecodeError, UnicodeDecodeError) as error:
+            if process.returncode:
+                raise ProviderError(f"Claude CLI exited with {process.returncode}: {stderr.decode(errors='replace').strip()}") from error
             raise ProviderError("Claude CLI returned invalid JSON") from error
         if not isinstance(result, dict):
             raise ProviderError("Claude CLI returned invalid JSON")
+        if process.returncode:
+            return {**result, "is_error": True, "error": result.get("error") or result.get("result")
+                    or stderr.decode(errors="replace").strip()}
         return result
 
     async def _send_push(self, subscription: dict[str, object], payload: dict[str, object]) -> None:

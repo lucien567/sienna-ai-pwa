@@ -11,6 +11,7 @@ import math
 import re
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
+from server.model_calls import background_state_from_db, call_scope
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
@@ -185,8 +186,9 @@ def enqueue(db,*,source,conversation_id,action,reason,topic="",tone="",trigger=N
     return row[0] if row else None
 
 class ActionService:
-    def __init__(self,storage,generate,busy=None):
+    def __init__(self,storage,generate,busy=None, *, route_paused=None):
         self.storage=storage; self.generate=generate; self.busy=busy or (lambda _:False)
+        self.route_paused = route_paused
         self.lock=asyncio.Lock()
     def settings(self):
         self.storage.initialize()
@@ -276,24 +278,25 @@ class ActionService:
             db.execute("UPDATE hook_receipts SET marker=? WHERE hook_id=?", (persisted, hook_id))
         return [key for key in matched if key not in offered], matched, previous
 
-    def _hook_marker(self, db, h, at, local):
+    def _hook_marker(self, db, h, at, local, resumed_at=None):
         if h["type"]=="time":
             minute=local.hour*60+local.minute; target=h["hour"]*60+h["minute"]
             if not 0<=minute-target<5: return None
-            return local.date().isoformat()
+            scheduled = local.replace(hour=h["hour"], minute=h["minute"], second=0, microsecond=0)
+            return local.date().isoformat() if resumed_at is None or scheduled >= resumed_at else None
         if h["type"]=="after_silence":
             row=db.execute("SELECT id,created_at FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
             if not row or (at-dt(row["created_at"])).total_seconds()<h["silence_minutes"]*60: return None
-            return str(row["id"])
+            return str(row["id"]) if resumed_at is None or dt(row["created_at"]) > resumed_at else None
         kind=h["event"]
-        if kind=="reply": row=db.execute("SELECT max(id) FROM messages WHERE role='assistant' AND reply_status='succeeded'").fetchone()
+        if kind=="reply": row=db.execute("SELECT id, COALESCE(reply_completed_at, created_at) FROM messages WHERE role='assistant' AND reply_status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
         elif kind=="dream":
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='dream_runs'").fetchone(): return None
-            row=db.execute("SELECT max(id) FROM dream_runs WHERE status='succeeded'").fetchone()
+            row=db.execute("SELECT id, finished_at FROM dream_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
         else:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone(): return None
-            row=db.execute("SELECT max(id) FROM thought_events WHERE event='promoted'").fetchone()
-        return str(row[0]) if row and row[0] is not None else None
+            row=db.execute("SELECT id, occurred_at FROM thought_events WHERE event='promoted' ORDER BY id DESC LIMIT 1").fetchone()
+        return str(row[0]) if row and (resumed_at is None or (row[1] and dt(row[1]) > resumed_at)) else None
     def _claim(self,state,at):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -317,6 +320,11 @@ class ActionService:
                 if reason:
                     db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                                (stamp(at), reason, pending["id"]))
+            background = background_state_from_db(db)
+            resume_marker = background["resumed_at"]
+            if resume_marker:
+                db.execute("""UPDATE action_intents SET status='cancelled',updated_at=?,result='后台停用期间的判断不补发'
+                    WHERE status='pending' AND julianday(created_at)<=julianday(?)""", (stamp(at), resume_marker))
             if not c["enabled"]:
                 return None
             local=at.astimezone(ZoneInfo(c["timezone"]))
@@ -326,6 +334,19 @@ class ActionService:
                 h["id"]: self._state_hook_changes(db, h, state, enabled_drives)
                 for h in c["hooks"] if h["enabled"] and h["type"] == "state"
             }
+            seen = db.execute("SELECT value FROM app_preferences WHERE key='hooks_background_resume'").fetchone()
+            reset_crossings = resume_marker and (seen is None or seen[0] != resume_marker)
+            if not background["enabled"] or reset_crossings:
+                for hook_id, (_, matched, previous) in state_hooks.items():
+                    db.execute("""INSERT INTO hook_receipts VALUES (?, ?, ?)
+                        ON CONFLICT(hook_id) DO UPDATE SET marker=excluded.marker""",
+                               (hook_id, previous["fired_at"] if previous else "1970-01-01T00:00:00Z",
+                                json.dumps(matched)))
+                if not background["enabled"]:
+                    return None
+                db.execute("""INSERT INTO app_preferences VALUES('hooks_background_resume', ?)
+                    ON CONFLICT(key) DO UPDATE SET value=excluded.value""", (resume_marker,))
+                state_hooks = {key: ([], matched, previous) for key, (_, matched, previous) in state_hooks.items()}
             if not c["enabled_actions"] or not decision_quota(db, c, at)["remaining"]:
                 return None
             a,b=c["night_start"],c["night_end"]
@@ -347,7 +368,7 @@ class ActionService:
                     receipt_marker = json.dumps(matched)
                 else:
                     drives = []
-                    marker = receipt_marker = self._hook_marker(db, h, at, local)
+                    marker = receipt_marker = self._hook_marker(db, h, at, local, dt(resume_marker) if resume_marker else None)
                     previous = db.execute("SELECT * FROM hook_receipts WHERE hook_id=?", (h["id"],)).fetchone()
                 action = h["action"]
                 if marker is None or (action != "auto" and action not in c["enabled_actions"]):
@@ -384,6 +405,8 @@ class ActionService:
                 automatic = autonomous(row, c)
                 if self.busy(row["conversation_id"]) or not (available if automatic else row["action"] in available):
                     continue
+                if self.route_paused and self.route_paused(row["conversation_id"], c):
+                    continue
                 row = coalesce_state_hooks(db, row, pending, absorbed, at)
                 if dt(row["earliest_at"]) > at:
                     absorbed.add(row["id"])
@@ -394,7 +417,7 @@ class ActionService:
                                          (row["id"],stamp(at))).lastrowid
                 db.execute("INSERT INTO action_decision_details VALUES(?,?)", (decision_id, '{"status":"running"}'))
                 msgs=db.execute("SELECT id,role,text FROM messages WHERE conversation_id=? AND (role='user' OR reply_status='succeeded') ORDER BY id DESC LIMIT 12",(row["conversation_id"],)).fetchall()
-                return dict(row, decision_id=decision_id, automatic=automatic,
+                return dict(row, decision_id=decision_id, automatic=automatic, claimed_at=stamp(at),
                             model_options={field: c[field] for field in MODEL_FIELDS},
                             capabilities=available if automatic else {row["action"]: available[row["action"]]},
                             drive=model_drive_state(state, registry), messages=[dict(m,text=m["text"][-1000:]) for m in reversed(msgs)],
@@ -448,12 +471,15 @@ class ActionService:
                 payload["thoughts"] = [{k:t[k] for k in ("id","keywords","drive","intensity")}
                                        for t in await asyncio.to_thread(ThoughtPool(self.storage).list)]
                 prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
-                async with asyncio.timeout(90):
-                    answer = await self.generate(prompt, item["conversation_id"], {
-                        **item["model_options"],
-                        "hook_turn_data": payload,
-                        "observe": details.update,
-                    })
+                async with asyncio.timeout(90) as timer:
+                    with call_scope("hook", item["conversation_id"], related_id=item["decision_id"],
+                                    automatic=True, deadline=timer.when(), eligible_at=item["claimed_at"],
+                                    storage=self.storage):
+                        answer = await self.generate(prompt, item["conversation_id"], {
+                            **item["model_options"],
+                            "hook_turn_data": payload,
+                            "observe": details.update,
+                        })
                 decision, action, reason, body, defer_minutes = parse_decision(
                     parse_background_json(answer), item["capabilities"], default=item["action"]
                 )

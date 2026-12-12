@@ -1277,7 +1277,7 @@ async function loadMemoryIndex() {
     if (request !== memoryIndexRequest) return;
     const labels = {
       unconfigured: "尚未配置向量模型", running: "后台正在建立索引", failed: "索引处理失败",
-      pending: "等待后台索引", ready: "索引已就绪", waiting_retry: "等待重试",
+      pending: "等待后台索引", paused: "后台索引已暂停", ready: "索引已就绪", waiting_retry: "等待重试",
     };
     const retryTime = result.retry_at && new Date(result.retry_at).toLocaleString("zh-CN", {
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
@@ -1295,7 +1295,7 @@ async function loadMemoryIndex() {
     if (result.last_success_at) counts.textContent += " · 最近成功 " + new Date(result.last_success_at).toLocaleString();
     progress.max = Math.max(result.total, 1);
     progress.value = result.indexed;
-    retry.disabled = !["failed", "pending", "waiting_retry"].includes(result.status);
+    retry.disabled = !["failed", "pending", "paused", "waiting_retry"].includes(result.status);
     rebuild.disabled = result.status === "unconfigured";
   } catch (error) {
     if (request !== memoryIndexRequest) return;

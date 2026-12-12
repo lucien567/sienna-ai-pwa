@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from html import escape
 from http.client import IncompleteRead
@@ -11,9 +11,11 @@ import json
 from math import isfinite, sqrt
 from time import monotonic
 import re
+from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from server.memory_tags import near_duplicate
 
+from server.model_calls import BackgroundCallBlocked, background_state, call_scope, error_details, model_timeout
 from server.context_projection import estimate_text_tokens
 
 
@@ -27,23 +29,33 @@ INDEX_RETRY_DELAYS = (15, 30, 60, 120, 240)
 @dataclass
 class IndexRun:
     key: str
+    task_id: str = field(default_factory=lambda: uuid4().hex)
     batch_size: int = 24
     failures: int = 0
     retry_at: datetime | None = None
     error: str | None = None
+    hard_pause: bool = False
     last_success_at: str | None = None
     prefer_history: bool = False
 
 
 def index_error(error) -> tuple[str, bool]:
-    if isinstance(error, URLError) and isinstance(error.reason, (TimeoutError, IncompleteRead)):
-        error = error.reason
+    reason, hard_pause = error_details(error)
+    if isinstance(error, BackgroundCallBlocked):
+        return str(error), False
+    if hard_pause:
+        return f"{reason}：向量连接已暂停", False
+    if isinstance(error, HTTPError):
+        return f"HTTP {error.code}：服务商拒绝向量请求", error.code in {429, 500, 502, 503, 504}
+    if isinstance(error, URLError):
+        if isinstance(error.reason, (TimeoutError, IncompleteRead)):
+            error = error.reason
+        else:
+            return "向量连接暂时失败", True
     if isinstance(error, IncompleteRead):
         return "IncompleteRead：服务商响应读取不完整", True
     if isinstance(error, TimeoutError):
         return "TimeoutError：向量请求超时", True
-    if isinstance(error, HTTPError):
-        return f"HTTP {error.code}：服务商拒绝向量请求", False
     return f"{type(error).__name__}：向量请求或索引写入失败", False
 
 DEFAULT_RECALL_SETTINGS = {
@@ -189,17 +201,19 @@ def _same_hour_duplicate(left, right):
 
 
 class MemoryRecall:
-    def __init__(self, storage, *, model=None, index_key=None):
+    def __init__(self, storage, *, model=None, index_key=None, index_pause_reason=None):
         self.storage = storage
         self.model = model
         self.index_key = index_key
+        self.index_pause_reason = index_pause_reason
         self._index_lock = asyncio.Lock()
         self._index_running = None
         self._index_run = None
+        self._manual_index_task = None
 
     @staticmethod
     async def _by(deadline, function, *args, **kwargs):
-        async with asyncio.timeout_at(deadline):
+        async with model_timeout(deadline=deadline):
             return await function(*args, **kwargs)
 
     async def _vectors(self, route, key, generation, rows, request, query, deadline, *, persist=True):
@@ -245,7 +259,11 @@ class MemoryRecall:
         error = error or (run.error if run else None)
         status = "unconfigured"
         if route:
+            if key and self.index_pause_reason and not self._manual_index_task:
+                error = await asyncio.to_thread(self.index_pause_reason, route) or error
+            enabled = (await asyncio.to_thread(background_state, self.storage))["enabled"]
             status = ("running" if key and self._index_running == key else "waiting_retry" if retry_at else "failed" if error
+                      else "paused" if not enabled and not self._manual_index_task and (counts["pending"] or history["pending"] or history["preparing"])
                       else "pending" if counts["pending"] or history["pending"] or history["preparing"]
                       else "ready")
         return {**counts, "history": history, "status": status, "error": error,
@@ -264,27 +282,42 @@ class MemoryRecall:
         return listing
 
     def retry_index(self) -> None:
+        self._manual_index_task = uuid4().hex
         if self._index_run is not None:
             self._index_run.failures = 0
+            self._index_run.hard_pause = False
             self._index_run.retry_at = self._index_run.error = None
 
     async def rebuild_index(self) -> None:
         await asyncio.to_thread(self.storage.reset_memory_index)
         self._index_run = None
+        self.retry_index()
 
     async def refresh_index(self) -> int:
         if self._index_lock.locked():
             return 0
         async with self._index_lock:
             route, key, generation, _ = await self._index_configuration()
+            eligible_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+            enabled = (await asyncio.to_thread(background_state, self.storage))["enabled"]
+            manual_task = self._manual_index_task
             if not route:
                 self._index_run = None
+            if not key or self.model is None or (not enabled and not manual_task):
                 await asyncio.to_thread(self.storage.refresh_history_segments)
-            if not key or self.model is None:
+                if not key and manual_task == self._manual_index_task:
+                    self._manual_index_task = None
                 return 0
             run = self._index_run
             if run is None or run.key != key:
                 run = self._index_run = IndexRun(key)
+            if self.index_pause_reason and not manual_task:
+                pause = await asyncio.to_thread(self.index_pause_reason, route)
+                if pause:
+                    return 0
+                if run.hard_pause:
+                    run.hard_pause = False
+                    run.error = None
             if run.error and (not run.retry_at or datetime.now(timezone.utc) < run.retry_at):
                 return 0
             size = run.batch_size
@@ -303,8 +336,13 @@ class MemoryRecall:
                 batch = pending + history
                 size = len(batch)
                 if batch:
-                    async with asyncio.timeout(22):
-                        raw = await self.model(route, "embeddings", {"input": [_model_text(row["content"]) for row in batch]}, 20)
+                    async with asyncio.timeout(22) as timer:
+                        with call_scope("embedding_index_manual" if manual_task else "embedding_index",
+                                        task_id=manual_task or run.task_id, related_id=key,
+                                        automatic=not manual_task, deadline=timer.when(), eligible_at=eligible_at):
+                            raw = await self.model(route, "embeddings", {
+                                "input": [_model_text(row["content"]) for row in batch],
+                            }, 20)
                     vectors = _response_vectors(raw, size)
                     if pending:
                         await asyncio.to_thread(self.storage.save_memory_vectors, key, [
@@ -317,11 +355,17 @@ class MemoryRecall:
                             [(row, vectors[len(pending) + index]) for index, row in enumerate(history)], generation,
                         )
                     run.last_success_at = datetime.now(timezone.utc).isoformat()
+                    run.task_id = uuid4().hex
+                elif manual_task == self._manual_index_task:
+                    self._manual_index_task = None
                 run.failures = 0
                 run.error = run.retry_at = None
                 return size
+            except BackgroundCallBlocked:
+                return 0
             except Exception as error:
                 run.error, transient = index_error(error)
+                run.hard_pause = error_details(error)[1] and not manual_task
                 run.retry_at = None
                 if transient:
                     run.batch_size = max(1, size // 2)
@@ -329,6 +373,8 @@ class MemoryRecall:
                         run.retry_at = datetime.now(timezone.utc) + timedelta(seconds=INDEX_RETRY_DELAYS[run.failures])
                         run.failures += 1
                         return 0
+                if manual_task == self._manual_index_task:
+                    self._manual_index_task = None
                 raise
             finally:
                 self._index_running = None

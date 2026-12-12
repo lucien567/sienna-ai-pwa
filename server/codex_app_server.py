@@ -296,6 +296,8 @@ async def stream_codex_app_server(
         }
         if reasoning_effort:
             turn_params["effort"] = reasoning_effort
+        reported_model = thread_result.get("model")
+        yield CodexAppServerEvent("request_dispatching", text=reported_model if isinstance(reported_model, str) else "")
         turn_result = await _request(
             process,
             3,

@@ -412,6 +412,7 @@ function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
+    loadBackgroundModelCalls();
     refreshReplyDiagnostics();
   }
   if (category === "updates") loadMobileUpdates();
@@ -1898,6 +1899,37 @@ document.querySelector("#showChatTokenUsage").addEventListener("change", event =
   }
   messages.scrollTop = scrollTop;
 });
+const backgroundModelCalls = document.querySelector("#backgroundModelCalls");
+const backgroundModelCallsStatus = document.querySelector("#backgroundModelCallsStatus");
+
+async function loadBackgroundModelCalls(enabled) {
+  if (!backgroundModelCalls) return;
+  const saving = typeof enabled === "boolean";
+  backgroundModelCalls.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/background-model-calls`, saving ? {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    } : undefined);
+    if (!response.ok) throw new Error(saving ? "后台调用开关保存失败" : "后台调用设置读取失败");
+    const state = await response.json();
+    backgroundModelCalls.checked = state.enabled;
+    const paused = state.paused_connections?.length;
+    backgroundModelCallsStatus.textContent = [
+      saving ? (state.enabled ? "后台调用已开启。" : "后台调用已暂停。") : "",
+      paused ? `${paused} 个连接因认证、权限或额度错误暂停。连接恢复后，发起一次手动调用可解除暂停。` : "",
+    ].filter(Boolean).join(" ");
+    backgroundModelCalls.disabled = false;
+  } catch (error) {
+    backgroundModelCallsStatus.textContent = error.message;
+    if (saving) {
+      backgroundModelCalls.checked = !enabled;
+      backgroundModelCalls.disabled = false;
+    }
+  }
+}
+backgroundModelCalls?.addEventListener("change", event => loadBackgroundModelCalls(event.target.checked));
+
 async function loadUsageSettings() {
   try {
     const response = await fetch(`${API}/app/usage-settings`);

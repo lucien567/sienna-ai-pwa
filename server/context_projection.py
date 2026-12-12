@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from server.model_calls import model_timeout
 from server.xinchao_bridge import is_user_originated_sender
 from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_settings
 
@@ -294,7 +295,7 @@ async def generate_summary(
     conversation_id: str,
 ) -> dict[str, object]:
     try:
-        async with asyncio.timeout(_SUMMARY_TIMEOUT_SECONDS):
+        async with model_timeout(seconds=_SUMMARY_TIMEOUT_SECONDS):
             raw = await summarize(request)
     except SummaryProblem:
         raise

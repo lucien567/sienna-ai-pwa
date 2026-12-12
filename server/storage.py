@@ -17,7 +17,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from itertools import islice
 from pathlib import Path
 from typing import Iterator
-from server import history_search
+from server import history_search, model_calls
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.drives import config_from_db, apply_feels, active_moods
 from server.dreams import decay_dreams
@@ -961,6 +961,7 @@ class ChatStorage:
                       ON native_memory_writes (created_at DESC, record_key DESC);
                     """
                 )
+                db.executescript(model_calls._SCHEMA)
                 now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
                 db.execute(
                     "INSERT OR IGNORE INTO memory_observability_meta (key, value) VALUES ('started_at', ?)",
@@ -1855,7 +1856,7 @@ class ChatStorage:
             log_details = pref is None or pref["value"] == "1"
             detail = {
                 key: value for key, value in diagnostic.items()
-                if key not in {"provider", "message_id", "status"}
+                if key not in {"provider", "message_id", "status", "model_call_task_id"}
             } if log_details else {}
             db.execute(
                 """
@@ -1883,6 +1884,12 @@ class ChatStorage:
                 ),
             )
 
+            task = diagnostic.get("model_call_task_id")
+            db.execute("DELETE FROM model_call_metric_links WHERE assistant_message_id=?", (assistant_message_id,))
+            if task and db.execute("SELECT 1 FROM model_call_attempts WHERE task_id=? AND source IN ('chat','reading_auto')",
+                                   (task,)).fetchone():
+                db.execute("INSERT INTO model_call_metric_links VALUES (?, ?)", (assistant_message_id, task))
+
     def recent_reply_metrics(self, limit: int = 50) -> list[dict[str, object]]:
         self.initialize()
         with self._database() as db:
@@ -1909,9 +1916,9 @@ class ChatStorage:
 
     def usage_overview(
         self, days: int = 30, provider: str = "", model: str = "",
-        tz_name: str = "UTC",
+        tz_name: str = "UTC", *, source: str = "", connection: str = "",
     ) -> dict[str, object]:
-        """Summarize recorded replies by the device's calendar day, not UTC date."""
+        """Summarize model attempts and historical replies by the device's calendar day."""
         if days not in {0, 7, 30, 90, 365}:
             raise ValueError("invalid days")
         if not isinstance(tz_name, str) or not tz_name or len(tz_name) > 100:
@@ -1938,19 +1945,50 @@ class ChatStorage:
         if model:
             conditions.append("model_id = ?")
             args.append(model)
+        if source:
+            conditions.append("source = ?")
+            args.append(source)
+        if connection:
+            conditions.append("connection_id = ?")
+            args.append(connection)
+        calls = """
+            WITH calls AS (
+                SELECT conversation_id, provider_id, model_id, status, elapsed_ms,
+                       started_at AS recorded_at, input_tokens, cached_input_tokens, output_tokens,
+                       total_tokens, cache_creation_input_tokens, source, task_id, transport_retries,
+                       provider_id || ':' || connection_id || ':' || destination_fingerprint AS connection_id,
+                       connection_name
+                FROM model_call_attempts
+                UNION ALL
+                SELECT conversation_id, provider_id, model_id, status, elapsed_ms, recorded_at,
+                       input_tokens, cached_input_tokens, output_tokens, NULL, NULL,
+                       'legacy_chat', 'legacy:' || assistant_message_id, 0,
+                       provider_id || '::legacy', ''
+                FROM reply_metrics AS reply
+                WHERE NOT EXISTS (SELECT 1 FROM model_call_metric_links AS link
+                                  WHERE link.assistant_message_id=reply.assistant_message_id)
+            )
+        """
         where = " WHERE " + " AND ".join(conditions) if conditions else ""
         base_where = " WHERE " + " AND ".join(base_conditions) if base_conditions else ""
         aggregates = """
           COUNT(*) AS replies,
+          COUNT(DISTINCT task_id) AS tasks,
+          SUM(CASE WHEN source != 'legacy_chat' AND status != 'blocked' THEN 1 ELSE 0 END) AS attempts,
+          SUM(transport_retries) AS transport_retries,
           COUNT(DISTINCT conversation_id) AS conversations,
           SUM(CASE WHEN status = 'succeeded' THEN 1 ELSE 0 END) AS succeeded,
-          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS failed,
-          SUM(COALESCE(input_tokens, 0)) AS input_tokens,
-          SUM(COALESCE(output_tokens, 0)) AS output_tokens,
+          SUM(CASE WHEN status = 'succeeded' AND source != 'legacy_chat' THEN 1 ELSE 0 END) AS succeeded_attempts,
+          SUM(CASE WHEN source = 'legacy_chat' THEN 1 ELSE 0 END) AS historical_replies,
+          SUM(CASE WHEN status IN ('failed','timeout','interrupted','incomplete') THEN 1 ELSE 0 END) AS failed,
+          SUM(total_tokens) AS total_tokens,
+          SUM(cache_creation_input_tokens) AS cache_creation_input_tokens,
+          SUM(input_tokens) AS input_tokens,
+          SUM(output_tokens) AS output_tokens,
           SUM(CASE WHEN input_tokens IS NOT NULL THEN 1 ELSE 0 END) AS input_reported,
           SUM(CASE WHEN output_tokens IS NOT NULL THEN 1 ELSE 0 END) AS output_reported,
           SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
-                   THEN cached_input_tokens ELSE 0 END) AS cached_tokens,
+                   THEN cached_input_tokens ELSE NULL END) AS cached_tokens,
           SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
                    THEN input_tokens ELSE 0 END) AS cache_eligible_tokens,
           SUM(CASE WHEN input_tokens > 0 AND cached_input_tokens BETWEEN 0 AND input_tokens
@@ -1959,9 +1997,9 @@ class ChatStorage:
         """
         def normalize(record: object) -> dict[str, object]:
             item = dict(record)
-            for key in ("replies", "conversations", "succeeded", "failed", "input_tokens",
-                        "output_tokens", "input_reported", "output_reported",
-                        "cached_tokens", "cache_eligible_tokens", "cache_reported"):
+            for key in ("replies", "tasks", "attempts", "transport_retries", "conversations", "succeeded", "succeeded_attempts", "historical_replies", "failed",
+                        "input_reported", "output_reported",
+                        "cache_eligible_tokens", "cache_reported"):
                 item[key] = int(item.get(key) or 0)
             item["avg_elapsed_ms"] = (
                 round(float(item["avg_elapsed_ms"])) if item.get("avg_elapsed_ms") is not None else None
@@ -1977,32 +2015,37 @@ class ChatStorage:
             ).date().isoformat()
 
         with self._database() as db:
+            model_calls.expire_interrupted_attempts(db)
             db.create_function("usage_local_day", 1, local_day, deterministic=True)
             total = normalize(db.execute(
-                f"SELECT {aggregates} FROM reply_metrics{where}", args
+                calls + f"SELECT {aggregates} FROM calls{where}", args
             ).fetchone())
             days_rows = db.execute(
-                f"SELECT usage_local_day(recorded_at) AS day, {aggregates} "
-                f"FROM reply_metrics{where} GROUP BY day ORDER BY day",
+                calls + f"SELECT usage_local_day(recorded_at) AS day, {aggregates} "
+                f"FROM calls{where} GROUP BY day ORDER BY day",
                 args,
             ).fetchall()
             model_rows = db.execute(
-                f"SELECT provider_id, model_id, {aggregates} "
-                f"FROM reply_metrics{where} GROUP BY provider_id, model_id "
+                calls + f"SELECT provider_id, model_id, {aggregates} "
+                f"FROM calls{where} GROUP BY provider_id, model_id "
                 f"ORDER BY replies DESC, provider_id, model_id",
                 args,
             ).fetchall()
             model_options = db.execute(
-                "SELECT provider_id, model_id, COUNT(*) AS replies FROM reply_metrics"
+                calls + "SELECT provider_id, model_id, COUNT(*) AS replies FROM calls"
                 + base_where
                 + " GROUP BY provider_id, model_id ORDER BY replies DESC, provider_id, model_id",
                 base_args,
             ).fetchall()
-            # Counts include all historical messages, but usage only includes recorded reply metrics.
+            connection_options = db.execute(
+                calls + "SELECT connection_id, provider_id, MAX(connection_name) AS connection_name FROM calls"
+                + base_where + " GROUP BY connection_id, provider_id ORDER BY provider_id, connection_id", base_args,
+            ).fetchall()
+            # Historical message counts also include turns that predate usage logging.
             conversation_count = db.execute("SELECT COUNT(*) FROM conversations").fetchone()[0]
             message_count = db.execute("SELECT COUNT(*) FROM messages").fetchone()[0]
         return {
-            "period_days": days, "provider": provider, "model": model,
+            "period_days": days, "provider": provider, "model": model, "source": source, "connection": connection,
             "time_zone": tz_name,
             "start_day": (start_day.isoformat() if start_day is not None
                           else (str(days_rows[0]["day"]) if days_rows else today.isoformat())),
@@ -2011,9 +2054,10 @@ class ChatStorage:
             "days": [normalize(row) for row in days_rows],
             "models": [normalize(row) for row in model_rows],
             "model_options": [dict(row) for row in model_options],
+            "connection_options": [dict(row) for row in connection_options],
             "historical_conversations": conversation_count,
             "historical_messages": message_count,
-            "note": "Token totals cover only replies recorded since this update; missing provider usage is not estimated.",
+            "note": "Token totals sum only provider-reported counts. Historical reply metrics are included once.",
         }
 
     def get_summary_settings(self) -> dict[str, object]:
@@ -2526,6 +2570,9 @@ class ChatStorage:
     def pending_memory_organizer_conversations(self) -> list[dict]:
         self.initialize()
         with self._database() as db:
+            background = model_calls.background_state_from_db(db)
+            if not background["enabled"]:
+                return []
             rows = db.execute(
                 "WITH candidates AS (SELECT reply.conversation_id, MIN(c.completed_at) AS first_completed, "
                 "MAX(c.completed_at) AS last_completed " + self._UNORGANIZED_INTERACTIONS + """
@@ -2536,7 +2583,7 @@ class ChatStorage:
                 )
                 GROUP BY reply.conversation_id)
                 SELECT candidate.conversation_id FROM candidates candidate
-                WHERE NOT EXISTS (
+                WHERE (? IS NULL OR julianday(candidate.last_completed)>julianday(?)) AND NOT EXISTS (
                     SELECT 1 FROM memory_organizer_runs r WHERE r.id=(
                         SELECT MAX(latest.id) FROM memory_organizer_runs latest
                         WHERE latest.conversation_id=candidate.conversation_id
@@ -2545,11 +2592,11 @@ class ChatStorage:
                     ) AND (r.status='failed' OR r.started_at>=candidate.last_completed)
                 )
                 ORDER BY candidate.first_completed
-                """
+                """, (background["resumed_at"], background["resumed_at"]),
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def unorganized_memory_interactions(self, conversation_id: str, catchup: bool = False) -> Iterator[dict]:
+    def unorganized_memory_interactions(self, conversation_id: str, catchup: bool = False, *, completed_after=None) -> Iterator[dict]:
         self.initialize()
         with self._database() as db:
             replies = db.execute(
@@ -2557,8 +2604,9 @@ class ChatStorage:
                 + self._UNORGANIZED_INTERACTIONS
                 + (" AND EXISTS" if catchup else " AND NOT EXISTS")
                 + " (SELECT 1 FROM memory_catchup_targets t WHERE t.assistant_message_id=reply.id)"
-                + " AND reply.conversation_id=? ORDER BY c.completed_at, reply.id",
-                (conversation_id,),
+                + " AND reply.conversation_id=? AND (? IS NULL OR julianday(c.completed_at)>julianday(?))"
+                + " ORDER BY c.completed_at, reply.id",
+                (conversation_id, completed_after, completed_after),
             )
             for row in replies:
                 source = db.execute("SELECT * FROM messages WHERE id=?", (row["reply_to_message_id"],)).fetchone()
@@ -2646,6 +2694,16 @@ class ChatStorage:
         now = current.isoformat().replace("+00:00", "Z")
         lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
         with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            background = model_calls.background_state_from_db(db)
+            if not background["enabled"]:
+                return None
+            if background["resumed_at"] and not db.execute(
+                "SELECT 1 " + self._UNORGANIZED_INTERACTIONS
+                + " AND reply.conversation_id=? AND julianday(c.completed_at)>julianday(?) LIMIT 1",
+                (conversation_id, background["resumed_at"]),
+            ).fetchone():
+                return None
             row = db.execute("""
                 INSERT INTO memory_organizer_runs
                     (conversation_id, trigger_kind, status, queued_at, started_at, lease_until)
@@ -2664,7 +2722,7 @@ class ChatStorage:
                   ), '') != 'failed'
                 ON CONFLICT DO NOTHING RETURNING *
             """, (conversation_id, now, now, lease, *self._memory_organizer_day_bounds(current), conversation_id)).fetchone()
-            return dict(row) if row else None
+            return dict(row, completed_after=background["resumed_at"]) if row else None
 
     def claim_memory_organizer_run(self, run_id: int) -> dict | None:
         self.initialize()
@@ -2688,14 +2746,14 @@ class ChatStorage:
             ).fetchall()
             return [dict(row) for row in rows]
 
-    def fail_memory_organizer_run(self, run: dict, error: str) -> None:
+    def fail_memory_organizer_run(self, run: dict, error: str, *, status: str = "failed") -> None:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute(
-                "UPDATE memory_organizer_runs SET status='failed', finished_at=?, error=? "
+                "UPDATE memory_organizer_runs SET status=?, finished_at=?, error=? "
                 "WHERE id=? AND status='running' AND started_at=?",
-                (now, error, run["id"], run["started_at"]),
+                (status, now, error, run["id"], run["started_at"]),
             )
 
     def finish_memory_organizer_run(self, run: dict, replies: list[dict], actions: list[dict]) -> list[int]:

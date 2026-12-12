@@ -48,6 +48,7 @@ from server.context_projection import (
     generate_summary, project_context, summary_working_tokens, validated_summary_state,
 )
 from server.events import EventHub
+from server.model_calls import background_state, set_background_enabled, call_scope, current_call, paused_connections, connection_pause_reason
 from server.provider_usage import normalize_codex_usage
 from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
 from server.image_input import prepare_image
@@ -241,6 +242,7 @@ if _MOBILE_PORT:
 
 memory_recall = MemoryRecall(
     storage, model=local_executor.request_recall_model, index_key=local_executor.recall_index_key,
+    index_pause_reason=local_executor.recall_pause_reason,
 )
 space_continuity.memory_recall = memory_recall
 memory_observability = MemoryObservability(storage)
@@ -461,11 +463,7 @@ def _reading_projection_messages(
     return projected
 
 
-async def _generate_isolated_text(
-    prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
-    usage_observer=None, action_observer=None,
-) -> str:
-    """Use a configured model without supplying Lucien's persona or memory tools."""
+def _isolated_route(conversation_id, options):
     provider = str(options["model_provider"])
     model = str(options["model"])
     profile_id = str(options["profile_id"])
@@ -473,6 +471,26 @@ async def _generate_isolated_text(
         conversation = storage.get_conversation(conversation_id) or {}
         provider = str(conversation.get("provider_id") or "codex")
         model, profile_id = "", ""
+    return provider, model, profile_id
+
+
+def _background_route_paused(conversation_id, options):
+    provider, model, profile_id = _isolated_route(conversation_id, options)
+    if provider == "codex":
+        return connection_pause_reason(storage, codex_route(model))
+    try:
+        return local_executor.text_pause_reason(provider, model, profile_id)
+    except ProviderError:
+        # Model preparation will record invalid configuration on its normal path.
+        return None
+
+
+async def _generate_isolated_text(
+    prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
+    usage_observer=None, action_observer=None,
+) -> str:
+    """Use a configured model without supplying Lucien's persona or memory tools."""
+    provider, model, profile_id = _isolated_route(conversation_id, options)
     if provider == "codex":
         selected = model or str(
             local_executor.chat_settings(codex_route()["model"])["resolved_model"]
@@ -487,7 +505,7 @@ async def _generate_isolated_text(
         policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
         async for event in _codex_events(
             prompt, command=build_policy_command(
-                policy, disable_mcp=True, bounded_connection_retries=action_observer is not None,
+                policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
             ), model=selected,
         ):
             if event.kind == "text_delta":
@@ -530,10 +548,16 @@ async def _summarize_for_conversation(
 ) -> str:
     conversation = storage.get_conversation(conversation_id) or {}
     extra = str(conversation.get("summary_additional_prompt") or "")
-    return await summarize_context(
-        request, settings=options, additional_prompt=extra,
-        generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options, usage_observer=usage_observer),
-    )
+    parent = current_call.get()
+    message_id = parent.message_id if parent else request.proposed_covered_through_message_id
+    explicit = parent is not None and parent.source in {"summary_manual", "summary_preview"}
+    with call_scope(parent.source if explicit else "summary_auto", conversation_id, message_id,
+                    task_id=parent.task_id if explicit else None,
+                    related_id=parent.task_id if parent and not explicit else None, storage=storage):
+        return await summarize_context(
+            request, settings=options, additional_prompt=extra,
+            generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options, usage_observer=usage_observer),
+        )
 
 
 async def prepare_chat_prompt(
@@ -727,19 +751,20 @@ async def reconcile_reading_auto_comment(
     parts: list[str] = []
     completed = False
     model = str(local_executor.chat_settings(codex_route()["model"])["resolved_model"])
-    async with asyncio.timeout(30):
-        async for event in _codex_events(
-            prompt,
-            command=build_policy_command(_READING_RECONCILE_POLICY),
-            model=model,
-            reasoning_effort="low",
-        ):
-            if event.kind == "text_delta" and event.text:
-                parts.append(event.text)
-                if sum(map(len, parts)) > 4000:
-                    return None
-            elif event.kind == "completed":
-                completed = True
+    async with asyncio.timeout(30) as timer:
+        with call_scope("reading_reconcile", storage=storage, deadline=timer.when()):
+            async for event in _codex_events(
+                prompt,
+                command=build_policy_command(_READING_RECONCILE_POLICY),
+                model=model,
+                reasoning_effort="low",
+            ):
+                if event.kind == "text_delta" and event.text:
+                    parts.append(event.text)
+                    if sum(map(len, parts)) > 4000:
+                        return None
+                elif event.kind == "completed":
+                    completed = True
     if not completed:
         return None
     raw = "".join(parts).strip()
@@ -807,12 +832,13 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
     return await _generate_isolated_text(prompt, conversation_id, options, dream=True)
 
 
-dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy)
-action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy)
+dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
+action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
 
 memory_organizer = MemoryOrganizer(
     storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
     busy=reply_coordinator.is_busy, refresh_index=memory_recall.refresh_index, core_notify=_notify_core_change,
+    route_paused=_background_route_paused,
 )
 space_continuity.on_memory_change = memory_organizer.wake
 app.router.add_event_handler("startup", memory_organizer.start)
@@ -1391,7 +1417,8 @@ async def test_memory_recall(body: RecallTestRequest):
         raise HTTPException(422, "请输入检索内容")
     as_of = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
     matches, history = {}, []
-    result = await memory_recall.test_recall(body.conversation_id, query, history_matches=matches, as_of=as_of)
+    with call_scope("recall_manual", body.conversation_id, storage=storage):
+        result = await memory_recall.test_recall(body.conversation_id, query, history_matches=matches, as_of=as_of)
     try:
         await asyncio.wait_for(asyncio.to_thread(
             space_continuity.context, body.conversation_id, None, query,
@@ -1537,11 +1564,12 @@ async def compress_conversation_summary(conversation_id: str):
     if daily_chat(conversation_id):
         messages = [dict(item, text=dialogue_text(item)) for item in messages]
     options = storage.get_summary_settings()
-    projected = await project_context(
-        messages, prior,
-        lambda request: _summarize_for_conversation(request, conversation_id, options),
-        force=True, settings=options,
-    )
+    with call_scope("summary_manual", conversation_id, latest_id, storage=storage):
+        projected = await project_context(
+            messages, prior,
+            lambda request: _summarize_for_conversation(request, conversation_id, options),
+            force=True, settings=options,
+        )
     if projected.state_to_persist is None:
         if projected.summary_status != "not_needed":
             code = 502 if projected.summary_status == "model_failed" else 422
@@ -1577,10 +1605,11 @@ async def regenerate_conversation_summary_preview(conversation_id: str):
         target_tokens=int(options["target_tokens"]),
     )
     try:
-        checked = await generate_summary(
-            request, lambda request: _summarize_for_conversation(request, conversation_id, options),
-            {int(row["id"]): row for row in all_messages}, conversation_id,
-        )
+        with call_scope("summary_preview", conversation_id, covered_id, storage=storage):
+            checked = await generate_summary(
+                request, lambda request: _summarize_for_conversation(request, conversation_id, options),
+                {int(row["id"]): row for row in all_messages}, conversation_id,
+            )
     except SummaryProblem as error:
         code = 502 if error.status == "model_failed" else 422
         raise HTTPException(status_code=code, detail=str(error)) from error
@@ -1860,17 +1889,30 @@ async def get_reply_diagnostics():
 @app.get("/relay/app/usage-stats")
 async def get_usage_stats(
     days: int = 30, provider: str = "", model: str = "", tz: str = "UTC",
+    source: str = "", connection: str = "",
 ):
-    if days not in {0, 7, 30, 90, 365} or len(provider) > 100 or len(model) > 200:
+    if days not in {0, 7, 30, 90, 365} or len(provider) > 100 or len(model) > 200 or len(source) > 64 or len(connection) > 300:
         raise HTTPException(400, "invalid usage statistics filter")
     try:
-        return storage.usage_overview(days, provider, model, tz)
+        return storage.usage_overview(days, provider, model, tz, source=source, connection=connection)
     except ValueError as exc:
         raise HTTPException(400, str(exc)) from exc
 
 
 class UsageDetailLoggingUpdate(BaseModel):
     enabled: bool
+
+
+@app.get("/relay/app/settings/background-model-calls")
+async def get_background_model_calls():
+    return {**background_state(storage), "paused_connections": paused_connections(storage)}
+
+
+@app.put("/relay/app/settings/background-model-calls")
+async def update_background_model_calls(body: UsageDetailLoggingUpdate):
+    state = set_background_enabled(storage, body.enabled)
+    memory_organizer.wake()
+    return {**state, "paused_connections": paused_connections(storage)}
 
 
 @app.get("/relay/app/usage-settings")
