@@ -688,6 +688,7 @@ class NativeVersionControlTest(unittest.TestCase):
     def test_batch_cleanup_plan_excludes_open_occupied_and_diverged_branches(self):
         import json
         from unittest.mock import Mock, patch
+        from urllib.parse import parse_qs, urlsplit
         from server.mobile_manager import MobileManager
 
         main, merged, independent = ("a" * 40, "b" * 40, "c" * 40)
@@ -698,29 +699,61 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._head = Mock(return_value=main)
         manager.port = 18788
         manager._is_ancestor = Mock(side_effect=lambda _source, revision, _main: revision != independent)
-        names = ["eligible", "open", "occupied", "diverged"]
+        eligible = "feat/eligible+one"
+        names = [eligible, "open", "occupied", "diverged", "a-refused", "b-malformed"]
+        local_only = "z-local-only"
         outputs = [
             f"{main}\trefs/heads/main\n" + "".join(f"{merged}\trefs/heads/{name}\n" for name in names),
             "refs/heads/main\n", f"{main}\n",
-            f"refs/heads/diverged {independent}\n",
+            f"refs/heads/diverged {independent}\nrefs/heads/{local_only} {merged}\n",
             "branch refs/heads/occupied\n",
         ]
         manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs * 2])
-        pulls = [
-            {"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
-             "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}
-            for name in names
-        ]
-        pulls.append({**pulls[1], "state": "open", "merged_at": None})
-        manager._run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([pulls]).encode()))
+        pulls = {
+            name: [{"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
+                    "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}]
+            for name in [*names, local_only]
+        }
+        pulls["open"].append({**pulls["open"][0], "state": "open", "merged_at": None})
+        pulls[local_only].append({
+            **pulls[local_only][0], "state": "open", "merged_at": None,
+            "head": {**pulls[local_only][0]["head"], "repo": {"full_name": "owner/fork"}},
+        })
+        requested = []
+
+        def run(args, **kwargs):
+            self.assertEqual(args[:4], ["gh", "api", "--paginate", "--slurp"])
+            endpoint = urlsplit(args[-1])
+            self.assertEqual(endpoint.path, "repos/owner/repo/pulls")
+            query = parse_qs(endpoint.query)
+            owner, name = query["head"][0].split(":", 1)
+            self.assertEqual(owner, "owner")
+            state = query["state"][0]
+            requested.append((name, state))
+            if name == "a-refused":
+                raise RuntimeError("GitHub 查询失败")
+            if name == "b-malformed":
+                return subprocess.CompletedProcess(args, 0, stdout=b'{"unexpected":"response"}')
+            pages = [[pr] for pr in pulls[name] if state == "all" or pr["state"] == state]
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(pages or [[]]).encode())
+
+        manager._run = Mock(side_effect=run)
         with patch("server.mobile_manager._health_probe", return_value=True):
             _, plan, _ = manager._cleanup_candidates("/work")
-            self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged, "merged_head": merged}])
-            reopened = {**pulls[0], "state": "open", "merged_at": None}
-            manager._run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps([[reopened]]).encode())
-            _, verified, _ = manager._cleanup_candidates("/work", confirmed=plan)
-        self.assertEqual(verified, [])
-        self.assertIn("?state=open&", manager._run.call_args.args[0][-1])
+            self.assertEqual(plan, [
+                {"name": eligible, "local": None, "remote": merged, "merged_head": merged},
+                {"name": local_only, "local": merged, "remote": None, "merged_head": merged},
+            ])
+            self.assertCountEqual(requested, [
+                ("a-refused", "all"), ("b-malformed", "all"), (eligible, "all"), ("open", "all"), (local_only, "all"),
+            ])
+            pulls[eligible].append({**pulls[eligible][0], "state": "open", "merged_at": None})
+            requested.clear()
+            confirmed = [dict(plan[0], name="a-refused"), *plan]
+            _, verified, existing = manager._cleanup_candidates("/work", confirmed=confirmed)
+        self.assertEqual(verified, [plan[1]])
+        self.assertIn("refs/heads/a-refused", existing)
+        self.assertCountEqual(requested, [("a-refused", "open"), (eligible, "open"), (local_only, "open")])
 
     def test_batch_cleanup_reports_partial_result_and_rejects_changed_ref(self):
         from contextlib import nullcontext
