@@ -151,6 +151,52 @@ class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls, ["pending"])
         self.assertEqual((await recall.index_status())["indexed"], 2)
 
+    async def test_background_index_backlog_drains_at_normal_poll_rate_after_resume(self):
+        from unittest.mock import AsyncMock, Mock, patch
+
+        from server.memory_organizer import MemoryOrganizer
+        from server.memory_recall import MemoryRecall
+        from server.space_context import SpaceContinuity
+
+        self.storage.set_memory_recall_settings({"embedding": {"model": "embed"}})
+        continuity = SpaceContinuity(self.storage, None)
+        for index in range(38):
+            continuity.create_memory(f"backlog item {index}")
+
+        clock = 100
+        call_times = []
+        batches = []
+
+        async def embed(_route, _task, payload, _timeout):
+            call_times.append(clock)
+            batches.append(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0]} for i in range(len(payload["input"]))]}
+
+        recall = MemoryRecall(self.storage, model=embed, index_key=lambda _: "fixture")
+        organizer = MemoryOrganizer(self.storage, continuity, None, refresh_index=recall.refresh_index)
+        organizer.run_next = AsyncMock(return_value=False)
+        wakes = iter([115, 116, 117, 130])
+
+        async def wake_worker():
+            nonlocal clock
+            if clock == 100:
+                self.assertEqual(call_times, [])
+                set_background_enabled(self.storage, True)
+            clock = next(wakes, None)
+            if clock is None:
+                raise asyncio.CancelledError
+
+        organizer._event = Mock(wait=wake_worker)
+        set_background_enabled(self.storage, False)
+        with patch("server.memory_organizer.monotonic", side_effect=lambda: clock):
+            with self.assertRaises(asyncio.CancelledError):
+                await organizer._worker()
+
+        self.assertEqual(call_times, [115, 130])
+        self.assertEqual([len(batch) for batch in batches], [12, 12])
+        self.assertTrue(set(batches[0]).isdisjoint(batches[1]))
+        self.assertEqual((await recall.index_status())["pending"], 14)
+
     async def test_dream_background_resume_requires_new_user_activity(self):
         from datetime import datetime, timedelta, timezone
         from unittest.mock import AsyncMock, patch

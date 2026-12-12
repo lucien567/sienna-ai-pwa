@@ -18,6 +18,8 @@ from server.space_context import SpaceContinuity
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
     async def test_dream_requires_normal_provider_finish_even_with_closed_tags(self):
+        from server.model_calls import call_scope
+
         text = '<dream>{"title":"海边","body":"我走到了海边。"}</dream>'
         for provider, reasons in (
             ("openai_compatible", ("stop", "length", None)),
@@ -30,23 +32,32 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
 
                     async def request(*_, **__):
                         if provider == "anthropic_compatible":
-                            return {"stop_reason": reason, "content": [{"type": "text", "text": text}]}
-                        return {"choices": [{"finish_reason": reason, "message": {"content": text}}]}
+                            return {"stop_reason": reason, "content": [{"type": "text", "text": text}],
+                                    "usage": {"input_tokens": 7}}
+                        return {"choices": [{"finish_reason": reason, "message": {"content": text}}],
+                                "usage": {"prompt_tokens": 7}}
 
                     async def process(*_):
                         return {"subtype": "success", "is_error": False, "stop_reason": reason,
-                                "result": text, "session_id": "mock"}
+                                "result": text, "session_id": "mock", "usage": {"input_tokens": 7}}
 
-                    executor = LocalExecutor(ChatStorage(root / "test.db"), root / "providers.json", {
+                    storage = ChatStorage(root / "test.db")
+                    executor = LocalExecutor(storage, root / "providers.json", {
                         provider: {"base_url": "https://mock.test/v1", "api_key": "test", "model": "mock"},
                     }, request=request, run_process=process)
                     job = {"provider_id": provider, "_summary_only": True, "_organizer_only": True,
                            "_dream_only": True, "text": "dream"}
-                    if reason in {"stop", "end_turn"}:
-                        self.assertEqual((await executor.execute(job))["text"], text)
-                    else:
-                        with self.assertRaises(ProviderError):
-                            await executor.execute(job)
+                    complete = reason in {"stop", "end_turn"}
+                    with call_scope("dream_manual"):
+                        if complete:
+                            self.assertEqual((await executor.execute(job))["text"], text)
+                        else:
+                            with self.assertRaises(ProviderError):
+                                await executor.execute(job)
+                    with storage._database() as db:
+                        attempts = db.execute("SELECT status, input_tokens FROM model_call_attempts").fetchall()
+                    self.assertEqual([tuple(row) for row in attempts],
+                                     [("succeeded" if complete else "failed", 7)])
 
     async def test_tool_fallback_records_the_completed_api_request(self):
         for provider in ("openai_compatible", "anthropic_compatible"):

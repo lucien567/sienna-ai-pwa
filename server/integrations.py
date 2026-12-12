@@ -1822,6 +1822,7 @@ class LocalExecutor:
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
+        dream_only = job.get("_dream_only") is True
         endpoint = (
             base if base.endswith("/messages") else f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
         ) if anthropic else (
@@ -1927,6 +1928,15 @@ class LocalExecutor:
                     usage = normalize_usage(raw, anthropic=anthropic)
                     if isinstance(response, dict) and response.get("error"):
                         raise UpstreamModelError(response["error"])
+                    if dream_only:
+                        if anthropic:
+                            complete = response.get("stop_reason") in ("end_turn", "stop_sequence")
+                        else:
+                            choices = response.get("choices")
+                            first = choices[0] if isinstance(choices, list) and choices else None
+                            complete = isinstance(first, dict) and first.get("finish_reason") == "stop"
+                        if not complete:
+                            raise ProviderError("梦境模型未正常结束")
                     attempt.response()
                     completed_request = request_body
                     return response
@@ -1941,7 +1951,7 @@ class LocalExecutor:
             job.get("_organizer_only") or job.get("_dream_only")
         )
         callback = job.get("_reply_delta_observer")
-        streaming = config.get("stream_enabled") is True and (callable(callback) or summary_request)
+        streaming = not dream_only and config.get("stream_enabled") is True and (callable(callback) or summary_request)
         on_delta = None
         if streaming and callable(callback):
             loop = asyncio.get_running_loop()
@@ -1979,7 +1989,6 @@ class LocalExecutor:
                 "text": reply, "thread_id": thread_id,
                 "usage": accumulate_usage(usage_calls),
             }
-        dream_only = job.get("_dream_only") is True
         if native_result is None:
             try:
                 request_options = {"timeout": 75, "drain_on_cancel": True} if dream_only else {"timeout": 120}
@@ -1999,8 +2008,6 @@ class LocalExecutor:
             except (URLError, OSError) as error:
                 raise _connection_error(error) from error
         if anthropic:
-            if dream_only and result.get("stop_reason") not in ("end_turn", "stop_sequence"):
-                raise ProviderError("梦境模型未正常结束")
             content = result.get("content")
             reply = "\n".join(
                 str(item.get("text")) for item in content or []
@@ -2009,8 +2016,6 @@ class LocalExecutor:
         else:
             choices = result.get("choices")
             first = choices[0] if isinstance(choices, list) and choices else {}
-            if dream_only and (not isinstance(first, dict) or first.get("finish_reason") != "stop"):
-                raise ProviderError("梦境模型未正常结束")
             message = first.get("message") if isinstance(first, dict) else {}
             reply = str(message.get("content") or "") if isinstance(message, dict) else ""
         if callable(job.get("_action_call_observer")):

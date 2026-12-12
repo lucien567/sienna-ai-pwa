@@ -18,6 +18,7 @@ from server.drives import DriveEngine, active_moods
 
 
 _LOG = logging.getLogger(__name__)
+_WORKER_POLL_SECONDS = 15
 _PREVIOUS_DEFAULT_ORGANIZER_RULES = (
     "保留可长期复用的重要经历、双方明确表达的偏好、变化及真实原话。"
     "保留发生背景和时间，区分亲历、转述、猜测和讨论方案。"
@@ -111,6 +112,7 @@ class MemoryOrganizer:
 
     async def _worker(self) -> None:
         last_thought_tick = -60.0
+        next_index_tick = 0.0
         while True:
             self._event.clear()
             try:
@@ -132,7 +134,9 @@ class MemoryOrganizer:
                             await self.action_service.tick()
                         except Exception as error:
                             _LOG.warning("Inner action scheduler failed: %s", type(error).__name__)
-                if self.refresh_index:
+                if self.refresh_index and monotonic() >= next_index_tick:
+                    # Chat and settings wakes can arrive faster than the maintenance poll.
+                    next_index_tick = monotonic() + _WORKER_POLL_SECONDS
                     try:
                         await self.refresh_index()
                     except Exception as error:
@@ -151,8 +155,10 @@ class MemoryOrganizer:
                     continue
             except Exception as error:
                 _LOG.warning("Memory organizer scheduler failed: %s", type(error).__name__)
+            until_index = next_index_tick - monotonic()
+            timeout = min(_WORKER_POLL_SECONDS, until_index) if until_index > 0 else _WORKER_POLL_SECONDS
             with suppress(TimeoutError):
-                await asyncio.wait_for(self._event.wait(), timeout=15)
+                await asyncio.wait_for(self._event.wait(), timeout=timeout)
 
     def _evidence(self, reply: dict) -> list[dict]:
         return [
