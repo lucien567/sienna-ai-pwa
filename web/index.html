@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="3390031352315762264">
+  <meta name="sienna-frontend" content="17484625741252390019">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=3390031352315762264">
+  <link rel="manifest" href="manifest.webmanifest?v=17484625741252390019">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=3390031352315762264">
+  <link rel="stylesheet" href="app.css?v=17484625741252390019">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -248,27 +248,33 @@
         </section>
         <section class="settings-section model-settings hidden" data-settings-category="model">
           <h2>模型管理</h2>
-          <div class="memory-tabs" data-cp-group aria-label="模型用途">
+          <div class="model-mode-pills" aria-label="模型管理方式">
+            <button type="button" data-model-mode="use" aria-pressed="true">模型使用</button>
+            <button type="button" data-model-mode="manage" aria-pressed="false">服务商管理</button>
+          </div>
+          <div id="modelUseKinds" class="memory-tabs" data-cp-group aria-label="模型用途">
             <button data-model-kind="llm" type="button" aria-pressed="true">对话模型</button>
             <button data-model-kind="embedding" type="button" aria-pressed="false">向量模型</button>
             <button data-model-kind="reranker" type="button" aria-pressed="false">重排模型</button>
           </div>
-          <div class="model-manager-panel">
+          <div id="modelUsePanel" class="model-manager-panel">
             <h3 id="modelCurrentTitle">当前对话使用</h3>
             <div id="modelCurrentSummary" class="model-current-summary" aria-live="polite"></div>
             <button id="disableRecallModel" class="secondary-button hidden" type="button">停用此用途模型</button>
+            <button id="chooseChatModel" class="secondary-button" type="button">选择对话模型</button>
             <p id="modelSelectionStatus" class="muted" role="status"></p>
           </div>
           <div class="model-manager-panel">
             <details id="modelProfilesDrawer" class="model-config-drawer" open>
-              <summary><strong>已保存模型与连接</strong><small id="modelProfileCount"></small></summary>
+              <summary><strong id="modelProfilesTitle">可用模型</strong><small id="modelProfileCount"></small></summary>
               <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新建 API 连接</button></div>
               <div id="modelSavedProfiles"></div>
             </details>
           </div>
-          <div class="model-manager-panel">
+          <div id="modelEditorPanel" class="model-manager-panel hidden">
             <details id="modelEditDrawer" class="model-config-drawer">
               <summary><strong id="modelEditTitle">编辑模型</strong></summary>
+              <button id="modelEditorBack" type="button" class="secondary-button">返回连接列表</button>
               <form id="settingsForm" autocomplete="off">
               <label id="settingsProviderRow">接入协议<select id="settingsProvider"></select></label>
               <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
@@ -295,15 +301,17 @@
                 <div id="modelConnectionInfo" class="muted"></div>
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
-                <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
-                <label>模型用途（可纠正旧分类）<select id="apiModelKind">
+                <label>模型用途<select id="apiModelKind">
                   <option value="llm">对话、摘要和自动整理</option>
                   <option value="embedding">向量检索</option>
                   <option value="reranker">重排</option>
                 </select></label>
+                <details class="model-config-drawer model-extra-settings"><summary>更多模型选项</summary>
+                <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
                 <label>用途备注<input id="apiModelPurpose" maxlength="200"></label>
                 <label class="privacy-confirm pill-switch-row"><input id="visionEnabled" type="checkbox" class="pill-switch" role="switch"><span>支持图片输入</span></label>
                 <label class="privacy-confirm pill-switch-row"><input id="apiStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
+                </details>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
                   <button id="saveSettings" class="secondary-button" type="submit" formnovalidate>保存模型配置</button>
@@ -487,46 +495,56 @@
           <p id="recentMemoryStatus" class="muted" role="status"></p>
           <div id="recentMemoryList" class="memory-list"></div>
         </section>
-        <section class="memory-panel hidden" data-memory-page="organizer">
-          <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
-          <form id="memoryOrganizerForm" autocomplete="off">
-            <fieldset disabled>
-              <label class="pill-switch-row"><span>达到阈值后自动整理（每天最多一次）</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
-              <label>待整理内容的 Token 阈值 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" value="8000" required></label>
-              <label>整理模型 <select name="route"></select></label>
-              <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
-              <button class="secondary-button" type="submit">保存设置</button>
-            </fieldset>
-            <p class="muted" role="status" id="memoryOrganizerStatus"></p>
-          </form>
+        <section class="memory-panel hidden organizer-workspace" data-memory-page="organizer">
           <form id="conversationOrganizerForm" autocomplete="off">
-            <h2>会话整理</h2>
-            <label>会话 <select name="conversation" disabled></select></label>
-            <progress id="conversationOrganizerProgress" max="8000" value="0" aria-label="待整理 Token 进度"></progress>
-            <p id="conversationOrganizerProgressText" class="muted" role="status"></p>
-            <fieldset disabled>
-              <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
-              <div class="conversation-organizer-actions">
-                <button class="secondary-button" type="submit">保存要求</button>
-                <button class="secondary-button" type="button" name="run">整理一批</button>
-              </div>
-              <div class="conversation-organizer-record-head"><strong>整理记录</strong><button class="secondary-button" type="button" name="refresh">刷新记录</button></div>
-            </fieldset>
-            <p class="muted" role="status" id="conversationOrganizerStatus"></p>
-            <ul id="memoryOrganizerRuns"></ul>
+            <label>当前会话 <select name="conversation" disabled></select></label>
+            <div class="organizer-focus">
+              <strong>待整理内容</strong>
+              <p id="conversationOrganizerProgressText" class="muted" role="status"></p>
+              <progress id="conversationOrganizerProgress" max="8000" value="0" aria-label="待整理 Token 进度"></progress>
+              <fieldset disabled>
+                <button class="primary-button organizer-run" type="button" name="run">立即整理一批</button>
+                <p class="muted" role="status" id="conversationOrganizerStatus"></p>
+                <details class="organizer-fold">
+                  <summary>会话整理要求</summary>
+                  <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
+                  <button class="secondary-button" type="submit">保存要求</button>
+                </details>
+                <details class="organizer-fold">
+                  <summary>整理记录</summary>
+                  <button class="secondary-button" type="button" name="refresh">刷新记录</button>
+                  <ul id="memoryOrganizerRuns"></ul>
+                </details>
+              </fieldset>
+            </div>
           </form>
-          <section class="mind-paper" id="memoryCatchupPanel">
-            <h3>历史补整理</h3>
+          <details class="organizer-fold">
+            <summary>整理设置</summary>
+            <form id="memoryOrganizerForm" autocomplete="off">
+              <fieldset disabled>
+                <label class="pill-switch-row"><span>达到阈值后自动整理（每天最多一次）</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
+                <label>待整理内容的 Token 阈值 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" value="8000" required></label>
+                <label>整理模型 <select name="route"></select></label>
+                <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
+                <button class="secondary-button" type="submit">保存设置</button>
+              </fieldset>
+              <button class="secondary-button" type="button" data-memory-connections="llm">管理模型连接</button>
+              <p class="muted" role="status" id="memoryOrganizerStatus"></p>
+            </form>
+          </details>
+          <details class="organizer-fold" id="memoryCatchupPanel">
+            <summary>历史补整理</summary>
             <p class="mind-caption">补记旧会话中尚未整理的互动。每次手动处理一批。</p>
-            <label class="mind-field"><span>会话范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
+            <label class="mind-field"><span>处理范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
             <progress id="catchupProgress" max="1" value="0" aria-label="历史补整理进度"></progress>
             <p id="catchupStatus" class="mind-caption" role="status"></p>
             <div class="mind-inline">
               <button id="catchupStart" class="secondary-button" type="button">纳入待整理</button>
-              <button id="catchupRun" class="secondary-button" type="button">整理一批</button>
+              <button id="catchupRun" class="primary-button" type="button">整理一批</button>
               <button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button>
             </div>
-          </section>
+          </details>
+          <button class="secondary-button organizer-library" type="button" data-memory-target="library" data-mind-type="">查看记忆库 ›</button>
         </section>
         <section class="memory-panel hidden" data-memory-page="recall">
           <details class="memory-panel-group">
@@ -954,8 +972,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=3390031352315762264" defer></script>
-  <script src="caramel-home.js?v=3390031352315762264" defer></script>
-  <script type="module" src="app.js?v=3390031352315762264"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=17484625741252390019" defer></script>
+  <script src="caramel-home.js?v=17484625741252390019" defer></script>
+  <script type="module" src="app.js?v=17484625741252390019"></script>
 </body>
 </html>

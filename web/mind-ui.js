@@ -12,7 +12,7 @@ export function createMindUI({
  api, headers, formatTime, openLibrary, reloadLibrary, openPage,
  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 }){
- let registry=null, category="",layer="",section="drives",seq=0,overviewSeq=0,thoughtsSeq=0;
+ let registry=null, category="",layer="",section="drives",seq=0,overviewSeq=0,thoughtsSeq=0,actionSection="intents";
  const label=k=>registry?.drives?.[k]?.label||registry?.moods?.[k]?.label||registry?.actions?.[k]?.label||names[k]||k||"想";
  async function request(path,method="GET",body){const r=await fetch(api+"/app/"+path,{method,cache:"no-store",headers:{...headers(),"Content-Type":"application/json"},...(body===undefined?{}:{body:JSON.stringify(body)})});const data=await r.json();if(!r.ok)throw Error(typeof data.detail==="string"?data.detail:data.error||"请求失败");return data;}
  const center=(path,method="GET",body)=>request("memory-center/"+path,method,body);
@@ -70,8 +70,9 @@ export function createMindUI({
   const d=el("details","mind-action-entry");d.dataset.kind=actionKind(status);
   const s=el("summary","mind-action-summary"),h=el("div","mind-action-heading");
   h.append(el("strong","",title),el("span","mind-action-state",actionStates[status]||label(status)));
-  s.append(h,el("span","mind-action-meta",meta));d.append(s);
+  s.append(h,el("span","mind-action-meta mind-action-summary-meta",meta));d.append(s);
   const content=el("div","mind-action-detail");
+  if(meta)content.append(el("p","mind-caption",meta));
   if(body)content.append(el("div","mind-body",body));
   if(fill)fill(content);
   d.append(content);return d;
@@ -115,7 +116,9 @@ export function createMindUI({
   const filters=el("div","mind-action-filters"),list=el("div","mind-action-list"),expanded=new Map();
   filters.setAttribute("role","group");filters.setAttribute("aria-label","行动状态筛选");
   const filterButtons=[["all","全部"],["success","完成"],["pending","待处理"],["failed","失败"],["neutral","未行动等"]].map(([v,title])=>{const b=button(title,()=>{actionFilter=v;render();},"mind-action-filter");b.dataset.kind=v;return b;});
-  filters.append(...filterButtons);root.replaceChildren(controls,filters,list);
+  const categories=el("div","mind-action-categories");categories.setAttribute("role","group");categories.setAttribute("aria-label","行动记录分类");
+  const categoryButtons=sections.map(([v,title])=>{const b=button(title,()=>{actionSection=v;render();},"mind-action-category");b.dataset.section=v;return b;});
+  categories.append(...categoryButtons);filters.append(...filterButtons);root.replaceChildren(controls,categories,filters,list);
   function makeEntry(x,type){
    if(type==="intents")return actionEntry("#"+x.id+" · "+label(x.action),[x.reason,x.topic,x.result].filter(Boolean).join("\n"),formatTime(x.created_at),x.status,content=>{
     content.append(el("p","mind-caption","到期 "+formatTime(x.expires_at)));
@@ -129,7 +132,7 @@ export function createMindUI({
     if(x.response_excerpt)content.append(el("pre","memory-text",x.response_excerpt));
    });
    const entry=actionEntry(type==="notes"?"随记":label(x.action),type==="notes"?x.body:receiptText(x),formatTime(x.created_at),"succeeded");
-   if(type==="notes")entry.open=true;return entry;
+   return entry;
   }
   function appendRows(parent,rows,type,dateField){
    for(let i=0;i<rows.length;){
@@ -146,9 +149,11 @@ export function createMindUI({
    }
   }
   function render(){
+   categoryButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.section===actionSection)));
    filterButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===actionFilter)));list.replaceChildren();
    const today=dayLabel(new Date());
    for(const [type,title,dateField] of sections){
+    if(type!==actionSection)continue;
     const rows=(records[type]||[]).filter(x=>actionFilter==="all"||actionKind(actionStatus(x,type))===actionFilter);
     if(!rows.length&&actionFilter!=="all")continue;
     const area=el("section","mind-action-section");area.append(el("h3","mind-action-section-title",title+" · "+rows.length));
@@ -186,7 +191,7 @@ export function createMindUI({
  function edit(obj,k,path,render){const v=obj[k],parent=path.at(-1),name=label(k);
   if(Array.isArray(v)){const d=el("details","mind-config-section");d.append(el("summary","",name+" · "+v.length));if(HELP[k])d.append(el("p","mind-field-help",HELP[k]));if(k==="hooks"){for(let i=0;i<v.length;i++){const c=el("div","mind-card");for(const a of Object.keys(v[i]))c.append(edit(v[i],a,[...path,k],render));c.append(button("移除规则",()=>{v.splice(i,1);render();}));d.append(c);}d.append(button("新增 Hook",()=>{v.push({id:"hook_"+Date.now(),enabled:true,type:"state",drive:"*",threshold:.6,action:"auto",hour:12,minute:0,event:"reply",silence_minutes:180,delay_minutes:0,expires_minutes:60,cooldown_minutes:30});render();}));return d;}
    const choices=k==="links"?[...Object.keys(registry?.drives||{}),"fatigue"]:k==="enabled_actions"?["write","recall"]:[];
-   for(const a of choices){const n=el("input");n.type="checkbox";n.checked=v.includes(a);n.addEventListener("change",()=>{const i=v.indexOf(a);if(n.checked&&i<0)v.push(a);else if(!n.checked&&i>=0)v.splice(i,1);if(k==="links"){if(obj.fallback&&!v.includes(obj.fallback))obj.fallback=null;render();}});d.append(field(label(a),n));}return d;}
+   const pills=el("div","mind-choice-pills");for(const a of choices){const n=button(label(a),()=>{const i=v.indexOf(a);if(i<0)v.push(a);else v.splice(i,1);n.setAttribute("aria-pressed",String(v.includes(a)));if(k==="links"){if(obj.fallback&&!v.includes(obj.fallback))obj.fallback=null;render();}},"mind-choice-pill");n.setAttribute("aria-pressed",String(v.includes(a)));pills.append(n);}d.append(pills);return d;}
   if(v&&typeof v==="object"){const d=el("details","mind-config-section");d.append(el("summary","",name));if(HELP[k])d.append(el("p","mind-field-help",HELP[k]));const rootMap=path.length===0&&["drives","moods","actions"].includes(k),map=["cross","thought_links","fatigue_links","themes","satisfy","inhibit","stimulate"].includes(k)||["cross","thought_links"].includes(parent);
    for(const a of Object.keys(v)){d.append(edit(v,a,[...path,k],render));if(map&&!rootMap)d.append(button("解除 "+label(a),()=>{delete v[a];render();}));}
    if(rootMap){const id=el("input"),title=el("input"),row=el("div","mind-field");id.placeholder="英文标识";title.placeholder="显示名称";row.append(id,title,button("添加",()=>{const a=id.value.trim();if(!/^[a-z][a-z0-9_]{0,31}$/.test(a)||a in v||!title.value.trim()){id.setCustomValidity("请输入未使用的英文标识及名称");id.reportValidity();return;}const b={label:title.value.trim()};v[a]=k==="drives"?{...b,enabled:true,initial:.2,growth:0,retreat:.05,freeze:false,thought_rate:.03}:k==="moods"?{...b,enabled:true,color:"#a9bdcc",hot:false,links:[],fallback:null,stimulus:.03}:{...b,satisfy:{},inhibit:{},stimulate:{}};render();}));d.append(row);}
@@ -231,5 +236,7 @@ export function createMindUI({
    } catch(e) { notice=e.message; }
    render();
   }));if(selected==="dreams")row.append(button("手动生成梦境",async e=>{e.currentTarget.disabled=true;status.textContent="正在生成…";try{const r=await center("dreams/generate","POST");notice=r.status==="succeeded"?"梦境已保存":"未完成："+r.status;}catch(e){notice=e.message;}render();}));area.append(row,status);[...area.querySelectorAll("details")].forEach((d,i)=>{if(opened[i])d.open=true;});}render();}catch(e){area.replaceChildren(el("p","mind-caption",e.message));}}
- return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryTabs,setCategory,loadRegistry,label,dayLabel,moodColor,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};
+ function navigationState(){return {category,layer,section,actionSection,actionFilter};}
+ function restoreNavigationState(s){if(!s)return;category=s.category??category;layer=s.layer??layer;section=s.section??section;actionSection=s.actionSection??actionSection;actionFilter=s.actionFilter??actionFilter;}
+ return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryTabs,setCategory,loadRegistry,label,dayLabel,moodColor,navigationState,restoreNavigationState,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};
 }

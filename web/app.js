@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "3390031352315762264";
-import { createSummaryUi } from "./summary-ui.js?v=3390031352315762264";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3390031352315762264";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=3390031352315762264";
-import { createReadingRoom } from "./reading.js?v=3390031352315762264";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3390031352315762264";
-import { createVoiceSettings } from "./voice-settings.js?v=3390031352315762264";
-import { installSelectSheet } from "./select-sheet.js?v=3390031352315762264";
+const FRONTEND_BUILD = "17484625741252390019";
+import { createSummaryUi } from "./summary-ui.js?v=17484625741252390019";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17484625741252390019";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17484625741252390019";
+import { createReadingRoom } from "./reading.js?v=17484625741252390019";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17484625741252390019";
+import { createVoiceSettings } from "./voice-settings.js?v=17484625741252390019";
+import { installSelectSheet } from "./select-sheet.js?v=17484625741252390019";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -334,10 +334,59 @@ function currentView() {
 
 let renderedView = null;
 const viewTrail = [];
-function showView() {
-  const active = currentView();
+let restoringNavigation=false, fallbackNavigation=false, renderedNavigationKey="", lastHomeEntry=null, navigationCounter=0;
+function currentHomeEntry(){
+  const entry=window.history.state?.siennaPage;return entry?.view===currentView()?entry:null;
+}
+function captureHomePage(view=currentView()){
+  const page={view};
+  if(view==="settings")Object.assign(page,{category:activeSettingsCategory,kind:modelManagerKind,mode:modelManagerMode,returnView:settingsReturnView});
+  if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
+    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView});
+  return page;
+}
+function rememberHomeEntry(){
+  const prior=currentHomeEntry();
+  const entry={...captureHomePage(),depth:prior?.depth??0,key:prior?.key??"root-"+(++navigationCounter)};
+  window.history.replaceState({...window.history.state,siennaPage:entry},"");
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function pushHomeEntry(page){
+  const prior=rememberHomeEntry();
+  const entry={...page,depth:fallbackNavigation?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
+  if(fallbackNavigation)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
+  else window.history.pushState({siennaPage:entry},"","#/"+page.view);
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function navigateSubpage(page){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page);}
+function closeTopHomeDialog(){
+  const dialog=[...document.querySelectorAll("dialog[open]")].filter(d=>!d.classList.contains("dialog-closing")).at(-1);
+  if(!dialog)return false;
+  if(dialog===settingsDrawer||dialog===conversationDialog)closeDrawer(dialog,false);
+  else dialog.close();
+  return true;
+}
+function navigationBack(fallback){
+  if(closeTopHomeDialog())return;
   settleSurfaceTransition();
-  const previous = renderedView;
+  const entry=currentHomeEntry();
+  if(entry?.depth>0){rememberHomeEntry();window.history.back();return;}
+  fallbackNavigation=true;
+  try{fallback?.();}finally{fallbackNavigation=false;}
+}
+function onHomeHistoryChange(event){
+  const entry=currentHomeEntry();
+  if(entry?.key===renderedNavigationKey&&renderedView===currentView())return;
+  if(event.type==="popstate"&&lastHomeEntry&&renderedView&&closeTopHomeDialog()){
+    window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
+  }
+  showView();
+}
+function showView() {
+  const active=currentView();
+  settleSurfaceTransition();
+  const entry=currentHomeEntry();
+  const previous=renderedView;
   const index = viewTrail.lastIndexOf(active);
   const direction = index >= 0 && active !== previous ? "back" : "forward";
   const update = () => {
@@ -345,13 +394,17 @@ function showView() {
     renderedView = active;
     if(index >= 0)viewTrail.splice(index+1);
     else viewTrail.push(active);
-    renderActiveView(active);
+    if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
+    restoringNavigation=true;
+    try{renderActiveView(active,entry);}finally{restoringNavigation=false;}
+    if(!entry)rememberHomeEntry();
+    else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
   };
   if(previous && previous!==active && !app.classList.contains("hidden")){
     transitionSurface(update,{direction,target:views[active]});
   }else update();
 }
-function renderActiveView(active) {
+function renderActiveView(active,entry=null) {
   if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
@@ -362,10 +415,19 @@ function renderActiveView(active) {
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") {
-    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
+    if(versionEntry&&!versionEntryOpened){versionEntryOpened=true;showSettingsCategory("updates");}
+    else if(entry){modelManagerKind=entry.kind||"llm";modelManagerMode=entry.mode||"use";settingsReturnView=entry.returnView||"home";showSettingsCategory(entry.category||"");}
     loadSettings();
   }
-  if (active === "memory") showMemoryPage(memoryPage, {animate:false, refresh:true});
+  if(active==="memory"){
+    if(entry){
+      memoryReturnView=entry.returnView||"home";mind.restoreNavigationState(entry.mind);
+      if(entry.query!==undefined)librarySearch.elements.query.value=entry.query;
+      organizerReturnSelection=entry.organizerConversation||"";
+      memoryPage=entry.page||"overview";
+    }
+    showMemoryPage(memoryPage,{animate:false,refresh:true});
+  }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
@@ -395,32 +457,25 @@ function restoreFunctionDrawer() {
   drawerFunctionOrigin = "";
   showSettingsDrawer();
 }
-function returnFromDrawerFunction(target) {
-  if (drawerFunctionOrigin === target) {
-    window.history.back();
-  } else {
-    go(target);
-  }
+function returnFromDrawerFunction(target){navigationBack(()=>go(target||"home"));}
+function go(view,detail={}){
+  settleSurfaceTransition();
+  if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
+  const page={view,...detail};
+  if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
+  pushHomeEntry(page);showView();
 }
-function go(view) {
-  location.hash = `#/${view}`;
-}
+function openSettings(returnView,category=""){go("settings",{category,returnView,kind:modelManagerKind,mode:"use"});}
 
-function openSettings(returnView, category = "") {
-  settingsReturnView = returnView;
-  showSettingsCategory(category);
-  go("settings");
-}
-
-let memoryReturnView = "settings";
+let memoryReturnView = "home";
 function openMemoryCenter(page = "overview") {
   const from = currentView();
-  if (from !== "memory" && !(from === "settings" && settingsReturnView === "memory")) memoryReturnView = from;
-  if (from === "memory") showMemoryPage(page);
-  else { memoryPage=page; go("memory"); }
+  if(from==="memory")showMemoryPage(page);
+  else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3390031352315762264";
+import { createMindUI } from "./mind-ui.js?v=17484625741252390019";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1581,6 +1636,11 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
   const content=view.querySelector(".memory-content");
   const key=memoryPageKey(page,category??mind.category);
   const previous=renderedMemoryPage;
+  if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
+    const state=mind.navigationState();
+    if(category!==undefined&&category!==state.category){state.category=category;state.layer="";}
+    navigateSubpage({...captureHomePage("memory"),page,mind:state,query:query??(category!==undefined&&category!==mind.category?"":librarySearch.elements.query.value)});
+  }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
   const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
   const newTab=key.startsWith("library:")?key.slice(8):key;
@@ -2181,6 +2241,18 @@ chatBubbleStyleSelect.addEventListener("change", () => {
 let modelSheetSignature = null;
 let localCliStatus = null;
 let modelManagerKind = "llm";
+let modelManagerMode="use";
+function setModelManagerMode(mode,refresh=true){
+  modelManagerMode=mode==="manage"?"manage":"use";
+  const manage=modelManagerMode==="manage";
+  document.querySelectorAll("[data-model-mode]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.modelMode===modelManagerMode)));
+  for(const id of ["modelUseKinds","modelUsePanel"])document.querySelector("#"+id).classList.toggle("hidden",manage);
+  document.querySelector("#modelEditorPanel").classList.toggle("hidden",!manage);
+  document.querySelector("#modelNewConfig").classList.toggle("hidden",!manage);
+  document.querySelector("#modelProfilesTitle").textContent=manage?"已保存的服务商与连接":"可用模型";
+  document.querySelector("#chooseChatModel").classList.toggle("hidden",modelManagerKind!=="llm");
+  if(refresh){document.querySelector("#modelProfilesDrawer").open=true;document.querySelector("#modelEditDrawer").open=false;renderModelConnectionOverview();}
+}
 let memoryRecallSettingsData = {};
 
 function localCliHint(provider) {
@@ -2472,6 +2544,7 @@ async function selectChatModel(item, button) {
   try {
     await switchChatProvider(item);
     renderModelSheet(document.querySelector("#modelSearch").value);
+    if(currentView()==="settings"&&activeSettingsCategory==="model")renderModelConnectionOverview();
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
   } finally {
@@ -2534,7 +2607,8 @@ function showSettingsCategory(category = "") {
   }
   if (category === "updates") loadMobileUpdates();
   if(currentView()==="settings")settleSurfaceTransition();
-  const previous = activeSettingsCategory;
+  const previous=activeSettingsCategory;
+  if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
   const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
@@ -2543,7 +2617,7 @@ function showSettingsCategory(category = "") {
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
     document.querySelectorAll("[data-settings-category]").forEach(section => {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category
-        || (section.id === "summaryModelSettings" && modelManagerKind !== "llm"));
+        || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
     document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
@@ -2642,7 +2716,8 @@ function renderModelConnectionOverview() {
   const recallProfile = recallConfig?.profiles?.find(item => item.id === currentRecall.profile_id);
   const recallModel = currentRecall?.model || recallProfile?.model;
   document.querySelector("#modelCurrentTitle").textContent = `当前${MODEL_KIND_LABELS[modelManagerKind]}使用`;
-  document.querySelector("#summaryModelSettings").classList.toggle("hidden", activeSettingsCategory !== "model" || modelManagerKind !== "llm");
+  document.querySelector("#summaryModelSettings").classList.toggle("hidden",activeSettingsCategory!=="model"||modelManagerKind!=="llm"||modelManagerMode!=="use");
+  setModelManagerMode(modelManagerMode,false);
   const disable = document.querySelector("#disableRecallModel");
   disable.classList.toggle("hidden", !currentRecall);
   disable.disabled = modelSwitchPending;
@@ -2677,7 +2752,7 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        if ((profile.model_kind || "llm") !== modelManagerKind) continue;
+        if(modelManagerMode==="use"&&(profile.model_kind||"llm")!==modelManagerKind)continue;
         const connectionId = id + ":" + (profile.connection_id || profile.id);
         connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
@@ -2686,7 +2761,7 @@ function renderModelConnectionOverview() {
           current: modelManagerKind === "llm" ? providerId === id && saved.active_profile_id === profile.id
             : currentRecall?.provider === id && recallProfile?.id === profile.id && (!currentRecall.model || currentRecall.model === profile.model) });
       }
-    } else if (modelManagerKind === "llm") {
+    } else if(modelManagerKind==="llm"||modelManagerMode==="manage"){
       const hint = localCliHint(id);
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
@@ -2697,7 +2772,7 @@ function renderModelConnectionOverview() {
   document.querySelector("#modelProfileCount").textContent = `${connections.size} 个 API 连接 · ${profiles.length} 个选项`;
   const groups = new Map();
   for (const profile of profiles) {
-    const selected = selectedProvider === profile.provider
+    const selected = modelManagerMode==="use"?profile.current:selectedProvider===profile.provider
       && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
         || selectedProfile === profile.id);
     const button = document.createElement("button");
@@ -2720,8 +2795,20 @@ function renderModelConnectionOverview() {
       status.textContent = "正在使用";
       button.append(status);
     }
-    button.addEventListener("click", () => {
-      if (settingsProvider.disabled) return;
+    button.addEventListener("click",async()=>{
+      if(settingsProvider.disabled||modelSwitchPending)return;
+      if(modelManagerMode==="use"){
+        if(profile.provider==="codex"){await openModelSheet();return;}
+        modelSwitchPending=true;button.disabled=true;
+        const status=document.querySelector("#modelSelectionStatus");
+        try{
+          const hint=localCliHint(profile.provider);if(hint)throw Error(hint);
+          if(modelManagerKind==="llm"){await switchChatProvider({provider_id:profile.provider,profile_id:profile.id});status.textContent="已切换，下一条回复生效";}
+          else await saveRecallModelSelection(modelManagerKind,{provider:profile.provider,profile_id:profile.id,model:""});
+        }catch(error){status.textContent=error.message;}
+        finally{modelSwitchPending=false;renderModelConnectionOverview();}
+        return;
+      }
       settingsProvider.value = profile.provider;
       showProviderFields(profile.id);
       settingsMessage.textContent = "";
@@ -2730,8 +2817,8 @@ function renderModelConnectionOverview() {
     });
     const groupId = profile.connectionId || "";
     if (!groups.has(groupId)) {
-      const group = document.createElement("section");
-      const heading = document.createElement("p");
+      const group=document.createElement(modelManagerMode==="manage"?"details":"section");group.className="model-connection-group";
+      const heading=document.createElement(modelManagerMode==="manage"?"summary":"p");
       heading.className = "muted";
       heading.textContent = connections.get(groupId) || "本机模型";
       const grid = document.createElement("div");
@@ -2750,7 +2837,7 @@ function renderModelConnectionOverview() {
   }
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
-  add.textContent = `＋ 添加${MODEL_KIND_LABELS[modelManagerKind]}模型`;
+  add.textContent="＋ 添加 API 连接或模型";
   add.setAttribute("aria-pressed", String(isNew));
   const selected = settingsData.find(item => item.provider_id === selectedProvider)
     ?.profiles?.find(profile => profile.id === selectedProfile);
@@ -3737,6 +3824,14 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", () => showProviderFields(""));
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelectorAll("[data-model-mode]").forEach(button=>button.addEventListener("click",()=>{
+  if(!settingsProvider.disabled&&!modelSwitchPending)setModelManagerMode(button.dataset.modelMode);
+}));
+document.querySelector("#chooseChatModel").addEventListener("click",openModelSheet);
+document.querySelector("#modelEditorBack").addEventListener("click",()=>{
+  document.querySelector("#modelEditDrawer").open=false;document.querySelector("#modelProfilesDrawer").open=true;
+  apiKey.value="";
+});
 document.querySelectorAll("[data-model-kind]").forEach(button => button.addEventListener("click", () => {
   if (settingsProvider.disabled || modelSwitchPending) return;
   modelManagerKind = button.dataset.modelKind;
@@ -4191,6 +4286,8 @@ document.querySelector("#disableRecallModel").addEventListener("click", async ()
 const memoryOrganizerForm = document.querySelector("#memoryOrganizerForm");
 const conversationOrganizerForm = document.querySelector("#conversationOrganizerForm");
 const organizerPath = "/app/settings/memory-organizer";
+let organizerReturnSelection = "", organizerPollTimer, organizerRequestSequence=0, catchupPollTimer;
+function organizerVisible() {return currentView()==="memory"&&memoryPage==="organizer"&&!document.hidden;}
 
 async function organizerRequest(path, method = "GET", body) {
   const response = await fetch(API + path, {
@@ -4223,7 +4320,8 @@ async function loadMemoryOrganizerSettings() {
     const items = availableChatModels();
     if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
     renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
-    const selected = picker.value;
+    const selected = organizerReturnSelection || picker.value || conversationId;
+    organizerReturnSelection = "";
     picker.replaceChildren(...conversations.map(row => new Option(row.title, row.id)));
     if (conversations.some(row => row.id === selected)) picker.value = selected;
     fieldset.disabled = false;
@@ -4260,6 +4358,9 @@ memoryOrganizerForm?.addEventListener("submit", async event => {
 });
 
 async function updateConversationOrganizer(method = "GET") {
+  clearTimeout(organizerPollTimer);
+  const polling=method==="POLL";
+  const sequence=++organizerRequestSequence;
   const fields = conversationOrganizerForm.elements;
   const fieldset = conversationOrganizerForm.querySelector("fieldset");
   const status = document.querySelector("#conversationOrganizerStatus");
@@ -4267,21 +4368,26 @@ async function updateConversationOrganizer(method = "GET") {
   const progressBar = document.querySelector("#conversationOrganizerProgress");
   const progressText = document.querySelector("#conversationOrganizerProgressText");
   const id = fields.conversation.value;
-  fieldset.disabled = true;
-  list.replaceChildren();
+  if(!polling)fieldset.disabled=true;
   if (!id) {
+    list.replaceChildren();
+    fields.conversation.disabled=false;
     progressText.textContent = "";
     progressBar.value = 0;
     status.textContent = "暂无可整理的会话";
     return;
   }
-  fields.conversation.disabled = true;
-  status.textContent = "处理中…";
+  if(!polling){fields.conversation.disabled=true;status.textContent="正在读取…";}
   const path = "/app/conversations/" + encodeURIComponent(id) + "/memory-organizer";
   try {
     if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
     if (method === "POST") await organizerRequest(path, method);
     const { instructions, runs, progress } = await organizerRequest(path);
+    if(sequence!==organizerRequestSequence||id!==fields.conversation.value)return;
+    const active=runs.find(run=>["queued","running"].includes(run.status));
+    fields.run.disabled=Boolean(active)||!progress.pending_turns;
+    fields.run.textContent=active?(active.status==="queued"?"已排队…":"正在整理…"):"立即整理一批";
+    list.replaceChildren();
     progressBar.max = progress.threshold_tokens;
     progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
     const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
@@ -4289,7 +4395,7 @@ async function updateConversationOrganizer(method = "GET") {
     const reminder = progress.automatic_attempt_used ? "今日已自动尝试，可手动整理"
       : manualReminder ? "已达阈值，可手动整理" : "";
     progressText.textContent = [pending, reminder].filter(Boolean).join(" · ");
-    if (method !== "POST") fields.instructions.value = instructions;
+    if(method==="GET"||method==="PUT")fields.instructions.value=instructions;
     const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {
       const item = document.createElement("li");
@@ -4299,13 +4405,20 @@ async function updateConversationOrganizer(method = "GET") {
       if (run.error) item.textContent += " · " + run.error;
       list.append(item);
     }
-    status.textContent = method === "PUT" ? "已保存" : method === "POST" ? "已提交整理请求" : runs.length ? "" : "暂无整理记录";
-  } catch (error) {
-    status.textContent = error.message;
-    if (method === "GET") fields.instructions.value = "";
+    const latest=runs[0];
+    status.textContent=active?(active.status==="queued"?"已提交，等待整理":"正在整理，进度自动更新"):
+      method==="PUT"?"已保存":latest?.status==="succeeded"?"最近整理完成 · "+latest.changed_count+" 条记忆变更":
+      latest?.status==="failed"?"最近整理失败 · "+(latest.error||"请手动重试"):
+      runs.length?"当前无运行任务":"暂无整理记录";
+    if(active&&organizerVisible())organizerPollTimer=setTimeout(()=>{
+      if(organizerVisible()&&sequence===organizerRequestSequence)void updateConversationOrganizer("POLL");
+    },1800);
+  } catch(error) {
+    if(sequence!==organizerRequestSequence)return;
+    status.textContent="读取或提交失败："+error.message;
+    fields.run.disabled=false;
   } finally {
-    fieldset.disabled = false;
-    fields.conversation.disabled = false;
+    if(sequence===organizerRequestSequence){fieldset.disabled=false;fields.conversation.disabled=false;}
   }
 }
 
@@ -4318,6 +4431,7 @@ conversationOrganizerForm?.addEventListener("submit", event => {
 });
 
 async function loadCatchupStatus(action = "") {
+  clearTimeout(catchupPollTimer);
   const status = document.querySelector("#catchupStatus");
   const scope = document.querySelector("#catchupScope");
   const progress = document.querySelector("#catchupProgress");
@@ -4331,9 +4445,11 @@ async function loadCatchupStatus(action = "") {
     progress.max = Math.max(1, data.total);
     progress.value = data.done;
     const state = { queued: "已排队", running: "正在整理一批" }[data.run_status];
-    const counts = `已整理 ${data.done} / ${data.total} 轮 · 未纳入 ${data.available} 轮`;
+    const counts = `全局已整理 ${data.done} / ${data.total} 轮 · 未纳入 ${data.available} 轮`;
     status.textContent = [state, counts, data.error].filter(Boolean).join(" · ");
-    run.disabled = data.running || !data.pending;
+    run.disabled=data.running||!data.pending;
+    run.textContent=data.running?"正在整理…":"整理一批";
+    if(data.running&&organizerVisible())catchupPollTimer=setTimeout(()=>{if(organizerVisible())void loadCatchupStatus();},2000);
   } catch (error) {
     status.textContent = error.message;
     run.disabled = false;
@@ -4749,7 +4865,7 @@ usagePeriod.addEventListener("change", loadUsageStats);
 usageModelFilter.addEventListener("change", loadUsageStats);
 usageSourceFilter?.addEventListener("change", loadUsageStats);
 usageConnectionFilter?.addEventListener("change", loadUsageStats);
-document.querySelector("#statsBack").addEventListener("click", () => go("settings"));
+document.querySelector("#statsBack").addEventListener("click",()=>navigationBack(()=>go("settings",{category:"advanced"})));
 const DRAWER_BACKDROP_OPACITY = .1;
 let drawerSettleTimer;
 let conversationListSignature = null;
@@ -6657,26 +6773,27 @@ pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => { closeConversationDrawer(false); go("chat"); });
 document.querySelector("#homeConversations").addEventListener("click", openConversations);
 document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
-document.querySelector("#backHome").addEventListener("click", () => go("home"));
+document.querySelector("#backHome").addEventListener("click",()=>navigationBack(()=>go("home")));
 document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
 document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
 document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
 document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
-document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (activeSettingsCategory === "updates") {
-    if (versionEntry) location.href = workroomBackUrl();
-    else { location.href = "/workroom/?tools=1&return=home"; }
-  } else if (activeSettingsCategory === "model" && settingsReturnView === "memory") {
-    returnFromDrawerFunction("memory");
-  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
-  else if (activeSettingsCategory) showSettingsCategory();
-  else returnFromDrawerFunction(settingsReturnView);
+document.querySelector("#settingsHome").addEventListener("click",()=>{
+  if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
+  if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){
+    document.querySelector("#modelEditorBack").click();return;
+  }
+  navigationBack(()=>{
+    if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
+    else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
+    else go(settingsReturnView||"home");
+  });
 });
-document.querySelector("#memoryBack").addEventListener("click", () => {
-  if (["index-breath", "index-history", "recall-test"].includes(memoryPage)) showMemoryPage("index", {direction:"back"});
-  else if (memoryPage !== "overview") showMemoryPage("overview", {direction:"back"});
-  else returnFromDrawerFunction(memoryReturnView);
-});
+document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
+  if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
+  else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
+  else go(memoryReturnView||"home");
+}));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
   button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")}));
 });
@@ -6690,9 +6807,9 @@ document.querySelectorAll("[data-memory-connections]").forEach(button => {
   });
 });
 document.querySelector("#readingReturn").addEventListener("click", event => {
-  if (!drawerFunctionOrigin) return;
+  if(!currentHomeEntry()?.depth&&!drawerFunctionOrigin)return;
   event.stopImmediatePropagation();
-  returnFromDrawerFunction(drawerFunctionOrigin);
+  navigationBack(()=>go(drawerFunctionOrigin||"home"));
 }, true);
 window.addEventListener("pageshow", restoreFunctionDrawer);
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
@@ -6723,10 +6840,8 @@ function bindSheetDrag(dialog, handle) {
 }
 bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
 installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
-window.addEventListener("hashchange", () => {
-  for (const dialog of [conversationDialog, settingsDrawer]) if (dialog.open) closeDrawer(dialog, false);
-  showView();
-});
+window.addEventListener("popstate",onHomeHistoryChange);
+window.addEventListener("hashchange",onHomeHistoryChange);
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
   followLatest = distanceFromBottom() <= SCROLL_THRESHOLD;

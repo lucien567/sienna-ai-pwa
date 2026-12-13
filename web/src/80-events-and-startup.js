@@ -283,26 +283,27 @@ pushButton.addEventListener("click", togglePush);
 document.querySelector("#enterChat").addEventListener("click", () => { closeConversationDrawer(false); go("chat"); });
 document.querySelector("#homeConversations").addEventListener("click", openConversations);
 document.querySelector("#homeFunctions").addEventListener("click", showSettingsDrawer);
-document.querySelector("#backHome").addEventListener("click", () => go("home"));
+document.querySelector("#backHome").addEventListener("click",()=>navigationBack(()=>go("home")));
 document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
 document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
 document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
 document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
-document.querySelector("#settingsHome").addEventListener("click", () => {
-  if (activeSettingsCategory === "updates") {
-    if (versionEntry) location.href = workroomBackUrl();
-    else { location.href = "/workroom/?tools=1&return=home"; }
-  } else if (activeSettingsCategory === "model" && settingsReturnView === "memory") {
-    returnFromDrawerFunction("memory");
-  } else if (["model", "voice"].includes(activeSettingsCategory)) showSettingsCategory("connections");
-  else if (activeSettingsCategory) showSettingsCategory();
-  else returnFromDrawerFunction(settingsReturnView);
+document.querySelector("#settingsHome").addEventListener("click",()=>{
+  if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
+  if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){
+    document.querySelector("#modelEditorBack").click();return;
+  }
+  navigationBack(()=>{
+    if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
+    else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
+    else go(settingsReturnView||"home");
+  });
 });
-document.querySelector("#memoryBack").addEventListener("click", () => {
-  if (["index-breath", "index-history", "recall-test"].includes(memoryPage)) showMemoryPage("index", {direction:"back"});
-  else if (memoryPage !== "overview") showMemoryPage("overview", {direction:"back"});
-  else returnFromDrawerFunction(memoryReturnView);
-});
+document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
+  if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
+  else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
+  else go(memoryReturnView||"home");
+}));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
   button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")}));
 });
@@ -316,9 +317,9 @@ document.querySelectorAll("[data-memory-connections]").forEach(button => {
   });
 });
 document.querySelector("#readingReturn").addEventListener("click", event => {
-  if (!drawerFunctionOrigin) return;
+  if(!currentHomeEntry()?.depth&&!drawerFunctionOrigin)return;
   event.stopImmediatePropagation();
-  returnFromDrawerFunction(drawerFunctionOrigin);
+  navigationBack(()=>go(drawerFunctionOrigin||"home"));
 }, true);
 window.addEventListener("pageshow", restoreFunctionDrawer);
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
@@ -349,10 +350,8 @@ function bindSheetDrag(dialog, handle) {
 }
 bindSheetDrag(modelSheet, document.querySelector("#modelSheetHandle"));
 installSelectSheet({ show: showSurfaceDialog, close: closeSurfaceDialog, reset: resetSurfaceDialog, bindDrag: bindSheetDrag });
-window.addEventListener("hashchange", () => {
-  for (const dialog of [conversationDialog, settingsDrawer]) if (dialog.open) closeDrawer(dialog, false);
-  showView();
-});
+window.addEventListener("popstate",onHomeHistoryChange);
+window.addEventListener("hashchange",onHomeHistoryChange);
 messages.addEventListener("scroll", () => {
   if (historyRendering) return;
   followLatest = distanceFromBottom() <= SCROLL_THRESHOLD;

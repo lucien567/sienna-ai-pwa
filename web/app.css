@@ -3217,3 +3217,46 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #memoryView .mind-action-detail .mind-caption{opacity:1}
 #memoryView .mind-action-detail pre{white-space:pre-wrap;overflow-wrap:anywhere;max-width:100%}
 #memoryView .mind-action-detail>.mind-action-entry{margin:5px 0}
+
+/* Mobile acceptance: reduce vertical stacking and unify pill choices. */
+#memoryView .organizer-workspace{display:grid;gap:10px;min-width:0}
+#memoryView .organizer-workspace.hidden{display:none}
+#memoryView .organizer-focus{display:grid;gap:9px;padding:12px;background:#e4ece6;border:1px solid #c6d7cb;border-radius:14px;min-width:0;color:#344d41}
+#memoryView .organizer-focus fieldset{display:grid;gap:8px;min-width:0;padding:0;border:0;margin:0}
+#memoryView .organizer-focus .organizer-run{width:100%;min-height:44px;border-radius:999px;background:#6f8975;color:#fff;border-color:#6f8975}
+#memoryView .organizer-focus p{margin:0}
+#memoryView .organizer-fold{min-width:0;max-width:100%;padding:10px 12px;background:#f6f4ef;border:1px solid #d8d1c5;border-radius:12px;color:var(--mind-ink)}
+#memoryView .organizer-fold summary{cursor:pointer;font-weight:600;overflow-wrap:anywhere}
+#memoryView .organizer-fold[open]>summary{margin-bottom:10px}
+#memoryView .organizer-workspace #memoryOrganizerRuns{padding:0 0 0 16px;font-size:.83rem;line-height:1.55}
+#memoryView .organizer-workspace #memoryOrganizerRuns li{padding:5px 0;overflow-wrap:anywhere}
+#memoryView .organizer-library{min-height:42px;border-radius:999px}
+#memoryView #mindActions,#memoryView #mindActions *{box-sizing:border-box;min-width:0}
+#memoryView #mindActions{max-width:100%;width:100%;overflow-wrap:anywhere}
+#memoryView .mind-action-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:0 0 8px}
+#memoryView .mind-action-category,.model-mode-pills button,.mind-choice-pill{min-height:38px;border:1px solid #b4c2c4;border-radius:999px;background:#edf0ed;color:#405b56;padding:6px 8px;font-size:.84rem;cursor:pointer}
+#memoryView .mind-action-category[aria-pressed="true"],.model-mode-pills button[aria-pressed="true"],.mind-choice-pill[aria-pressed="true"]{background:#718b80;border-color:#718b80;color:#fff}
+#memoryView .mind-action-control{padding:10px 12px;margin-bottom:9px;gap:4px}
+#memoryView .mind-action-filters{gap:4px;margin-bottom:8px}
+#memoryView .mind-action-filter{border-radius:999px;min-height:34px;padding:4px 8px;font-size:.78rem}
+#memoryView .mind-action-summary{padding:8px 10px;gap:2px}
+#memoryView .mind-action-entry{margin:5px 0}
+#memoryView .mind-action-summary-meta{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%}
+#memoryView .mind-action-detail :is(pre,.mind-body){max-width:100%;white-space:pre-wrap;overflow-wrap:anywhere}
+#memoryView .mind-choice-pills{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#memoryView .mind-choice-pill{min-height:36px;padding:5px 13px}
+.model-mode-pills{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.model-settings .model-manager-panel{min-width:0;max-width:100%;padding:12px}
+.model-settings .model-saved-profiles{display:grid;grid-template-columns:minmax(0,1fr);gap:6px}
+.model-settings .model-profile-card{min-height:0;padding:10px 12px;border-radius:12px;gap:3px}
+.model-settings .model-profile-card.selected{padding:9px 11px}
+.model-settings .model-profile-card strong,.model-settings .model-profile-card small,.model-settings .model-connection-group summary{overflow-wrap:anywhere}
+.model-settings .model-connection-group{margin:5px 0 9px;min-width:0}
+.model-settings .model-connection-group>summary{cursor:pointer;padding:9px 4px;color:#5c6f66;font-weight:600}
+.model-settings .model-extra-settings{margin:4px 0}
+.model-settings .model-form-actions button{min-width:0;white-space:normal}
+@media(max-width:480px){
+  #memoryView .mind-action-category{font-size:.76rem;padding-inline:2px}
+  #memoryView .mind-action-heading{font-size:.83rem}
+  .model-settings .model-current-summary{grid-template-columns:minmax(0,1fr)}
+}

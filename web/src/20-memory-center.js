@@ -1159,6 +1159,11 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
   const content=view.querySelector(".memory-content");
   const key=memoryPageKey(page,category??mind.category);
   const previous=renderedMemoryPage;
+  if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
+    const state=mind.navigationState();
+    if(category!==undefined&&category!==state.category){state.category=category;state.layer="";}
+    navigateSubpage({...captureHomePage("memory"),page,mind:state,query:query??(category!==undefined&&category!==mind.category?"":librarySearch.elements.query.value)});
+  }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
   const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
   const newTab=key.startsWith("library:")?key.slice(8):key;

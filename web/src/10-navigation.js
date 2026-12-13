@@ -193,10 +193,59 @@ function currentView() {
 
 let renderedView = null;
 const viewTrail = [];
-function showView() {
-  const active = currentView();
+let restoringNavigation=false, fallbackNavigation=false, renderedNavigationKey="", lastHomeEntry=null, navigationCounter=0;
+function currentHomeEntry(){
+  const entry=window.history.state?.siennaPage;return entry?.view===currentView()?entry:null;
+}
+function captureHomePage(view=currentView()){
+  const page={view};
+  if(view==="settings")Object.assign(page,{category:activeSettingsCategory,kind:modelManagerKind,mode:modelManagerMode,returnView:settingsReturnView});
+  if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
+    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView});
+  return page;
+}
+function rememberHomeEntry(){
+  const prior=currentHomeEntry();
+  const entry={...captureHomePage(),depth:prior?.depth??0,key:prior?.key??"root-"+(++navigationCounter)};
+  window.history.replaceState({...window.history.state,siennaPage:entry},"");
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function pushHomeEntry(page){
+  const prior=rememberHomeEntry();
+  const entry={...page,depth:fallbackNavigation?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
+  if(fallbackNavigation)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
+  else window.history.pushState({siennaPage:entry},"","#/"+page.view);
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function navigateSubpage(page){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page);}
+function closeTopHomeDialog(){
+  const dialog=[...document.querySelectorAll("dialog[open]")].filter(d=>!d.classList.contains("dialog-closing")).at(-1);
+  if(!dialog)return false;
+  if(dialog===settingsDrawer||dialog===conversationDialog)closeDrawer(dialog,false);
+  else dialog.close();
+  return true;
+}
+function navigationBack(fallback){
+  if(closeTopHomeDialog())return;
   settleSurfaceTransition();
-  const previous = renderedView;
+  const entry=currentHomeEntry();
+  if(entry?.depth>0){rememberHomeEntry();window.history.back();return;}
+  fallbackNavigation=true;
+  try{fallback?.();}finally{fallbackNavigation=false;}
+}
+function onHomeHistoryChange(event){
+  const entry=currentHomeEntry();
+  if(entry?.key===renderedNavigationKey&&renderedView===currentView())return;
+  if(event.type==="popstate"&&lastHomeEntry&&renderedView&&closeTopHomeDialog()){
+    window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
+  }
+  showView();
+}
+function showView() {
+  const active=currentView();
+  settleSurfaceTransition();
+  const entry=currentHomeEntry();
+  const previous=renderedView;
   const index = viewTrail.lastIndexOf(active);
   const direction = index >= 0 && active !== previous ? "back" : "forward";
   const update = () => {
@@ -204,13 +253,17 @@ function showView() {
     renderedView = active;
     if(index >= 0)viewTrail.splice(index+1);
     else viewTrail.push(active);
-    renderActiveView(active);
+    if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
+    restoringNavigation=true;
+    try{renderActiveView(active,entry);}finally{restoringNavigation=false;}
+    if(!entry)rememberHomeEntry();
+    else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
   };
   if(previous && previous!==active && !app.classList.contains("hidden")){
     transitionSurface(update,{direction,target:views[active]});
   }else update();
 }
-function renderActiveView(active) {
+function renderActiveView(active,entry=null) {
   if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
@@ -221,10 +274,19 @@ function renderActiveView(active) {
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") {
-    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
+    if(versionEntry&&!versionEntryOpened){versionEntryOpened=true;showSettingsCategory("updates");}
+    else if(entry){modelManagerKind=entry.kind||"llm";modelManagerMode=entry.mode||"use";settingsReturnView=entry.returnView||"home";showSettingsCategory(entry.category||"");}
     loadSettings();
   }
-  if (active === "memory") showMemoryPage(memoryPage, {animate:false, refresh:true});
+  if(active==="memory"){
+    if(entry){
+      memoryReturnView=entry.returnView||"home";mind.restoreNavigationState(entry.mind);
+      if(entry.query!==undefined)librarySearch.elements.query.value=entry.query;
+      organizerReturnSelection=entry.organizerConversation||"";
+      memoryPage=entry.page||"overview";
+    }
+    showMemoryPage(memoryPage,{animate:false,refresh:true});
+  }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
@@ -254,28 +316,21 @@ function restoreFunctionDrawer() {
   drawerFunctionOrigin = "";
   showSettingsDrawer();
 }
-function returnFromDrawerFunction(target) {
-  if (drawerFunctionOrigin === target) {
-    window.history.back();
-  } else {
-    go(target);
-  }
+function returnFromDrawerFunction(target){navigationBack(()=>go(target||"home"));}
+function go(view,detail={}){
+  settleSurfaceTransition();
+  if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
+  const page={view,...detail};
+  if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
+  pushHomeEntry(page);showView();
 }
-function go(view) {
-  location.hash = `#/${view}`;
-}
+function openSettings(returnView,category=""){go("settings",{category,returnView,kind:modelManagerKind,mode:"use"});}
 
-function openSettings(returnView, category = "") {
-  settingsReturnView = returnView;
-  showSettingsCategory(category);
-  go("settings");
-}
-
-let memoryReturnView = "settings";
+let memoryReturnView = "home";
 function openMemoryCenter(page = "overview") {
   const from = currentView();
-  if (from !== "memory" && !(from === "settings" && settingsReturnView === "memory")) memoryReturnView = from;
-  if (from === "memory") showMemoryPage(page);
-  else { memoryPage=page; go("memory"); }
+  if(from==="memory")showMemoryPage(page);
+  else go("memory",{page,returnView:from});
 }
 

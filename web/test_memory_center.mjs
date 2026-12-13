@@ -401,35 +401,26 @@ test("memory center opens one panel and loads only its associated data", () => {
   assert.equal(back.label, "返回记忆中心");
 });
 
-test("model management returns to the memory configuration it opened from", () => {
-  const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
-  const navigation = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
-  const handlers = events.slice(events.indexOf('document.querySelector("#settingsHome")'),
-    events.indexOf('document.querySelector("#readingReturn")'));
-  const navigate = navigation.slice(navigation.indexOf("function returnFromDrawerFunction"),
-    navigation.indexOf('let memoryReturnView'));
-  const callbacks = new Map();
-  const location = { hash: "#/memory" };
-  const context = {
-    location, drawerFunctionOrigin: "home", memoryPage: "recall", modelManagerKind: "llm",
-    document: {
-      querySelector: selector => ({ addEventListener: (_, handler) => callbacks.set(selector, handler) }),
-      querySelectorAll: selector => [{ dataset: { memoryConnections: "embedding" },
-        addEventListener: (_, handler) => callbacks.set(selector, handler) }],
-    },
-    showSettingsCategory(category) { context.activeSettingsCategory = category; },
-  };
-  vm.runInNewContext(navigate + handlers, context);
-  for (const page of ["recall", "organizer"]) {
-    context.memoryPage = page;
-    callbacks.get("[data-memory-connections]")();
-    assert.equal(location.hash, "#/settings");
-    assert.equal(context.activeSettingsCategory, "model");
-    assert.equal(context.modelManagerKind, "embedding");
-    callbacks.get("#settingsHome")();
-    assert.equal(location.hash, "#/memory");
-    assert.equal(context.memoryPage, page);
-  }
+test("navigation retains real subpage origins", () => {
+  const navigation=readFileSync(new URL("./src/10-navigation.js",import.meta.url),"utf8");
+  const code=navigation.slice(navigation.indexOf("let renderedView = null;"),navigation.indexOf("function showView()"));
+  const location={hash:"#/memory"};const entries=[{state:null,hash:location.hash}];let cursor=0;
+  const history={get state(){return entries[cursor].state;},replaceState(state,_,hash){entries[cursor].state=state;if(hash){entries[cursor].hash=hash;location.hash=hash;}},
+    pushState(state,_,hash){entries.splice(cursor+1);entries.push({state,hash});cursor++;location.hash=hash;},
+    back(){cursor--;location.hash=entries[cursor].hash;}};
+  const context={location,window:{history},currentView:()=>location.hash.slice(2),memoryPage:"organizer",memoryReturnView:"settings",
+    activeSettingsCategory:"connections",modelManagerKind:"llm",modelManagerMode:"use",settingsReturnView:"home",
+    mind:{navigationState:()=>({category:"",layer:""})},librarySearch:{elements:{query:{value:""}}},settleSurfaceTransition(){},
+    document:{querySelector:()=>({elements:{conversation:{value:"daily"}}}),querySelectorAll:()=>[]}};
+  vm.createContext(context);vm.runInContext(code,context);
+  vm.runInContext('renderedView="memory";rememberHomeEntry();pushHomeEntry({view:"settings",category:"model",kind:"llm"});',context);
+  assert.equal(location.hash,"#/settings");assert.equal(history.state.siennaPage.category,"model");
+  context.activeSettingsCategory="model";vm.runInContext('renderedView="settings";navigationBack();',context);
+  assert.equal(location.hash,"#/memory");assert.equal(history.state.siennaPage.page,"organizer");assert.equal(history.state.siennaPage.organizerConversation,"daily");
+  vm.runInContext('renderedView="memory";navigateSubpage({view:"memory",page:"library"});',context);
+  assert.equal(history.state.siennaPage.page,"library");
+  context.memoryPage="library";vm.runInContext("navigationBack();",context);
+  assert.equal(history.state.siennaPage.page,"organizer");
 });
 
 test("connection and model saves send independent fields for an existing profile", async () => {

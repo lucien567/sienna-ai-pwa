@@ -402,4 +402,4 @@ usagePeriod.addEventListener("change", loadUsageStats);
 usageModelFilter.addEventListener("change", loadUsageStats);
 usageSourceFilter?.addEventListener("change", loadUsageStats);
 usageConnectionFilter?.addEventListener("change", loadUsageStats);
-document.querySelector("#statsBack").addEventListener("click", () => go("settings"));
+document.querySelector("#statsBack").addEventListener("click",()=>navigationBack(()=>go("settings",{category:"advanced"})));
