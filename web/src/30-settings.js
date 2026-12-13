@@ -65,16 +65,35 @@ let modelSheetSignature = null;
 let localCliStatus = null;
 let modelManagerKind = "llm";
 let modelManagerMode="use";
+function syncModelEditorPresentation(){
+  const editing=modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open;
+  document.querySelector("#modelEditorPanel").classList.toggle("hidden",!editing);
+  document.querySelector("#modelProfilesPanel").classList.toggle("hidden",editing);
+  document.querySelector(".model-mode-pills").classList.toggle("hidden",editing);
+}
+function setModelEditorOpen(open){
+  document.querySelector("#modelEditDrawer").open=open;
+  document.querySelector("#modelProfilesDrawer").open=!open;
+  if(!open)apiKey.value="";
+  syncModelEditorPresentation();
+}
+function openModelEditor(provider,profileId){
+  navigateSubpage({...captureHomePage("settings"),editor:{provider,profileId}});
+  settingsProvider.value=provider;
+  showProviderFields(profileId);
+  settingsMessage.textContent="";
+  setModelEditorOpen(true);
+}
 function setModelManagerMode(mode,refresh=true){
   modelManagerMode=mode==="manage"?"manage":"use";
   const manage=modelManagerMode==="manage";
   document.querySelectorAll("[data-model-mode]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.modelMode===modelManagerMode)));
   for(const id of ["modelUseKinds","modelUsePanel"])document.querySelector("#"+id).classList.toggle("hidden",manage);
-  document.querySelector("#modelEditorPanel").classList.toggle("hidden",!manage);
+  syncModelEditorPresentation();
   document.querySelector("#modelNewConfig").classList.toggle("hidden",!manage);
   document.querySelector("#modelProfilesTitle").textContent=manage?"已保存的服务商与连接":"可用模型";
   document.querySelector("#chooseChatModel").classList.toggle("hidden",modelManagerKind!=="llm");
-  if(refresh){document.querySelector("#modelProfilesDrawer").open=true;document.querySelector("#modelEditDrawer").open=false;renderModelConnectionOverview();}
+  if(refresh){setModelEditorOpen(false);renderModelConnectionOverview();}
 }
 let memoryRecallSettingsData = {};
 
@@ -632,11 +651,7 @@ function renderModelConnectionOverview() {
         finally{modelSwitchPending=false;renderModelConnectionOverview();}
         return;
       }
-      settingsProvider.value = profile.provider;
-      showProviderFields(profile.id);
-      settingsMessage.textContent = "";
-      document.querySelector("#modelProfilesDrawer").open = false;
-      document.querySelector("#modelEditDrawer").open = true;
+      openModelEditor(profile.provider,profile.id);
     });
     const groupId = profile.connectionId || "";
     if (!groups.has(groupId)) {
@@ -1652,9 +1667,10 @@ document.querySelectorAll("[data-model-mode]").forEach(button=>button.addEventLi
 }));
 document.querySelector("#chooseChatModel").addEventListener("click",openModelSheet);
 document.querySelector("#modelEditorBack").addEventListener("click",()=>{
-  document.querySelector("#modelEditDrawer").open=false;document.querySelector("#modelProfilesDrawer").open=true;
   apiKey.value="";
+  navigationBack(()=>setModelEditorOpen(false));
 });
+document.querySelector("#modelEditDrawer > summary").addEventListener("click",event=>event.preventDefault());
 document.querySelectorAll("[data-model-kind]").forEach(button => button.addEventListener("click", () => {
   if (settingsProvider.disabled || modelSwitchPending) return;
   modelManagerKind = button.dataset.modelKind;
@@ -1667,10 +1683,7 @@ document.querySelector("#modelNewConfig").addEventListener("click", () => {
   if (settingsProvider.disabled) return;
   const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
     ? settingsProvider.value : "openai_compatible";
-  settingsProvider.value = preferred;
-  showProviderFields("");
-  document.querySelector("#modelProfilesDrawer").open = false;
-  document.querySelector("#modelEditDrawer").open = true;
+  openModelEditor(preferred,"");
   document.querySelector("#baseUrl").focus();
   settingsMessage.textContent = "";
 });
@@ -2269,7 +2282,8 @@ async function loadCatchupStatus(action = "") {
     progress.value = data.done;
     const state = { queued: "已排队", running: "正在整理一批" }[data.run_status];
     const counts = `全局已整理 ${data.done} / ${data.total} 轮 · 未纳入 ${data.available} 轮`;
-    status.textContent = [state, counts, data.error].filter(Boolean).join(" · ");
+    const refreshed="读取于 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+    status.textContent = [state,counts,data.error,refreshed].filter(Boolean).join(" · ");
     run.disabled=data.running||!data.pending;
     run.textContent=data.running?"正在整理…":"整理一批";
     if(data.running&&organizerVisible())catchupPollTimer=setTimeout(()=>{if(organizerVisible())void loadCatchupStatus();},2000);

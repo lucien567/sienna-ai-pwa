@@ -421,6 +421,13 @@ test("navigation retains real subpage origins", () => {
   assert.equal(history.state.siennaPage.page,"library");
   context.memoryPage="library";vm.runInContext("navigationBack();",context);
   assert.equal(history.state.siennaPage.page,"organizer");
+  vm.runInContext('renderedView="memory";pushHomeEntry({view:"settings",category:"model",mode:"manage"});',context);
+  context.activeSettingsCategory="model";context.modelManagerMode="manage";
+  vm.runInContext('renderedView="settings";navigateSubpage({view:"settings",category:"model",mode:"manage",editor:{provider:"openai_compatible",profileId:"p1"}});',context);
+  assert.equal(history.state.siennaPage.editor.profileId,"p1");
+  vm.runInContext("navigationBack();",context);
+  assert.equal(history.state.siennaPage.mode,"manage");
+  assert.equal(history.state.siennaPage.editor,undefined);
 });
 
 test("connection and model saves send independent fields for an existing profile", async () => {

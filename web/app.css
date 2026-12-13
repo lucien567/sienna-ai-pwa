@@ -3260,3 +3260,8 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
   #memoryView .mind-action-heading{font-size:.83rem}
   .model-settings .model-current-summary{grid-template-columns:minmax(0,1fr)}
 }
+
+/* A model editor is a genuine child page, not a second stack of settings. */
+.model-settings :is(#modelEditorPanel,#modelProfilesPanel,.model-mode-pills).hidden{display:none}
+.model-settings #modelEditDrawer>summary{cursor:default}
+.model-settings #modelEditorBack{margin:8px 0 10px;border-radius:999px}

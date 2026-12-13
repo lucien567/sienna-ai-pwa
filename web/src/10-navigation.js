@@ -193,13 +193,17 @@ function currentView() {
 
 let renderedView = null;
 const viewTrail = [];
-let restoringNavigation=false, fallbackNavigation=false, renderedNavigationKey="", lastHomeEntry=null, navigationCounter=0;
+let restoringNavigation=false, fallbackNavigation=false, renderedNavigationKey="", pendingNavigationKey="", lastHomeEntry=null, navigationCounter=0;
 function currentHomeEntry(){
   const entry=window.history.state?.siennaPage;return entry?.view===currentView()?entry:null;
 }
 function captureHomePage(view=currentView()){
   const page={view};
-  if(view==="settings")Object.assign(page,{category:activeSettingsCategory,kind:modelManagerKind,mode:modelManagerMode,returnView:settingsReturnView});
+  if(view==="settings"){
+    Object.assign(page,{category:activeSettingsCategory,kind:modelManagerKind,mode:modelManagerMode,returnView:settingsReturnView});
+    if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open)
+      page.editor={provider:settingsProvider.value,profileId:document.querySelector("#settingsProfile").value};
+  }
   if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
     organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView});
   return page;
@@ -235,10 +239,12 @@ function navigationBack(fallback){
 }
 function onHomeHistoryChange(event){
   const entry=currentHomeEntry();
-  if(entry?.key===renderedNavigationKey&&renderedView===currentView())return;
+  const key=entry?.key||"hash:"+currentView();
+  if(key===pendingNavigationKey||(entry?.key===renderedNavigationKey&&renderedView===currentView()))return;
   if(event.type==="popstate"&&lastHomeEntry&&renderedView&&closeTopHomeDialog()){
     window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
   }
+  pendingNavigationKey=key;
   showView();
 }
 function showView() {
@@ -249,8 +255,8 @@ function showView() {
   const index = viewTrail.lastIndexOf(active);
   const direction = index >= 0 && active !== previous ? "back" : "forward";
   const update = () => {
-    if (currentView() !== active) return;
-    renderedView = active;
+    if(currentView()!==active){pendingNavigationKey="";return;}
+    renderedView=active;
     if(index >= 0)viewTrail.splice(index+1);
     else viewTrail.push(active);
     if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
@@ -258,6 +264,7 @@ function showView() {
     try{renderActiveView(active,entry);}finally{restoringNavigation=false;}
     if(!entry)rememberHomeEntry();
     else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
+    pendingNavigationKey="";
   };
   if(previous && previous!==active && !app.classList.contains("hidden")){
     transitionSurface(update,{direction,target:views[active]});
@@ -276,7 +283,14 @@ function renderActiveView(active,entry=null) {
   if (active === "settings") {
     if(versionEntry&&!versionEntryOpened){versionEntryOpened=true;showSettingsCategory("updates");}
     else if(entry){modelManagerKind=entry.kind||"llm";modelManagerMode=entry.mode||"use";settingsReturnView=entry.returnView||"home";showSettingsCategory(entry.category||"");}
-    loadSettings();
+    setModelEditorOpen(false);
+    loadSettings().then(()=>{
+      if(entry?.editor&&currentView()==="settings"&&currentHomeEntry()?.key===entry.key&&!settingsProvider.disabled){
+        settingsProvider.value=entry.editor.provider;
+        showProviderFields(entry.editor.profileId);
+        setModelEditorOpen(true);
+      }
+    });
   }
   if(active==="memory"){
     if(entry){
