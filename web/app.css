@@ -3483,3 +3483,17 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 #messages .markdown-table-wrap { width:100%; overscroll-behavior-inline:contain; }
 #messages .markdown-code-block { overscroll-behavior-inline:contain; }
+
+.garden-pages { display:flex; justify-content:center; align-items:center; gap:12px; }
+.garden-pages:empty { display:none; }
+.garden-pages button { min-height:40px; padding:6px 12px; border-radius:10px; background:#f8f7ef; }
+
+#mindArchiveTabs {
+  transition:opacity .2s ease, transform .2s ease, visibility .2s;
+}
+#mindArchiveTabs.archive-tabs-away:not(:focus-within) {
+  opacity:0; transform:translateY(-6px); visibility:hidden;
+}
+@media(prefers-reduced-motion:reduce) {
+  #mindArchiveTabs { transition:none; }
+}

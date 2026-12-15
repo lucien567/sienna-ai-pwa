@@ -402,11 +402,32 @@ test("garden uses saved recognition text and only draws recorded growth", () => 
       history: [{version: 2, operation: "write", active: 1}, {version: 3, operation: null, active: 1}]},
     {id: 2, active: false, content: "归档认知", reason: "已归档", created_at: "2026-12-01T06:00:00Z"},
   ];
+  records.push({id: 3, active: true, content: "先形成的认知", created_at: "2026-12-01T06:00:00Z"});
+  for (let i = 0; i < 8; i++) {
+    records.push({id: 20+i, active: false, content: "旧标本", created_at: "2026-10-01T06:00:00Z"});
+  }
   ui.context.mountCoreGarden(root, records, () => {});
-  const [plant] = nodes.get("#garden-index").children;
+  const [earlier, plant] = nodes.get("#garden-index").children;
+  assert.equal(earlier.children[2].textContent, "先形成的认知");
   assert.equal(plant.children[2].textContent, "真实认知");
-  assert.equal((plant.children[0].innerHTML.match(/#C0D2A4/g) || []).length, 1);
+  const winterPlant = plant.children[0].innerHTML;
+  assert.equal((winterPlant.match(/#C0D2A4/g) || []).length, 1);
+  assert.equal(nodes.get("#garden-months").children[11]["aria-pressed"], "true");
+  nodes.get("#garden-seasons").children[0].onclick();
+  assert.notEqual(plant.children[0].innerHTML, winterPlant);
+  assert.equal(nodes.get("#garden-months").children[11]["aria-pressed"], "true");
+  nodes.get("#garden-seasons").children[3].onclick();
+  assert.equal(plant.children[0].innerHTML, winterPlant);
+  const scene = nodes.get("#garden-landscape").innerHTML;
+  nodes.get("#garden-months").children[0].onclick();
+  assert.equal(nodes.get("#garden-index").children.length, 0);
+  assert.equal((scene.match(/scale\(1.23\)/g) || []).length, 2);
+  assert.equal((nodes.get("#garden-landscape").innerHTML.match(/scale\(1.23\)/g) || []).length, 2);
+  assert.equal(nodes.get("#garden-archive-list").children.length, 8);
+  nodes.get("#garden-archive-pages").children[2].onclick();
   assert.equal(nodes.get("#garden-archive-list").children[0].children[1].children[1].textContent, "归档认知");
+  nodes.get("#garden-archive-pages").children[0].onclick();
+  assert.equal(nodes.get("#garden-archive-list").children.length, 8);
   const search = nodes.get("#garden-search");
   search.oninput({target: {value: "归档"}});
   assert.equal(nodes.get("#garden-index").children.length, 0);
