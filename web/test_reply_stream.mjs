@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { chatMessageSegments } from "./markdown.js";
+import { chatMarkdownHtml } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
 const replyMessageId = 11;
@@ -75,7 +76,11 @@ function fixture() {
         ? messages.children.find(child => child.id === "liveReplyPreview") || null : null,
     },
     chatMessageSegments(value, style) { splits += 1; return chatMessageSegments(value, style); },
-    renderMarkdown(node, value) { node.textContent = value; return node; },
+    summaryUi: { refreshProgress() {} },
+    renderChatMarkdown(node, value) {
+      node.textContent = value;
+      node.renderedHtml = chatMarkdownHtml(value);
+    },
     messageAvatar: () => new Element(),
     schedulePinToLatest() {}, hideTypingIndicator() {}, updateScrollButton() {},
     reconcileMessagePlayers() {}, existingReadPlayer: () => null,
@@ -148,6 +153,21 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(after.length, 4); // Two bubbles, the action footer, and the toolbar.
   ui.advance(100);
   assert.equal(after[1].textContent, "第二段！");
+});
+
+test("streaming and saved bubbles render the same Markdown while keeping raw text", () => {
+  const ui = fixture();
+  const raw = ":center[**标题**]";
+  ui.delta(1, ":center[");
+  ui.advance(50);
+  ui.delta(2, "**标题**]");
+  const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
+  const bubble = preview.querySelector(".message-content").children[0];
+  const streamed = bubble.renderedHtml;
+  assert.match(streamed, /class="chat-md-center"><strong>标题<\/strong>/);
+  ui.done(raw);
+  assert.equal(bubble.renderedHtml, streamed);
+  assert.equal(ui.context.messageCache.get(replyMessageId).message.text, raw);
 });
 
 test("history sync settles the preview keyed to the user message", async () => {

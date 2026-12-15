@@ -70,6 +70,8 @@ function resetLiveReplyPaint() {
   liveReplyLastPaintAt = -Infinity;
 }
 
+const liveMarkdownSource = new WeakMap();
+
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
   const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
@@ -82,13 +84,11 @@ function paintLiveReply(preview) {
   while (content.children.length > parts.length) content.lastElementChild.remove();
   parts.forEach((part, index) => {
     const bubble = content.children[index];
+    if (liveMarkdownSource.get(bubble) === part.text && bubble.dataset.segmentType === part.type) return;
     bubble.className = "message ai";
     if (part.type !== "paragraph") bubble.classList.add(`message-${part.type}-segment`);
-    if (part.type === "divider") {
-      if (bubble.dataset.segmentType !== "divider") renderMarkdown(bubble, part.text);
-    } else if (bubble.dataset.segmentType !== part.type || bubble.textContent !== part.text) {
-      bubble.textContent = part.text;
-    }
+    renderChatMarkdown(bubble, part.text);
+    liveMarkdownSource.set(bubble, part.text);
     bubble.dataset.segmentType = part.type;
   });
   liveReplyLastPaintAt = performance.now();

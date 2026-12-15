@@ -1,6 +1,7 @@
 import { createSummaryUi } from "./summary-ui.js?v=7";
 import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=48";
 import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=5";
+import { renderChatMarkdown } from "./chat-markdown.js?v=1";
 import { createReadingRoom } from "./reading.js?v=73";
 import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6";
 import { createVoiceSettings } from "./voice-settings.js?v=11";

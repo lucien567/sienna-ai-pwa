@@ -322,7 +322,7 @@ function appendInline(parent, value) {
   flush();
 }
 
-async function copyCode(text, button) {
+export async function copyCode(text, button) {
   try {
     if (navigator.clipboard?.writeText && window.isSecureContext) {
       await navigator.clipboard.writeText(text);

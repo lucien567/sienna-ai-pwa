@@ -559,9 +559,17 @@ def native_grow_receipt(value: object) -> dict[str, object]:
     }
 
 
+_CHAT_FORMAT_NOTE = (
+    "聊天支持 Markdown，可按表达需要使用。扩展语法：:mark[高亮]、:underline[下划线]、"
+    ":color(red)[颜色]（red、blue、green、purple）、:size(large)[字号]（small、large）。"
+    ":center[居中] 和 :right[右对齐] 各自独占一行。"
+)
+
+
 def build_companion_instructions(personalization: str = "") -> str:
     """Build the persona plus the current editable preference slot."""
     blocks = [PERSONA_CORE, "聊天回复里，普通空行只表示同一气泡内换段。只有你自然地想另发一条、让下一句话独立出现时，才在两段之间留两个空白行（三个连续换行符）。不需要固定气泡数量，也不要为了分气泡拆开尚未说完的话。"]
+    blocks.append(_CHAT_FORMAT_NOTE)
     if personalization:
         blocks.append(personalization)
     return "\n\n".join(blocks)

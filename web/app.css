@@ -3498,3 +3498,32 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 @media(prefers-reduced-motion:reduce) {
   #mindArchiveTabs { transition:none; }
 }
+
+/* Chat Markdown keeps the Home palette and bubble spacing. */
+#messages .chat-markdown mark {
+  color:inherit; background:#f6df9b; border-radius:.2em; padding-inline:.12em;
+}
+#messages .chat-markdown u { text-underline-offset:.16em; }
+#messages .chat-markdown .chat-md-color-red { color:#a23f48; }
+#messages .chat-markdown .chat-md-color-blue { color:#315d8a; }
+#messages .chat-markdown .chat-md-color-green { color:#38664b; }
+#messages .chat-markdown .chat-md-color-purple { color:#704784; }
+#messages .chat-markdown .chat-md-size-small { font-size:.85em; }
+#messages .chat-markdown .chat-md-size-large { font-size:1.22em; }
+#messages .chat-markdown .chat-md-center { text-align:center; }
+#messages .chat-markdown .chat-md-right { text-align:right; }
+#messages .message-group:has(.chat-md-center,.chat-md-right) { width:100%; }
+#messages .message-content:has(.chat-md-center,.chat-md-right) { flex:1; }
+#messages .chat-markdown:has(.chat-md-center,.chat-md-right) { width:100%; }
+#messages .chat-markdown .task-list-item { list-style:none; }
+#messages .chat-markdown .task-list-item-checkbox {
+  width:15px; height:15px; margin:0 .4em 0 -1.2em; vertical-align:-2px; accent-color:#a6876d;
+}
+#messages .chat-markdown .markdown-table-wrap tr:nth-child(even) {
+  background:color-mix(in srgb,currentColor 4%,transparent);
+}
+#messages .chat-markdown .hljs-keyword { color:#e6c9b1; }
+#messages .chat-markdown :is(.hljs-string,.hljs-regexp) { color:#c6e1a2; }
+#messages .chat-markdown :is(.hljs-number,.hljs-literal) { color:#f3cc9e; }
+#messages .chat-markdown .hljs-comment { color:#ceac92; }
+#messages .chat-markdown :is(.hljs-title,.hljs-attr,.hljs-built_in) { color:#a7d3e0; }
