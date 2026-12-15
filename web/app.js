@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "17484343940641113058";
-import { createSummaryUi } from "./summary-ui.js?v=17484343940641113058";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17484343940641113058";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17484343940641113058";
-import { createReadingRoom } from "./reading.js?v=17484343940641113058";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17484343940641113058";
-import { createVoiceSettings } from "./voice-settings.js?v=17484343940641113058";
-import { installSelectSheet } from "./select-sheet.js?v=17484343940641113058";
+const FRONTEND_BUILD = "9002106446053512202";
+import { createSummaryUi } from "./summary-ui.js?v=9002106446053512202";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9002106446053512202";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=9002106446053512202";
+import { createReadingRoom } from "./reading.js?v=9002106446053512202";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9002106446053512202";
+import { createVoiceSettings } from "./voice-settings.js?v=9002106446053512202";
+import { installSelectSheet } from "./select-sheet.js?v=9002106446053512202";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -462,7 +462,8 @@ function enterDrawerFunction({ keepOpen = false } = {}) {
 }
 function restoreFunctionDrawer() {
   const url = new URL(location.href);
-  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  const returningFromWorkroom = url.searchParams.get("drawer") === "functions";
+  const restore = window.history.state?.restoreFunctions || returningFromWorkroom;
   if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
   const next = { ...window.history.state };
   delete next.restoreFunctions;
@@ -470,6 +471,7 @@ function restoreFunctionDrawer() {
   window.history.replaceState(next, "", url);
   drawerFunctionOrigin = "";
   showSettingsDrawer();
+  if (returningFromWorkroom) settingsDrawer.classList.add("drawer-ready");
 }
 function returnFromDrawerFunction(target){navigationBack(()=>go(target||"home"));}
 function go(view,detail={}){
@@ -489,7 +491,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17484343940641113058";
+import { createMindUI } from "./mind-ui.js?v=9002106446053512202";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -6873,7 +6875,11 @@ document.querySelector("#homeWorkroom").addEventListener("click", () => {
   location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
 });
 document.querySelector("#settingsHome").addEventListener("click",()=>{
-  if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
+  if(activeSettingsCategory==="updates"&&versionEntry){
+    const target = workroomBackUrl();
+    if (!window.workroomNavigation?.backTo(target)) location.href = target;
+    return;
+  }
   if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){
     document.querySelector("#modelEditorBack").click();return;
   }

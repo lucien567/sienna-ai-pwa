@@ -16,6 +16,7 @@
   function reveal(transition) {
     delete root.dataset.workroomMotion;
     delete root.dataset.workroomFallback;
+    delete root.dataset.workroomArrival;
     const activation = window.navigation?.activation;
     const navigationType = activation?.navigationType
       ?? window.performance?.getEntriesByType?.("navigation")?.[0]?.type;
@@ -23,7 +24,12 @@
     const to = route(location.href);
     const entering = to === "workroom" && (from === "home" || from === "versions");
     const leaving = from === "workroom" && (to === "home" || to === "versions");
-    if (prefersReducedMotion.matches || navigationType === "reload" || (!entering && !leaving)) {
+    if (navigationType === "reload" || (!entering && !leaving)) {
+      transition?.skipTransition();
+      return;
+    }
+    root.dataset.workroomArrival = "";
+    if (prefersReducedMotion.matches) {
       transition?.skipTransition();
       return;
     }
@@ -37,6 +43,24 @@
     transition.finished.then(clear, clear);
   }
 
+  function backTo(target) {
+    const navigation = window.navigation;
+    const previous = navigation?.entries?.()[navigation.currentEntry?.index - 1]?.url;
+    if (!previous) return false;
+    const expected = new URL(target, location.href);
+    const actual = new URL(previous);
+    const page = route(expected.href);
+    if (!page || route(actual.href) !== page) return false;
+    if (page === "workroom") {
+      // The tools drawer can be restored from the workroom's own history state.
+      if (actual.searchParams.get("session") !== expected.searchParams.get("session")
+          || (actual.searchParams.get("return") === "chat") !== (expected.searchParams.get("return") === "chat")) return false;
+    } else if ((actual.hash || "#/home") !== (expected.hash || "#/home")) return false;
+    history.back();
+    return true;
+  }
+
+  window.workroomNavigation = { backTo };
   if ("onpagereveal" in window) {
     window.addEventListener("pagereveal", event => reveal(event.viewTransition));
   } else reveal(null);

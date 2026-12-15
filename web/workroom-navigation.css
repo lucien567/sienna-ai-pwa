@@ -18,17 +18,23 @@ html[data-workroom-motion]::view-transition-new(root) {
   animation-duration: var(--motion-base, .22s);
   animation-timing-function: var(--motion-ease-out, cubic-bezier(.2,.75,.25,1));
 }
+html[data-workroom-motion]::view-transition,
+html[data-workroom-arrival] #startup {
+  background: #f9f0e6;
+}
+html[data-workroom-motion]::view-transition-old(root),
+html[data-workroom-motion]::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
 html[data-workroom-motion="forward"]::view-transition-old(root) { animation-name: home-forward-out; }
 html[data-workroom-motion="forward"]::view-transition-new(root) { animation-name: home-forward-in; }
 html[data-workroom-motion="back"]::view-transition-old(root) {
   animation-name: home-back-out;
   z-index: 2;
-  mix-blend-mode: normal;
 }
 html[data-workroom-motion="back"]::view-transition-new(root) {
   animation-name: home-back-in;
   z-index: 1;
-  mix-blend-mode: normal;
 }
 
 @media (prefers-reduced-motion: no-preference) {

@@ -7,9 +7,10 @@ const asset = new URL("./workroom-navigation.js", import.meta.url);
 const script = readFileSync(asset, "utf8");
 const origin = "http://127.0.0.1:18788";
 
-function page(from, to, { native = true, motion = true, navigationType = "push" } = {}) {
+function page(from, to, { native = true, motion = true, navigationType = "push", previous } = {}) {
   const listeners = {};
   const dataset = {};
+  let wentBack = false;
   const window = {
     matchMedia: () => ({ matches: !motion }),
     addEventListener(name, callback) { listeners[name] = callback; },
@@ -20,12 +21,19 @@ function page(from, to, { native = true, motion = true, navigationType = "push" 
   if (native) {
     window.onpagereveal = null;
     window.navigation = { activation: { from: from && { url: from }, navigationType } };
+    if (previous) Object.assign(window.navigation, {
+      currentEntry: { index: 1 }, entries: () => [{ url: previous }, {}],
+    });
   }
   runInNewContext(script, {
     window, URL, document: { documentElement: { dataset }, referrer: from || "" },
     location: new URL(to),
+    history: { back() { wentBack = true; } },
   });
-  return { dataset, reveal: transition => listeners.pagereveal?.({ viewTransition: transition }) };
+  return {
+    dataset, reveal: transition => listeners.pagereveal?.({ viewTransition: transition }),
+    backTo: window.workroomNavigation.backTo, wentBack: () => wentBack,
+  };
 }
 
 test("native workroom entries and returns use the matching directional transition", async () => {
@@ -72,6 +80,23 @@ test("direct loads, reloads, reduced motion and unrelated routes do not animate"
     let skipped = false;
     entry.reveal({ skipTransition() { skipped = true; } });
     assert.equal(skipped, true);
-    assert.deepEqual(entry.dataset, {});
+    assert.equal(entry.dataset.workroomMotion, undefined);
+    assert.equal(entry.dataset.workroomFallback, undefined);
+  }
+});
+
+test("return from version settings reuses only the preceding workroom with the same session and origin", () => {
+  const versions = origin + "/?from=workroom&return=chat&workroom_session=abc#/settings";
+  const target = "/workroom/?return=chat&tools=1&session=abc";
+  for (const [previous, expected] of [
+    [origin + "/workroom/?drawer=1&return=chat&session=abc", true],
+    [origin + "/workroom/?drawer=1&return=chat&session=other", false],
+    [origin + "/workroom/?drawer=1&return=home&session=abc", false],
+    [origin + "/workroom/preview.html?return=chat&session=abc", false],
+    ["https://example.com/workroom/?return=chat&session=abc", false],
+  ]) {
+    const entry = page(previous, versions, { previous });
+    assert.equal(entry.backTo(target), expected);
+    assert.equal(entry.wentBack(), expected);
   }
 });

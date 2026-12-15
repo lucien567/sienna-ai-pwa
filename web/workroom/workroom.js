@@ -7,15 +7,7 @@ workroomReturn.href = "/?drawer=functions#/" + returnView;
 workroomReturn.addEventListener("click", event => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   if (new URLSearchParams(location.search).get("drawer") !== "1") return;
-  const navigation = window.navigation;
-  const previous = navigation?.entries?.()[navigation.currentEntry?.index - 1];
-  if (!previous?.url) return;
-  const url = new URL(previous.url);
-  if (url.origin !== location.origin || !["/", "/index.html"].includes(url.pathname)
-      || (url.hash || "#/home") !== "#/" + returnView) return;
-  event.preventDefault();
-  // Reuse the original page and its drawer state on browsers with a back/forward cache.
-  history.back();
+  if (window.workroomNavigation?.backTo(workroomReturn.href)) event.preventDefault();
 });
 const project = byId("project");
 const channel = byId("channel");
@@ -621,13 +613,23 @@ async function refreshAndConnect(id) {
 }
 
 function bindWorkroomLifecycle() {
-  const restore = () => {
-    if (current && !document.hidden) return refreshAndConnect(current.id);
+  let suspended = document.hidden;
+  const suspend = () => {
+    if (suspended) return;
+    suspended = true;
+    disconnectStream();
   };
-  document.addEventListener("visibilitychange", () => document.hidden ? disconnectStream() : restore());
-  window.addEventListener("pagehide", disconnectStream);
+  const restore = () => {
+    if (!suspended || document.hidden) return;
+    suspended = false;
+    if (current) return refreshAndConnect(current.id);
+  };
+  document.addEventListener("visibilitychange", () => document.hidden ? suspend() : restore());
+  window.addEventListener("pagehide", suspend);
   window.addEventListener("pageshow", event => {
-    if (event.persisted) return restore();
+    if (!event.persisted) return;
+    if (!byId("workspace").hidden) restoreToolsDrawer();
+    return restore();
   });
 }
 
@@ -801,7 +803,7 @@ async function openSession(id) {
   else showTaskResult(current.status === "completed");
   const url = new URL(location.href);
   url.searchParams.set("session", id);
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
   try { sessionStorage.setItem(sessionPreference, id); } catch { /* The URL still identifies the session. */ }
 }
 
@@ -838,7 +840,7 @@ function newSession() {
   renderHistory();
   const url = new URL(location.href);
   url.searchParams.delete("session");
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
 }
 
 async function perform(action) {
@@ -1442,8 +1444,21 @@ byId("workroomVersions").addEventListener("click", event => {
   event.preventDefault();
   const query = new URLSearchParams({ from: "workroom", return: returnView });
   if (current?.id) query.set("workroom_session", current.id);
+  if (byId("tools-menu").open) history.replaceState({ ...history.state, restoreWorkroomTools: true }, "");
   location.href = "/?" + query + "#/settings";
 });
+
+function restoreToolsDrawer({ fromUrl = false } = {}) {
+  const state = { ...history.state };
+  if (!state.restoreWorkroomTools && !(fromUrl && new URLSearchParams(location.search).get("tools") === "1")) return;
+  if (state.restoreWorkroomTools) {
+    delete state.restoreWorkroomTools;
+    history.replaceState(state, "");
+  }
+  const drawer = byId("tools-menu");
+  showDrawer(drawer);
+  drawer.classList.add("drawer-ready");
+}
 
 function updateResponsesSettings(settings) {
   responsesBase.value = settings.base_url;
@@ -1471,18 +1486,25 @@ async function boot() {
     byId("workspace").hidden = false;
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
-    newSession();
     let remembered;
     try { remembered = sessionStorage.getItem(sessionPreference); } catch { /* Storage can be disabled. */ }
     const recent = config.sessions.find(item => item.id === id)
       ?? config.sessions.find(item => !terminalStates.has(item.status))
       ?? config.sessions.find(item => item.id === remembered)
       ?? config.sessions[0];
-    if (recent) await openSession(recent.id);
-    else if (!config.channels.official && !config.channels.responses) {
+    if (!recent) newSession();
+    restoreToolsDrawer({ fromUrl: true });
+    if (recent) {
+      const revision = selection + 1;
+      try {
+        await openSession(recent.id);
+      } catch (error) {
+        if (selection === revision) newSession();
+        throw error;
+      }
+    } else if (!config.channels.official && !config.channels.responses) {
       displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));
     }
-    if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {
     status.textContent = "连接失败";
     displayError(error, error.status === 401);

@@ -321,7 +321,8 @@ function enterDrawerFunction({ keepOpen = false } = {}) {
 }
 function restoreFunctionDrawer() {
   const url = new URL(location.href);
-  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  const returningFromWorkroom = url.searchParams.get("drawer") === "functions";
+  const restore = window.history.state?.restoreFunctions || returningFromWorkroom;
   if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
   const next = { ...window.history.state };
   delete next.restoreFunctions;
@@ -329,6 +330,7 @@ function restoreFunctionDrawer() {
   window.history.replaceState(next, "", url);
   drawerFunctionOrigin = "";
   showSettingsDrawer();
+  if (returningFromWorkroom) settingsDrawer.classList.add("drawer-ready");
 }
 function returnFromDrawerFunction(target){navigationBack(()=>go(target||"home"));}
 function go(view,detail={}){

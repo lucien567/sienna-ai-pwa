@@ -293,7 +293,11 @@ document.querySelector("#homeWorkroom").addEventListener("click", () => {
   location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
 });
 document.querySelector("#settingsHome").addEventListener("click",()=>{
-  if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
+  if(activeSettingsCategory==="updates"&&versionEntry){
+    const target = workroomBackUrl();
+    if (!window.workroomNavigation?.backTo(target)) location.href = target;
+    return;
+  }
   if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){
     document.querySelector("#modelEditorBack").click();return;
   }
