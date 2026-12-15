@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "10874077955355119000";
-import { createSummaryUi } from "./summary-ui.js?v=10874077955355119000";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10874077955355119000";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=10874077955355119000";
-import { createReadingRoom } from "./reading.js?v=10874077955355119000";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10874077955355119000";
-import { createVoiceSettings } from "./voice-settings.js?v=10874077955355119000";
-import { installSelectSheet } from "./select-sheet.js?v=10874077955355119000";
+const FRONTEND_BUILD = "13747901867726894611";
+import { createSummaryUi } from "./summary-ui.js?v=13747901867726894611";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13747901867726894611";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=13747901867726894611";
+import { createReadingRoom } from "./reading.js?v=13747901867726894611";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13747901867726894611";
+import { createVoiceSettings } from "./voice-settings.js?v=13747901867726894611";
+import { installSelectSheet } from "./select-sheet.js?v=13747901867726894611";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -564,7 +564,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=10874077955355119000";
+import { createMindUI } from "./mind-ui.js?v=13747901867726894611";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1701,8 +1701,8 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 });
 
 const MEMORY_PAGES = {
-  overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "记忆整理",
-  thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
+  overview: "Mind", library: "记忆档案", core: "记忆档案", recent: "近期原话", organizer: "记忆整理",
+  thoughts: "内心世界", inside: "内心世界", actions: "行动与意图", "mind-settings": "内心调节器",
   recall: "检索与索引", "recall-settings": "检索与索引", index: "检索与索引", transfer: "导入与导出",
   "index-breath": "Breath 记忆索引", "index-history": "历史原话索引", "recall-test": "检索测试",
 };
@@ -1717,46 +1717,54 @@ function rememberMemoryScroll(){
 }
 let renderedMemoryPage = "";
 let memoryPageEpoch = 0;
-const memoryTabsOrder=["overview","feel","memory","knowledge","dream"];
+const mindSections = {
+  home: ["overview"],
+  archive: ["core", "library"],
+  inner: ["thoughts", "inside"],
+};
+const memoryTabsOrder = Object.values(mindSections).flat();
 const memoryToolPages = ["recall", "recall-settings", "index"];
-function memoryPageKey(page, category = mind.category, indexConversation = null) {
-  if (page === "library") return "library:" + category;
+function memoryPageKey(page, indexConversation = null) {
   if (page === "index-history" && indexConversation) return "index-history:" + indexConversation.id;
   return page;
 }
-function showMemoryPage(page, {animate=true, refresh=false, category, tab=false, query, direction, indexConversation=null} = {}) {
+function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, direction, indexConversation=null} = {}) {
   if(animate)settleSurfaceTransition();
   const view=document.querySelector("#memoryView");
   const content=view.querySelector(".memory-content");
-  const key=memoryPageKey(page,category??mind.category,indexConversation);
+  const key=memoryPageKey(page,indexConversation);
   const previous=renderedMemoryPage;
   if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
     const state=mind.navigationState();
-    if(category!==undefined&&category!==state.category){state.category=category;state.layer="";}
-    navigateSubpage({...captureHomePage("memory"),page,indexConversation,mind:state,query:query??(category!==undefined&&category!==mind.category?"":librarySearch.elements.query.value)});
+    if (query !== undefined) Object.assign(state, { category: "", layer: "" });
+    navigateSubpage({...captureHomePage("memory"),page,indexConversation,mind:state,query:query??librarySearch.elements.query.value});
   }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
-  const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
-  const newTab=key.startsWith("library:")?key.slice(8):key;
   const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
-  const oldIndex=tabOrder.indexOf(oldTab),newIndex=tabOrder.indexOf(newTab);
+  const oldIndex=tabOrder.indexOf(previous),newIndex=tabOrder.indexOf(key);
   const motion=direction||(tab&&oldIndex>=0&&newIndex>=0?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
   const update=()=>{
     const epoch=++memoryPageEpoch;
     stopMemoryIndexPolling();
-    if(category!==undefined && category!==mind.category){mind.setCategory(category);librarySearch.elements.query.value="";}
-    if(query!==undefined){mind.setCategory(category??"");librarySearch.elements.query.value=query;}
+    if (query !== undefined) {
+      mind.restoreNavigationState({ category: "", layer: "" });
+      librarySearch.elements.query.value = query;
+    }
     memoryPage=page;renderedMemoryPage=key;
     historyIndexConversation = indexConversation;
     view.querySelectorAll("[data-memory-page]").forEach(panel=>panel.classList.toggle("hidden",panel.dataset.memoryPage!==page));
     view.querySelector("#memoryToolTabs")?.classList.toggle("hidden", !memoryToolPages.includes(page));
     view.querySelectorAll("[data-memory-tab]").forEach(button =>
       button.setAttribute("aria-current", button.dataset.memoryTab === page ? "page" : "false"));
-    const active=page==="overview"?"home":page==="library"?mind.category:"";
+    const menu = view.querySelector("#mindMenu");
+    if (menu) menu.open = false;
+    const [active] = Object.entries(mindSections).find(([, pages]) => pages.includes(page)) ?? [];
+    view.querySelector("#mindArchiveTabs")?.classList.toggle("hidden", active !== "archive");
+    view.querySelector("#mindInnerTabs")?.classList.toggle("hidden", active !== "inner");
     view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current",b.dataset.mindNav===active?"page":"false"));
-    document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
+    document.querySelector("#memoryTitle").textContent=MEMORY_PAGES[page];
     document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
-    document.querySelector("#mindDock").classList.toggle("hidden",!["overview","library"].includes(page));
+    document.querySelector("#mindDock").classList.toggle("hidden",!active);
     const backLabel = indexConversation ? "返回会话列表"
       : ["index-breath", "index-history", "recall-test"].includes(page) ? "返回索引管理"
       : page === "overview" || memoryToolPages.includes(page) ? "返回上一级" : "返回记忆中心";
@@ -1768,8 +1776,11 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
     // from an actual navigation still reads fresh data.
     if(!same||refresh||query!==undefined){
       if(page==="overview")loading=mind.overview();
-      if(page==="core"){const root=document.querySelector("#mindCore");root.replaceChildren();loading=loadCoreLibrary(root,true);}
-      if(page==="library"){mind.libraryTabs();loading=loadMemoryLibrary();}
+      if(page==="core")loading=loadCoreLibrary(document.querySelector("#mindCore"));
+      if (page === "library") {
+        mind.libraryFilters(view.querySelector("#mindLibraryType"), view.querySelector("#mindLibraryLayer"));
+        loading = loadMemoryLibrary();
+      }
       if(page==="thoughts")loading=mind.thoughts();
       if(page==="inside")loading=mind.inside();
       if(page==="actions")loading=mind.actions();
@@ -1958,7 +1969,7 @@ async function loadMemoryIndexListing(kind, page = 1) {
   const params = new URLSearchParams({page});
   const conversation = kind === "history" ? historyIndexConversation : null;
   const groupList = kind === "history" && !conversation;
-  const key = memoryPageKey(kind === "breath" ? "index-breath" : "index-history", undefined, conversation);
+  const key = memoryPageKey(kind === "breath" ? "index-breath" : "index-history", conversation);
   if (kind === "breath") {
     params.set("query", breathIndexSearch.elements.query.value.trim());
     params.set("status", breathIndexSearch.elements.status.value);
@@ -2086,17 +2097,25 @@ const ROCK_TYPE_LABELS = { memory: "经历", feel: "感受", dream: "梦境", kn
 const ROCK_MOOD_LABELS = { warm:"温柔", sweet:"甜", calm:"平静", flutter:"心动", fire:"燃", hope:"期待", joy:"快乐", yearn:"想她", fresh:"清新", rain:"低落", night:"夜深", weary:"累", stuffy:"闷", grit:"咬牙", jolt:"惊", ache:"委屈", awkward:"尴尬", sour:"酸", anger:"气", grieve:"难受" };
 function rockTypeLabel(item) { return ROCK_TYPE_LABELS[item.memory_type] || "经历"; }
 
-async function loadCoreLibrary(list, expanded=false) {
-  const section = memoryElement("details", "memory-detail-section");
-  section.append(memoryElement("summary", "", "核心记忆（基岩）"));
-  section.open=expanded;
-  list.append(section);
+async function loadCoreLibrary(list) {
+  const active = memoryElement("section", "mind-core-group");
+  active.append(memoryElement("h2", "", "当前生效"));
+  const archived = memoryElement("details", "mind-core-group mind-core-archive");
+  list.replaceChildren(active);
   try {
     const {items} = await memoryCenterRequest("core");
+    const archivedCount = items.filter(item => !item.active).length;
+    if (archivedCount) {
+      archived.append(memoryElement("summary", "", `已归档（${archivedCount}）`));
+      if (active.parentNode === list) list.append(archived);
+    }
+    if (archivedCount === items.length) active.append(memoryElement("p", "muted", "暂无生效的核心记忆"));
     for (const item of items) {
-      const card = memoryElement("details", "memory-item");
-      card.append(memoryElement("summary", "", `${item.active ? "基岩" : "已归档"} · v${item.version} · #${item.id}`),
-        memoryTextBlock("正文", item.content, ""), memoryTextBlock("修改原因", item.reason, ""),
+      const card = memoryElement("details", "mind-core-card");
+      const heading = memoryElement("summary", "");
+      heading.append(memoryElement("span", "mind-core-preview", item.content),
+        memoryElement("small", "mind-core-meta", `v${item.version} · #${item.id}`));
+      card.append(heading, memoryTextBlock("修订理由", item.reason, ""),
         memoryTextBlock("来源消息 ID", item.source_ids, ""));
       const history = memoryElement("button", "", "查看历史与恢复");
       history.type = "button";
@@ -2115,7 +2134,7 @@ async function loadCoreLibrary(list, expanded=false) {
               restore.addEventListener("click", async () => {
                 try {
                   await memoryCenterRequest("core/" + item.id + "/restore/" + version.version + "?expected_version=" + item.version, "POST");
-                  if(memoryPage==="core")showMemoryPage("core");else await loadMemoryLibrary();
+                  if (active.parentNode === list) await loadCoreLibrary(list);
                 } catch (error) { entry.append(memoryElement("p", "memory-error", error.message)); }
               });
               entry.append(restore);
@@ -2126,10 +2145,9 @@ async function loadCoreLibrary(list, expanded=false) {
         } catch (error) { card.append(memoryElement("p", "memory-error", error.message)); }
       });
       card.append(history);
-      section.append(card);
+      (item.active ? active : archived).append(card);
     }
-    if (!items.length) section.append(memoryElement("p", "muted", "暂无核心记忆"));
-  } catch (error) { section.append(memoryElement("p", "memory-error", error.message)); }
+  } catch (error) { active.append(memoryElement("p", "memory-error", error.message)); }
 }
 
 async function loadMemoryLibrary(append = false) {
@@ -2144,9 +2162,6 @@ async function loadMemoryLibrary(append = false) {
     list.replaceChildren();
     await mind.loadRegistry();
     if (request !== libraryRequest) return;
-    if (!mind.category && !mind.layer && !libraryQuery) await loadCoreLibrary(list);
-    if (request !== libraryRequest) return;
-    status.textContent = "";
   }
   const params = new URLSearchParams({ query: libraryQuery, category: mind.category, layer: mind.layer });
   if (libraryCursor) params.set("before_id", libraryCursor);
@@ -2270,7 +2285,21 @@ const mind = createMindUI({
   openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage,
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 });
-document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
+document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{query:e.currentTarget.elements.query.value.trim()});});
+
+const mindMenu = document.querySelector("#mindMenu");
+mindMenu?.addEventListener("keydown", event => {
+  if (event.key !== "Escape" || !mindMenu.open) return;
+  event.preventDefault();
+  mindMenu.open = false;
+  mindMenu.querySelector("summary").focus();
+});
+document.addEventListener("click", event => {
+  if (mindMenu?.open && !mindMenu.contains(event.target)) mindMenu.open = false;
+});
+document.querySelector("#openConversationSummary")?.addEventListener("click", () => {
+  if (mindMenu) mindMenu.open = false;
+});
 function updateHomeTime() {
   const now = new Date();
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
@@ -6995,7 +7024,13 @@ document.querySelector("#memoryBack").addEventListener("click",()=>navigationBac
   else go(memoryReturnView||"home");
 }));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
-  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")||button.hasAttribute("data-memory-tab")}));
+  button.addEventListener("click", () => {
+    if ((button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"))
+        && button.getAttribute("aria-current") === "page") return;
+    showMemoryPage(button.dataset.memoryTarget, {
+      tab: button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"),
+    });
+  });
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {
   button.addEventListener("click", () => {

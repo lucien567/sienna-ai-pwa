@@ -341,10 +341,11 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
   assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
 });
 
-test("an obsolete library reload does not append core memories to the current filter", async () => {
+test("ordinary memory ignores an obsolete reload and applies both filters", async () => {
   const ui = fixture({ writes: [], injections: [] });
-  const library = { children: [], replaceChildren() { this.children = []; },
-    append(item) { this.children.push(item); } };
+  const library = { replaceChildren() {}, querySelector() { return null; } };
+  const type = {};
+  const status = {};
   ui.context.document.querySelector = selector => selector === "#memoryLibraryList" ? library : {};
   const registryResolvers = [];
   vm.runInContext("globalThis.testMind = mind", ui.context);
@@ -355,17 +356,45 @@ test("an obsolete library reload does not append core memories to the current fi
     return { items: [], next_cursor: null };
   };
 
-  ui.context.testMind.setCategory("feel");
+  ui.context.testMind.restoreNavigationState({ category: "feel", layer: "archived" });
+  ui.context.testMind.libraryFilters(type, status);
+  assert.equal(status.value, "archived");
   const stale = ui.context.loadMemoryLibrary();
-  ui.context.testMind.setCategory("");
-  const current = ui.context.loadMemoryLibrary();
+  type.value = "knowledge";
+  type.onchange();
+  assert.equal(ui.context.testMind.layer, "archived");
   registryResolvers[1]();
-  await current;
   registryResolvers[0]();
   await stale;
 
-  assert.equal(requests.filter(path => path === "core").length, 1);
-  assert.equal(library.children.filter(child => child.tag === "details").length, 1);
+  assert.deepEqual(requests, ["library?query=&category=knowledge&layer=archived"]);
+});
+
+test("core memories show current previews and keep archived cards folded", async () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const root = {
+    replaceChildren(...children) {
+      this.children = children;
+      for (const child of children) child.parentNode = this;
+    },
+    append(child) { this.children.push(child); },
+  };
+  ui.context.memoryCenterRequest = async path => {
+    assert.equal(path, "core");
+    return { items: [
+      { id: 2, version: 3, active: true, content: "当前正文", reason: "当前理由" },
+      { id: 1, version: 2, active: false, content: "旧正文", reason: "旧理由" },
+    ] };
+  };
+  await ui.context.loadCoreLibrary(root);
+  const [current, archive] = root.children;
+  assert.equal(current.children[0].textContent, "当前生效");
+  assert.equal(archive.tag, "details");
+  assert.notEqual(archive.open, true);
+  const card = current.children[1];
+  assert.deepEqual(card.children[0].children.map(node => node.textContent), ["当前正文", "v3 · #2"]);
+  assert.equal(card.children.at(-1).textContent, "查看历史与恢复");
+  assert.ok(ui.textBlocks.some(block => block.title === "修订理由" && block.text === "旧理由"));
 });
 
 test("memory center opens one panel and loads only its associated data", () => {
@@ -409,7 +438,7 @@ test("retrieval tabs and index drill-down preserve the selected page and scroll 
   const content = { scrollTop: 0 };
   const view = {
     classList: { contains: () => false },
-    querySelector: selector => selector === ".memory-content" ? content : tabBar,
+    querySelector: selector => ({ ".memory-content": content, "#memoryToolTabs": tabBar })[selector],
     querySelectorAll: selector => selector === "[data-memory-tab]" ? tabs : [],
   };
   const header = { setAttribute(_name, value) { this.label = value; }, classList: { toggle() {} } };

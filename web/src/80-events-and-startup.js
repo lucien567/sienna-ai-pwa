@@ -317,7 +317,13 @@ document.querySelector("#memoryBack").addEventListener("click",()=>navigationBac
   else go(memoryReturnView||"home");
 }));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
-  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")||button.hasAttribute("data-memory-tab")}));
+  button.addEventListener("click", () => {
+    if ((button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"))
+        && button.getAttribute("aria-current") === "page") return;
+    showMemoryPage(button.dataset.memoryTarget, {
+      tab: button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"),
+    });
+  });
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {
   button.addEventListener("click", () => {

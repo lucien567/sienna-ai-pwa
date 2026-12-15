@@ -19,8 +19,12 @@ export function createMindUI({
  const settings=(path,method="GET",body)=>request("settings/"+path,method,body);
  async function loadRegistry(){try{registry=(await settings("drives")).settings;}catch{}return registry;}
  function tabs(root,options,current,change){if(!root)return;root.replaceChildren(...options.map(([v,n])=>button(n,()=>change(v),v===current?"active":"")));}
- function libraryTabs(){const notes={feel:"曾经心里动过的那一下。",memory:"留下的经历、事实与认知。",knowledge:"一起发现、学习与理解的事。",dream:"每一晚留下的想象，按发生日期翻阅。"};document.querySelector("#mindLibraryNote").textContent=notes[category]||"翻阅全部普通记忆。";tabs(document.querySelector("#mindLibraryLayers"),[["","全部"],["active","活跃"],["faded","淡了"],["sleeping","沉睡"],["pinned","钉选"],["archived","归档"]],layer,v=>{layer=v;libraryTabs();reloadLibrary();});document.querySelectorAll("#mindLibraryLayers button").forEach(b=>b.setAttribute("aria-pressed",String(b.classList.contains("active"))));}
- function setCategory(v){category=v;layer="";}
+ function libraryFilters(type, status) {
+  type.value = category;
+  status.value = layer;
+  type.onchange = () => { category = type.value; reloadLibrary(); };
+  status.onchange = () => { layer = status.value; reloadLibrary(); };
+ }
  function dayLabel(value){const d=new Date(value);return value&&Number.isFinite(d.getTime())?new Intl.DateTimeFormat("zh-CN",{year:"numeric",month:"long",day:"numeric"}).format(d):"";}
  function moodColor(k){const configured=registry?.moods?.[k]?.color;return configured&&/^#[0-9a-f]{6}$/i.test(configured)&&configured.toUpperCase()!=="#A9BDCC"?configured:MOOD_PALETTE[k]||configured||"#A9BDCC";}
  function direction(k,v){const row=el("div","mind-direction"),p=el("progress");p.max=1;p.value=Number(v)||0;p.style.setProperty("--mind-accent",DRIVE_PALETTE[k]||"#91A9BD");p.setAttribute("aria-label",label(k));row.append(el("span","",label(k)),p,el("span","mind-direction-value",p.value.toFixed(2)));return row;}
@@ -302,5 +306,5 @@ export function createMindUI({
  }catch(e){area.replaceChildren(el("p","mind-caption",e.message));}}
  function navigationState(){return {category,layer,section,actionSection,actionFilter};}
  function restoreNavigationState(s){if(!s)return;category=s.category??category;layer=s.layer??layer;section=s.section??section;actionSection=s.actionSection??actionSection;actionFilter=s.actionFilter??actionFilter;}
- return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryTabs,setCategory,loadRegistry,label,dayLabel,moodColor,navigationState,restoreNavigationState,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};
+ return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryFilters,loadRegistry,label,dayLabel,moodColor,navigationState,restoreNavigationState,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};
 }
