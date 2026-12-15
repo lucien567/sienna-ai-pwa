@@ -259,17 +259,49 @@ export function createMindUI({
    if(selected==="dreams")area.append(el("p","mind-caption","每天最多自动尝试一次。可手动生成梦境。"));
    if(selected==="inner-actions")hookSettings(area,data,render);
    else for(const k of Object.keys(data))area.append(edit(data,k,[],render));
-   const status=el("p","mind-caption",notice),row=el("div","mind-inline");row.append(button("保存配置",async e=>{e.currentTarget.disabled=true;try{data=(await settings(selected,"PUT",data)).settings;notice="已保存";}catch(e){notice=e.message;}render();}),button("重新读取",()=>settingsPage()));row.append(button("恢复默认（保留历史）",async e=>{
-   e.currentTarget.disabled=true;
-   try {
-    const restored=selected==="drives"
-      ? await settings("drives/reset","POST")
-      : await settings(selected,"PUT",r.defaults);
-    data=restored.settings;
-    notice="已恢复默认";
-   } catch(e) { notice=e.message; }
-   render();
-  }));if(selected==="dreams")row.append(button("手动生成梦境",async e=>{e.currentTarget.disabled=true;status.textContent="正在生成…";try{const r=await center("dreams/generate","POST");notice=r.status==="succeeded"?"梦境已保存":"未完成："+r.status;}catch(e){notice=e.message;}render();}));area.append(row,status);[...area.querySelectorAll("details")].forEach((d,i)=>{if(opened[i])d.open=true;});}render();}catch(e){area.replaceChildren(el("p","mind-caption",e.message));}}
+   const status = el("p", "mind-caption", notice);
+   const row = el("div", "mind-settings-actions");
+   const save = button("保存配置", async e => {
+    e.currentTarget.disabled = true;
+    try {
+     data = (await settings(selected, "PUT", data)).settings;
+     notice = "已保存";
+    } catch (e) { notice = e.message; }
+    render();
+   }, "secondary-button mind-settings-save");
+   const reload = button("重新读取", () => settingsPage(), "secondary-button mind-settings-reload");
+   const reset = button("恢复默认", async e => {
+    e.currentTarget.disabled = true;
+    try {
+     const restored = selected === "drives"
+       ? await settings("drives/reset", "POST")
+       : await settings(selected, "PUT", r.defaults);
+     data = restored.settings;
+     notice = "已恢复默认";
+    } catch (e) { notice = e.message; }
+    render();
+   }, "secondary-button mind-settings-reset");
+   const resetNote = el("p", "mind-caption mind-settings-reset-note", "恢复默认会保留历史记录。");
+   resetNote.id = "mindSettingsResetNote";
+   reset.setAttribute("aria-describedby", resetNote.id);
+   row.append(save, reload, reset);
+   area.append(row, resetNote);
+   if (selected === "dreams") {
+    area.append(button("手动生成梦境", async e => {
+     e.currentTarget.disabled = true;
+     status.textContent = "正在生成…";
+     try {
+      const result = await center("dreams/generate", "POST");
+      notice = result.status === "succeeded" ? "梦境已保存" : "未完成：" + result.status;
+     } catch (e) { notice = e.message; }
+     render();
+    }, "secondary-button mind-settings-dream"));
+   }
+   area.append(status);
+   [...area.querySelectorAll("details")].forEach((d,i)=>{if(opened[i])d.open=true;});
+  }
+  render();
+ }catch(e){area.replaceChildren(el("p","mind-caption",e.message));}}
  function navigationState(){return {category,layer,section,actionSection,actionFilter};}
  function restoreNavigationState(s){if(!s)return;category=s.category??category;layer=s.layer??layer;section=s.section??section;actionSection=s.actionSection??actionSection;actionFilter=s.actionFilter??actionFilter;}
  return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryTabs,setCategory,loadRegistry,label,dayLabel,moodColor,navigationState,restoreNavigationState,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};

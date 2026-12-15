@@ -571,6 +571,7 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   const root = new Element("main");
   let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
   const writes = [];
+  const dreamRequests = [];
   const follow = { model_provider: "follow", profile_id: "", model: "" };
   const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24, ...follow } };
   const context = vm.createContext({
@@ -579,6 +580,10 @@ test("the regulator loads persisted settings and sends the edited drive value", 
       querySelector: selector => selector === "#mindSettings" ? root : null,
     },
     fetch: async (url, request) => {
+      if (url === "/relay/app/memory-center/dreams/generate") {
+        dreamRequests.push(request.method);
+        return { ok: true, json: async () => ({ status: "succeeded" }) };
+      }
       const section = url.split("/").at(-1);
       if (section in defaults) {
         const settings = request.method === "PUT" ? JSON.parse(request.body) : { ...defaults[section] };
@@ -621,11 +626,27 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     assert.ok(button, label);
     await button.handlers.click({ currentTarget: button });
   };
-  await click("恢复默认（保留历史）");
+  const checkActions = dreamSection => {
+    const row = root.querySelectorAll("div").find(node => node.className === "mind-settings-actions");
+    assert.ok(row);
+    assert.deepEqual(row.querySelectorAll("button").map(button => button.textContent), ["保存配置", "重新读取", "恢复默认"]);
+    const hint = root.querySelectorAll("p").find(node => node.id === row.children[2]["aria-describedby"]);
+    assert.match(hint?.textContent, /保留历史/);
+    const generate = root.querySelectorAll("button").find(button => button.textContent === "手动生成梦境");
+    assert.equal(Boolean(generate), dreamSection);
+  };
+  checkActions(false);
+  await click("恢复默认");
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
   for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
+    checkActions(section === "dreams");
+    if (section === "dreams") {
+      await click("手动生成梦境");
+      assert.deepEqual(dreamRequests, ["POST"]);
+      assert.ok(root.querySelectorAll("p").some(node => node.textContent === "梦境已保存"));
+    }
     if (section === "inner-actions") {
       const picker = root.querySelectorAll("select")[0];
       assert.equal(picker.value, "follow");
@@ -636,7 +657,7 @@ test("the regulator loads persisted settings and sends the edited drive value", 
       await click("保存配置");
       assert.deepEqual(writes.at(-1), { section, settings: { daily_limit: 24, ...selection } });
     }
-    await click("恢复默认（保留历史）");
+    await click("恢复默认");
     assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
   }
 });
