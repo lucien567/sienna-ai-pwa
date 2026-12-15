@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "17965381675394194043";
-import { createSummaryUi } from "./summary-ui.js?v=17965381675394194043";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17965381675394194043";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17965381675394194043";
-import { createReadingRoom } from "./reading.js?v=17965381675394194043";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17965381675394194043";
-import { createVoiceSettings } from "./voice-settings.js?v=17965381675394194043";
-import { installSelectSheet } from "./select-sheet.js?v=17965381675394194043";
+const FRONTEND_BUILD = "12869570446791375848";
+import { createSummaryUi } from "./summary-ui.js?v=12869570446791375848";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12869570446791375848";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=12869570446791375848";
+import { createReadingRoom } from "./reading.js?v=12869570446791375848";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12869570446791375848";
+import { createVoiceSettings } from "./voice-settings.js?v=12869570446791375848";
+import { installSelectSheet } from "./select-sheet.js?v=12869570446791375848";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -389,9 +389,9 @@ function onHomeHistoryChange(event){
   }
   pendingNavigationKey=key;
   if (renderedView === "memory") rememberMemoryScroll();
-  showView();
+  showView({ animateMemoryTabs: true });
 }
-function showView() {
+function showView({ animateMemoryTabs = false } = {}) {
   const active=currentView();
   settleSurfaceTransition();
   const entry=currentHomeEntry();
@@ -405,7 +405,7 @@ function showView() {
     else viewTrail.push(active);
     if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
     restoringNavigation=true;
-    try{renderActiveView(active,entry);}finally{restoringNavigation=false;}
+    try{renderActiveView(active,entry,animateMemoryTabs && previous === active);}finally{restoringNavigation=false;}
     if(!entry)rememberHomeEntry();
     else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
     pendingNavigationKey="";
@@ -414,7 +414,7 @@ function showView() {
     transitionSurface(update,{direction,target:views[active]});
   }else update();
 }
-function renderActiveView(active,entry=null) {
+function renderActiveView(active,entry=null,animateMemoryTabs=false) {
   if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
@@ -437,13 +437,17 @@ function renderActiveView(active,entry=null) {
     });
   }
   if(active==="memory"){
-    if(entry){
-      memoryReturnView=entry.returnView||"home";mind.restoreNavigationState(entry.mind);
-      if(entry.query!==undefined)librarySearch.elements.query.value=entry.query;
-      organizerReturnSelection=entry.organizerConversation||"";
-      memoryPage=entry.page||"overview";
-    }
-    showMemoryPage(memoryPage,{animate:false,refresh:true,indexConversation:entry?.indexConversation});
+    const page = entry ? entry.page || "overview" : memoryPage;
+    const tab = memoryTabsOrder.includes(memoryPage) && memoryTabsOrder.includes(page);
+    showMemoryPage(page, {
+      animate: animateMemoryTabs && tab, refresh: true, tab, indexConversation: entry?.indexConversation,
+      restore: entry && (() => {
+        memoryReturnView = entry.returnView || "home";
+        mind.restoreNavigationState(entry.mind);
+        if (entry.query !== undefined) librarySearch.elements.query.value = entry.query;
+        organizerReturnSelection = entry.organizerConversation || "";
+      }),
+    });
   }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
@@ -565,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17965381675394194043";
+import { createMindUI } from "./mind-ui.js?v=12869570446791375848";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1731,7 +1735,10 @@ function backFromMemory() {
   navigationBack(() => {
     if (memoryPage === "index-history" && historyIndexConversation) showMemoryPage("index-history", { direction: "back" });
     else if (memoryIndexPages.includes(memoryPage)) showMemoryPage("index", { direction: "back" });
-    else if (memoryPage !== "overview") showMemoryPage("overview", { direction: "back" });
+    else if (memoryPage !== "overview") {
+      const tab = memoryTabsOrder.includes(memoryPage);
+      showMemoryPage("overview", { tab, direction: tab ? "tab-back" : "back" });
+    }
     else go(memoryReturnView || "home");
   });
 }
@@ -1740,7 +1747,7 @@ function memoryPageKey(page, indexConversation = null) {
   if (page === "index-history" && indexConversation) return "index-history:" + indexConversation.id;
   return page;
 }
-function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, direction, indexConversation=null} = {}) {
+function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, direction, indexConversation=null, restore} = {}) {
   if(animate)settleSurfaceTransition();
   const view=document.querySelector("#memoryView");
   const content=view.querySelector(".memory-content");
@@ -1762,6 +1769,7 @@ function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, di
   const update=()=>{
     const epoch=++memoryPageEpoch;
     stopMemoryIndexPolling();
+    restore?.();
     if (query !== undefined) {
       mind.restoreNavigationState({ category: "", layer: "" });
       librarySearch.elements.query.value = query;
@@ -2112,56 +2120,130 @@ const ROCK_TYPE_LABELS = { memory: "经历", feel: "感受", dream: "梦境", kn
 const ROCK_MOOD_LABELS = { warm:"温柔", sweet:"甜", calm:"平静", flutter:"心动", fire:"燃", hope:"期待", joy:"快乐", yearn:"想她", fresh:"清新", rain:"低落", night:"夜深", weary:"累", stuffy:"闷", grit:"咬牙", jolt:"惊", ache:"委屈", awkward:"尴尬", sour:"酸", anger:"气", grieve:"难受" };
 function rockTypeLabel(item) { return ROCK_TYPE_LABELS[item.memory_type] || "经历"; }
 
+const coreDayFormat = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric", month: "long", day: "numeric",
+});
+const coreClockFormat = new Intl.DateTimeFormat("zh-CN", {
+  hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+});
+
+function coreDateLabel(value, formatter, fallback = "未记录") {
+  if (!value) return fallback;
+  const date = new Date(value);
+  return Number.isNaN(date.valueOf()) ? fallback : formatter.format(date);
+}
+
+function coreOperationLabel(version) {
+  if (version.version === 1) return "首次形成";
+  if (version.operation === "merge") return version.active ? "合并认知" : "合并归档";
+  if (version.operation === "restore") return "恢复认知";
+  if (!version.active) return "归档";
+  return "补充或修订";
+}
+
+function renderCoreHistory(panel, versions, item, onRestore) {
+  const days = new Map();
+  for (const version of [...versions].sort((a, b) => a.version - b.version)) {
+    const date = coreDateLabel(version.changed_at, coreDayFormat);
+    if (!days.has(date)) days.set(date, []);
+    days.get(date).push(version);
+  }
+  for (const [date, changes] of days) {
+    const day = memoryElement("section", "mind-core-history-day");
+    day.append(memoryElement("h4", "", date));
+    const clocks = changes.map(change => coreDateLabel(change.changed_at, coreClockFormat, ""));
+    changes.forEach((change, index) => {
+      const entry = memoryElement("article", "mind-core-change");
+      let time = clocks[index];
+      if (time && clocks.indexOf(time) !== clocks.lastIndexOf(time)) {
+        time += "." + (change.changed_at.match(/\.(\d+)/)?.[1] || "").padEnd(6, "0");
+      }
+      const heading = memoryElement("h5", "", [time, coreOperationLabel(change)].filter(Boolean).join(" · "));
+      entry.append(heading, memoryElement("p", "mind-core-prose", change.content));
+      if (change.reason) entry.append(memoryTextBlock("变化理由", change.reason));
+      if (change.source_ids && change.source_ids !== "[]" && change.source_ids.length) {
+        const sources = memoryElement("details", "mind-core-sources");
+        sources.append(memoryElement("summary", "", "查看来源"), memoryTextBlock("来源消息", change.source_ids));
+        entry.append(sources);
+      }
+      if (change.version !== item.version) {
+        const restore = memoryElement("button", "secondary-button", "恢复这条认知");
+        restore.type = "button";
+        restore.addEventListener("click", async () => {
+          restore.disabled = true;
+          try {
+            await memoryCenterRequest("core/" + item.id + "/restore/" + change.version + "?expected_version=" + item.version, "POST");
+            onRestore();
+          } catch (error) {
+            entry.append(memoryElement("p", "memory-error", error.message));
+            restore.disabled = false;
+          }
+        });
+        entry.append(restore);
+      }
+      day.append(entry);
+    });
+    panel.append(day);
+  }
+  if (!days.size) panel.append(memoryElement("p", "muted", "暂无认知变化记录"));
+}
+
+function coreMemoryCard(item, onRestore) {
+  const card = memoryElement("article", "mind-core-card");
+  const formed = coreDateLabel(item.created_at, coreDayFormat);
+  const revised = coreDateLabel(item.updated_at, coreDayFormat);
+  const date = memoryElement("time", "mind-core-formed", "首次形成 · " + formed);
+  if (item.created_at) date.dateTime = item.created_at;
+  const lastChanged = revised === "未记录" || item.updated_at === item.created_at
+    ? revised : revised + " " + coreDateLabel(item.updated_at, coreClockFormat);
+  card.append(date, memoryElement("p", "mind-core-prose", item.content),
+    memoryElement("p", "mind-core-meta", "最近修订 · " + lastChanged));
+  if (!item.active) card.append(memoryTextBlock("归档原因", item.reason, "未记录"));
+
+  const history = memoryElement("details", "mind-core-history");
+  const panel = memoryElement("div", "mind-core-history-body");
+  history.append(memoryElement("summary", "", "回望认知的变化"), panel);
+  let loading = false, loaded = false;
+  history.addEventListener("toggle", async () => {
+    if (!history.open || loading || loaded) return;
+    loading = true;
+    panel.replaceChildren(memoryElement("p", "muted", "正在读取认知变化…"));
+    try {
+      const {items} = await memoryCenterRequest("core/" + item.id + "/history");
+      panel.replaceChildren();
+      renderCoreHistory(panel, items, item, onRestore);
+      loaded = true;
+    } catch (error) { panel.replaceChildren(memoryElement("p", "memory-error", error.message)); }
+    finally { loading = false; }
+  });
+  card.append(history);
+  return card;
+}
+
 async function loadCoreLibrary(list) {
   const active = memoryElement("section", "mind-core-group");
-  active.append(memoryElement("h2", "", "当前生效"));
-  const archived = memoryElement("details", "mind-core-group mind-core-archive");
+  const timeline = memoryElement("div", "mind-core-timeline");
+  active.append(memoryElement("h3", "", "当前生效"), timeline);
   list.replaceChildren(active);
   try {
     const {items} = await memoryCenterRequest("core");
-    const archivedCount = items.filter(item => !item.active).length;
-    if (archivedCount) {
-      archived.append(memoryElement("summary", "", `已归档（${archivedCount}）`));
-      if (active.parentNode === list) list.append(archived);
+    if (active.parentNode !== list) return;
+    const archived = memoryElement("details", "mind-core-archive");
+    const archivedCards = memoryElement("div", "mind-core-timeline");
+    archived.append(memoryElement("summary", "", "曾经的认知"), archivedCards);
+    const currentItems = items.filter(item => item.active);
+    const pastItems = items.filter(item => !item.active);
+    function onRestore() {
+      if (active.parentNode === list) void loadCoreLibrary(list);
     }
-    if (archivedCount === items.length) active.append(memoryElement("p", "muted", "暂无生效的核心记忆"));
-    for (const item of items) {
-      const card = memoryElement("details", "mind-core-card");
-      const heading = memoryElement("summary", "");
-      heading.append(memoryElement("span", "mind-core-preview", item.content),
-        memoryElement("small", "mind-core-meta", `v${item.version} · #${item.id}`));
-      card.append(heading, memoryTextBlock("修订理由", item.reason, ""),
-        memoryTextBlock("来源消息 ID", item.source_ids, ""));
-      const history = memoryElement("button", "", "查看历史与恢复");
-      history.type = "button";
-      history.addEventListener("click", async () => {
-        try {
-          const result = await memoryCenterRequest("core/" + item.id + "/history");
-          const panel = memoryElement("div", "");
-          for (const version of result.items) {
-            const entry = memoryElement("details", "memory-item");
-            entry.append(memoryElement("summary", "", "版本 " + version.version + " · " + version.changed_at),
-              memoryTextBlock("正文", version.content, ""), memoryTextBlock("原因", version.reason, ""),
-              memoryTextBlock("来源", version.source_ids, ""));
-            if (version.version !== item.version) {
-              const restore = memoryElement("button", "", "恢复此版本");
-              restore.type = "button";
-              restore.addEventListener("click", async () => {
-                try {
-                  await memoryCenterRequest("core/" + item.id + "/restore/" + version.version + "?expected_version=" + item.version, "POST");
-                  if (active.parentNode === list) await loadCoreLibrary(list);
-                } catch (error) { entry.append(memoryElement("p", "memory-error", error.message)); }
-              });
-              entry.append(restore);
-            }
-            panel.append(entry);
-          }
-          history.replaceWith(panel);
-        } catch (error) { card.append(memoryElement("p", "memory-error", error.message)); }
-      });
-      card.append(history);
-      (item.active ? active : archived).append(card);
+    for (const item of currentItems.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))) {
+      timeline.append(coreMemoryCard(item, onRestore));
     }
+    for (const item of pastItems.sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))) {
+      archivedCards.append(coreMemoryCard(item, onRestore));
+    }
+    if (!currentItems.length) active.append(memoryElement("p", "muted", "暂无生效的核心记忆"));
+    if (pastItems.length) list.append(archived);
   } catch (error) { active.append(memoryElement("p", "memory-error", error.message)); }
 }
 

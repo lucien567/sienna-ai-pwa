@@ -53,9 +53,10 @@ function fixture(data, { waitForInjections } = {}) {
     formatMemoryTime: String,
     memoryElement: (tag, className, text) => {
       const element = {
-        tag, className, textContent: text, children: [],
+        tag, className, textContent: text, children: [], handlers: {},
         append(...children) { this.children.push(...children); },
-        addEventListener() {},
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(event, handler) { this.handlers[event] = handler; },
       };
       elements.push(element);
       return element;
@@ -370,7 +371,7 @@ test("ordinary memory ignores an obsolete reload and applies both filters", asyn
   assert.deepEqual(requests, ["library?query=&category=knowledge&layer=archived"]);
 });
 
-test("core memories show current previews and keep archived cards folded", async () => {
+test("core timeline keeps one current card per memory and shows dated changes on demand", async () => {
   const ui = fixture({ writes: [], injections: [] });
   const root = {
     replaceChildren(...children) {
@@ -379,22 +380,89 @@ test("core memories show current previews and keep archived cards folded", async
     },
     append(child) { this.children.push(child); },
   };
-  ui.context.memoryCenterRequest = async path => {
+  const formed = "2026-12-01T06:00:00Z";
+  const merged = "2026-12-02T06:00:00.042145Z";
+  const revised = "2026-12-02T06:00:00.057459Z";
+  const requests = [];
+  ui.context.memoryCenterRequest = async (path, method) => {
+    requests.push([path, method]);
+    if (path === "core/2/history") return { items: [
+      { version: 3, active: true, content: "当前正文", reason: "当前理由", changed_at: revised, operation: "write" },
+      { version: 2, active: true, content: "合并后的正文", reason: "合并理由", source_ids: "[15,16]", changed_at: merged, operation: "merge" },
+      { version: 1, active: true, content: "最初正文", reason: "初次形成", changed_at: formed, operation: "write" },
+    ] };
+    if (method === "POST") return {};
     assert.equal(path, "core");
     return { items: [
-      { id: 2, version: 3, active: true, content: "当前正文", reason: "当前理由" },
-      { id: 1, version: 2, active: false, content: "旧正文", reason: "旧理由" },
+      { id: 2, version: 3, active: true, content: "当前正文", created_at: formed, updated_at: revised },
+      { id: 1, version: 2, active: false, content: "旧正文", reason: "已并入当前认知", created_at: formed, updated_at: merged },
     ] };
   };
   await ui.context.loadCoreLibrary(root);
+  assert.deepEqual(requests, [["core", undefined]]);
   const [current, archive] = root.children;
   assert.equal(current.children[0].textContent, "当前生效");
-  assert.equal(archive.tag, "details");
+  assert.equal(archive.children[0].textContent, "曾经的认知");
   assert.notEqual(archive.open, true);
-  const card = current.children[1];
-  assert.deepEqual(card.children[0].children.map(node => node.textContent), ["当前正文", "v3 · #2"]);
-  assert.equal(card.children.at(-1).textContent, "查看历史与恢复");
-  assert.ok(ui.textBlocks.some(block => block.title === "修订理由" && block.text === "旧理由"));
+  const [card] = current.children[1].children;
+  assert.equal(current.children[1].children.length, 1);
+  assert.match(card.children[0].textContent, /^首次形成 · 2026/);
+  assert.equal(card.children[1].textContent, "当前正文");
+  assert.match(card.children[2].textContent, /^最近修订 · 2026/);
+  assert.ok(ui.textBlocks.some(block => block.title === "归档原因" && block.text === "已并入当前认知"));
+
+  const history = card.children[3];
+  assert.equal(history.children[0].textContent, "回望认知的变化");
+  assert.notEqual(history.open, true);
+  history.open = true;
+  await history.handlers.toggle();
+  const [firstDay, secondDay] = history.children[1].children;
+  assert.match(firstDay.children[1].children[0].textContent, /首次形成$/);
+  assert.equal(firstDay.children[1].children[1].textContent, "最初正文");
+  const [, merge, update] = secondDay.children;
+  assert.match(merge.children[0].textContent, /\.042145 · 合并认知$/);
+  assert.match(update.children[0].textContent, /\.057459 · 补充或修订$/);
+  assert.equal(merge.children[1].textContent, "合并后的正文");
+  assert.ok(ui.textBlocks.some(block => block.title === "变化理由" && block.text === "合并理由"));
+  assert.ok(ui.textBlocks.some(block => block.title === "来源消息" && block.text === "[15,16]"));
+  const restore = merge.children.at(-1);
+  assert.equal(restore.textContent, "恢复这条认知");
+  await restore.handlers.click();
+  assert.ok(requests.some(([path, method]) => path === "core/2/restore/2?expected_version=3" && method === "POST"));
+});
+
+test("restored memory tabs use the same directional animation as dock taps", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const content = { scrollTop: 0 };
+  const view = {
+    classList: { contains: () => false },
+    querySelector: selector => selector === ".memory-content" ? content : null,
+    querySelectorAll: () => [],
+  };
+  const header = { setAttribute() {}, classList: { toggle() {} }, replaceChildren() {} };
+  ui.context.document.querySelector = selector => selector === "#memoryView" ? view
+    : selector === "#memoryView .memory-content" ? content : header;
+  const motions = [], events = [];
+  Object.assign(ui.context, {
+    clearTimeout() {},
+    settleSurfaceTransition() {},
+    transitionSurface: (update, options) => {
+      assert.equal(options.target, content);
+      motions.push(options.direction);
+      events.push("animate");
+      update();
+    },
+    captureHomePage: () => ({ view: "memory" }),
+    navigateSubpage: () => events.push("navigate"),
+    loadCoreLibrary: () => {},
+  });
+  vm.runInContext('mind.overview = () => {}; mind.thoughts = () => {};', ui.context);
+  ui.context.showMemoryPage("overview", { animate: false });
+  ui.context.showMemoryPage("core", { tab: true });
+  ui.context.showMemoryPage("thoughts", { tab: true });
+  ui.context.showMemoryPage("overview", { tab: true, refresh: true, restore: () => events.push("restore") });
+  assert.deepEqual(motions, ["tab-forward", "tab-forward", "tab-back"]);
+  assert.deepEqual(events, ["navigate", "animate", "navigate", "animate", "animate", "restore"]);
 });
 
 test("memory center opens one panel and loads only its associated data", () => {
@@ -482,7 +550,7 @@ test("retrieval tabs and index drill-down preserve the selected page and scroll 
 
 test("navigation retains real subpage origins", () => {
   const navigation=readFileSync(new URL("./src/10-navigation.js",import.meta.url),"utf8");
-  const code=navigation.slice(navigation.indexOf("let renderedView = null;"),navigation.indexOf("function showView()"));
+  const code=navigation.slice(navigation.indexOf("let renderedView = null;"),navigation.indexOf("function showView("));
   const location={hash:"#/memory"};const entries=[{state:null,hash:location.hash}];let cursor=0;
   const history={get state(){return entries[cursor].state;},replaceState(state,_,hash){entries[cursor].state=state;if(hash){entries[cursor].hash=hash;location.hash=hash;}},
     pushState(state,_,hash){entries.splice(cursor+1);entries.push({state,hash});cursor++;location.hash=hash;},

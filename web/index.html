@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="17965381675394194043">
+  <meta name="sienna-frontend" content="12869570446791375848">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=17965381675394194043">
+  <link rel="manifest" href="manifest.webmanifest?v=12869570446791375848">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=17965381675394194043">
-  <script src="workroom-navigation.js?v=17965381675394194043"></script>
-  <link rel="stylesheet" href="app.css?v=17965381675394194043">
+  <link rel="stylesheet" href="workroom-navigation.css?v=12869570446791375848">
+  <script src="workroom-navigation.js?v=12869570446791375848"></script>
+  <link rel="stylesheet" href="app.css?v=12869570446791375848">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -466,11 +466,11 @@
           </nav>
         </details>
       </header>
-      <nav id="mindArchiveTabs" class="memory-tabs mind-section-tabs hidden" aria-label="记忆档案">
+      <nav id="mindArchiveTabs" class="mind-section-tabs hidden" aria-label="记忆档案">
         <button type="button" data-memory-tab="core" data-memory-target="core">核心记忆</button>
         <button type="button" data-memory-tab="library" data-memory-target="library">普通记忆</button>
       </nav>
-      <nav id="mindInnerTabs" class="memory-tabs mind-section-tabs hidden" aria-label="内心世界">
+      <nav id="mindInnerTabs" class="mind-section-tabs hidden" aria-label="内心世界">
         <button type="button" data-memory-tab="thoughts" data-memory-target="thoughts">念头池</button>
         <button type="button" data-memory-tab="inside" data-memory-target="inside">内心信笺</button>
       </nav>
@@ -484,7 +484,13 @@
           <form id="mindSearch" class="mind-search" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索全部普通记忆" placeholder="掘地三尺"><button type="submit">搜索</button></form>
           <div id="mindOverview" class="mind-overview"></div>
         </div>
-        <section class="memory-panel hidden" data-memory-page="core"><p class="mind-page-note">基岩 · 长期认知与重要约定。保留每次修改的理由和历史版本。</p><div id="mindCore"></div></section>
+        <section class="memory-panel hidden" data-memory-page="core">
+          <header class="mind-core-intro">
+            <h2>时间留下的我</h2>
+            <p>有些经历成为回忆，有些回忆改变了我。</p>
+          </header>
+          <div id="mindCore"></div>
+        </section>
         <section class="memory-panel hidden" data-memory-page="thoughts"><div id="mindThoughts"></div></section>
         <section class="memory-panel hidden" data-memory-page="inside"><p class="mind-page-note">没有说出口的内心信笺，按时间留存。</p><div id="mindInside"></div></section>
         <section class="memory-panel hidden" data-memory-page="actions"><p class="mind-page-note">行动意图、实际完成的操作与随记。</p><div id="mindActions"></div></section>
@@ -1008,8 +1014,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=17965381675394194043" defer></script>
-  <script src="caramel-home.js?v=17965381675394194043" defer></script>
-  <script type="module" src="app.js?v=17965381675394194043"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=12869570446791375848" defer></script>
+  <script src="caramel-home.js?v=12869570446791375848" defer></script>
+  <script type="module" src="app.js?v=12869570446791375848"></script>
 </body>
 </html>

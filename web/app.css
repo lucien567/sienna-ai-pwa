@@ -3007,32 +3007,50 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .mind-menu nav button{display:block;width:100%;text-align:left;padding:12px 10px;min-height:44px;background:transparent;color:var(--mind-ink);border-radius:9px;font-size:.88rem}
 .mind-menu nav button:hover,.mind-menu nav button:focus-visible{background:#e4edf3}
 #memoryView .mind-section-tabs {
-  flex: 0 0 auto; width: calc(100% - 40px); max-width: 600px; margin: 12px auto 0;
-  gap: 4px; padding: 3px; border-radius: 999px;
+  display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px;
+  flex:0 0 auto; width:calc(100% - 40px); max-width:600px; margin:10px auto 0;
 }
-#memoryView .mind-section-tabs button { min-height: 40px; border-radius: 999px; }
-#memoryView .mind-section-tabs button[aria-current="page"] { color: #fff; background: #526e85; }
-.mind-library-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.mind-library-filters label { display: grid; gap: 4px; color: var(--mind-muted); font-size: .82rem; }
-.mind-library-filters select { width: 100%; min-width: 0; min-height: 44px; }
-.mind-core-group { display: grid; gap: 8px; }
-.mind-core-group h2 { margin: 0; }
-.mind-core-archive { margin-top: 14px; border-top: 1px solid var(--mind-line); }
-.mind-core-archive > summary { padding: 12px 0; cursor: pointer; }
-.mind-core-archive > .mind-core-card { margin-bottom: 8px; background: #f9f3ee; }
-.mind-core-card { border: 1px solid var(--mind-line); border-radius: 14px; background: #edf0ef; }
-.mind-core-card > summary {
-  display: grid; gap: 6px; padding: 12px 14px; list-style: none; cursor: pointer;
-  grid-template-columns: minmax(0, 1fr) auto;
+#memoryView .mind-section-tabs button {
+  min-width:0; min-height:44px; padding:6px 8px; border-radius:999px; border:1px solid #d4dfe4;
+  background:#e9eef0; color:var(--mind-ink); font-size:.85rem;
 }
-.mind-core-card > summary::-webkit-details-marker { display: none; }
-.mind-core-card > summary::after { content: "›"; grid-column: 2; grid-row: 1; color: var(--mind-muted); }
-.mind-core-card[open] > summary::after { transform: rotate(90deg); }
-.mind-core-preview { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.65; }
-.mind-core-card:not([open]) .mind-core-preview { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 4; overflow: hidden; }
-.mind-core-meta { color: var(--mind-muted); font-size: .75rem; }
-.mind-core-card > :not(summary) { margin-inline: 14px; }
-.mind-core-card > :last-child:not(summary) { margin-bottom: 12px; }
+#memoryView .mind-section-tabs button[aria-current="page"] { color:#fff; background:#526e85; border-color:#526e85; }
+.mind-library-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+.mind-library-filters label { display:grid; gap:4px; color:var(--mind-muted); font-size:.82rem; }
+.mind-library-filters select { width:100%; min-width:0; min-height:44px; }
+#memoryView [data-memory-page="library"] { gap:7px; }
+#memoryView [data-memory-page="library"] .mind-search, #memoryView #memoryLibraryStatus { margin:0; }
+#memoryView #memoryLibraryStatus:empty { display:none; }
+
+#memoryView .mind-core-intro h2 {
+  margin:0 0 5px; font:600 1.4rem/1.4 "Songti SC","STSong",Georgia,serif; color:var(--mind-ink);
+}
+.mind-core-intro p { margin:0; color:var(--mind-muted); font-size:.85rem; line-height:1.6; }
+.mind-core-group h3 { margin:0 0 8px; color:var(--mind-muted); font-size:.84rem; }
+.mind-core-timeline { display:grid; gap:10px; margin-inline-start:5px; padding-inline-start:13px; border-inline-start:1px solid #c8d7dd; }
+.mind-core-card { position:relative; min-width:0; padding:12px 14px; border-radius:13px; background:#eaf0ef; }
+.mind-core-card:nth-child(even) { background:#eaf0f4; }
+.mind-core-card::before {
+  content:""; position:absolute; inset-inline-start:-18px; top:16px; width:9px; height:9px;
+  border:2px solid var(--mind-paper); border-radius:50%; background:#8fa9b6;
+}
+.mind-core-formed { display:block; font-size:.8rem; font-weight:600; color:#4f697a; }
+.mind-core-prose {
+  margin:6px 0; font:1rem/1.7 "Songti SC","STSong",Georgia,serif; color:var(--mind-ink);
+  white-space:pre-wrap; overflow-wrap:anywhere;
+}
+.mind-core-meta { margin:0; color:var(--mind-muted); font-size:.75rem; }
+.mind-core-archive { margin-top:12px; border-top:1px solid var(--mind-line); }
+.mind-core-archive .mind-core-card { background:#f3eee8; }
+.mind-core-archive > summary, .mind-core-history > summary, .mind-core-sources > summary {
+  padding:9px 0; cursor:pointer; color:#4f697a; font-size:.84rem;
+}
+.mind-core-history { margin-top:6px; border-top:1px solid #beced488; }
+.mind-core-history-day { padding:5px 0; }
+.mind-core-history-day > h4, .mind-core-change > h5 { margin:0 0 4px; font-size:.8rem; color:#4f697a; }
+.mind-core-change { padding:8px 0; border-bottom:1px solid #beced488; }
+.mind-core-change:last-child { border-bottom:0; }
+.mind-core-card .memory-text, .mind-core-sources .memory-text { white-space:pre-wrap; overflow-wrap:anywhere; }
 .mind-dock{flex:0 0 auto;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:7px max(12px,calc((100% - 640px)/2)) calc(9px + env(safe-area-inset-bottom));border-top:1px solid #dfe7eb;background:#f8f9f7}
 .mind-dock button{min-width:0;min-height:55px;display:grid;justify-items:center;align-content:center;gap:3px;padding:0;background:transparent;color:#6b7c89;border-radius:14px;font-size:.72rem}
 .mind-dock-icon{display:grid;place-items:center;width:49px;height:30px;border-radius:999px}
@@ -3095,7 +3113,7 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 #memoryView .mind-field-help{display:block;flex:0 0 100%;font-size:.75rem;line-height:1.55;color:#687d8c;font-weight:400;margin:3px 0 5px}
 #memoryView .mind-field input:not([type=checkbox]),#memoryView .mind-field select{background:#fff}
 #memoryView button:focus-visible,#memoryView summary:focus-visible{outline:2px solid #7899b2;outline-offset:2px}
-@media(max-width:360px){#memoryView>.memory-content{padding-inline:13px}.mind-direction{grid-template-columns:3.5rem minmax(0,1fr) 2rem;gap:6px}#memoryView .mind-layers button{font-size:.7rem}}
+@media(max-width:360px){#memoryView>.memory-content{padding-inline:13px}#memoryView .mind-section-tabs{width:calc(100% - 26px)}.mind-direction{grid-template-columns:3.5rem minmax(0,1fr) 2rem;gap:6px}#memoryView .mind-layers button{font-size:.7rem}}
 
 /* Directional navigation uses the same motion tokens as the reading room.
    Only the shared navigation helper sets these attributes, so the existing

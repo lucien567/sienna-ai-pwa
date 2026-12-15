@@ -248,9 +248,9 @@ function onHomeHistoryChange(event){
   }
   pendingNavigationKey=key;
   if (renderedView === "memory") rememberMemoryScroll();
-  showView();
+  showView({ animateMemoryTabs: true });
 }
-function showView() {
+function showView({ animateMemoryTabs = false } = {}) {
   const active=currentView();
   settleSurfaceTransition();
   const entry=currentHomeEntry();
@@ -264,7 +264,7 @@ function showView() {
     else viewTrail.push(active);
     if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
     restoringNavigation=true;
-    try{renderActiveView(active,entry);}finally{restoringNavigation=false;}
+    try{renderActiveView(active,entry,animateMemoryTabs && previous === active);}finally{restoringNavigation=false;}
     if(!entry)rememberHomeEntry();
     else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
     pendingNavigationKey="";
@@ -273,7 +273,7 @@ function showView() {
     transitionSurface(update,{direction,target:views[active]});
   }else update();
 }
-function renderActiveView(active,entry=null) {
+function renderActiveView(active,entry=null,animateMemoryTabs=false) {
   if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
@@ -296,13 +296,17 @@ function renderActiveView(active,entry=null) {
     });
   }
   if(active==="memory"){
-    if(entry){
-      memoryReturnView=entry.returnView||"home";mind.restoreNavigationState(entry.mind);
-      if(entry.query!==undefined)librarySearch.elements.query.value=entry.query;
-      organizerReturnSelection=entry.organizerConversation||"";
-      memoryPage=entry.page||"overview";
-    }
-    showMemoryPage(memoryPage,{animate:false,refresh:true,indexConversation:entry?.indexConversation});
+    const page = entry ? entry.page || "overview" : memoryPage;
+    const tab = memoryTabsOrder.includes(memoryPage) && memoryTabsOrder.includes(page);
+    showMemoryPage(page, {
+      animate: animateMemoryTabs && tab, refresh: true, tab, indexConversation: entry?.indexConversation,
+      restore: entry && (() => {
+        memoryReturnView = entry.returnView || "home";
+        mind.restoreNavigationState(entry.mind);
+        if (entry.query !== undefined) librarySearch.elements.query.value = entry.query;
+        organizerReturnSelection = entry.organizerConversation || "";
+      }),
+    });
   }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
