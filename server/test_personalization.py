@@ -58,7 +58,7 @@ class PersonalizationProviderTest(unittest.TestCase):
         base = build_companion_instructions("")
         prompt = build_companion_instructions("少用表情符号")
         self.assertTrue(base.startswith(PERSONA_CORE + "\n\n"))
-        self.assertIn("普通空行只表示同一气泡内换段", base)
+        self.assertIn("普通文字可用空行分成气泡", base)
         self.assertEqual(prompt, base + "\n\n少用表情符号")
         self.assertNotIn("user-editable preferences", prompt)
         self.assertNotIn("historical evidence", prompt)

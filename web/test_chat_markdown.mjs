@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chatMarkdownHtml } from "./chat-markdown.js";
+import { chatMarkdownHtml, chatMessageSegments } from "./chat-markdown.js";
 
 test("chat decorations allow only predefined styles and preserve nested Markdown", () => {
   const result = chatMarkdownHtml(
@@ -51,4 +51,17 @@ test("common kaomoji and emoji keep their visible characters without disabling M
   assert.match(result, /<p>&gt;_&lt;<\/p>/);
   assert.match(result, /<blockquote>\n<p>引用 <em>斜体<\/em><\/p>/);
   assert.match(chatMarkdownHtml("(*真的强调*)"), /<em>真的强调<\/em>/);
+});
+
+
+test("bubble boundaries preserve Markdown blocks and whole-message mode", () => {
+  const rich = "标题\n---\n\n| A |\n| --- |\n| B |\n\n> 引用\n>\n> 同一引用\n\n```js\n甲\n\n乙";
+  const source = "第一句。\n\n第二句。\n\n\n" + rich;
+  assert.deepEqual(chatMessageSegments(source).map(part => part.text), ["第一句。", "第二句。", rich]);
+  for (const style of ["whole", "plain"]) {
+    assert.deepEqual(chatMessageSegments(source, style), [{ type: "paragraph", text: source }]);
+  }
+  const reference = "[链接][ref]\n\n说明\n\n[ref]: https://example.com";
+  assert.equal(chatMessageSegments(reference)[0].text, reference);
+  assert.deepEqual(chatMessageSegments("```js\n甲\n```"), [{ type: "code", text: "```js\n甲\n```" }]);
 });

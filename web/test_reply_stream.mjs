@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { chatMessageSegments } from "./markdown.js";
+import { chatMessageSegments } from "./chat-markdown.js";
 import { chatMarkdownHtml } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
@@ -155,19 +155,27 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(after[1].textContent, "第二段！");
 });
 
-test("streaming and saved bubbles render the same Markdown while keeping raw text", () => {
+test("streaming and history keep rich structure and render the same bubbles", async () => {
   const ui = fixture();
-  const raw = ":center[**标题**]";
-  ui.delta(1, ":center[");
+  const opening = "来了。\n\n\n# 标题\n\n- 第一项";
+  const closing = "\n\n- :mark[第二项]\n\n    :underline[补充]";
+  const raw = opening + closing;
+  ui.delta(1, opening);
   ui.advance(50);
-  ui.delta(2, "**标题**]");
+  ui.delta(2, closing);
   const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
-  const bubble = preview.querySelector(".message-content").children[0];
-  const streamed = bubble.renderedHtml;
-  assert.match(streamed, /class="chat-md-center"><strong>标题<\/strong>/);
+  const html = group => group.querySelector(".message-content").children
+    .map(bubble => bubble.renderedHtml).filter(Boolean);
+  const streamed = html(preview);
+  assert.equal(streamed.length, 2);
+  assert.match(streamed[1], /<h1>标题<\/h1>\s*<ul>[\s\S]*<mark>第二项<\/mark>[\s\S]*<u>补充<\/u>/);
   ui.done(raw);
-  assert.equal(bubble.renderedHtml, streamed);
+  assert.deepEqual(html(preview), streamed);
   assert.equal(ui.context.messageCache.get(replyMessageId).message.text, raw);
+
+  const reloaded = fixture();
+  await reloaded.history(raw);
+  assert.deepEqual(html(reloaded.messages.children[0]), streamed);
 });
 
 test("history sync settles the preview keyed to the user message", async () => {

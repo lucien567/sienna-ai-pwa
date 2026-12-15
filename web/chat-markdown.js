@@ -95,6 +95,47 @@ markdown.renderer.rules.fence = (tokens, index) => {
 };
 markdown.renderer.rules.code_block = (tokens, index) => renderCode(tokens[index].content);
 
+export function chatMessageSegments(value, style = "paragraph") {
+  const text = String(value ?? "");
+  const whole = [{ type: "paragraph", text }];
+  if (style !== "paragraph") return whole;
+
+  const source = text.replace(/\r\n?/g, "\n");
+  const lines = source.split("\n");
+  const env = {};
+  const blocks = markdown.parse(source, env).filter(token => token.level === 0 && token.map);
+  // Reference definitions can be shared by blocks anywhere in the reply.
+  if (!blocks.length || env.references) return whole;
+
+  const segments = [];
+  let start = blocks[0].map[0];
+  let previous;
+  let end = start;
+  const flush = () => {
+    const type = start === previous.map[0]
+      ? ({ fence: "code", code_block: "code", hr: "divider" }[previous.type] || "paragraph")
+      : "paragraph";
+    segments.push({ type, text: lines.slice(start, previous.type === "fence" ? previous.map[1] : end).join("\n") });
+  };
+
+  // Split between ordinary paragraphs or at an explicit two-blank-line gap.
+  // A block's source range keeps loose lists, nested quotes and fences intact.
+  for (const block of blocks) {
+    const [from, to] = block.map;
+    const blankLines = from - end;
+    if (previous && (blankLines >= 2 || (blankLines === 1
+        && previous.type === "paragraph_open" && block.type === "paragraph_open"))) {
+      flush();
+      start = from;
+    }
+    end = to;
+    while (end > from && !lines[end - 1].trim()) end--;
+    previous = block;
+  }
+  flush();
+  return segments;
+}
+
 export function chatMarkdownHtml(value) {
   return markdown.render(String(value ?? ""));
 }
