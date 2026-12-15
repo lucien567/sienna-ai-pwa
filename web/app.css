@@ -55,6 +55,7 @@ dialog::backdrop { background: #3d302666; backdrop-filter: blur(3px); }
 #messages.messages-loading { visibility: hidden; }
 .empty { margin: auto; text-align: center; color: #877460; line-height: 1.8; }
 .message { max-width: 78%; padding: 11px 15px; border-radius: 19px; line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; box-shadow: 0 7px 22px #67594a12; }
+.message:where(.human, .ai) { padding: 9px 12px; border-radius: 15px; }
 .human { align-self: flex-end; background: #f5e7d8; border-bottom-right-radius: 6px; }
 .ai { align-self: flex-start; background: #fffdfa; border-bottom-left-radius: 6px; }
 .message-group { max-width: 78%; min-width: 0; }
@@ -1200,7 +1201,7 @@ dialog::backdrop {
 /* Chat message rhythm and time landmarks. */
 .message-group { position:relative; display:flex; flex-direction:row; align-items:flex-start; gap:8px; max-width:min(92%,760px); }
 .message-group.human-group { flex-direction:row-reverse; align-items:flex-start; }
-.message-content { min-width:0; max-width:calc(100% - 42px); display:flex; flex-direction:column; align-items:flex-start; gap:4px; }
+.message-content { min-width:0; max-width:calc(100% - 42px); display:flex; flex-direction:column; align-items:flex-start; gap:3px; }
 .voice-player { width:min(100%, 350px); min-width:0; margin-top:6px; color:#6b5d4e; font-size:.82rem; white-space:normal; }
 .voice-bubble .voice-player { margin-top:0; }
 .voice-bubble { display:flex; align-items:flex-start; gap:6px; width:fit-content; min-width:0; max-width:100%; }
