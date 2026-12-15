@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "9002106446053512202";
-import { createSummaryUi } from "./summary-ui.js?v=9002106446053512202";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9002106446053512202";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=9002106446053512202";
-import { createReadingRoom } from "./reading.js?v=9002106446053512202";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9002106446053512202";
-import { createVoiceSettings } from "./voice-settings.js?v=9002106446053512202";
-import { installSelectSheet } from "./select-sheet.js?v=9002106446053512202";
+const FRONTEND_BUILD = "16510512620580648676";
+import { createSummaryUi } from "./summary-ui.js?v=16510512620580648676";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16510512620580648676";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=16510512620580648676";
+import { createReadingRoom } from "./reading.js?v=16510512620580648676";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16510512620580648676";
+import { createVoiceSettings } from "./voice-settings.js?v=16510512620580648676";
+import { installSelectSheet } from "./select-sheet.js?v=16510512620580648676";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -453,7 +453,78 @@ const versionEntry = new URLSearchParams(location.search).get("from") === "workr
 let versionEntryOpened = false;
 const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
 const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
-const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+const entryWorkroomReturn = new URLSearchParams(location.search).get("return_state") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({
+  return: entryReturnView, tools: "1",
+  ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}),
+  ...(entryWorkroomReturn ? { return_state: entryWorkroomReturn } : {}),
+});
+
+const workroomReturnStorageKey = "sienna.workroom.return";
+
+function rememberWorkroomReturn() {
+  const view = currentView();
+  const key = crypto.randomUUID?.() ?? String(Date.now());
+  const saved = { key, view };
+  if (view === "chat") {
+    const top = messages.getBoundingClientRect().top;
+    const atLatest = distanceFromBottom() <= SCROLL_THRESHOLD;
+    const anchor = atLatest ? null : [...messages.querySelectorAll(".message-group[data-message-id]")]
+      .find(group => group.getBoundingClientRect().bottom > top);
+    saved.chat = {
+      conversation: conversationId, draft: input.value, selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd, editingId: editingMessage?.id, followLatest: atLatest,
+      scrollTop: messages.scrollTop,
+      ...(anchor ? {
+        anchorId: Number(anchor.dataset.messageId), anchorOffset: anchor.getBoundingClientRect().top - top,
+      } : {}),
+    };
+  }
+  try {
+    sessionStorage.setItem(workroomReturnStorageKey, JSON.stringify(saved));
+  } catch {
+    return "";
+  }
+  window.history.replaceState({ ...window.history.state, workroomReturnKey: key }, "");
+  return key;
+}
+
+function readWorkroomReturn() {
+  const key = new URL(location.href).searchParams.get("return_state") || window.history.state?.workroomReturnKey;
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(workroomReturnStorageKey));
+    return saved?.key === key && saved.view === currentView() ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function finishWorkroomReturn(saved, restoreChat = true) {
+  if (restoreChat && saved.chat?.conversation === conversationId && currentView() === "chat") {
+    const chat = saved.chat;
+    input.value = chat.draft;
+    input.setSelectionRange(chat.selectionStart, chat.selectionEnd);
+    editingMessage = messageCache.get(chat.editingId)?.message ?? null;
+    editNotice.classList.toggle("hidden", !editingMessage);
+    resizeComposer();
+    followLatest = chat.followLatest;
+    if (!followLatest) {
+      const anchor = messageNodes.get(chat.anchorId);
+      messages.scrollTop = anchor
+        ? messages.scrollTop + anchor.getBoundingClientRect().top - messages.getBoundingClientRect().top - chat.anchorOffset
+        : chat.scrollTop;
+      updateScrollButton();
+    }
+  }
+  const state = { ...window.history.state };
+  delete state.workroomReturnKey;
+  const url = new URL(location.href);
+  url.searchParams.delete("return_state");
+  window.history.replaceState(state, "", url);
+  try { sessionStorage.removeItem(workroomReturnStorageKey); } catch {}
+}
+
 let drawerFunctionOrigin = "";
 function enterDrawerFunction({ keepOpen = false } = {}) {
   drawerFunctionOrigin = currentView();
@@ -491,7 +562,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=9002106446053512202";
+import { createMindUI } from "./mind-ui.js?v=16510512620580648676";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -5765,7 +5836,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   return result.conversation;
 }
 
-async function loadOlderHistory() {
+async function loadOlderHistory({ keepPosition = true } = {}) {
   if (historyLoading || !historyHasMore || !historyBefore) return;
   historyLoading = true;
   const requestedId = conversationId;
@@ -5788,7 +5859,7 @@ async function loadOlderHistory() {
     rebuildMessageTimeline();
     historyHasMore = Boolean(result.pagination?.has_more);
     historyBefore = result.pagination?.before || null;
-    requestAnimationFrame(() => {
+    if (keepPosition) requestAnimationFrame(() => {
       messages.scrollTop += messages.scrollHeight - previousHeight;
       updateScrollButton();
     });
@@ -5903,10 +5974,20 @@ function connectStream() {
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
+async function prepareWorkroomChatReturn(chat) {
+  const firstNeeded = Math.min(chat.anchorId ?? Infinity, chat.editingId ?? Infinity);
+  while (!messageNodes.has(firstNeeded) && historyHasMore && historyBefore > firstNeeded) {
+    const before = historyBefore;
+    await loadOlderHistory({ keepPosition: false });
+    if (historyBefore === before) break;
+  }
+}
+
 async function enter(forceHome = false, initialView = "home") {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
   const bookId = link.searchParams.get("notification_book") || "";
+  const saved = !forceHome && !target && !bookId ? readWorkroomReturn() : null;
   if (/^[0-9a-f]{32}$/.test(bookId)) {
     await loadConversation();
     forceHome = false;
@@ -5933,7 +6014,12 @@ async function enter(forceHome = false, initialView = "home") {
     link.hash = "#/chat";
     window.history.replaceState(null, "", link);
   } else {
+    if (saved?.chat) conversationId = saved.chat.conversation;
     await loadConversation();
+    if (saved?.chat) {
+      await prepareWorkroomChatReturn(saved.chat).catch(() => {});
+      followLatest = saved.chat.followLatest;
+    }
   }
   startup.classList.add("hidden");
   login?.classList.add("hidden");
@@ -5944,6 +6030,7 @@ async function enter(forceHome = false, initialView = "home") {
   }
   updateHomeTime();
   showView();
+  if (saved) finishWorkroomReturn(saved);
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
     localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";
@@ -6872,7 +6959,10 @@ document.querySelector("#homeReading").addEventListener("click", () => { enterDr
 document.querySelector("#homeWorkroom").addEventListener("click", () => {
   settleSurfaceTransition();
   enterDrawerFunction({ keepOpen: true });
-  location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
+  const query = new URLSearchParams({ drawer: "1", return: currentView() });
+  const key = rememberWorkroomReturn();
+  if (key) query.set("return_state", key);
+  location.href = "/workroom/?" + query;
 });
 document.querySelector("#settingsHome").addEventListener("click",()=>{
   if(activeSettingsCategory==="updates"&&versionEntry){
@@ -6911,7 +7001,12 @@ document.querySelector("#readingReturn").addEventListener("click", event => {
   event.stopImmediatePropagation();
   navigationBack(()=>go(drawerFunctionOrigin||"home"));
 }, true);
-window.addEventListener("pageshow", restoreFunctionDrawer);
+window.addEventListener("pageshow", event => {
+  restoreFunctionDrawer();
+  if (!event.persisted) return;
+  const saved = readWorkroomReturn();
+  if (saved) finishWorkroomReturn(saved, false);
+});
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));

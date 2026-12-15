@@ -15,7 +15,7 @@ function element(hidden) {
     addEventListener: () => {} };
 }
 
-function start(loadConversation, mode, oldSecret = "") {
+function start(loadConversation, mode, oldSecret = "", savedReturn = null) {
   const startup = element(false), dialog = element(true), app = element(true);
   const retry = element(true), startupStatus = {};
   let loginMounted = 0;
@@ -27,7 +27,12 @@ function start(loadConversation, mode, oldSecret = "") {
     after: () => { loginMounted++; },
   };
   const context = {
-    startup, login: null, app, loadConversation, API: "/relay", SECRET_KEY: "secret", URL,
+    startup, login: null, app, API: "/relay", SECRET_KEY: "secret", URL,
+    conversationId: "another-conversation", followLatest: true,
+    loadConversation: () => loadConversation(context.conversationId),
+    readWorkroomReturn: () => savedReturn,
+    prepareWorkroomChatReturn: async () => {},
+    finishWorkroomReturn(saved) { context.finishedReturn = saved; },
     fetch: async (url, options) => {
       requests.push({ url, options });
       return url.endsWith("/access-mode")
@@ -38,7 +43,7 @@ function start(loadConversation, mode, oldSecret = "") {
     document: { querySelector: selector => ({
       "#startupStatus": startupStatus, "#startupRetry": retry, "#externalLoginTemplate": template,
     })[selector] },
-    loadAvatars: async () => {}, location: { href: "http://127.0.0.1:18788/", hash: "" },
+    loadAvatars: async () => {}, location: new URL("http://127.0.0.1:18788/" + (savedReturn ? "#/chat" : "")),
     window: { history: { replaceState: (_state, _title, hash) => hashChanges.push(hash) } },
     updateHomeTime: () => {}, showView: () => {}, refreshPushButton: async () => {},
     clearTimeout: () => {}, setTimeout: callback => { context.reconnect = callback; },
@@ -56,6 +61,16 @@ test("local cold start enters chat without mounting a login form or sending a st
   assert.equal(state.loginMounted, 0);
   assert.deepEqual(state.hashChanges, ["#/chat"]);
   assert.deepEqual(state.requests.map(item => item.url), ["/relay/app/access-mode"]);
+});
+
+test("a cold return loads the saved conversation instead of the last conversation from another tab", async () => {
+  const requests = [];
+  const saved = { chat: { conversation: "original-conversation", followLatest: false } };
+  const state = start(async id => { requests.push(id); }, "mobile", "", saved);
+  await new Promise(setImmediate);
+  assert.deepEqual(requests, ["original-conversation"]);
+  assert.equal(state.context.finishedReturn, saved);
+  assert.equal(state.context.followLatest, false);
 });
 
 test("a local history failure retries without ever offering the password form", async () => {

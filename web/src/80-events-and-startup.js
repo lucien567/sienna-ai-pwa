@@ -290,7 +290,10 @@ document.querySelector("#homeReading").addEventListener("click", () => { enterDr
 document.querySelector("#homeWorkroom").addEventListener("click", () => {
   settleSurfaceTransition();
   enterDrawerFunction({ keepOpen: true });
-  location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
+  const query = new URLSearchParams({ drawer: "1", return: currentView() });
+  const key = rememberWorkroomReturn();
+  if (key) query.set("return_state", key);
+  location.href = "/workroom/?" + query;
 });
 document.querySelector("#settingsHome").addEventListener("click",()=>{
   if(activeSettingsCategory==="updates"&&versionEntry){
@@ -329,7 +332,12 @@ document.querySelector("#readingReturn").addEventListener("click", event => {
   event.stopImmediatePropagation();
   navigationBack(()=>go(drawerFunctionOrigin||"home"));
 }, true);
-window.addEventListener("pageshow", restoreFunctionDrawer);
+window.addEventListener("pageshow", event => {
+  restoreFunctionDrawer();
+  if (!event.persisted) return;
+  const saved = readWorkroomReturn();
+  if (saved) finishWorkroomReturn(saved, false);
+});
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));

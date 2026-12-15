@@ -312,7 +312,78 @@ const versionEntry = new URLSearchParams(location.search).get("from") === "workr
 let versionEntryOpened = false;
 const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
 const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
-const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+const entryWorkroomReturn = new URLSearchParams(location.search).get("return_state") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({
+  return: entryReturnView, tools: "1",
+  ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}),
+  ...(entryWorkroomReturn ? { return_state: entryWorkroomReturn } : {}),
+});
+
+const workroomReturnStorageKey = "sienna.workroom.return";
+
+function rememberWorkroomReturn() {
+  const view = currentView();
+  const key = crypto.randomUUID?.() ?? String(Date.now());
+  const saved = { key, view };
+  if (view === "chat") {
+    const top = messages.getBoundingClientRect().top;
+    const atLatest = distanceFromBottom() <= SCROLL_THRESHOLD;
+    const anchor = atLatest ? null : [...messages.querySelectorAll(".message-group[data-message-id]")]
+      .find(group => group.getBoundingClientRect().bottom > top);
+    saved.chat = {
+      conversation: conversationId, draft: input.value, selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd, editingId: editingMessage?.id, followLatest: atLatest,
+      scrollTop: messages.scrollTop,
+      ...(anchor ? {
+        anchorId: Number(anchor.dataset.messageId), anchorOffset: anchor.getBoundingClientRect().top - top,
+      } : {}),
+    };
+  }
+  try {
+    sessionStorage.setItem(workroomReturnStorageKey, JSON.stringify(saved));
+  } catch {
+    return "";
+  }
+  window.history.replaceState({ ...window.history.state, workroomReturnKey: key }, "");
+  return key;
+}
+
+function readWorkroomReturn() {
+  const key = new URL(location.href).searchParams.get("return_state") || window.history.state?.workroomReturnKey;
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(workroomReturnStorageKey));
+    return saved?.key === key && saved.view === currentView() ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function finishWorkroomReturn(saved, restoreChat = true) {
+  if (restoreChat && saved.chat?.conversation === conversationId && currentView() === "chat") {
+    const chat = saved.chat;
+    input.value = chat.draft;
+    input.setSelectionRange(chat.selectionStart, chat.selectionEnd);
+    editingMessage = messageCache.get(chat.editingId)?.message ?? null;
+    editNotice.classList.toggle("hidden", !editingMessage);
+    resizeComposer();
+    followLatest = chat.followLatest;
+    if (!followLatest) {
+      const anchor = messageNodes.get(chat.anchorId);
+      messages.scrollTop = anchor
+        ? messages.scrollTop + anchor.getBoundingClientRect().top - messages.getBoundingClientRect().top - chat.anchorOffset
+        : chat.scrollTop;
+      updateScrollButton();
+    }
+  }
+  const state = { ...window.history.state };
+  delete state.workroomReturnKey;
+  const url = new URL(location.href);
+  url.searchParams.delete("return_state");
+  window.history.replaceState(state, "", url);
+  try { sessionStorage.removeItem(workroomReturnStorageKey); } catch {}
+}
+
 let drawerFunctionOrigin = "";
 function enterDrawerFunction({ keepOpen = false } = {}) {
   drawerFunctionOrigin = currentView();

@@ -22,7 +22,7 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   return result.conversation;
 }
 
-async function loadOlderHistory() {
+async function loadOlderHistory({ keepPosition = true } = {}) {
   if (historyLoading || !historyHasMore || !historyBefore) return;
   historyLoading = true;
   const requestedId = conversationId;
@@ -45,7 +45,7 @@ async function loadOlderHistory() {
     rebuildMessageTimeline();
     historyHasMore = Boolean(result.pagination?.has_more);
     historyBefore = result.pagination?.before || null;
-    requestAnimationFrame(() => {
+    if (keepPosition) requestAnimationFrame(() => {
       messages.scrollTop += messages.scrollHeight - previousHeight;
       updateScrollButton();
     });
@@ -160,10 +160,20 @@ function connectStream() {
   stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
+async function prepareWorkroomChatReturn(chat) {
+  const firstNeeded = Math.min(chat.anchorId ?? Infinity, chat.editingId ?? Infinity);
+  while (!messageNodes.has(firstNeeded) && historyHasMore && historyBefore > firstNeeded) {
+    const before = historyBefore;
+    await loadOlderHistory({ keepPosition: false });
+    if (historyBefore === before) break;
+  }
+}
+
 async function enter(forceHome = false, initialView = "home") {
   const link = new URL(location.href);
   const target = link.searchParams.get("notification_conversation");
   const bookId = link.searchParams.get("notification_book") || "";
+  const saved = !forceHome && !target && !bookId ? readWorkroomReturn() : null;
   if (/^[0-9a-f]{32}$/.test(bookId)) {
     await loadConversation();
     forceHome = false;
@@ -190,7 +200,12 @@ async function enter(forceHome = false, initialView = "home") {
     link.hash = "#/chat";
     window.history.replaceState(null, "", link);
   } else {
+    if (saved?.chat) conversationId = saved.chat.conversation;
     await loadConversation();
+    if (saved?.chat) {
+      await prepareWorkroomChatReturn(saved.chat).catch(() => {});
+      followLatest = saved.chat.followLatest;
+    }
   }
   startup.classList.add("hidden");
   login?.classList.add("hidden");
@@ -201,6 +216,7 @@ async function enter(forceHome = false, initialView = "home") {
   }
   updateHomeTime();
   showView();
+  if (saved) finishWorkroomReturn(saved);
   refreshPushButton().catch(() => {
     pushButton.disabled = true;
     localNotificationStatus.textContent = "通知状态读取失败，请重新打开小家重试";

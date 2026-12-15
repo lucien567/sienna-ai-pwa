@@ -12,7 +12,10 @@ const origin = query.get("origin") === "chat" ? "chat" : "home";
 const back = new URLSearchParams(query.get("back") || "");
 const versionBack = new URLSearchParams({ from: "workroom", return: back.get("return") === "chat" ? "chat" : "home" });
 if (back.get("workroom_session")) versionBack.set("workroom_session", back.get("workroom_session"));
-const workroomUrl = session ? `/workroom/?session=${encodeURIComponent(session)}&return=${origin}&tools=1` : "/?" + versionBack + "#/settings";
+if (back.get("return_state")) versionBack.set("return_state", back.get("return_state"));
+const workroomBack = new URLSearchParams({ session, return: origin, tools: "1" });
+if (query.get("return_state")) workroomBack.set("return_state", query.get("return_state"));
+const workroomUrl = session ? "/workroom/?" + workroomBack : "/?" + versionBack + "#/settings";
 
 let sessionRenewal;
 

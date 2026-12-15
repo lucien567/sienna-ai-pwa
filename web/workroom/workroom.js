@@ -1,12 +1,16 @@
 import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
-const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
+const returnParams = new URLSearchParams(location.search);
+const returnView = returnParams.get("return") === "chat" ? "chat" : "home";
+const returnState = returnParams.get("return_state");
 const workroomReturn = byId("workroomReturn");
-workroomReturn.href = "/?drawer=functions#/" + returnView;
+const homeReturn = new URLSearchParams({ drawer: "functions" });
+if (returnState) homeReturn.set("return_state", returnState);
+workroomReturn.href = "/?" + homeReturn + "#/" + returnView;
 workroomReturn.addEventListener("click", event => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-  if (new URLSearchParams(location.search).get("drawer") !== "1") return;
+  if (returnParams.get("drawer") !== "1") return;
   if (window.workroomNavigation?.backTo(workroomReturn.href)) event.preventDefault();
 });
 const project = byId("project");
@@ -1388,7 +1392,9 @@ byId("preview-app").addEventListener("click", async () => {
   byId("release-status").textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManager("/preview/start", "POST", { kind: "local", session_id: current.id });
-    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}&origin=${returnView}`;
+    const query = new URLSearchParams({ session: current.id, preview: preview.id, origin: returnView });
+    if (returnState) query.set("return_state", returnState);
+    location.href = "/workroom/preview.html?" + query;
   } catch (error) {
     byId("release-status").textContent = error.message;
     button.disabled = false;
@@ -1444,6 +1450,7 @@ byId("workroomVersions").addEventListener("click", event => {
   event.preventDefault();
   const query = new URLSearchParams({ from: "workroom", return: returnView });
   if (current?.id) query.set("workroom_session", current.id);
+  if (returnState) query.set("return_state", returnState);
   if (byId("tools-menu").open) history.replaceState({ ...history.state, restoreWorkroomTools: true }, "");
   location.href = "/?" + query + "#/settings";
 });

@@ -210,8 +210,14 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="settingsDrawer"', html)
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
         self.assertIn("showSettingsDrawer();", script)
-        self.assertIn('returnFromDrawerFunction(settingsReturnView)', script)
-        self.assertIn('function returnFromDrawerFunction(target)', script)
+        settings_back = script.partition('document.querySelector("#settingsHome").addEventListener')[2]
+        settings_back = settings_back.partition('document.querySelector("#memoryBack")')[0]
+        self.assertRegex(settings_back, r"navigationBack\(\(\)\s*=>\s*\{")
+        self.assertRegex(
+            settings_back,
+            r'\["model",\s*"voice"\]\.includes\(activeSettingsCategory\)\s*\?\s*"connections"\s*:\s*""',
+        )
+        self.assertIn('else go(settingsReturnView||"home");', settings_back)
         self.assertNotIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/chat-model', script)
         self.assertNotIn('/app/settings/personality-growth', script)
@@ -230,7 +236,6 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="voiceModelOptions"', html)
         self.assertIn('id="voiceEnabled"', html)
         self.assertIn('id="voiceDailyLimit"', html)
-        self.assertIn('["model", "voice"].includes(activeSettingsCategory)', script)
         self.assertIn('event.isComposing', script)
         self.assertNotIn('loadMemoryWriterModels', script)
         self.assertIn('ensureSelectedProviderVision', script)

@@ -54,6 +54,7 @@
     if (page === "workroom") {
       // The tools drawer can be restored from the workroom's own history state.
       if (actual.searchParams.get("session") !== expected.searchParams.get("session")
+          || actual.searchParams.get("return_state") !== expected.searchParams.get("return_state")
           || (actual.searchParams.get("return") === "chat") !== (expected.searchParams.get("return") === "chat")) return false;
     } else if ((actual.hash || "#/home") !== (expected.hash || "#/home")) return false;
     history.back();
