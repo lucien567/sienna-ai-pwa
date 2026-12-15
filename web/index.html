@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="12869570446791375848">
+  <meta name="sienna-frontend" content="7463148071258803974">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=12869570446791375848">
+  <link rel="manifest" href="manifest.webmanifest?v=7463148071258803974">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=12869570446791375848">
-  <script src="workroom-navigation.js?v=12869570446791375848"></script>
-  <link rel="stylesheet" href="app.css?v=12869570446791375848">
+  <link rel="stylesheet" href="workroom-navigation.css?v=7463148071258803974">
+  <script src="workroom-navigation.js?v=7463148071258803974"></script>
+  <link rel="stylesheet" href="app.css?v=7463148071258803974">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -497,16 +497,21 @@
         <section class="memory-panel hidden" data-memory-page="mind-settings"><p class="mind-page-note">调整内心系统的运行参数。修改后需保存才生效。</p><div id="mindSettings"></div></section>
         <section class="memory-panel hidden" data-memory-page="library">
           <div class="mind-library-filters">
-            <label>类型
-              <select id="mindLibraryType">
-                <option value="">全部类型</option><option value="feel">感受</option><option value="memory">经历</option><option value="knowledge">知识</option><option value="dream">梦境</option>
-              </select>
-            </label>
-            <label>状态
-              <select id="mindLibraryLayer">
-                <option value="">全部状态</option><option value="active">活跃</option><option value="faded">淡了</option><option value="sleeping">沉睡</option><option value="pinned">钉选</option><option value="archived">归档</option>
-              </select>
-            </label>
+            <div id="mindLibraryType" class="mind-layers" role="group" aria-label="记忆类型">
+              <button type="button" data-filter="" aria-pressed="true">全部</button>
+              <button type="button" data-filter="feel" aria-pressed="false">感受</button>
+              <button type="button" data-filter="memory" aria-pressed="false">经历</button>
+              <button type="button" data-filter="knowledge" aria-pressed="false">知识</button>
+              <button type="button" data-filter="dream" aria-pressed="false">梦境</button>
+            </div>
+            <div id="mindLibraryLayer" class="mind-layers" role="group" aria-label="记忆状态">
+              <button type="button" data-filter="" aria-pressed="true">全部</button>
+              <button type="button" data-filter="active" aria-pressed="false">活跃</button>
+              <button type="button" data-filter="faded" aria-pressed="false">淡了</button>
+              <button type="button" data-filter="sleeping" aria-pressed="false">沉睡</button>
+              <button type="button" data-filter="pinned" aria-pressed="false">钉选</button>
+              <button type="button" data-filter="archived" aria-pressed="false">归档</button>
+            </div>
           </div>
           <form id="memoryLibrarySearch" class="mind-search" role="search">
             <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索记忆" placeholder="搜索普通记忆"><button type="submit">搜索</button>
@@ -1014,8 +1019,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=12869570446791375848" defer></script>
-  <script src="caramel-home.js?v=12869570446791375848" defer></script>
-  <script type="module" src="app.js?v=12869570446791375848"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=7463148071258803974" defer></script>
+  <script src="caramel-home.js?v=7463148071258803974" defer></script>
+  <script type="module" src="app.js?v=7463148071258803974"></script>
 </body>
 </html>

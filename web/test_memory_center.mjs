@@ -345,8 +345,15 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
 test("ordinary memory ignores an obsolete reload and applies both filters", async () => {
   const ui = fixture({ writes: [], injections: [] });
   const library = { replaceChildren() {}, querySelector() { return null; } };
-  const type = {};
-  const status = {};
+  function filterGroup(...values) {
+    const buttons = values.map(filter => ({
+      dataset: { filter },
+      setAttribute(name, value) { this[name] = value; },
+    }));
+    return { querySelectorAll: () => buttons, buttons };
+  }
+  const type = filterGroup("", "feel", "knowledge");
+  const status = filterGroup("", "active", "archived");
   ui.context.document.querySelector = selector => selector === "#memoryLibraryList" ? library : {};
   const registryResolvers = [];
   vm.runInContext("globalThis.testMind = mind", ui.context);
@@ -359,16 +366,24 @@ test("ordinary memory ignores an obsolete reload and applies both filters", asyn
 
   ui.context.testMind.restoreNavigationState({ category: "feel", layer: "archived" });
   ui.context.testMind.libraryFilters(type, status);
-  assert.equal(status.value, "archived");
+  assert.deepEqual(type.buttons.map(button => button["aria-pressed"]), ["false", "true", "false"]);
+  assert.deepEqual(status.buttons.map(button => button["aria-pressed"]), ["false", "false", "true"]);
   const stale = ui.context.loadMemoryLibrary();
-  type.value = "knowledge";
-  type.onchange();
+  const byType = type.buttons[2].onclick();
   assert.equal(ui.context.testMind.layer, "archived");
+  assert.deepEqual(type.buttons.map(button => button["aria-pressed"]), ["false", "false", "true"]);
   registryResolvers[1]();
   registryResolvers[0]();
-  await stale;
+  await Promise.all([byType, stale]);
 
-  assert.deepEqual(requests, ["library?query=&category=knowledge&layer=archived"]);
+  const byStatus = status.buttons[1].onclick();
+  assert.deepEqual(status.buttons.map(button => button["aria-pressed"]), ["false", "true", "false"]);
+  registryResolvers[2]();
+  await byStatus;
+  assert.deepEqual(requests, [
+    "library?query=&category=knowledge&layer=archived",
+    "library?query=&category=knowledge&layer=active",
+  ]);
 });
 
 test("core timeline keeps one current card per memory and shows dated changes on demand", async () => {

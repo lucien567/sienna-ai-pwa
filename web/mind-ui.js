@@ -20,10 +20,23 @@ export function createMindUI({
  async function loadRegistry(){try{registry=(await settings("drives")).settings;}catch{}return registry;}
  function tabs(root,options,current,change){if(!root)return;root.replaceChildren(...options.map(([v,n])=>button(n,()=>change(v),v===current?"active":"")));}
  function libraryFilters(type, status) {
-  type.value = category;
-  status.value = layer;
-  type.onchange = () => { category = type.value; reloadLibrary(); };
-  status.onchange = () => { layer = status.value; reloadLibrary(); };
+  function setup(group, selected, change) {
+   const buttons = group.querySelectorAll("button");
+   function select(value) {
+    for (const button of buttons) button.setAttribute("aria-pressed", String(value === button.dataset.filter));
+   }
+   select(selected);
+   for (const button of buttons) button.onclick = () => {
+    const value = button.dataset.filter;
+    if (value === selected) return;
+    selected = value;
+    change(value);
+    select(value);
+    return reloadLibrary();
+   };
+  }
+  setup(type, category, value => category = value);
+  setup(status, layer, value => layer = value);
  }
  function settingsTabs(title, options, selected, change) {
   const nav = el("div", "mind-settings-tabs");

@@ -3015,9 +3015,9 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
   background:#e9eef0; color:var(--mind-ink); font-size:.85rem;
 }
 #memoryView .mind-section-tabs button[aria-current="page"] { color:#fff; background:#526e85; border-color:#526e85; }
-.mind-library-filters { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
-.mind-library-filters label { display:grid; gap:4px; color:var(--mind-muted); font-size:.82rem; }
-.mind-library-filters select { width:100%; min-width:0; min-height:44px; }
+.mind-library-filters { display:grid; gap:5px; min-width:0; }
+#memoryView #mindLibraryType { grid-template-columns:repeat(5,minmax(0,1fr)); }
+#memoryView .mind-library-filters button { min-height:40px; }
 #memoryView [data-memory-page="library"] { gap:7px; }
 #memoryView [data-memory-page="library"] .mind-search, #memoryView #memoryLibraryStatus { margin:0; }
 #memoryView #memoryLibraryStatus:empty { display:none; }
@@ -3087,7 +3087,7 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .mind-thought-preview .mind-body{font-family:"Songti SC","STSong",Georgia,serif}
 #memoryView .mind-layers{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;background:#e9eef0;padding:4px;border-radius:10px;margin:0}
 #memoryView .mind-layers button{min-height:36px;min-width:0;padding:4px 0;font-size:.74rem;border:0;border-radius:7px;background:transparent;color:#647889;white-space:nowrap}
-#memoryView .mind-layers button.active{background:#fff;color:#334b61;box-shadow:0 1px 5px #334b6114;font-weight:600}
+#memoryView .mind-layers button:is(.active,[aria-pressed="true"]){background:#fff;color:#334b61;box-shadow:0 1px 5px #334b6114;font-weight:600}
 #memoryView #memoryLibraryList{gap:11px}
 #memoryView .mind-memory-card{margin:0;position:relative;display:grid;gap:8px;border:1px solid #dfe6e9;border-left:3px solid var(--mind-accent,#a9bdcc);border-radius:11px;background:#fff;box-shadow:none;padding:13px 14px;color:var(--mind-ink);opacity:1}
 #memoryView .mind-memory-card[data-layer="pinned"]{border-color:#bcae86;border-left:3px solid #bcae86}
