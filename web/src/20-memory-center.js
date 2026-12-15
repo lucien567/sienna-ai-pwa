@@ -1562,12 +1562,10 @@ function coreDateLabel(value, formatter, fallback = "未记录") {
   return Number.isNaN(date.valueOf()) ? fallback : formatter.format(date);
 }
 
-function coreOperationLabel(version) {
+function coreChangeLabel(version) {
   if (version.version === 1) return "首次形成";
-  if (version.operation === "merge") return version.active ? "合并认知" : "合并归档";
-  if (version.operation === "restore") return "恢复认知";
-  if (!version.active) return "归档";
-  return "补充或修订";
+  if (version.active === false || version.active === 0) return "已归档";
+  return "认知变化";
 }
 
 function renderCoreHistory(panel, versions, item, onRestore) {
@@ -1585,9 +1583,10 @@ function renderCoreHistory(panel, versions, item, onRestore) {
       const entry = memoryElement("article", "mind-core-change");
       let time = clocks[index];
       if (time && clocks.indexOf(time) !== clocks.lastIndexOf(time)) {
-        time += "." + (change.changed_at.match(/\.(\d+)/)?.[1] || "").padEnd(6, "0");
+        const fraction = change.changed_at.match(/\.(\d+)/)?.[1];
+        if (fraction) time += "." + fraction;
       }
-      const heading = memoryElement("h5", "", [time, coreOperationLabel(change)].filter(Boolean).join(" · "));
+      const heading = memoryElement("h5", "", [time, coreChangeLabel(change)].filter(Boolean).join(" · "));
       entry.append(heading, memoryElement("p", "mind-core-prose", change.content));
       if (change.reason) entry.append(memoryTextBlock("变化理由", change.reason));
       if (change.source_ids && change.source_ids !== "[]" && change.source_ids.length) {

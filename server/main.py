@@ -1313,7 +1313,7 @@ def list_core_library():
 
 @app.get("/relay/app/memory-center/core/{memory_id}/history")
 def core_library_history(memory_id: int):
-    return {"items": storage.core_memory_history(memory_id, include_operations=True)}
+    return {"items": storage.core_memory_history(memory_id)}
 
 
 @app.post("/relay/app/memory-center/core/{memory_id}/restore/{version}")
