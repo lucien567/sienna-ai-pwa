@@ -3065,10 +3065,6 @@ html[data-surface-motion="tab-back"]::view-transition-new(home-navigation-conten
 html[data-surface-scoped]::view-transition-old(root){animation:none;opacity:0}
 html[data-surface-scoped]::view-transition-new(root){animation:none;opacity:1}
 html[data-surface-scoped]::view-transition-group(home-navigation-content){overflow:hidden}
-@keyframes home-forward-out{to{transform:translateX(-9%);opacity:.75}}
-@keyframes home-forward-in{from{transform:translateX(100%);opacity:.98}to{transform:translateX(0);opacity:1}}
-@keyframes home-back-out{to{transform:translateX(100%);opacity:.98}}
-@keyframes home-back-in{from{transform:translateX(-9%);opacity:.75}to{transform:translateX(0);opacity:1}}
 @keyframes home-tab-out{to{transform:translateX(-12px);opacity:0}}
 @keyframes home-tab-in{from{transform:translateX(12px);opacity:0}}
 @keyframes home-tab-back-out{to{transform:translateX(12px);opacity:0}}

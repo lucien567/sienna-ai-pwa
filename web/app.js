@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "8700008274558088593";
-import { createSummaryUi } from "./summary-ui.js?v=8700008274558088593";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8700008274558088593";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=8700008274558088593";
-import { createReadingRoom } from "./reading.js?v=8700008274558088593";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8700008274558088593";
-import { createVoiceSettings } from "./voice-settings.js?v=8700008274558088593";
-import { installSelectSheet } from "./select-sheet.js?v=8700008274558088593";
+const FRONTEND_BUILD = "17484343940641113058";
+import { createSummaryUi } from "./summary-ui.js?v=17484343940641113058";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17484343940641113058";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17484343940641113058";
+import { createReadingRoom } from "./reading.js?v=17484343940641113058";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17484343940641113058";
+import { createVoiceSettings } from "./voice-settings.js?v=17484343940641113058";
+import { installSelectSheet } from "./select-sheet.js?v=17484343940641113058";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -455,10 +455,10 @@ const entryReturnView = new URLSearchParams(location.search).get("return") === "
 const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
 const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
 let drawerFunctionOrigin = "";
-function enterDrawerFunction() {
+function enterDrawerFunction({ keepOpen = false } = {}) {
   drawerFunctionOrigin = currentView();
   window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
-  closeDrawer(settingsDrawer, false);
+  if (!keepOpen) closeDrawer(settingsDrawer, false);
 }
 function restoreFunctionDrawer() {
   const url = new URL(location.href);
@@ -489,7 +489,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8700008274558088593";
+import { createMindUI } from "./mind-ui.js?v=17484343940641113058";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -6867,7 +6867,11 @@ document.querySelector("#backHome").addEventListener("click",()=>navigationBack(
 document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
 document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
 document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
-document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => {
+  settleSurfaceTransition();
+  enterDrawerFunction({ keepOpen: true });
+  location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
+});
 document.querySelector("#settingsHome").addEventListener("click",()=>{
   if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
   if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){

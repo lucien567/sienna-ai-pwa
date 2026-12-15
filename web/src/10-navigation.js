@@ -314,10 +314,10 @@ const entryReturnView = new URLSearchParams(location.search).get("return") === "
 const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
 const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
 let drawerFunctionOrigin = "";
-function enterDrawerFunction() {
+function enterDrawerFunction({ keepOpen = false } = {}) {
   drawerFunctionOrigin = currentView();
   window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
-  closeDrawer(settingsDrawer, false);
+  if (!keepOpen) closeDrawer(settingsDrawer, false);
 }
 function restoreFunctionDrawer() {
   const url = new URL(location.href);

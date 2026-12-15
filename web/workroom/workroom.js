@@ -2,7 +2,21 @@ import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
 const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
-byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
+const workroomReturn = byId("workroomReturn");
+workroomReturn.href = "/?drawer=functions#/" + returnView;
+workroomReturn.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (new URLSearchParams(location.search).get("drawer") !== "1") return;
+  const navigation = window.navigation;
+  const previous = navigation?.entries?.()[navigation.currentEntry?.index - 1];
+  if (!previous?.url) return;
+  const url = new URL(previous.url);
+  if (url.origin !== location.origin || !["/", "/index.html"].includes(url.pathname)
+      || (url.hash || "#/home") !== "#/" + returnView) return;
+  event.preventDefault();
+  // Reuse the original page and its drawer state on browsers with a back/forward cache.
+  history.back();
+});
 const project = byId("project");
 const channel = byId("channel");
 const responsesBase = byId("responses-base-url");

@@ -287,7 +287,11 @@ document.querySelector("#backHome").addEventListener("click",()=>navigationBack(
 document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
 document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
 document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
-document.querySelector("#homeWorkroom").addEventListener("click", () => { enterDrawerFunction(); location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home"); });
+document.querySelector("#homeWorkroom").addEventListener("click", () => {
+  settleSurfaceTransition();
+  enterDrawerFunction({ keepOpen: true });
+  location.href = "/workroom/?drawer=1&return=" + (currentView() === "chat" ? "chat" : "home");
+});
 document.querySelector("#settingsHome").addEventListener("click",()=>{
   if(activeSettingsCategory==="updates"&&versionEntry){location.href=workroomBackUrl();return;}
   if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open){

@@ -5,7 +5,7 @@ import { runInNewContext } from "node:vm";
 
 const script = await readFile(new URL("./workroom/workroom.js", import.meta.url), "utf8");
 
-function workroom(initialPreference) {
+function workroom(initialPreference, { previousUrl, returnView } = {}) {
   let preference = initialPreference;
   const nodes = new Map();
   const pageEvents = {};
@@ -28,8 +28,9 @@ function workroom(initialPreference) {
     close() { this.open = false; this.listeners.close?.(); },
   });
   const realm = {
-    URLSearchParams,
-    location: { search: "" },
+    URL, URLSearchParams,
+    location: new URL("http://127.0.0.1:18788/workroom/" + (returnView ? "?drawer=1&return=" + returnView : "")),
+    history: { back() { pageEvents.wentBack = true; } },
     document: {
       hidden: false,
       addEventListener(name, callback) { documentEvents[name] = callback; },
@@ -53,6 +54,10 @@ function workroom(initialPreference) {
     matchMedia: () => ({ matches: true }),
     requestAnimationFrame() {},
   };
+  if (previousUrl) realm.window.navigation = {
+    currentEntry: { index: 1 },
+    entries: () => [{ url: previousUrl }, {}],
+  };
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
     "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };\nfunction setTestSessions(sessions) { config = { sessions }; renderHistory(); }", realm);
   const node = id => realm.document.getElementById(id);
@@ -61,6 +66,28 @@ function workroom(initialPreference) {
   node("workspace").hidden = false;
   return { realm, node, pageEvents, documentEvents, getPreference: () => preference };
 }
+
+test("the workroom title reuses the matching Home entry and keeps an ordinary link fallback", () => {
+  for (const [previousUrl, expectedBack] of [
+    ["http://127.0.0.1:18788/#/chat", true],
+    ["http://127.0.0.1:18788/#/home", false],
+    ["https://example.com/#/chat", false],
+    [undefined, false],
+  ]) {
+    const { node, pageEvents } = workroom(undefined, { previousUrl, returnView: "chat" });
+    const link = node("workroomReturn");
+    let prevented = false;
+    link.listeners.click({ button: 0, preventDefault() { prevented = true; } });
+    assert.equal(prevented, expectedBack);
+    assert.equal(Boolean(pageEvents.wentBack), expectedBack);
+    assert.equal(link.href, "/?drawer=functions#/chat");
+  }
+  const { node, pageEvents } = workroom(undefined, {
+    previousUrl: "http://127.0.0.1:18788/#/chat", returnView: "chat",
+  });
+  node("workroomReturn").listeners.click({ button: 0, ctrlKey: true, preventDefault() { assert.fail("modified click"); } });
+  assert.equal(pageEvents.wentBack, undefined);
+});
 
 test("tool permission is on by default and stores a user's decision to turn it off", () => {
   const first = workroom();
