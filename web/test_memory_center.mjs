@@ -406,10 +406,18 @@ test("garden uses saved recognition text and only draws recorded growth", () => 
   for (let i = 0; i < 8; i++) {
     records.push({id: 20+i, active: false, content: "旧标本", created_at: "2026-10-01T06:00:00Z"});
   }
+  for (let day = 3; day <= 5; day++) {
+    records.push({id: day+30, active: true, content: "认知 " + day, created_at: "2026-12-0" + day + "T06:00:00Z"});
+  }
   ui.context.mountCoreGarden(root, records, () => {});
+  assert.equal(nodes.get("#garden-index").children.length, 4);
+  nodes.get("#garden-index-pages").children[2].onclick();
+  assert.equal(nodes.get("#garden-index").children.length, 1);
+  nodes.get("#garden-index-pages").children[0].onclick();
   const [earlier, plant] = nodes.get("#garden-index").children;
   assert.equal(earlier.children[2].textContent, "先形成的认知");
   assert.equal(plant.children[2].textContent, "真实认知");
+  assert.match(plant.children[1].textContent, /^12月\d+日$/);
   const winterPlant = plant.children[0].innerHTML;
   assert.equal((winterPlant.match(/#C0D2A4/g) || []).length, 1);
   assert.equal(nodes.get("#garden-months").children[11]["aria-pressed"], "true");

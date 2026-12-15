@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "3882394996098259485";
-import { createSummaryUi } from "./summary-ui.js?v=3882394996098259485";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3882394996098259485";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=3882394996098259485";
-import { createReadingRoom } from "./reading.js?v=3882394996098259485";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3882394996098259485";
-import { createVoiceSettings } from "./voice-settings.js?v=3882394996098259485";
-import { installSelectSheet } from "./select-sheet.js?v=3882394996098259485";
+const FRONTEND_BUILD = "7515853289909651915";
+import { createSummaryUi } from "./summary-ui.js?v=7515853289909651915";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7515853289909651915";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=7515853289909651915";
+import { createReadingRoom } from "./reading.js?v=7515853289909651915";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7515853289909651915";
+import { createVoiceSettings } from "./voice-settings.js?v=7515853289909651915";
+import { installSelectSheet } from "./select-sheet.js?v=7515853289909651915";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -569,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3882394996098259485";
+import { createMindUI } from "./mind-ui.js?v=7515853289909651915";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2341,6 +2341,7 @@ function mountCoreGarden(root, records, restore, state) {
   const btn=(text,onClick,pressed)=>{const b=node("button","",text);b.type="button";if(pressed!==undefined)b.setAttribute("aria-pressed",String(pressed));b.onclick=onClick;return b;};
   const dates=r=>{const d=new Date(r.created_at || NaN);return Number.isNaN(d.valueOf())?null:d;};
   const dateLabel = value => coreDateLabel(value, coreDayFormat);
+  const plantDate = new Intl.DateTimeFormat("zh-CN", {month:"long", day:"numeric"});
   const years=[...new Set(records.map(dates).filter(Boolean).map(d=>d.getFullYear()))].sort((a,b)=>b-a);
   const ordered = [...records].sort((a,b) =>
     (dates(a)?.valueOf() ?? Infinity) - (dates(b)?.valueOf() ?? Infinity) || a.id - b.id);
@@ -2356,8 +2357,7 @@ function mountCoreGarden(root, records, restore, state) {
   const onRestore = () => restore({year,month,season,query,selected,expanded,indexPage,archivePage});
   let refreshArt;
   let indexPage = state?.indexPage ?? 0, archivePage = state?.archivePage ?? 0;
-  const pageSize = 8;
-  function pageItems(items, page, target, change) {
+  function pageItems(items, page, pageSize, target, change) {
     const count = Math.max(1, Math.ceil(items.length / pageSize));
     page = Math.min(page, count - 1);
     const prev = btn("上一页", () => change(page - 1));
@@ -2374,7 +2374,7 @@ function mountCoreGarden(root, records, restore, state) {
   function render(){
     const active = living.filter(r => match(r) && (query || !dates(r) ||
       (dates(r).getFullYear() === year && (!month || dates(r).getMonth()+1 === month))));
-    const index = pageItems(active, indexPage, $("garden-index-pages"), page => {
+    const index = pageItems(active, indexPage, 4, $("garden-index-pages"), page => {
       indexPage = page;
       render();
     });
@@ -2415,7 +2415,7 @@ function mountCoreGarden(root, records, restore, state) {
     $("garden-count").textContent=active.length+" 条认知"+(query?" · 跨年月":month?" · "+year+" 年 "+month+" 月":" · "+year+" 年");
     $("garden-index").replaceChildren();
     const portraits = new Map();
-    index.items.forEach((r,i)=>{const b=btn("",()=>{selected=r.id;expanded=false;render();$("garden-note").scrollIntoView({block:"nearest",behavior:"smooth"});},r.id===selected);b.className="garden-plant";const pic=node("div");pic.innerHTML=art.portrait(r,season);portraits.set(r,pic);b.append(pic,node("small","","NO. "+String(indexPage * pageSize + i+1).padStart(2,"0")+" · "+dateLabel(r.created_at)),node("strong","",r.content),node("small","",r.id===selected?"正在观察":"查看植物手记"));$("garden-index").append(b);});
+    index.items.forEach(r=>{const b=btn("",()=>{selected=r.id;expanded=false;render();$("garden-note").scrollIntoView({block:"nearest",behavior:"smooth"});},r.id===selected);b.className="garden-plant";const pic=node("div");pic.innerHTML=art.portrait(r,season);portraits.set(r,pic);b.append(pic,node("small","",coreDateLabel(r.created_at, plantDate)),node("strong","",r.content),node("small","",r.id===selected?"正在观察":"查看植物手记"));$("garden-index").append(b);});
     $("garden-note").replaceChildren();
     if(current){const n=node("article","garden-note");n.append(node("small","","❧ 植物观察手记"),node("h3","","认知原文"),node("small","","首次形成 · "+dateLabel(current.created_at)),node("hr"),node("p",expanded?"":"excerpt",current.content),btn(expanded?"收起植物手记":"翻开完整手记",()=>{expanded=!expanded;render();}));if(expanded) n.append(coreMemoryCard(current,onRestore,{historyOnly:true}));$("garden-note").append(n);}
     else $("garden-note").append(node("p","garden-empty","此索引暂无匹配的认知"));
@@ -2427,7 +2427,7 @@ function mountCoreGarden(root, records, restore, state) {
   }
   function renderArchive() {
     const past = archived.filter(match);
-    const archive = pageItems(past, archivePage, $("garden-archive-pages"), page => {
+    const archive = pageItems(past, archivePage, 8, $("garden-archive-pages"), page => {
       archivePage = page;
       renderArchive();
     });
