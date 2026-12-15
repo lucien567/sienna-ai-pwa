@@ -1158,6 +1158,17 @@ const mindSections = {
 };
 const memoryTabsOrder = Object.values(mindSections).flat();
 const memoryToolPages = ["recall", "recall-settings", "index"];
+const memoryIndexPages = ["index-breath", "index-history", "recall-test"];
+
+function backFromMemory() {
+  navigationBack(() => {
+    if (memoryPage === "index-history" && historyIndexConversation) showMemoryPage("index-history", { direction: "back" });
+    else if (memoryIndexPages.includes(memoryPage)) showMemoryPage("index", { direction: "back" });
+    else if (memoryPage !== "overview") showMemoryPage("overview", { direction: "back" });
+    else go(memoryReturnView || "home");
+  });
+}
+
 function memoryPageKey(page, indexConversation = null) {
   if (page === "index-history" && indexConversation) return "index-history:" + indexConversation.id;
   return page;
@@ -1168,15 +1179,19 @@ function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, di
   const content=view.querySelector(".memory-content");
   const key=memoryPageKey(page,indexConversation);
   const previous=renderedMemoryPage;
+  const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
+  const oldIndex = tabOrder.indexOf(previous), newIndex = tabOrder.indexOf(key);
+  const switchingTabs = tab && oldIndex >= 0 && newIndex >= 0;
   if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
     const state=mind.navigationState();
     if (query !== undefined) Object.assign(state, { category: "", layer: "" });
-    navigateSubpage({...captureHomePage("memory"),page,indexConversation,mind:state,query:query??librarySearch.elements.query.value});
+    navigateSubpage(
+      { ...captureHomePage("memory"), page, indexConversation, mind: state, query: query ?? librarySearch.elements.query.value },
+      { replace: switchingTabs && previous !== "overview" },
+    );
   }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
-  const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
-  const oldIndex=tabOrder.indexOf(previous),newIndex=tabOrder.indexOf(key);
-  const motion=direction||(tab&&oldIndex>=0&&newIndex>=0?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
+  const motion=direction||(switchingTabs?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
   const update=()=>{
     const epoch=++memoryPageEpoch;
     stopMemoryIndexPolling();
@@ -1200,8 +1215,8 @@ function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, di
     document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
     document.querySelector("#mindDock").classList.toggle("hidden",!active);
     const backLabel = indexConversation ? "返回会话列表"
-      : ["index-breath", "index-history", "recall-test"].includes(page) ? "返回索引管理"
-      : page === "overview" || memoryToolPages.includes(page) ? "返回上一级" : "返回记忆中心";
+      : memoryIndexPages.includes(page) ? "返回索引管理"
+      : active && active !== "home" ? "返回地层" : "返回上一级";
     document.querySelector("#memoryBack").setAttribute("aria-label", backLabel);
     const desired=query!==undefined?0:memoryScrollPositions.get(key)||0;
     const same=previous===key;
@@ -1455,8 +1470,7 @@ breathIndexSearch?.addEventListener("submit", event => {
   loadMemoryIndexListing("breath");
 });
 breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
-document.querySelector("#historyIndexBack")?.addEventListener("click", () =>
-  navigationBack(() => showMemoryPage("index-history", { direction: "back" })));
+document.querySelector("#historyIndexBack")?.addEventListener("click", backFromMemory);
 
 async function loadRecallTestConversations() {
   const epoch = memoryPageEpoch;

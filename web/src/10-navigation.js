@@ -215,14 +215,15 @@ function rememberHomeEntry(){
   window.history.replaceState({...window.history.state,siennaPage:entry},"");
   lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
 }
-function pushHomeEntry(page){
+function pushHomeEntry(page, { replace = false } = {}){
   const prior=rememberHomeEntry();
-  const entry={...page,depth:fallbackNavigation?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
-  if(fallbackNavigation)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
+  const replaceCurrent = replace || fallbackNavigation;
+  const entry={...page,depth:replaceCurrent?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
+  if(replaceCurrent)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
   else window.history.pushState({siennaPage:entry},"","#/"+page.view);
   lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
 }
-function navigateSubpage(page){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page);}
+function navigateSubpage(page, options){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page, options);}
 function closeTopHomeDialog(){
   const dialog=[...document.querySelectorAll("dialog[open]")].filter(d=>!d.classList.contains("dialog-closing")).at(-1);
   if(!dialog)return false;

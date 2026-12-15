@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "13747901867726894611";
-import { createSummaryUi } from "./summary-ui.js?v=13747901867726894611";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13747901867726894611";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=13747901867726894611";
-import { createReadingRoom } from "./reading.js?v=13747901867726894611";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13747901867726894611";
-import { createVoiceSettings } from "./voice-settings.js?v=13747901867726894611";
-import { installSelectSheet } from "./select-sheet.js?v=13747901867726894611";
+const FRONTEND_BUILD = "15193976557448213437";
+import { createSummaryUi } from "./summary-ui.js?v=15193976557448213437";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15193976557448213437";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=15193976557448213437";
+import { createReadingRoom } from "./reading.js?v=15193976557448213437";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15193976557448213437";
+import { createVoiceSettings } from "./voice-settings.js?v=15193976557448213437";
+import { installSelectSheet } from "./select-sheet.js?v=15193976557448213437";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -356,14 +356,15 @@ function rememberHomeEntry(){
   window.history.replaceState({...window.history.state,siennaPage:entry},"");
   lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
 }
-function pushHomeEntry(page){
+function pushHomeEntry(page, { replace = false } = {}){
   const prior=rememberHomeEntry();
-  const entry={...page,depth:fallbackNavigation?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
-  if(fallbackNavigation)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
+  const replaceCurrent = replace || fallbackNavigation;
+  const entry={...page,depth:replaceCurrent?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
+  if(replaceCurrent)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
   else window.history.pushState({siennaPage:entry},"","#/"+page.view);
   lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
 }
-function navigateSubpage(page){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page);}
+function navigateSubpage(page, options){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page, options);}
 function closeTopHomeDialog(){
   const dialog=[...document.querySelectorAll("dialog[open]")].filter(d=>!d.classList.contains("dialog-closing")).at(-1);
   if(!dialog)return false;
@@ -564,7 +565,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=13747901867726894611";
+import { createMindUI } from "./mind-ui.js?v=15193976557448213437";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1724,6 +1725,17 @@ const mindSections = {
 };
 const memoryTabsOrder = Object.values(mindSections).flat();
 const memoryToolPages = ["recall", "recall-settings", "index"];
+const memoryIndexPages = ["index-breath", "index-history", "recall-test"];
+
+function backFromMemory() {
+  navigationBack(() => {
+    if (memoryPage === "index-history" && historyIndexConversation) showMemoryPage("index-history", { direction: "back" });
+    else if (memoryIndexPages.includes(memoryPage)) showMemoryPage("index", { direction: "back" });
+    else if (memoryPage !== "overview") showMemoryPage("overview", { direction: "back" });
+    else go(memoryReturnView || "home");
+  });
+}
+
 function memoryPageKey(page, indexConversation = null) {
   if (page === "index-history" && indexConversation) return "index-history:" + indexConversation.id;
   return page;
@@ -1734,15 +1746,19 @@ function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, di
   const content=view.querySelector(".memory-content");
   const key=memoryPageKey(page,indexConversation);
   const previous=renderedMemoryPage;
+  const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
+  const oldIndex = tabOrder.indexOf(previous), newIndex = tabOrder.indexOf(key);
+  const switchingTabs = tab && oldIndex >= 0 && newIndex >= 0;
   if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
     const state=mind.navigationState();
     if (query !== undefined) Object.assign(state, { category: "", layer: "" });
-    navigateSubpage({...captureHomePage("memory"),page,indexConversation,mind:state,query:query??librarySearch.elements.query.value});
+    navigateSubpage(
+      { ...captureHomePage("memory"), page, indexConversation, mind: state, query: query ?? librarySearch.elements.query.value },
+      { replace: switchingTabs && previous !== "overview" },
+    );
   }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
-  const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
-  const oldIndex=tabOrder.indexOf(previous),newIndex=tabOrder.indexOf(key);
-  const motion=direction||(tab&&oldIndex>=0&&newIndex>=0?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
+  const motion=direction||(switchingTabs?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
   const update=()=>{
     const epoch=++memoryPageEpoch;
     stopMemoryIndexPolling();
@@ -1766,8 +1782,8 @@ function showMemoryPage(page, {animate=true, refresh=false, tab=false, query, di
     document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
     document.querySelector("#mindDock").classList.toggle("hidden",!active);
     const backLabel = indexConversation ? "返回会话列表"
-      : ["index-breath", "index-history", "recall-test"].includes(page) ? "返回索引管理"
-      : page === "overview" || memoryToolPages.includes(page) ? "返回上一级" : "返回记忆中心";
+      : memoryIndexPages.includes(page) ? "返回索引管理"
+      : active && active !== "home" ? "返回地层" : "返回上一级";
     document.querySelector("#memoryBack").setAttribute("aria-label", backLabel);
     const desired=query!==undefined?0:memoryScrollPositions.get(key)||0;
     const same=previous===key;
@@ -2021,8 +2037,7 @@ breathIndexSearch?.addEventListener("submit", event => {
   loadMemoryIndexListing("breath");
 });
 breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
-document.querySelector("#historyIndexBack")?.addEventListener("click", () =>
-  navigationBack(() => showMemoryPage("index-history", { direction: "back" })));
+document.querySelector("#historyIndexBack")?.addEventListener("click", backFromMemory);
 
 async function loadRecallTestConversations() {
   const epoch = memoryPageEpoch;
@@ -7017,19 +7032,13 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
     else go(settingsReturnView||"home");
   });
 });
-document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
-  if(memoryPage==="index-history"&&historyIndexConversation)showMemoryPage("index-history",{direction:"back"});
-  else if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
-  else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
-  else go(memoryReturnView||"home");
-}));
+document.querySelector("#memoryBack").addEventListener("click", backFromMemory);
 document.querySelectorAll("[data-memory-target]").forEach(button => {
   button.addEventListener("click", () => {
-    if ((button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"))
-        && button.getAttribute("aria-current") === "page") return;
-    showMemoryPage(button.dataset.memoryTarget, {
-      tab: button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"),
-    });
+    const tab = button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab");
+    if (tab && button.getAttribute("aria-current") === "page") return;
+    if (button.dataset.mindNav === "home") backFromMemory();
+    else showMemoryPage(button.dataset.memoryTarget, { tab });
   });
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {

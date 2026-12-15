@@ -426,7 +426,7 @@ test("memory center opens one panel and loads only its associated data", () => {
   assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
   assert.deepEqual(loaded, ["organizer"]);
   assert.equal(title.textContent, "记忆整理");
-  assert.equal(back.label, "返回记忆中心");
+  assert.equal(back.label, "返回上一级");
 });
 
 test("retrieval tabs and index drill-down preserve the selected page and scroll position", () => {
@@ -443,11 +443,14 @@ test("retrieval tabs and index drill-down preserve the selected page and scroll 
   };
   const header = { setAttribute(_name, value) { this.label = value; }, classList: { toggle() {} } };
   const loaded = [];
+  const navigation = [];
   const conversation = { id: "chat-a", title: "聊天 A" };
   Object.assign(ui.context, {
     clearTimeout() {},
     settleSurfaceTransition() {},
     transitionSurface: update => update(),
+    captureHomePage: () => ({ view: "memory" }),
+    navigateSubpage: (entry, options) => navigation.push([entry.page, options.replace]),
     loadMemoryRecallSettings: () => loaded.push("settings"),
     loadMemoryIndex: () => loaded.push("index"),
   });
@@ -460,9 +463,10 @@ test("retrieval tabs and index drill-down preserve the selected page and scroll 
   assert.equal(tabBar.hidden, false);
   assert.equal(tabs[1].selected, "page");
   assert.deepEqual(loaded, ["settings"]);
-  ui.context.showMemoryPage("index");
+  ui.context.showMemoryPage("index", { tab: true });
   content.scrollTop = 140;
   ui.context.showMemoryPage("index-history");
+  assert.deepEqual(navigation, [["index", true], ["index-history", false]]);
   content.scrollTop = 220;
   ui.context.showMemoryPage("index-history", { indexConversation: conversation });
   assert.equal(tabBar.hidden, true);
@@ -494,7 +498,11 @@ test("navigation retains real subpage origins", () => {
   assert.equal(location.hash,"#/memory");assert.equal(history.state.siennaPage.page,"organizer");assert.equal(history.state.siennaPage.organizerConversation,"daily");
   vm.runInContext('renderedView="memory";navigateSubpage({view:"memory",page:"library"});',context);
   assert.equal(history.state.siennaPage.page,"library");
-  context.memoryPage="library";vm.runInContext("navigationBack();",context);
+  context.memoryPage="library";
+  vm.runInContext('navigateSubpage({view:"memory",page:"thoughts"},{replace:true});',context);
+  assert.equal(history.state.siennaPage.page,"thoughts");
+  assert.equal(history.state.siennaPage.depth,1);
+  context.memoryPage="thoughts";vm.runInContext("navigationBack();",context);
   assert.equal(history.state.siennaPage.page,"organizer");
   vm.runInContext('renderedView="memory";pushHomeEntry({view:"settings",category:"model",mode:"manage"});',context);
   context.activeSettingsCategory="model";context.modelManagerMode="manage";

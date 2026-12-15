@@ -310,19 +310,13 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
     else go(settingsReturnView||"home");
   });
 });
-document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
-  if(memoryPage==="index-history"&&historyIndexConversation)showMemoryPage("index-history",{direction:"back"});
-  else if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
-  else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
-  else go(memoryReturnView||"home");
-}));
+document.querySelector("#memoryBack").addEventListener("click", backFromMemory);
 document.querySelectorAll("[data-memory-target]").forEach(button => {
   button.addEventListener("click", () => {
-    if ((button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"))
-        && button.getAttribute("aria-current") === "page") return;
-    showMemoryPage(button.dataset.memoryTarget, {
-      tab: button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab"),
-    });
+    const tab = button.hasAttribute("data-mind-nav") || button.hasAttribute("data-memory-tab");
+    if (tab && button.getAttribute("aria-current") === "page") return;
+    if (button.dataset.mindNav === "home") backFromMemory();
+    else showMemoryPage(button.dataset.memoryTarget, { tab });
   });
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {
