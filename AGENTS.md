@@ -33,6 +33,7 @@ For interaction design or UI changes, consult `docs/interaction-patterns.md` whe
 
 - Before each development task, check the current branch, local HEAD, and working tree status. Fetch the relevant remote refs and compare local HEAD with the latest commit on its upstream branch.
 - Start new tasks on a task branch based on the latest `origin/main`.
+- Before resuming work on an existing pull request, fetch its remote head branch and synchronize the corresponding local development branch to the latest remote commit, subject to the fast-forward-only rule below.
 - After a preview deployment, verify whether the corresponding local development branch matches its latest remote commit.
 - After the approved pull request is merged and the formal deployment is complete, fetch the latest `origin/main` and synchronize the shared development worktree's local `main` to it.
 - Synchronize only by fast-forward, for example with `git merge --ff-only`. If the worktree has uncommitted changes, the local branch has commits absent from its upstream, or the histories have diverged, preserve the worktree and branch as they are and report the blocker.
