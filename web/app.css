@@ -2994,27 +2994,37 @@ body { color:#604b3e; background:linear-gradient(145deg,#fff7ee,#fbe4d2); }
 .mind-heading{text-align:center}.mind-heading small{display:block;color:var(--mind-muted);font-size:.7rem;line-height:1.4}.mind-heading small:empty{display:none}
 #memoryView>.memory-content{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;width:100%;max-width:640px;padding:18px 20px 24px;display:block;scrollbar-gutter:auto}
 #memoryView [data-memory-page="overview"]{min-width:0}
-.mind-menu{justify-self:end;position:relative}
-.mind-menu>summary{list-style:none;display:grid;place-items:center;width:44px;height:44px;border-radius:12px;font-size:1.5rem;letter-spacing:2px;cursor:pointer;color:var(--mind-ink)}
-.mind-menu>summary::-webkit-details-marker{display:none}
-.mind-menu[open]>summary{background:#e5edf2}
-.mind-menu nav {
-  position:absolute; right:0; top:calc(100% + 4px); width:min(280px,calc(100vw - 32px));
-  max-height: max(0px, calc(var(--visual-viewport-height, 100dvh) - 76px - env(safe-area-inset-top) - env(safe-area-inset-bottom)));
-  overflow-y:auto; overscroll-behavior:contain; padding:7px; border:1px solid #dbe4ea;
-  border-radius:16px; background:#fbfcfc; box-shadow:0 10px 32px #334b6122;
+.mind-links {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
 }
-.mind-menu nav button{display:block;width:100%;text-align:left;padding:12px 10px;min-height:44px;background:transparent;color:var(--mind-ink);border-radius:9px;font-size:.88rem}
-.mind-menu nav button:hover,.mind-menu nav button:focus-visible{background:#e4edf3}
-.mind-menu-label{display:block;font-size:.73rem;color:var(--mind-muted);padding:12px 10px 5px;border-top:1px solid var(--mind-line)}
+.mind-links button {
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid var(--mind-line);
+  border-radius: 10px;
+  background: #eef2f4;
+  color: var(--mind-ink);
+  font-size: .84rem;
+  text-align: start;
+}
+.mind-links button:hover, .mind-links button:focus-visible { background: #e4edf3; }
+.mind-tools { margin: 8px 0 16px; border-bottom: 1px solid var(--mind-line); }
+.mind-tools > summary {
+  min-height: 44px;
+  padding: 12px 0;
+  color: var(--mind-ink);
+  font-size: .84rem;
+  cursor: pointer;
+}
+.mind-tools > .mind-links { margin-bottom: 12px; }
 .mind-dock{flex:0 0 auto;width:100%;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;padding:7px max(12px,calc((100% - 640px)/2)) calc(9px + env(safe-area-inset-bottom));border-top:1px solid #dfe7eb;background:#f8f9f7}
 .mind-dock button{min-width:0;min-height:55px;display:grid;justify-items:center;align-content:center;gap:3px;padding:0;background:transparent;color:#6b7c89;border-radius:14px;font-size:.72rem}
 .mind-dock-icon{display:grid;place-items:center;width:49px;height:30px;border-radius:999px}
 .mind-dock svg,.mind-search svg{width:19px;height:19px;stroke:currentColor;fill:none;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 .mind-dock button[aria-current="page"]{color:var(--mind-ink);font-weight:600}.mind-dock button[aria-current="page"] .mind-dock-icon{background:#526e85;color:#fff}
-.mind-intro{padding:5px 0 16px;border-bottom:1px solid var(--mind-line);margin-bottom:15px}
-.mind-intro h2{font:italic 600 1.35rem/1.5 "Songti SC","STSong",Georgia,serif;margin:0;color:var(--mind-ink)}
-.mind-intro p,.mind-page-note{font-size:.82rem;line-height:1.65;color:#687d8c;margin:6px 0}
+.mind-page-note{font-size:.82rem;line-height:1.65;color:#687d8c;margin:6px 0}
 #memoryView .mind-search{display:flex;align-items:center;gap:8px;padding:4px 10px;margin:0 0 12px;background:#e9eef0;border:1px solid transparent;border-radius:12px;min-width:0}
 #memoryView .mind-search svg{flex:none;color:#728998}
 #memoryView .mind-search input{flex:1;width:0;min-width:0;padding:10px 0;border:0;background:transparent;box-shadow:none;font-size:.9rem}
@@ -3106,11 +3116,9 @@ html[data-surface-scoped]::view-transition-group(home-navigation-content){overfl
 @keyframes home-tab-in{from{transform:translateX(12px);opacity:0}}
 @keyframes home-tab-back-out{to{transform:translateX(12px);opacity:0}}
 @keyframes home-tab-back-in{from{transform:translateX(-12px);opacity:0}}
-#memoryView .mind-menu[open]>nav{transform-origin:top right;animation:home-menu-in var(--motion-fast,.18s) var(--motion-ease-out) both}
-@keyframes home-menu-in{from{opacity:0;transform:translateY(-5px) scale(.96)}to{opacity:1;transform:none}}
 .mind-inside[open]>p{animation:home-inside-in var(--motion-fast,.18s) var(--motion-ease-out) both}
 @keyframes home-inside-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
-@media(prefers-reduced-motion:reduce){#memoryView .mind-menu[open]>nav,.mind-inside[open]>p{animation:none}}
+@media(prefers-reduced-motion:reduce){.mind-inside[open]>p{animation:none}}
 
 /* During pop, the exiting page remains above the revealed previous page. */
 html[data-surface-motion="back"]:not([data-surface-scoped])::view-transition-old(root),
@@ -3321,7 +3329,6 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #memoryView .organizer-fold[open]>summary{margin-bottom:10px}
 #memoryView .organizer-workspace #memoryOrganizerRuns{padding:0 0 0 16px;font-size:.83rem;line-height:1.55}
 #memoryView .organizer-workspace #memoryOrganizerRuns li{padding:5px 0;overflow-wrap:anywhere}
-#memoryView .organizer-library{min-height:42px;border-radius:999px}
 #memoryView #mindActions,#memoryView #mindActions *{box-sizing:border-box;min-width:0}
 #memoryView #mindActions{max-width:100%;width:100%;overflow-wrap:anywhere}
 #memoryView .mind-action-categories{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;margin:0 0 8px}

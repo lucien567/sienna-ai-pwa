@@ -1186,7 +1186,6 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
     view.querySelector("#memoryToolTabs")?.classList.toggle("hidden", !memoryToolPages.includes(page));
     view.querySelectorAll("[data-memory-tab]").forEach(button =>
       button.setAttribute("aria-current", button.dataset.memoryTab === page ? "page" : "false"));
-    document.querySelector("#mindMenu").open=false;
     const active=page==="overview"?"home":page==="library"?mind.category:"";
     view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current",b.dataset.mindNav===active?"page":"false"));
     document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
@@ -1706,6 +1705,3 @@ const mind = createMindUI({
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
-document.querySelector("#mindMenu")?.addEventListener("keydown",e=>{if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary").focus();}});
-document.addEventListener("click",e=>{const menu=document.querySelector("#mindMenu");if(menu?.open&&!menu.contains(e.target))menu.open=false;});
-document.querySelector("#openConversationSummary")?.addEventListener("click",()=>{document.querySelector("#mindMenu").open=false;});

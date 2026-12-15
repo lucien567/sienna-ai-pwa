@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="3690626759794000603">
+  <meta name="sienna-frontend" content="10874077955355119000">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=3690626759794000603">
+  <link rel="manifest" href="manifest.webmanifest?v=10874077955355119000">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=3690626759794000603">
-  <script src="workroom-navigation.js?v=3690626759794000603"></script>
-  <link rel="stylesheet" href="app.css?v=3690626759794000603">
+  <link rel="stylesheet" href="workroom-navigation.css?v=10874077955355119000">
+  <script src="workroom-navigation.js?v=10874077955355119000"></script>
+  <link rel="stylesheet" href="app.css?v=10874077955355119000">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -200,8 +200,6 @@
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
             <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>对话、向量和重排模型</small></span><span aria-hidden="true">›</span></button>
-            <button type="button" data-cp="tiny" data-memory-shortcut="recall-settings"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
-            <button type="button" data-cp="tiny" data-memory-shortcut="organizer"><span class="connection-service-icon" aria-hidden="true">≡</span><span><strong>记忆整理</strong><small>整理规则与运行记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
         </section>
@@ -455,23 +453,6 @@
       <header class="page-header mind-header">
         <button id="memoryBack" class="plain-button" type="button" aria-label="返回上一级">‹</button>
         <div class="mind-heading"><h1 id="memoryTitle">Mind</h1><small id="mindSubtitle">内心地层</small></div>
-        <details id="mindMenu" class="mind-menu">
-          <summary aria-label="更多内心地层功能" title="更多">···</summary>
-          <nav aria-label="更多内心地层功能">
-            <button type="button" data-memory-target="core">核心记忆 · 基岩</button>
-            <button type="button" data-memory-target="library" data-mind-type="">全部普通记忆</button>
-            <button type="button" data-memory-target="thoughts">念头池</button>
-            <button type="button" data-memory-target="inside">内心信笺</button>
-            <button type="button" data-memory-target="actions">行动与意图</button>
-            <button type="button" data-memory-target="mind-settings">内心调节器</button>
-            <span class="mind-menu-label">技术设置与运行详情</span>
-            <button type="button" data-memory-target="recent">近期原话</button>
-            <button type="button" data-memory-target="organizer">记忆整理</button>
-            <button type="button" data-memory-target="recall">检索与索引</button>
-            <button type="button" data-memory-target="transfer">导入与导出</button>
-            <button id="openConversationSummary" type="button" aria-haspopup="dialog" aria-controls="summaryDialog">会话摘要</button>
-          </nav>
-        </details>
       </header>
       <nav id="memoryToolTabs" class="memory-tabs hidden" aria-label="检索与索引">
         <button type="button" data-memory-tab="recall" data-memory-target="recall">运行记录</button>
@@ -480,8 +461,25 @@
       </nav>
       <div class="memory-content">
         <div data-memory-page="overview">
-          <div class="mind-intro"><h2>Lucien 的内心</h2><p>有些沉下来，有些又浮起。</p></div>
           <form id="mindSearch" class="mind-search" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索全部普通记忆" placeholder="掘地三尺"><button type="submit">搜索</button></form>
+          <nav class="mind-links" aria-label="记忆中心">
+            <button type="button" data-memory-target="core">核心记忆 · 基岩</button>
+            <button type="button" data-memory-target="library" data-mind-type="">全部普通记忆</button>
+            <button type="button" data-memory-target="recent">近期原话</button>
+            <button id="openConversationSummary" type="button" aria-haspopup="dialog" aria-controls="summaryDialog">会话摘要</button>
+            <button type="button" data-memory-target="thoughts">念头池</button>
+            <button type="button" data-memory-target="inside">内心信笺</button>
+            <button type="button" data-memory-target="actions">行动与意图</button>
+          </nav>
+          <details class="mind-tools">
+            <summary>管理与设置</summary>
+            <nav class="mind-links" aria-label="管理与设置">
+              <button type="button" data-memory-target="organizer">记忆整理</button>
+              <button type="button" data-memory-target="recall">检索与索引</button>
+              <button type="button" data-memory-target="transfer">导入与导出</button>
+              <button type="button" data-memory-target="mind-settings">内心调节器</button>
+            </nav>
+          </details>
           <div id="mindOverview" class="mind-overview"></div>
         </div>
         <section class="memory-panel hidden" data-memory-page="core"><p class="mind-page-note">基岩 · 长期认知与重要约定。保留每次修改的理由和历史版本。</p><div id="mindCore"></div></section>
@@ -557,7 +555,6 @@
               <button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button>
             </div>
           </details>
-          <button class="secondary-button organizer-library" type="button" data-memory-target="library" data-mind-type="">查看记忆库 ›</button>
         </section>
         <section class="memory-panel hidden" data-memory-page="recall" aria-label="运行记录">
           <div class="memory-tabs memory-record-filters" data-cp-group role="tablist" aria-label="记忆记录类型">
@@ -619,7 +616,6 @@
           </div>
           <div class="memory-panel-actions">
             <button data-memory-target="recall-test" type="button" class="secondary-button">检索测试</button>
-            <button data-memory-target="recall-settings" type="button" class="secondary-button">向量模型设置</button>
           </div>
           <details class="memory-panel-group" id="memoryIndexMaintenance">
             <summary>索引维护</summary>
@@ -1002,8 +998,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=3690626759794000603" defer></script>
-  <script src="caramel-home.js?v=3690626759794000603" defer></script>
-  <script type="module" src="app.js?v=3690626759794000603"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=10874077955355119000" defer></script>
+  <script src="caramel-home.js?v=10874077955355119000" defer></script>
+  <script type="module" src="app.js?v=10874077955355119000"></script>
 </body>
 </html>

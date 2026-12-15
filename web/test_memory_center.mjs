@@ -383,13 +383,12 @@ test("memory center opens one panel and loads only its associated data", () => {
     querySelector: selector => selector === ".memory-content" ? content : null,
     querySelectorAll: selector => selector === "[data-memory-page]" ? panels : [],
   };
-  const menu = { open: true };
   const subtitle = {};
   const dock = { classList: { toggle() {} } };
   ui.context.clearTimeout = () => {};
   ui.context.document.querySelector = selector => ({
     "#memoryView": view, "#memoryTitle": title, "#memoryBack": back,
-    "#mindMenu": menu, "#mindSubtitle": subtitle, "#mindDock": dock,
+    "#mindSubtitle": subtitle, "#mindDock": dock,
   })[selector];
   const loaded = [];
   ui.context.loadMemoryOrganizerSettings = () => loaded.push("organizer");

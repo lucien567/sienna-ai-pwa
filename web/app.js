@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "3690626759794000603";
-import { createSummaryUi } from "./summary-ui.js?v=3690626759794000603";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3690626759794000603";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=3690626759794000603";
-import { createReadingRoom } from "./reading.js?v=3690626759794000603";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3690626759794000603";
-import { createVoiceSettings } from "./voice-settings.js?v=3690626759794000603";
-import { installSelectSheet } from "./select-sheet.js?v=3690626759794000603";
+const FRONTEND_BUILD = "10874077955355119000";
+import { createSummaryUi } from "./summary-ui.js?v=10874077955355119000";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10874077955355119000";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=10874077955355119000";
+import { createReadingRoom } from "./reading.js?v=10874077955355119000";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10874077955355119000";
+import { createVoiceSettings } from "./voice-settings.js?v=10874077955355119000";
+import { installSelectSheet } from "./select-sheet.js?v=10874077955355119000";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -564,7 +564,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3690626759794000603";
+import { createMindUI } from "./mind-ui.js?v=10874077955355119000";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1752,7 +1752,6 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
     view.querySelector("#memoryToolTabs")?.classList.toggle("hidden", !memoryToolPages.includes(page));
     view.querySelectorAll("[data-memory-tab]").forEach(button =>
       button.setAttribute("aria-current", button.dataset.memoryTab === page ? "page" : "false"));
-    document.querySelector("#mindMenu").open=false;
     const active=page==="overview"?"home":page==="library"?mind.category:"";
     view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current",b.dataset.mindNav===active?"page":"false"));
     document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
@@ -2272,9 +2271,6 @@ const mind = createMindUI({
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{category:"",query:e.currentTarget.elements.query.value.trim()});});
-document.querySelector("#mindMenu")?.addEventListener("keydown",e=>{if(e.key==="Escape"){e.currentTarget.open=false;e.currentTarget.querySelector("summary").focus();}});
-document.addEventListener("click",e=>{const menu=document.querySelector("#mindMenu");if(menu?.open&&!menu.contains(e.target))menu.open=false;});
-document.querySelector("#openConversationSummary")?.addEventListener("click",()=>{document.querySelector("#mindMenu").open=false;});
 function updateHomeTime() {
   const now = new Date();
   document.querySelector("#homeDate").textContent = now.toLocaleDateString("zh-CN", { month: "long", day: "numeric", weekday: "short" });
@@ -7000,9 +6996,6 @@ document.querySelector("#memoryBack").addEventListener("click",()=>navigationBac
 }));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
   button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")||button.hasAttribute("data-memory-tab")}));
-});
-document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
-  button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));
 });
 document.querySelectorAll("[data-memory-connections]").forEach(button => {
   button.addEventListener("click", () => {
