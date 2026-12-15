@@ -380,7 +380,7 @@ test("memory center opens one panel and loads only its associated data", () => {
   const back = { setAttribute(_name, label) { this.label = label; } };
   const content = { scrollTop: 0 };
   const view = {
-    querySelector: () => content,
+    querySelector: selector => selector === ".memory-content" ? content : null,
     querySelectorAll: selector => selector === "[data-memory-page]" ? panels : [],
   };
   const menu = { open: true };
@@ -399,6 +399,53 @@ test("memory center opens one panel and loads only its associated data", () => {
   assert.deepEqual(loaded, ["organizer"]);
   assert.equal(title.textContent, "记忆整理");
   assert.equal(back.label, "返回记忆中心");
+});
+
+test("retrieval tabs and index drill-down preserve the selected page and scroll position", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const tabs = ["recall", "recall-settings", "index"].map(memoryTab => ({
+    dataset: { memoryTab }, setAttribute(_name, value) { this.selected = value; },
+  }));
+  const tabBar = { classList: { toggle(_name, hidden) { tabBar.hidden = hidden; } } };
+  const content = { scrollTop: 0 };
+  const view = {
+    classList: { contains: () => false },
+    querySelector: selector => selector === ".memory-content" ? content : tabBar,
+    querySelectorAll: selector => selector === "[data-memory-tab]" ? tabs : [],
+  };
+  const header = { setAttribute(_name, value) { this.label = value; }, classList: { toggle() {} } };
+  const loaded = [];
+  const conversation = { id: "chat-a", title: "聊天 A" };
+  Object.assign(ui.context, {
+    clearTimeout() {},
+    settleSurfaceTransition() {},
+    transitionSurface: update => update(),
+    loadMemoryRecallSettings: () => loaded.push("settings"),
+    loadMemoryIndex: () => loaded.push("index"),
+  });
+  ui.context.document.querySelector = selector => selector.startsWith("#memoryView") && selector.endsWith(".memory-content")
+    ? content : selector === "#memoryView" ? view : header;
+  vm.runInContext('loadMemoryIndexListing = kind => globalThis.onListing(kind, historyIndexConversation?.id);', ui.context);
+  ui.context.onListing = (kind, id) => loaded.push([kind, id]);
+
+  ui.context.showMemoryPage("recall-settings");
+  assert.equal(tabBar.hidden, false);
+  assert.equal(tabs[1].selected, "page");
+  assert.deepEqual(loaded, ["settings"]);
+  ui.context.showMemoryPage("index");
+  content.scrollTop = 140;
+  ui.context.showMemoryPage("index-history");
+  content.scrollTop = 220;
+  ui.context.showMemoryPage("index-history", { indexConversation: conversation });
+  assert.equal(tabBar.hidden, true);
+  assert.deepEqual(loaded.at(-1), ["history", "chat-a"]);
+  assert.equal(header.label, "返回会话列表");
+  ui.context.showMemoryPage("index-history", { direction: "back" });
+  assert.equal(content.scrollTop, 220);
+  assert.deepEqual(loaded.at(-1), ["history", undefined]);
+  ui.context.showMemoryPage("index", { direction: "back" });
+  assert.equal(content.scrollTop, 140);
+  assert.equal(tabs[2].selected, "page");
 });
 
 test("navigation retains real subpage origins", () => {

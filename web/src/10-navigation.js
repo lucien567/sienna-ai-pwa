@@ -205,7 +205,8 @@ function captureHomePage(view=currentView()){
       page.editor={provider:settingsProvider.value,profileId:document.querySelector("#settingsProfile").value};
   }
   if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
-    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView});
+    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView,
+    ...(memoryPage === "index-history" ? { indexConversation: historyIndexConversation } : {})});
   return page;
 }
 function rememberHomeEntry(){
@@ -245,6 +246,7 @@ function onHomeHistoryChange(event){
     window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
   }
   pendingNavigationKey=key;
+  if (renderedView === "memory") rememberMemoryScroll();
   showView();
 }
 function showView() {
@@ -299,7 +301,7 @@ function renderActiveView(active,entry=null) {
       organizerReturnSelection=entry.organizerConversation||"";
       memoryPage=entry.page||"overview";
     }
-    showMemoryPage(memoryPage,{animate:false,refresh:true});
+    showMemoryPage(memoryPage,{animate:false,refresh:true,indexConversation:entry?.indexConversation});
   }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();

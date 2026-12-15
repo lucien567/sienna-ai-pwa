@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "16510512620580648676";
-import { createSummaryUi } from "./summary-ui.js?v=16510512620580648676";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16510512620580648676";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=16510512620580648676";
-import { createReadingRoom } from "./reading.js?v=16510512620580648676";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16510512620580648676";
-import { createVoiceSettings } from "./voice-settings.js?v=16510512620580648676";
-import { installSelectSheet } from "./select-sheet.js?v=16510512620580648676";
+const FRONTEND_BUILD = "3690626759794000603";
+import { createSummaryUi } from "./summary-ui.js?v=3690626759794000603";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3690626759794000603";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=3690626759794000603";
+import { createReadingRoom } from "./reading.js?v=3690626759794000603";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3690626759794000603";
+import { createVoiceSettings } from "./voice-settings.js?v=3690626759794000603";
+import { installSelectSheet } from "./select-sheet.js?v=3690626759794000603";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -346,7 +346,8 @@ function captureHomePage(view=currentView()){
       page.editor={provider:settingsProvider.value,profileId:document.querySelector("#settingsProfile").value};
   }
   if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
-    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView});
+    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView,
+    ...(memoryPage === "index-history" ? { indexConversation: historyIndexConversation } : {})});
   return page;
 }
 function rememberHomeEntry(){
@@ -386,6 +387,7 @@ function onHomeHistoryChange(event){
     window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
   }
   pendingNavigationKey=key;
+  if (renderedView === "memory") rememberMemoryScroll();
   showView();
 }
 function showView() {
@@ -440,7 +442,7 @@ function renderActiveView(active,entry=null) {
       organizerReturnSelection=entry.organizerConversation||"";
       memoryPage=entry.page||"overview";
     }
-    showMemoryPage(memoryPage,{animate:false,refresh:true});
+    showMemoryPage(memoryPage,{animate:false,refresh:true,indexConversation:entry?.indexConversation});
   }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
@@ -562,7 +564,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=16510512620580648676";
+import { createMindUI } from "./mind-ui.js?v=3690626759794000603";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1701,7 +1703,7 @@ document.querySelector("#previewMemoryImport")?.addEventListener("click", () => 
 const MEMORY_PAGES = {
   overview: "Mind", library: "地层档案", core: "核心记忆", recent: "近期记忆", organizer: "记忆整理",
   thoughts: "念头", inside: "内心信笺", actions: "行动与意图", "mind-settings": "内心调节器",
-  recall: "检索与注入", index: "索引管理", transfer: "导入与导出",
+  recall: "检索与索引", "recall-settings": "检索与索引", index: "检索与索引", transfer: "导入与导出",
   "index-breath": "Breath 记忆索引", "index-history": "历史原话索引", "recall-test": "检索测试",
 };
 let memoryPage = "overview";
@@ -1716,22 +1718,28 @@ function rememberMemoryScroll(){
 let renderedMemoryPage = "";
 let memoryPageEpoch = 0;
 const memoryTabsOrder=["overview","feel","memory","knowledge","dream"];
-function memoryPageKey(page,category=mind.category){return page==="library"?"library:"+category:page;}
-function showMemoryPage(page, {animate=true, refresh=false, category, tab=false, query, direction} = {}) {
+const memoryToolPages = ["recall", "recall-settings", "index"];
+function memoryPageKey(page, category = mind.category, indexConversation = null) {
+  if (page === "library") return "library:" + category;
+  if (page === "index-history" && indexConversation) return "index-history:" + indexConversation.id;
+  return page;
+}
+function showMemoryPage(page, {animate=true, refresh=false, category, tab=false, query, direction, indexConversation=null} = {}) {
   if(animate)settleSurfaceTransition();
   const view=document.querySelector("#memoryView");
   const content=view.querySelector(".memory-content");
-  const key=memoryPageKey(page,category??mind.category);
+  const key=memoryPageKey(page,category??mind.category,indexConversation);
   const previous=renderedMemoryPage;
   if(animate&&!refresh&&previous&&(previous!==key||query!==undefined)&&typeof navigateSubpage==="function"){
     const state=mind.navigationState();
     if(category!==undefined&&category!==state.category){state.category=category;state.layer="";}
-    navigateSubpage({...captureHomePage("memory"),page,mind:state,query:query??(category!==undefined&&category!==mind.category?"":librarySearch.elements.query.value)});
+    navigateSubpage({...captureHomePage("memory"),page,indexConversation,mind:state,query:query??(category!==undefined&&category!==mind.category?"":librarySearch.elements.query.value)});
   }
   if(previous && !refresh && !view.classList.contains("hidden"))rememberMemoryScroll();
   const oldTab=previous.startsWith("library:")?previous.slice(8):previous;
   const newTab=key.startsWith("library:")?key.slice(8):key;
-  const oldIndex=memoryTabsOrder.indexOf(oldTab),newIndex=memoryTabsOrder.indexOf(newTab);
+  const tabOrder = memoryToolPages.includes(page) ? memoryToolPages : memoryTabsOrder;
+  const oldIndex=tabOrder.indexOf(oldTab),newIndex=tabOrder.indexOf(newTab);
   const motion=direction||(tab&&oldIndex>=0&&newIndex>=0?(newIndex<oldIndex?"tab-back":"tab-forward"):page==="overview"?"back":"forward");
   const update=()=>{
     const epoch=++memoryPageEpoch;
@@ -1739,14 +1747,21 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
     if(category!==undefined && category!==mind.category){mind.setCategory(category);librarySearch.elements.query.value="";}
     if(query!==undefined){mind.setCategory(category??"");librarySearch.elements.query.value=query;}
     memoryPage=page;renderedMemoryPage=key;
+    historyIndexConversation = indexConversation;
     view.querySelectorAll("[data-memory-page]").forEach(panel=>panel.classList.toggle("hidden",panel.dataset.memoryPage!==page));
+    view.querySelector("#memoryToolTabs")?.classList.toggle("hidden", !memoryToolPages.includes(page));
+    view.querySelectorAll("[data-memory-tab]").forEach(button =>
+      button.setAttribute("aria-current", button.dataset.memoryTab === page ? "page" : "false"));
     document.querySelector("#mindMenu").open=false;
     const active=page==="overview"?"home":page==="library"?mind.category:"";
     view.querySelectorAll("[data-mind-nav]").forEach(b=>b.setAttribute("aria-current",b.dataset.mindNav===active?"page":"false"));
     document.querySelector("#memoryTitle").textContent=page==="library"?({feel:"感受",memory:"记忆",knowledge:"知识",dream:"梦"})[mind.category]||"地层档案":MEMORY_PAGES[page];
     document.querySelector("#mindSubtitle").textContent=page==="overview"?"内心地层":"";
     document.querySelector("#mindDock").classList.toggle("hidden",!["overview","library"].includes(page));
-    document.querySelector("#memoryBack").setAttribute("aria-label",["index-breath","index-history","recall-test"].includes(page)?"返回索引管理":page==="overview"?"返回上一级":"返回记忆中心");
+    const backLabel = indexConversation ? "返回会话列表"
+      : ["index-breath", "index-history", "recall-test"].includes(page) ? "返回索引管理"
+      : page === "overview" || memoryToolPages.includes(page) ? "返回上一级" : "返回记忆中心";
+    document.querySelector("#memoryBack").setAttribute("aria-label", backLabel);
     const desired=query!==undefined?0:memoryScrollPositions.get(key)||0;
     const same=previous===key;
     let loading;
@@ -1762,10 +1777,11 @@ function showMemoryPage(page, {animate=true, refresh=false, category, tab=false,
       if(page==="mind-settings")loading=mind.settingsPage();
       if(page==="recent")loading=loadRecentMemory();
       if(page==="organizer")loading=loadMemoryOrganizerSettings();
-      if(page==="recall"){loadMemoryRecallSettings();loading=loadMemoryList(true);}
+      if(page==="recall"&&!memoryFeed)loading=loadMemoryList(true);
+      if(page==="recall-settings")loading=loadMemoryRecallSettings();
       if(page==="index")loading=loadMemoryIndex();
-      if(page==="index-breath")loading=loadMemoryIndexListing("breath");
-      if(page==="index-history"){historyIndexConversation=null;historyIndexGroupPage=1;loading=loadMemoryIndexListing("history");}
+      if(page==="index-breath")loading=loadMemoryIndexListing("breath", indexListingPages.get(key));
+      if(page==="index-history")loading=loadMemoryIndexListing("history", indexListingPages.get(key));
       if(page==="recall-test")loading=loadRecallTestConversations();
       if(page==="transfer")loading=runMemoryTransfer(async status=>{status.textContent="";});
     }else if(page==="index")loading=loadMemoryIndex();
@@ -1831,14 +1847,23 @@ function stopMemoryIndexPolling() {
   memoryIndexRequest++;
 }
 
+function renderMemoryIndexCard(prefix, counts, unit, status, label) {
+  const { total, indexed, pending, preparing } = counts;
+  const ready = status !== "unconfigured" && !pending && !preparing;
+  document.querySelector("#" + prefix + "State").textContent = ready ? (total ? "已就绪" : "暂无索引内容") : label;
+  document.querySelector("#" + prefix + "Counts").textContent = `已索引 ${indexed} / ${total} ${unit}`;
+  document.querySelector("#" + prefix + "Percent").textContent = `${total ? Math.floor(indexed * 100 / total) : 0}%`;
+  document.querySelector("#" + prefix + "Pending").textContent = `待处理 ${pending} ${unit}`
+    + (preparing ? ` · ${preparing} 组待分段` : "");
+  const progress = document.querySelector("#" + prefix + "Progress");
+  progress.max = Math.max(total, 1);
+  progress.value = indexed;
+}
+
 async function loadMemoryIndex() {
   stopMemoryIndexPolling();
   const request = memoryIndexRequest;
   const status = document.querySelector("#memoryIndexStatus");
-  const counts = document.querySelector("#memoryIndexCounts");
-  const progress = document.querySelector("#memoryIndexProgress");
-  const historyCounts = document.querySelector("#historyIndexCounts");
-  const historyProgress = document.querySelector("#historyIndexProgress");
   const retry = document.querySelector("#retryMemoryIndex");
   const rebuild = document.querySelector("#rebuildMemoryIndex");
   try {
@@ -1851,19 +1876,11 @@ async function loadMemoryIndex() {
     const retryTime = result.retry_at && new Date(result.retry_at).toLocaleString("zh-CN", {
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     });
-    const message = [labels[result.status], result.error, retryTime && `预计 ${retryTime} 重试`].filter(Boolean).join(" · ");
+    const lastSuccess = result.last_success_at && new Date(result.last_success_at).toLocaleString("zh-CN");
+    const message = [result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
     if (status.textContent !== message) status.textContent = message;
-    counts.textContent = "Breath 长期记忆 · 已索引 " + result.indexed + " / " + result.total + " 条";
-    const history = result.history;
-    if (history) {
-      historyCounts.textContent = "历史原话 · 已索引 " + history.indexed + " / " + history.total + " 段"
-        + (history.preparing ? " · " + history.preparing + " 组记录待分段" : "");
-      historyProgress.max = Math.max(history.total, 1);
-      historyProgress.value = history.indexed;
-    }
-    if (result.last_success_at) counts.textContent += " · 最近成功 " + new Date(result.last_success_at).toLocaleString();
-    progress.max = Math.max(result.total, 1);
-    progress.value = result.indexed;
+    renderMemoryIndexCard("memoryIndex", result, "条", result.status, labels[result.status]);
+    if (result.history) renderMemoryIndexCard("historyIndex", result.history, "段", result.status, labels[result.status]);
     retry.disabled = !["failed", "pending", "paused", "waiting_retry"].includes(result.status);
     rebuild.disabled = result.status === "unconfigured";
   } catch (error) {
@@ -1877,7 +1894,7 @@ async function loadMemoryIndex() {
 }
 
 async function queueMemoryIndex(action) {
-  if (action === "rebuild" && !window.confirm("重新建立 Breath 长期记忆和历史原话的向量索引？重建期间仍可使用关键词检索。")) return;
+  if (action === "rebuild" && !window.confirm("重新建立 Breath 长期记忆和历史原话的向量索引？重建期间仍可使用关键词检索。若使用云端模型，可能产生费用。")) return;
   stopMemoryIndexPolling();
   const request = memoryIndexRequest;
   const status = document.querySelector("#memoryIndexStatus");
@@ -1902,7 +1919,7 @@ document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => q
 const breathIndexSearch = document.querySelector("#breathIndexSearch");
 const recallTestForm = document.querySelector("#memoryRecallTestForm");
 let historyIndexConversation = null;
-let historyIndexGroupPage = 1;
+const indexListingPages = new Map();
 let indexListingRequest = 0;
 
 function indexButton(text, onClick) {
@@ -1942,6 +1959,7 @@ async function loadMemoryIndexListing(kind, page = 1) {
   const params = new URLSearchParams({page});
   const conversation = kind === "history" ? historyIndexConversation : null;
   const groupList = kind === "history" && !conversation;
+  const key = memoryPageKey(kind === "breath" ? "index-breath" : "index-history", undefined, conversation);
   if (kind === "breath") {
     params.set("query", breathIndexSearch.elements.query.value.trim());
     params.set("status", breathIndexSearch.elements.status.value);
@@ -1955,16 +1973,13 @@ async function loadMemoryIndexListing(kind, page = 1) {
   try {
     const result = await memoryCenterRequest(`index/${kind}?${params}`);
     if (request !== indexListingRequest || epoch !== memoryPageEpoch || currentView() !== "memory") return;
-    if (groupList) historyIndexGroupPage = result.page;
+    indexListingPages.set(key, result.page);
     const subject = kind === "breath" ? "条记忆" : groupList ? "个会话" : "个分段";
     notice.textContent = [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
     const states = {indexed: "已索引", pending: "待索引", stale: "旧索引", unconfigured: "未配置向量"};
     result.items.forEach(item => {
       if (groupList) {
-        const button = indexButton(item.title, () => {
-          historyIndexConversation = item;
-          loadMemoryIndexListing("history");
-        });
+        const button = indexButton(item.title, () => showMemoryPage("index-history", { indexConversation: item }));
         button.classList.add("memory-index-group");
         button.append(memoryElement("small", "memory-index-facts", `已索引 ${item.indexed} / ${item.total} 段`));
         root.append(button);
@@ -1996,10 +2011,8 @@ breathIndexSearch?.addEventListener("submit", event => {
   loadMemoryIndexListing("breath");
 });
 breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
-document.querySelector("#historyIndexBack")?.addEventListener("click", () => {
-  historyIndexConversation = null;
-  loadMemoryIndexListing("history", historyIndexGroupPage);
-});
+document.querySelector("#historyIndexBack")?.addEventListener("click", () =>
+  navigationBack(() => showMemoryPage("index-history", { direction: "back" })));
 
 async function loadRecallTestConversations() {
   const epoch = memoryPageEpoch;
@@ -6980,12 +6993,13 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   });
 });
 document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
-  if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
+  if(memoryPage==="index-history"&&historyIndexConversation)showMemoryPage("index-history",{direction:"back"});
+  else if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
   else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
   else go(memoryReturnView||"home");
 }));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
-  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")}));
+  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")||button.hasAttribute("data-memory-tab")}));
 });
 document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
   button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));
@@ -7007,6 +7021,7 @@ window.addEventListener("pageshow", event => {
   const saved = readWorkroomReturn();
   if (saved) finishWorkroomReturn(saved, false);
 });
+document.querySelector("#refreshMemoryRecords").addEventListener("click", () => loadMemoryList(true));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));

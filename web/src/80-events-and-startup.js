@@ -311,12 +311,13 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   });
 });
 document.querySelector("#memoryBack").addEventListener("click",()=>navigationBack(()=>{
-  if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
+  if(memoryPage==="index-history"&&historyIndexConversation)showMemoryPage("index-history",{direction:"back"});
+  else if(["index-breath","index-history","recall-test"].includes(memoryPage))showMemoryPage("index",{direction:"back"});
   else if(memoryPage!=="overview")showMemoryPage("overview",{direction:"back"});
   else go(memoryReturnView||"home");
 }));
 document.querySelectorAll("[data-memory-target]").forEach(button => {
-  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")}));
+  button.addEventListener("click", () => showMemoryPage(button.dataset.memoryTarget, {category:button.dataset.mindType,tab:button.hasAttribute("data-mind-nav")||button.hasAttribute("data-memory-tab")}));
 });
 document.querySelectorAll("[data-memory-shortcut]").forEach(button => {
   button.addEventListener("click", () => openMemoryCenter(button.dataset.memoryShortcut));
@@ -338,6 +339,7 @@ window.addEventListener("pageshow", event => {
   const saved = readWorkroomReturn();
   if (saved) finishWorkroomReturn(saved, false);
 });
+document.querySelector("#refreshMemoryRecords").addEventListener("click", () => loadMemoryList(true));
 document.querySelector("#memoryAllTab").addEventListener("click", () => setMemoryTab("all"));
 document.querySelector("#memoryWritesTab").addEventListener("click", () => setMemoryTab("writes"));
 document.querySelector("#memoryInjectionsTab").addEventListener("click", () => setMemoryTab("injections"));
