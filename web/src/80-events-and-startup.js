@@ -518,4 +518,5 @@ document.querySelector("#startupRetry").addEventListener("click", startHome);
 void startHome();
 
 updateHomeTime();
+mountHomeMusicBox(views.home);
 setInterval(updateHomeTime, 60_000);
