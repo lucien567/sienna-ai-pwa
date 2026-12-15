@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "8660707505923791170";
-import { createSummaryUi } from "./summary-ui.js?v=8660707505923791170";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8660707505923791170";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=8660707505923791170";
-import { createReadingRoom } from "./reading.js?v=8660707505923791170";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8660707505923791170";
-import { createVoiceSettings } from "./voice-settings.js?v=8660707505923791170";
-import { installSelectSheet } from "./select-sheet.js?v=8660707505923791170";
+const FRONTEND_BUILD = "1438445958587533700";
+import { createSummaryUi } from "./summary-ui.js?v=1438445958587533700";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1438445958587533700";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=1438445958587533700";
+import { createReadingRoom } from "./reading.js?v=1438445958587533700";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1438445958587533700";
+import { createVoiceSettings } from "./voice-settings.js?v=1438445958587533700";
+import { installSelectSheet } from "./select-sheet.js?v=1438445958587533700";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -569,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8660707505923791170";
+import { createMindUI } from "./mind-ui.js?v=1438445958587533700";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2115,6 +2115,8 @@ const libraryMore = document.querySelector("#moreLibraryMemories");
 let libraryCursor = null;
 let libraryRequest = 0;
 let libraryQuery = "";
+const libraryMonths = new Map();
+const libraryMonthFormat = new Intl.DateTimeFormat("zh-CN", {year:"numeric", month:"long"});
 
 const ROCK_TYPE_LABELS = { memory: "经历", feel: "感受", dream: "梦境", knowledge: "知识" };
 const ROCK_MOOD_LABELS = { warm:"温柔", sweet:"甜", calm:"平静", flutter:"心动", fire:"燃", hope:"期待", joy:"快乐", yearn:"想她", fresh:"清新", rain:"低落", night:"夜深", weary:"累", stuffy:"闷", grit:"咬牙", jolt:"惊", ache:"委屈", awkward:"尴尬", sour:"酸", anger:"气", grieve:"难受" };
@@ -2191,7 +2193,13 @@ function renderCoreHistory(panel, versions, item, onRestore) {
   if (!days.size) panel.append(memoryElement("p", "muted", "暂无认知变化记录"));
 }
 
-function coreMemoryCard(item, onRestore) {
+async function loadCoreHistory(item) {
+  return item.history ??= await (item.historyRequest ??= memoryCenterRequest("core/" + item.id + "/history")
+    .then(result => result.items)
+    .finally(() => { delete item.historyRequest; }));
+}
+
+function coreMemoryCard(item, onRestore, {historyOnly = false} = {}) {
   const card = memoryElement("article", "mind-core-card");
   const formed = coreDateLabel(item.created_at, coreDayFormat);
   const revised = coreDateLabel(item.updated_at, coreDayFormat);
@@ -2199,8 +2207,8 @@ function coreMemoryCard(item, onRestore) {
   if (item.created_at) date.dateTime = item.created_at;
   const lastChanged = revised === "未记录" || item.updated_at === item.created_at
     ? revised : revised + " " + coreDateLabel(item.updated_at, coreClockFormat);
-  card.append(date, memoryElement("p", "mind-core-prose", item.content),
-    memoryElement("p", "mind-core-meta", "最近修订 · " + lastChanged));
+  if (!historyOnly) card.append(date, memoryElement("p", "mind-core-prose", item.content));
+  card.append(memoryElement("p", "mind-core-meta", "最近修订 · " + lastChanged));
   if (!item.active) card.append(memoryTextBlock("归档原因", item.reason, "未记录"));
 
   const history = memoryElement("details", "mind-core-history");
@@ -2212,7 +2220,7 @@ function coreMemoryCard(item, onRestore) {
     loading = true;
     panel.replaceChildren(memoryElement("p", "muted", "正在读取认知变化…"));
     try {
-      const {items} = await memoryCenterRequest("core/" + item.id + "/history");
+      const items = await loadCoreHistory(item);
       panel.replaceChildren();
       renderCoreHistory(panel, items, item, onRestore);
       loaded = true;
@@ -2223,31 +2231,129 @@ function coreMemoryCard(item, onRestore) {
   return card;
 }
 
-async function loadCoreLibrary(list) {
-  const active = memoryElement("section", "mind-core-group");
-  const timeline = memoryElement("div", "mind-core-timeline");
-  active.append(memoryElement("h3", "", "当前生效"), timeline);
-  list.replaceChildren(active);
+// Drawing and controls from design/mind/garden-preview.html.
+function gardenArt() {
+  const seasons=[
+    {name:"春",en:"SPRING",months:[3,4,5],bg:"#E6EBDA",ground:"#A3B69B",leaf:"#8FAE86",flower:"#E2B5B6"},
+    {name:"夏",en:"SUMMER",months:[6,7,8],bg:"#DDEAE2",ground:"#91AE96",leaf:"#648E79",flower:"#E3D5A3"},
+    {name:"秋",en:"AUTUMN",months:[9,10,11],bg:"#F0E5D0",ground:"#B6B497",leaf:"#BA9C6F",flower:"#C98D70"},
+    {name:"冬",en:"WINTER",months:[12,1,2],bg:"#E4EBE9",ground:"#ADBFBA",leaf:"#7E9C91",flower:"#E8E1CD"}
+  ];
+  const svg=(body,viewBox)=>`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" aria-hidden="true" focusable="false">${body}</svg>`;
+  const hash=id=>Array.from(String(id??"")).reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))>>>0,0);
+  const flower=(x,y,c,r=4.5)=>Array.from({length:5},(_,i)=>`<circle cx="${x+5*Math.cos(i*Math.PI*2/5)}" cy="${y+5*Math.sin(i*Math.PI*2/5)}" r="${r}" fill="${c}" stroke="#C2B79C" stroke-width=".4"/>`).join("")+`<circle cx="${x}" cy="${y}" r="2.7" fill="#C4AC79"/>`;
+  const leaf=(x,y,angle,c,rx=7,ry=13)=>`<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${angle} ${x} ${y})" fill="${c}" stroke="#78927F" stroke-width=".6"/>`;
+  // Only explicit history operations determine additional leaves/branches. Unknown is not a revision.
+  function growth(history=[]) {
+    const events=Array.isArray(history)?history:[];
+    return {revisions:events.filter(v=>Number(v.version)>1&&v.operation==="write"&&v.active!==false&&v.active!==0).length,merges:events.filter(v=>v.operation==="merge"&&v.active!==false&&v.active!==0).length};
+  }
+  function plant(record,seasonIndex=3) {
+    const s=seasons[seasonIndex]||seasons[3], variant=hash(record.id)%3, a=variant===1?-1:1;
+    const {revisions,merges}=growth(record.history);
+    let art=`<path d="M0 0 C-9 -36 9 -79 0 -138 M-2 -38 Q-27 -55 -32 -94 M0 -65 Q30 -82 36 -117 M0 -94 Q-19 -108 -22 -125" stroke="#718875" stroke-width="2.1" stroke-linecap="round" fill="none"/>`;
+    for(const [x,y,angle] of [[-15,-45,-42],[-27,-70,-52],[-32,-90,-28],[18,-76,48],[35,-106,42],[-13,-109,-45],[-21,-123,-23],[0,-132,12]]) art+=leaf(x,y,angle,s.leaf,variant===2?8:7,variant===2?15:13);
+    art+=flower(0,-138,variant===1?"#D9C0C2":s.flower)+flower(36,-117,s.flower)+flower(-32,-94,s.flower);
+    for(let n=0;n<Math.min(revisions,5);n++){const x=(n%2?-1:1)*(10+4*n),y=-19-n*17;art+=leaf(x,y,n%2?-45:45,"#C0D2A4",5.5,10);}
+    if(merges){art+=`<path d="M0 -12 Q35 -36 47 -64" stroke="#718875" stroke-width="2" fill="none"/>`+leaf(33,-43,48,s.leaf)+leaf(47,-64,33,s.leaf)+flower(47,-76,s.flower);}
+    return `<g transform="scale(${a} 1)">${art}</g>`;
+  }
+  function landscape(records,seasonIndex=3,year=2026,selectedId=null) {
+    const s=seasons[seasonIndex]||seasons[3], y=Number.isInteger(Number(year))?Number(year):"";
+    const shown=records.slice(0,2);
+    let scene=`<rect width="340" height="350" rx="16" fill="${s.bg}"/><path d="M15 332 V157 A155 140 0 0 1 325 157 V332 M23 332 V157 A147 132 0 0 1 317 157 V332" fill="none" stroke="#9EAE9C" stroke-width=".9"/><circle cx="170" cy="84" r="34" fill="#F8F0D6" stroke="#D1C6A5" stroke-width=".8"/><path d="M170 42 V31 M170 126 V137 M128 84 H117 M212 84 H223" stroke="#C6B88E" stroke-width=".8"/><text x="170" y="81" text-anchor="middle" font-size="16" font-family="Georgia,serif" fill="#8A9277">${y}</text><text x="170" y="95" text-anchor="middle" font-size="6" letter-spacing="2" fill="#999D83">GROWING</text><path d="M0 252 Q80 191 169 257 Q255 192 340 242 V350 H0Z" fill="${s.ground}" opacity=".3"/><path d="M0 279 Q95 238 173 270 Q250 249 340 276 V350 H0Z" fill="${s.ground}" opacity=".4"/><path d="M152 350 Q210 312 168 284 Q149 273 174 252" fill="none" stroke="#EDE3CD" stroke-width="21"/><path d="M152 350 Q210 312 168 284 Q149 273 174 252" fill="none" stroke="#C5BEA8" stroke-dasharray="2 7" stroke-width="1"/>`;
+    for(const x of [35,53,288,304]) scene+=`<path d="M${x} 282 Q${x-3} 247 ${x+4} 216 M${x} 264 q-19 -5 -16 -20 q14 2 16 20 M${x} 248 q16 -3 17 -17 q-14 0 -17 17" fill="${s.leaf}" stroke="${s.leaf}" stroke-width=".8" opacity=".45"/>`;
+    shown.forEach((r,i)=>{const x=shown.length===1?170:104+i*132;scene+=`<g transform="translate(${x} 281)" opacity="${selectedId===null||String(r.id)===String(selectedId)?1:.72}">${String(r.id)===String(selectedId)?'<ellipse cy="8" rx="55" ry="17" fill="#F7EBD0" stroke="#B6AA8B" stroke-width=".8" stroke-dasharray="3 3"/>':""}<ellipse rx="42" ry="10" fill="#829480" opacity=".18"/>${plant(r,seasonIndex)}<path d="M-16 3 H16 L12 23 H-12Z" fill="#8C9F8B" stroke="#899780" stroke-width=".6"/><text y="17" text-anchor="middle" font-size="9" fill="#FFFDF2">0${i+1}</text></g>`;});
+    for(let i=0;i<22;i++){const x=17+i*14,y=310+i%4*7;scene+=`<path d="M${x} ${y} q-4 -8 -8 -9 m8 9 q3 -9 8 -11" stroke="#819C83" stroke-width=".65" fill="none"/><circle cx="${x}" cy="${y-4}" r="1.4" fill="${i%2?"#F8EFDA":"#D5BFA0"}"/>`;}
+    return svg(scene,"0 0 340 350");
+  }
+  function portrait(record,seasonIndex=3){return svg(`<circle cx="60" cy="52" r="44" fill="#F7F5EB" stroke="#C7D2C0" stroke-width=".6"/><g transform="translate(60 100) scale(.57)">${plant(record,seasonIndex)}</g><path d="M39 103 H81" stroke="#B2BFA9" stroke-width=".8"/>`,"0 0 120 110");}
+  function specimen(){return svg(`<rect x="5" y="3" width="55" height="72" rx="3" fill="#F9F4E8" stroke="#C8B99D"/><rect x="9" y="7" width="47" height="64" fill="none" stroke="#DDCFB8" stroke-width=".7"/><path d="M23 60 Q37 44 43 15" stroke="#9D9477" fill="none"/><path d="M25 57 Q5 28 43 15 Q59 43 25 57Z" fill="#C2AD83" stroke="#AC9973" stroke-width=".8"/><path d="M25 57 L43 15 M31 43 L20 30 M34 37 L48 29 M29 47 L42 44" stroke="#958465" stroke-width=".7" fill="none"/><path d="M17 65 H48" stroke="#C7BAA0"/>`,"0 0 65 78");}
+  return {seasons,growth,landscape,portrait,specimen};
+}
+function mountCoreGarden(root, records, restore, state) {
+  const art = gardenArt();
+  const $=id=>root.querySelector("#"+id);
+  const node = memoryElement;
+  const btn=(text,onClick,pressed)=>{const b=node("button","",text);b.type="button";if(pressed!==undefined)b.setAttribute("aria-pressed",String(pressed));b.onclick=onClick;return b;};
+  const dates=r=>{const d=new Date(r.created_at || NaN);return Number.isNaN(d.valueOf())?null:d;};
+  const dateLabel = value => coreDateLabel(value, coreDayFormat);
+  const years=[...new Set(records.map(dates).filter(Boolean).map(d=>d.getFullYear()))].sort((a,b)=>b-a);
+  const newest = records.filter(r => r.active && dates(r)).sort((a,b) => dates(b) - dates(a))[0];
+  const initial = newest ? dates(newest) : new Date();
+  let year = state?.year ?? initial.getFullYear(), month = state?.month ?? 0;
+  let season = state?.season ?? art.seasons.findIndex(s => s.months.includes(initial.getMonth()+1));
+  let query = state?.query ?? "", selected = state?.selected ?? null, expanded = state?.expanded ?? false;
+  if (!years.includes(year)) years.unshift(year);
+  $("garden-search").value = query;
+  const onRestore = () => restore({year,month,season,query,selected,expanded});
+  let refreshArt;
+  for(const y of years){const o=node("option","",String(y)+" 年");o.value=String(y);$("garden-year").append(o);}
+  $("garden-year").onchange=e=>{year=Number(e.target.value);month=0;selected=null;render();};
+  $("garden-search").oninput=e=>{query=e.target.value.trim();selected=null;render();};
+  const match=r=>!query||String(r.content||"").toLocaleLowerCase().includes(query.toLocaleLowerCase());
+  function render(){
+    const active=records.filter(r=>r.active&&match(r)&&(query||!dates(r)||((dates(r)?.getFullYear()===year)&&(!month||dates(r).getMonth()+1===month)&&art.seasons[season].months.includes(dates(r).getMonth()+1)))).sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+    if(!active.some(r=>r.id===selected)){selected=active[0]?.id??null;expanded=false;}
+    const current=active.find(r=>r.id===selected);
+    $("garden-year").value=String(year);
+    $("garden-scene").style.background=art.seasons[season].bg;
+    // The SVG has no user-authored text, only numeric year and pre-defined shapes.
+    const drawLandscape = () => $("garden-landscape").innerHTML=art.landscape(current?[current,...active.filter(r=>r.id!==selected)]:[],season,year,selected);
+    drawLandscape();
+    $("garden-seasons").replaceChildren(...art.seasons.map((s,i)=>{const b=btn("",()=>{season=i;month=0;selected=null;render();},i===season);b.append(node("strong","",s.name),node("small","",s.en));return b;}));
+    $("garden-months").replaceChildren(...Array.from({length:12},(_,i)=>{const m=i+1;const count=records.filter(r=>r.active&&dates(r)?.getFullYear()===year&&dates(r)?.getMonth()+1===m).length;const b=btn(String(m).padStart(2,"0")+(count?" ·":""),()=>{month=month===m?0:m;season=art.seasons.findIndex(s=>s.months.includes(m));selected=null;render();},m===month);return b;}));
+    $("garden-index-title").textContent=query?"搜索结果":art.seasons[season].name+"日生长图鉴";
+    $("garden-count").textContent=active.length+" 条认知"+(query?" · 跨年月":month?" · "+year+" 年 "+month+" 月":" · "+year+" 年");
+    $("garden-index").replaceChildren();
+    const portraits = new Map();
+    active.forEach((r,i)=>{const b=btn("",()=>{selected=r.id;expanded=false;render();$("garden-note").scrollIntoView({block:"nearest",behavior:"smooth"});},r.id===selected);b.className="garden-plant";const pic=node("div");pic.innerHTML=art.portrait(r,season);portraits.set(r,pic);b.append(pic,node("small","","NO. "+String(i+1).padStart(2,"0")+" · "+dateLabel(r.created_at)),node("strong","",r.content),node("small","",r.id===selected?"正在观察":"查看植物手记"));$("garden-index").append(b);});
+    $("garden-note").replaceChildren();
+    if(current){const n=node("article","garden-note");n.append(node("small","","❧ 植物观察手记"),node("h3","","认知原文"),node("small","","首次形成 · "+dateLabel(current.created_at)),node("hr"),node("p",expanded?"":"excerpt",current.content),btn(expanded?"收起植物手记":"翻开完整手记",()=>{expanded=!expanded;render();}));if(expanded) n.append(coreMemoryCard(current,onRestore,{historyOnly:true}));$("garden-note").append(n);}
+    else $("garden-note").append(node("p","garden-empty","此索引暂无匹配的认知"));
+    const past=records.filter(r=>!r.active&&match(r));$("garden-archive-list").replaceChildren(...past.map(r=>{const d=node("details","archive-entry");d.append(node("summary","",dateLabel(r.created_at)),coreMemoryCard(r,onRestore));return d;}));if(!past.length)$("garden-archive-list").append(node("p","garden-empty","暂无匹配的归档认知"));
+    refreshArt = record => {
+      if (portraits.has(record)) portraits.get(record).innerHTML = art.portrait(record, season);
+      if (active.includes(record)) drawLandscape();
+    };
+  }
+  $("garden-specimen").innerHTML=art.specimen();
+  render();
+  const pending = records.filter(record => record.active && record.version > 1);
+  let next = 0;
+  for (let worker = 0; worker < Math.min(4, pending.length); worker++) {
+    void (async () => {
+      while (root.isConnected && next < pending.length) {
+        const record = pending[next++];
+        try {
+          await loadCoreHistory(record);
+          refreshArt(record);
+        } catch {
+          // Keep base artwork when the version history is unavailable.
+        }
+      }
+    })();
+  }
+}
+
+async function loadCoreLibrary(list, state) {
+  const loading = memoryElement("p", "muted", "正在读取核心认知…");
+  list.replaceChildren(loading);
+  let garden;
   try {
     const {items} = await memoryCenterRequest("core");
-    if (active.parentNode !== list) return;
-    const archived = memoryElement("details", "mind-core-archive");
-    const archivedCards = memoryElement("div", "mind-core-timeline");
-    archived.append(memoryElement("summary", "", "曾经的认知"), archivedCards);
-    const currentItems = items.filter(item => item.active);
-    const pastItems = items.filter(item => !item.active);
-    function onRestore() {
-      if (active.parentNode === list) void loadCoreLibrary(list);
+    if (loading.parentNode !== list) return;
+    const fragment = document.querySelector("#coreGardenTemplate").content.cloneNode(true);
+    garden = fragment.querySelector(".garden");
+    list.replaceChildren(fragment);
+    mountCoreGarden(garden, items, next => {
+      if (garden.parentNode === list) void loadCoreLibrary(list, next);
+    }, state);
+  } catch (error) {
+    if ((garden ?? loading).parentNode === list) {
+      list.replaceChildren(memoryElement("p", "memory-error", error.message));
     }
-    for (const item of currentItems.sort((a, b) => String(b.created_at ?? "").localeCompare(String(a.created_at ?? "")))) {
-      timeline.append(coreMemoryCard(item, onRestore));
-    }
-    for (const item of pastItems.sort((a, b) => String(b.updated_at ?? "").localeCompare(String(a.updated_at ?? "")))) {
-      archivedCards.append(coreMemoryCard(item, onRestore));
-    }
-    if (!currentItems.length) active.append(memoryElement("p", "muted", "暂无生效的核心记忆"));
-    if (pastItems.length) list.append(archived);
-  } catch (error) { active.append(memoryElement("p", "memory-error", error.message)); }
+  }
 }
 
 async function loadMemoryLibrary(append = false) {
@@ -2259,6 +2365,7 @@ async function loadMemoryLibrary(append = false) {
   if (!append) {
     libraryQuery = librarySearch.elements.query.value.trim();
     libraryCursor = null;
+    libraryMonths.clear();
     list.replaceChildren();
     await mind.loadRegistry();
     if (request !== libraryRequest) return;
@@ -2271,7 +2378,6 @@ async function loadMemoryLibrary(append = false) {
     if (request !== libraryRequest) return;
     for (const item of items) {
       const date = mind.dayLabel(item.occurred_at || item.created_at);
-      if(mind.category==="dream" && date && list.lastElementChild?.dataset.day!==date){const heading=memoryElement("p","mind-date-heading",date);heading.dataset.day=date;list.append(heading);}
       const card = memoryElement("button", "memory-record mind-card mind-memory-card");
       card.type = "button"; card.dataset.layer = item.layer || "";
       card.dataset.day=date;
@@ -2292,7 +2398,22 @@ async function loadMemoryLibrary(append = false) {
         memoryElement("span","mind-entry-date",formatMemoryTime(item.occurred_at||item.created_at)),foot);
       if(item.memory_type==="dream")card.append(memoryElement("span","mind-dream-open","翻开全文 ›"));
       card.addEventListener("click", () => openLibraryMemory(item.id, card));
-      list.append(card);
+      const timestamp = new Date(item.occurred_at || item.created_at || NaN);
+      const month = Number.isNaN(timestamp.valueOf()) ? -Infinity
+        : timestamp.getFullYear() * 12 + timestamp.getMonth();
+      if (!libraryMonths.has(month)) {
+        const section = memoryElement("section", "mind-library-month");
+        section.append(memoryElement("h3", "mind-date-heading",
+          month === -Infinity ? "日期未记录" : libraryMonthFormat.format(timestamp)));
+        const following = [...libraryMonths.keys()].filter(key => key < month).sort((a,b) => b-a)[0];
+        list.insertBefore(section, libraryMonths.get(following) ?? null);
+        libraryMonths.set(month, section);
+      }
+      const section = libraryMonths.get(month);
+      card.dataset.timestamp = String(timestamp.valueOf());
+      const following = [...section.children].slice(1).find(node =>
+        Number(node.dataset.timestamp) < timestamp.valueOf());
+      section.insertBefore(card, following ?? null);
     }
     libraryCursor = next;
     status.textContent = list.querySelector(".mind-memory-card") ? "" : "这一层暂时没有记录。";

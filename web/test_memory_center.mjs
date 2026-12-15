@@ -54,6 +54,7 @@ function fixture(data, { waitForInjections } = {}) {
     memoryElement: (tag, className, text) => {
       const element = {
         tag, className, textContent: text, children: [], handlers: {},
+        setAttribute(name, value) { this[name] = value; },
         append(...children) { this.children.push(...children); },
         replaceChildren(...children) { this.children = children; },
         addEventListener(event, handler) { this.handlers[event] = handler; },
@@ -386,15 +387,34 @@ test("ordinary memory ignores an obsolete reload and applies both filters", asyn
   ]);
 });
 
+test("garden uses saved recognition text and only draws recorded growth", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const nodes = new Map();
+  const root = { isConnected: false, querySelector(selector) {
+    if (!nodes.has(selector)) nodes.set(selector, {children: [], style: {},
+      append(...children) { this.children.push(...children); },
+      replaceChildren(...children) { this.children = children; },
+    });
+    return nodes.get(selector);
+  } };
+  const records = [
+    {id: 1, active: true, content: "真实认知", created_at: "2026-12-02T06:00:00Z",
+      history: [{version: 2, operation: "write", active: 1}, {version: 3, operation: null, active: 1}]},
+    {id: 2, active: false, content: "归档认知", reason: "已归档", created_at: "2026-12-01T06:00:00Z"},
+  ];
+  ui.context.mountCoreGarden(root, records, () => {});
+  const [plant] = nodes.get("#garden-index").children;
+  assert.equal(plant.children[2].textContent, "真实认知");
+  assert.equal((plant.children[0].innerHTML.match(/#C0D2A4/g) || []).length, 1);
+  assert.equal(nodes.get("#garden-archive-list").children[0].children[1].children[1].textContent, "归档认知");
+  const search = nodes.get("#garden-search");
+  search.oninput({target: {value: "归档"}});
+  assert.equal(nodes.get("#garden-index").children.length, 0);
+  assert.equal(nodes.get("#garden-archive-list").children.length, 1);
+});
+
 test("core timeline presents saved snapshots and reasons without generating content", async () => {
   const ui = fixture({ writes: [], injections: [] });
-  const root = {
-    replaceChildren(...children) {
-      this.children = children;
-      for (const child of children) child.parentNode = this;
-    },
-    append(child) { this.children.push(child); },
-  };
   const formed = "2026-12-01T06:00:00Z";
   const merged = "2026-12-02T06:00:00.042145Z";
   const revised = "2026-12-02T06:00:00.057459Z";
@@ -407,20 +427,13 @@ test("core timeline presents saved snapshots and reasons without generating cont
       { version: 1, active: true, content: "最初正文", reason: "初次形成", changed_at: formed, operation: "write" },
     ] };
     if (method === "POST") return {};
-    assert.equal(path, "core");
-    return { items: [
-      { id: 2, version: 3, active: true, content: "当前正文", created_at: formed, updated_at: revised },
-      { id: 1, version: 2, active: false, content: "旧正文", reason: "已并入当前认知", created_at: formed, updated_at: merged },
-    ] };
+    assert.fail("Unexpected request " + path);
   };
-  await ui.context.loadCoreLibrary(root);
-  assert.deepEqual(requests, [["core", undefined]]);
-  const [current, archive] = root.children;
-  assert.equal(current.children[0].textContent, "当前生效");
-  assert.equal(archive.children[0].textContent, "曾经的认知");
-  assert.notEqual(archive.open, true);
-  const [card] = current.children[1].children;
-  assert.equal(current.children[1].children.length, 1);
+  const card = ui.context.coreMemoryCard(
+    { id: 2, version: 3, active: true, content: "当前正文", created_at: formed, updated_at: revised }, () => {});
+  ui.context.coreMemoryCard(
+    { id: 1, version: 2, active: false, content: "旧正文", reason: "已并入当前认知", created_at: formed, updated_at: merged }, () => {});
+  assert.deepEqual(requests, []);
   assert.match(card.children[0].textContent, /^首次形成 · 2026/);
   assert.equal(card.children[1].textContent, "当前正文");
   assert.match(card.children[2].textContent, /^最近修订 · 2026/);
@@ -440,7 +453,7 @@ test("core timeline presents saved snapshots and reasons without generating cont
   assert.equal(merge.children[1].textContent, "合并后的正文");
   assert.ok(ui.textBlocks.some(block => block.title === "变化理由" && block.text === "两条认知来自同一段经历，合并保留。"));
   assert.ok(ui.textBlocks.some(block => block.title === "来源消息" && block.text === "[15,16]"));
-  assert.deepEqual(requests, [["core", undefined], ["core/2/history", undefined]]);
+  assert.deepEqual(requests, [["core/2/history", undefined]]);
   const restore = merge.children.at(-1);
   assert.equal(restore.textContent, "恢复这条认知");
   await restore.handlers.click();

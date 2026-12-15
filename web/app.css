@@ -3437,3 +3437,49 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .model-settings :is(#modelEditorPanel,#modelProfilesPanel,.model-mode-pills).hidden{display:none}
 .model-settings #modelEditDrawer>summary{cursor:default}
 .model-settings #modelEditorBack{margin:8px 0 10px;border-radius:999px}
+
+/* Core garden styles from design/mind/garden-preview.html. */
+.garden{background:#f5f4ec;color:#627364;font-family:system-ui,"Noto Sans SC",sans-serif;max-width:520px;margin:auto;padding:18px 14px 32px;display:grid;gap:18px}
+.garden button,.garden input,.garden select{font:inherit;color:inherit}
+.garden button,.garden select{cursor:pointer}
+.garden button:focus-visible,.garden input:focus-visible,.garden select:focus-visible,.garden summary:focus-visible{outline:2px solid #718b79;outline-offset:3px}
+.garden h1,.garden h2,.garden h3,.garden p{margin:0}.garden h1{font-size:25px;font-weight:650;color:#576f60}.garden h2{font-size:21px;color:#5c7765}.garden h3{font-size:18px;color:#607961}
+.garden small,.garden .caption{font-size:12px;color:#788b75}.garden .eyebrow{font-size:11px;letter-spacing:.18em;color:#82917e}.garden .en{font-family:Georgia,serif;font-style:italic;color:#82917e}
+.garden-heading{text-align:center;display:grid;gap:5px;padding:10px 0}
+.garden-scene{border-radius:16px;overflow:hidden;background:#e4ebe9}.garden svg{width:100%;height:auto;display:block}
+.garden-scene-foot{padding:12px;display:grid;gap:12px;text-align:center}
+.garden-seasons,.garden-months,.garden-index{display:grid;gap:8px}.garden-seasons{grid-template-columns:repeat(4,minmax(0,1fr))}.garden-months{grid-template-columns:repeat(6,minmax(0,1fr))}
+.garden-seasons button,.garden-months button,.garden-filter button{border:0;border-radius:10px;padding:8px 3px;background:#f8f7ef;min-height:40px}
+.garden-seasons strong{display:block;font-size:19px}.garden-seasons small{font-size:9px;color:inherit}
+.garden [aria-pressed="true"]{background:#718b79;color:#fff}
+.garden-months button:disabled{opacity:.5;cursor:default}
+.garden-filter{display:grid;gap:8px}.garden-filter-top{display:flex;gap:8px}.garden-filter select,.garden-filter input{width:100%;min-width:0;min-height:42px;border:1px solid #d6dfd1;background:#fffdf5;border-radius:10px;padding:8px 10px}
+.garden-index{grid-template-columns:repeat(2,minmax(0,1fr))}
+.garden-plant{border:1px solid #dfe5d7;background:#ecefe5;border-radius:13px;padding:12px;text-align:left;display:grid;gap:5px;min-width:0}
+.garden-plant[aria-pressed="true"]{background:#dce7d8;color:#526d59;border-color:#a4b6a0}
+.garden-plant strong{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.garden-plant small{color:#667b63}.garden-plant svg{max-height:125px}
+.garden-note{background:#fffdf5;border:1px solid #dde3d5;border-radius:15px;padding:17px;display:grid;gap:12px;min-width:0}
+.garden-note p{line-height:1.72;overflow-wrap:anywhere;white-space:pre-wrap}
+.garden-note .excerpt{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.garden-note button{border:0;background:none;text-align:left;padding:8px 0;color:#71896d}
+.garden-note hr{border:0;border-top:1px solid #e0e5d9;width:100%;margin:0}
+.garden-note details,.garden-archive details{padding:7px 0}.garden summary{cursor:pointer;line-height:1.5}
+.garden-archive{background:#ebe5d8;border-radius:15px;padding:13px;color:#88785e}.garden-archive summary{list-style:none;display:flex;align-items:center;gap:12px}.garden-archive svg{width:53px;flex:none}.garden-archive .archive-entry{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 4px;line-height:1.7;border-top:1px solid #d8cebb}
+.garden-footer{text-align:center;display:grid;gap:7px;padding:8px 0;color:#82917e}.garden-empty{padding:18px;text-align:center;background:#fafaf1;border-radius:12px;color:#788b75}
+
+
+.mind-library-month { display:grid; gap:11px; }
+.mind-library-month > h3 { margin:8px 0 0; font-size:.9rem; }
+
+#messages .markdown-body { line-height:1.65; }
+#messages .markdown-body p:not(:last-child) { margin-bottom:.8em; }
+#messages .markdown-body :is(h1,h2,h3,h4,h5,h6) { line-height:1.4; overflow-wrap:anywhere; }
+#messages .markdown-body :is(ul,ol) { padding-inline-start:1.55em; }
+#messages .markdown-body li + li { margin-top:.3em; }
+#messages .markdown-body blockquote {
+  padding-inline-start:.8em; border-color:color-mix(in srgb,currentColor 30%,transparent);
+  color:var(--home-muted);
+}
+#messages .markdown-table-wrap { width:100%; overscroll-behavior-inline:contain; }
+#messages .markdown-code-block { overscroll-behavior-inline:contain; }
