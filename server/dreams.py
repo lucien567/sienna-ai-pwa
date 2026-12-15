@@ -7,13 +7,14 @@ import math
 import re
 from datetime import datetime, timezone, timedelta
 from zoneinfo import ZoneInfo
+from server.model_calls import background_state_from_db, call_scope
 from server.drives import DriveEngine, active_drives, config_from_db
 from server.memory_tags import parse_memory_tags, MEMORY_WRITING_RULES
 from server.thoughts import ThoughtPool, THOUGHT_BODY_RULE
 
 LOG=logging.getLogger(__name__)
 DEFAULTS=dict(enabled=True, timezone="Asia/Shanghai", start_hour=2, end_hour=13,
-              idle_hours=3, interval_hours=20, retry_minutes=30, daily_limit=1,
+              idle_hours=3, interval_hours=20,
               decay_enabled=True, decay_hours=12, floor=.15, initial_weight=.5,
               conversation_id="", model_provider="follow", profile_id="", model="",
               themes={"intimacy":"亲昵与靠近","possess":"寻找与专属相处",
@@ -26,13 +27,15 @@ def dt(s):
 
 def settings_from_db(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='dream_settings'").fetchone()
-    return {**copy.deepcopy(DEFAULTS), **(json.loads(row[0]) if row else {})}
+    saved = json.loads(row[0]) if row else {}
+    return {key: saved.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
 def validate_settings(raw,drives):
-    if not isinstance(raw,dict) or set(raw)-set(DEFAULTS): raise ValueError("未知梦境设置")
-    c={**copy.deepcopy(DEFAULTS),**raw}
+    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS) - {"retry_minutes", "daily_limit"}:
+        raise ValueError("未知梦境设置")
+    c = {key: raw.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
     for k in ("enabled","decay_enabled"):
         if type(c[k]) is not bool: raise ValueError("开关无效")
-    for k,a,b in [("start_hour",0,23),("end_hour",0,23),("retry_minutes",1,1440),("daily_limit",1,5)]:
+    for k,a,b in [("start_hour",0,23),("end_hour",0,23)]:
         if type(c[k]) is not int or not a<=c[k]<=b: raise ValueError("整数参数越界")
     for k,a,b in [("idle_hours",0,72),("interval_hours",0,168),("decay_hours",.1,720),("floor",0,1),("initial_weight",0,1)]:
         if type(c[k]) not in (int,float) or not math.isfinite(c[k]) or not a<=c[k]<=b: raise ValueError("数值参数越界")
@@ -86,10 +89,11 @@ def parse_topics(text):
     return [dict(x,action="create") for x in raw[:3] if isinstance(x,dict)]
 
 class DreamService:
-    def __init__(self,storage,generate,busy=None):
+    def __init__(self,storage,generate,busy=None, *, route_paused=None):
         self.storage=storage
         self.generate=generate
         self.busy=busy or (lambda _:False)
+        self.route_paused = route_paused
         self.lock=asyncio.Lock()
     def settings(self):
         self.storage.initialize()
@@ -125,6 +129,12 @@ class DreamService:
             if not manual and (not c["enabled"] or not window(now,c)): return None
             last_user=db.execute("SELECT id,created_at,conversation_id FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
             if not last_user: return None
+            if not manual:
+                background = background_state_from_db(db)
+                if not background["enabled"] or (
+                    background["resumed_at"] and dt(last_user["created_at"]) <= dt(background["resumed_at"])
+                ):
+                    return None
             if not manual and (now-dt(last_user["created_at"])).total_seconds()<c["idle_hours"]*3600: return None
             conv=c["conversation_id"]
             if not conv:
@@ -132,16 +142,17 @@ class DreamService:
                 if not row: return None
                 conv=row[0]
             if self.busy(conv): return None
+            if not manual and self.route_paused and self.route_paused(conv, c): return None
             # A crashed lease is treated as failed; a live lease prevents duplicates.
             db.execute("UPDATE dream_runs SET status='failed',finished_at=?,error='生成中断' WHERE status='running' AND started_at<?",(stamp(now),stamp(now-timedelta(minutes=5))))
             if db.execute("SELECT 1 FROM dream_runs WHERE status='running'").fetchone(): return None
             day=now.astimezone(ZoneInfo(c["timezone"])).date().isoformat()
             if not manual:
-                last=db.execute("SELECT * FROM dream_runs ORDER BY id DESC LIMIT 1").fetchone()
-                if last and last["status"]=="failed" and (now-dt(last["finished_at"] or last["started_at"])).total_seconds()<c["retry_minutes"]*60: return None
+                # The persisted claim spends the local day's automatic attempt.
+                if db.execute("SELECT 1 FROM dream_runs WHERE manual=0 AND local_day=? LIMIT 1", (day,)).fetchone():
+                    return None
                 success=db.execute("SELECT finished_at FROM dream_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
                 if success and (now-dt(success[0])).total_seconds()<c["interval_hours"]*3600: return None
-                if db.execute("SELECT count(*) FROM dream_runs WHERE status='succeeded' AND local_day=?",(day,)).fetchone()[0]>=c["daily_limit"]: return None
             messages=list(reversed(db.execute("""SELECT id,role,text,created_at FROM messages
                 WHERE conversation_id=? AND ((role='user' AND sender_id='sienna') OR (role='assistant' AND reply_status='succeeded'))
                 AND trim(text)!='' ORDER BY id DESC LIMIT 20""",(conv,)).fetchall()))
@@ -151,7 +162,7 @@ class DreamService:
             memories=db.execute("""SELECT id,content,weight,pinned FROM long_term_memories WHERE memory_type='memory'
                 AND archived=0 AND (pinned=1 OR weight>=.5) ORDER BY pinned DESC,weight DESC,id DESC LIMIT 12""").fetchall()
             run=db.execute("INSERT INTO dream_runs(conversation_id,status,started_at,local_day,manual) VALUES(?,'running',?,?,?)",(conv,stamp(now),day,int(manual))).lastrowid
-            return dict(id=run,conversation_id=conv,settings=c,last_user=last_user["id"],
+            return dict(id=run,conversation_id=conv,settings=c,last_user=last_user["id"],started_at=stamp(now),
                         messages=[dict(r,text=r["text"][-1500:]) for r in messages],
                         feels=[dict(r,content=r["content"][:800]) for r in feels],
                         memories=[dict(r,content=r["content"][:800]) for r in memories])
@@ -195,9 +206,21 @@ class DreamService:
                     '可选 <topics>[{"body":"醒后想继续思考的方向","keywords":["关键词"],"drive":"explore"}]</topics>，最多三个，'
                     + THOUGHT_BODY_RULE + "drive 只选当前启用项："+", ".join(drives)+"。没有就省略。"
                     "不生成聊天消息、不执行工具、不编造实际发生的事情。\n")+json.dumps(payload,ensure_ascii=False)
-                async with asyncio.timeout(90):
-                    answer=await self.generate(prompt,run["conversation_id"],c)
-                records,errors=parse_memory_tags(answer,source_ids=[r["id"] for r in run["messages"]])
+                async with asyncio.timeout(90) as timer:
+                    with call_scope("dream_manual" if manual else "dream_auto", run["conversation_id"], run["last_user"],
+                                    related_id=run["id"], automatic=not manual, deadline=timer.when(),
+                                    eligible_at=run["started_at"], storage=self.storage):
+                        answer=await self.generate(prompt,run["conversation_id"],c)
+                document = answer.strip()
+                fenced = re.fullmatch(r"```(?:xml)?[ \t]*\r?\n(.*?)\r?\n```", document, re.S)
+                if fenced:
+                    document = fenced[1].strip()
+                dream = re.fullmatch(r"<dream>(.*?)</dream>(?:\s*<topics>.*?</topics>)?", document, re.S)
+                if not dream:
+                    raise ValueError("梦境输出不完整")
+                # The shared tag parser can repair malformed JSON. Dreams require the complete reply.
+                json.loads(dream[1])
+                records,errors=parse_memory_tags(document,source_ids=[r["id"] for r in run["messages"]])
                 dreams=[r for r in records if r["metadata"]["memory_type"]=="dream"]
                 if len(dreams)!=1 or errors or len(records)!=1: raise ValueError("梦境格式无效")
                 record=dreams[0]

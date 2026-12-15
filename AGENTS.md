@@ -8,9 +8,27 @@ The latest `origin/main` is the formal development baseline; an unmerged PR or p
 
 Historical design records, old branch trial notes, and dated implementation plans in `docs/` are reference material, not current tasks or deployment instructions. Do not restart old migrations or copy their desktop commands, ports, or environment assumptions. For operational work, use the current Android guide and verify the actual checkout and code.
 
-## Working agreements
+## 开发效率与额度控制
 
-For ordinary PWA development or bug fixes, inspect only the code relevant to the reported problem, make the smallest necessary change, and run only basic relevant tests. Sienna will validate the actual behavior locally. Do not start a full-project audit unless the specific issue requires it.
+本节适用于所有开发任务，包括前端、后端、交互逻辑、记忆系统、模型接入、功能开发及问题修复。
+
+- 默认采用最小改动模式，只完成用户明确提出的需求，不主动扩大开发范围或重构。
+- 根据任务的实际复杂度和风险选择必要的针对性测试，不默认执行全量测试、多轮验证或额外代码审计。
+- 普通 UI 修改只做必要的构建检查，不主动启动 Chromium 或浏览器自动化，优先由 Sienna 实机验收。
+- 其他功能及逻辑修改仅测试相关模块，已有可靠验证结果不重复检查。
+- 不为假设中的问题提前增加功能、规则、保护机制或测试。
+- 同一问题连续两次修复或验证仍未解决时，保留现场并报告，不无限尝试。
+- 已经完成的需求不重复执行。同一任务的补充指令统一理解和处理，不将其拆分为多个重复开发任务。
+- 发现与当前任务无关的问题，仅记录，未经用户同意不主动修复。
+- 达到任务目标并通过必要检查后，及时提交，不继续寻找额外优化点。
+- 用户仅要求部署时，只执行必要的同步、部署及运行状态确认，不附加代码审计或额外测试。
+- 完成提交及用户要求的部署后立即结束任务，清理本次启动的临时测试进程。
+
+涉及数据库、数据安全、隐私、权限及不可逆操作时，仍须保留必要的安全与兼容性检查。
+
+合理控制开发时间、模型额度及工具调用次数。不追求过度工程化，不为了优化而优化。
+
+## Working agreements
 
 For product co-design discussions, explore the intended experience with Sienna before turning ideas into implementation steps or fixed interaction rules. Do not apply MVP/minimal-fix limits to shrink a still-evolving product vision; once the core experience is agreed, implement it with the smallest appropriate changes. See `docs/product-co-creation-method-20261025.md` for the concise co-design method and `docs/product-co-creation-case-20261025.md` for the discussion case. Both are references, not mandatory scripts or reasons to start unrelated work.
 

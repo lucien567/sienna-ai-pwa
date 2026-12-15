@@ -27,6 +27,10 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True}
         self.storage.set_memory_recall_settings(self.options)
 
+    async def asyncTearDown(self):
+        # A timed-out to_thread waiter can leave SQLite open until the worker exits.
+        await asyncio.get_running_loop().shutdown_default_executor()
+
     async def test_default_short_turn_uses_recent_context_even_after_memory_surfaced(self):
         record = self.continuity.create_memory("北岸琥珀灯塔有一座蓝门")
         self.storage.set_memory_recall_settings({})
@@ -402,16 +406,18 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
     async def test_timeout_keeps_keyword_recall(self):
         self.continuity.create_memory("北岸琥珀灯塔")
         self.storage.set_memory_recall_settings({
-            **self.options, "timeout_ms": 600,
+            **self.options, "timeout_ms": 3000,
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
         })
 
         async def model(*_):
-            await asyncio.sleep(3)
+            # Trigger a provider timeout independently of local SQLite latency.
+            async with asyncio.timeout(0):
+                await asyncio.Future()
 
         recall = MemoryRecall(self.storage, model=model, index_key=lambda route: "fixture")
         result = await recall.recall("main", "北岸琥珀灯塔", [])
-        self.assertTrue(any(item["selection_status"] == "selected" for item in result))
+        self.assertTrue(any(item["selection_status"] == "selected" for item in result), result[0])
         self.assertIn("向量超时", result[0]["last_error"])
 
     async def test_rebuild_invalidates_inflight_vectors_and_reports_pending(self):

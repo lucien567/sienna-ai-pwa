@@ -210,8 +210,14 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="settingsDrawer"', html)
         self.assertIn('document.querySelector("#chatSettingsButton").addEventListener("click", () => {', script)
         self.assertIn("showSettingsDrawer();", script)
-        self.assertIn('returnFromDrawerFunction(settingsReturnView)', script)
-        self.assertIn('function returnFromDrawerFunction(target)', script)
+        settings_back = script.partition('document.querySelector("#settingsHome").addEventListener')[2]
+        settings_back = settings_back.partition('document.querySelector("#memoryBack")')[0]
+        self.assertRegex(settings_back, r"navigationBack\(\(\)\s*=>\s*\{")
+        self.assertRegex(
+            settings_back,
+            r'\["model",\s*"voice"\]\.includes\(activeSettingsCategory\)\s*\?\s*"connections"\s*:\s*""',
+        )
+        self.assertIn('else go(settingsReturnView||"home");', settings_back)
         self.assertNotIn('/app/settings/memory-writer', script)
         self.assertIn('/app/settings/chat-model', script)
         self.assertNotIn('/app/settings/personality-growth', script)
@@ -230,7 +236,6 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('id="voiceModelOptions"', html)
         self.assertIn('id="voiceEnabled"', html)
         self.assertIn('id="voiceDailyLimit"', html)
-        self.assertIn('["model", "voice"].includes(activeSettingsCategory)', script)
         self.assertIn('event.isComposing', script)
         self.assertNotIn('loadMemoryWriterModels', script)
         self.assertIn('ensureSelectedProviderVision', script)
@@ -1357,7 +1362,6 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         with (
             patch("server.main.local_executor", executor),
             patch("server.main.memory_organizer.wake"),
-            patch("server.main.memory_organizer.retry_index"),
         ):
             invalid = [
                 (update_summary_settings, SummarySettingsUpdate(
@@ -1400,6 +1404,24 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
 
+    async def test_codex_dream_uses_completed_snapshot_and_rejects_missing_snapshot(self):
+        from server.codex_app_server import CodexAppServerEvent
+        from server.main import _generate_dream_text
+
+        settings = {"model_provider": "codex", "profile_id": "", "model": "mock"}
+        final = '<dream>{"title":"海边","body":"我走到了海边。"}</dream>'
+        for completed_text in (final, ""):
+            async def events(*args, **kwargs):
+                yield CodexAppServerEvent("text_delta", "<dream>{")
+                yield CodexAppServerEvent("completed", completed_text)
+
+            with patch("server.main._codex_events", events), patch("server.main.build_policy_command"):
+                if completed_text:
+                    self.assertEqual(await _generate_dream_text("prompt", "main", settings), final)
+                else:
+                    with self.assertRaises(ProviderError):
+                        await _generate_dream_text("prompt", "main", settings)
+
     async def test_memory_organizer_settings_and_manual_run_are_separate_from_summary(self):
         from server.main import (
             MemoryOrganizerSettings, OrganizerConversationSettings,
@@ -1418,7 +1440,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         result = await get_conversation_memory_organizer("main")
         self.assertEqual(result["instructions"], "整理规则")
         self.assertEqual(result["runs"][0]["id"], queued["run_id"])
-        self.assertEqual(result["runs"][0]["trigger_kind"], "manual")
+        self.assertEqual(result["runs"][0]["trigger_kind"], "manual_requested")
         conversation = self.storage.get_conversation("main")
         self.assertEqual(conversation["summary_additional_prompt"], "摘要规则")
         self.assertEqual(json.loads(conversation["context_state"]), {"summary": "保留现有摘要"})
@@ -1718,7 +1740,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             prompt = serialize_model_input(model_input)
 
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
-        raw_ids = [int(value) for value in re.findall(r"message_id=(\d+)", prompt)]
+        raw_ids = [int(item["id"]) for item in model_input.history]
         self.assertEqual(saved_state, existing_state)
         self.assertTrue(raw_ids)
         self.assertTrue(all(message_id > messages[4]["id"] for message_id in raw_ids))

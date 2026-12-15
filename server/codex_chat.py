@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import shutil
+from contextlib import aclosing
 from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable
 
@@ -18,6 +19,7 @@ from server.codex_app_server import (
 from server.context_projection import (
     ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
 )
+from server.model_calls import ModelAttempt, current_call
 from server.provider_usage import normalize_codex_usage
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
@@ -95,7 +97,9 @@ def build_codex_command(
     return build_codex_app_server_command(executable, None, overrides)
 
 
-def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]:
+def build_policy_command(
+    policy: str, *, disable_mcp: bool = False, bounded_connection_retries: bool = False,
+) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
@@ -117,6 +121,8 @@ def build_policy_command(policy: str, *, disable_mcp: bool = False) -> list[str]
     ]
     if disable_mcp:
         overrides.append("mcp_servers={}")
+    if bounded_connection_retries:
+        overrides.append("features.unbounded_connection_retries=false")
     return build_codex_app_server_command(executable, None, overrides)
 
 
@@ -189,7 +195,7 @@ def _codex_events(
         native_tools = {"dynamic_tools": tool_catalog(space_continuity), "call_dynamic_tool": call}
         if command is None:
             command = build_codex_command(personalization, native_memory=True)
-    return stream_codex_app_server(
+    events = stream_codex_app_server(
         command or build_codex_command(personalization),
         env=build_chat_environment(),
         cwd=str(_PROJECT_ROOT),
@@ -200,6 +206,30 @@ def _codex_events(
         reasoning_effort=reasoning_effort,
         **native_tools,
     )
+
+    scope = current_call.get()
+    if scope is None or scope.storage is None:
+        return events
+
+    async def observed():
+        with ModelAttempt(scope.storage, codex_route(model)) as attempt:
+            attempt.check_background()
+            async with aclosing(events):
+                async for event in events:
+                    if event.kind == "request_dispatching":
+                        attempt.submitted()
+                        attempt.observe_usage(None, event.text)
+                    elif event.kind == "request_submitted":
+                        attempt.accepted()
+                    elif event.kind == "reconnect_started":
+                        attempt.reconnect()
+                    elif event.kind == "usage":
+                        attempt.observe_usage(event.turn_usage or event.usage)
+                    elif event.kind == "completed":
+                        attempt.response()
+                    yield event
+
+    return observed()
 
 
 def codex_route(model: str = "") -> dict[str, str]:

@@ -193,24 +193,87 @@ function currentView() {
 
 let renderedView = null;
 const viewTrail = [];
-function showView() {
-  const active = currentView();
+let restoringNavigation=false, fallbackNavigation=false, renderedNavigationKey="", pendingNavigationKey="", lastHomeEntry=null, navigationCounter=0;
+function currentHomeEntry(){
+  const entry=window.history.state?.siennaPage;return entry?.view===currentView()?entry:null;
+}
+function captureHomePage(view=currentView()){
+  const page={view};
+  if(view==="settings"){
+    Object.assign(page,{category:activeSettingsCategory,kind:modelManagerKind,mode:modelManagerMode,returnView:settingsReturnView});
+    if(activeSettingsCategory==="model"&&modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open)
+      page.editor={provider:settingsProvider.value,profileId:document.querySelector("#settingsProfile").value};
+  }
+  if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
+    organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView,
+    ...(memoryPage === "index-history" ? { indexConversation: historyIndexConversation } : {})});
+  return page;
+}
+function rememberHomeEntry(){
+  const prior=currentHomeEntry();
+  const entry={...captureHomePage(),depth:prior?.depth??0,key:prior?.key??"root-"+(++navigationCounter)};
+  window.history.replaceState({...window.history.state,siennaPage:entry},"");
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function pushHomeEntry(page, { replace = false } = {}){
+  const prior=rememberHomeEntry();
+  const replaceCurrent = replace || fallbackNavigation;
+  const entry={...page,depth:replaceCurrent?prior.depth:prior.depth+1,key:prior.key+"-"+(++navigationCounter)};
+  if(replaceCurrent)window.history.replaceState({siennaPage:entry},"","#/"+page.view);
+  else window.history.pushState({siennaPage:entry},"","#/"+page.view);
+  lastHomeEntry={...window.history.state};renderedNavigationKey=entry.key;return entry;
+}
+function navigateSubpage(page, options){if(!restoringNavigation&&renderedView===page.view)pushHomeEntry(page, options);}
+function closeTopHomeDialog(){
+  const dialog=[...document.querySelectorAll("dialog[open]")].filter(d=>!d.classList.contains("dialog-closing")).at(-1);
+  if(!dialog)return false;
+  if(dialog===settingsDrawer||dialog===conversationDialog)closeDrawer(dialog,false);
+  else dialog.close();
+  return true;
+}
+function navigationBack(fallback){
+  if(closeTopHomeDialog())return;
   settleSurfaceTransition();
-  const previous = renderedView;
+  const entry=currentHomeEntry();
+  if(entry?.depth>0){rememberHomeEntry();window.history.back();return;}
+  fallbackNavigation=true;
+  try{fallback?.();}finally{fallbackNavigation=false;}
+}
+function onHomeHistoryChange(event){
+  const entry=currentHomeEntry();
+  const key=entry?.key||"hash:"+currentView();
+  if(key===pendingNavigationKey||(entry?.key===renderedNavigationKey&&renderedView===currentView()))return;
+  if(event.type==="popstate"&&lastHomeEntry&&renderedView&&closeTopHomeDialog()){
+    window.history.pushState(lastHomeEntry,"","#/"+renderedView);return;
+  }
+  pendingNavigationKey=key;
+  if (renderedView === "memory") rememberMemoryScroll();
+  showView({ animateMemoryTabs: true });
+}
+function showView({ animateMemoryTabs = false } = {}) {
+  const active=currentView();
+  settleSurfaceTransition();
+  const entry=currentHomeEntry();
+  const previous=renderedView;
   const index = viewTrail.lastIndexOf(active);
   const direction = index >= 0 && active !== previous ? "back" : "forward";
   const update = () => {
-    if (currentView() !== active) return;
-    renderedView = active;
+    if(currentView()!==active){pendingNavigationKey="";return;}
+    renderedView=active;
     if(index >= 0)viewTrail.splice(index+1);
     else viewTrail.push(active);
-    renderActiveView(active);
+    if(previous!==active)for(const dialog of [conversationDialog,settingsDrawer])if(dialog.open)closeDrawer(dialog,false);
+    restoringNavigation=true;
+    try{renderActiveView(active,entry,animateMemoryTabs && previous === active);}finally{restoringNavigation=false;}
+    if(!entry)rememberHomeEntry();
+    else{renderedNavigationKey=entry.key;lastHomeEntry={...window.history.state};}
+    pendingNavigationKey="";
   };
   if(previous && previous!==active && !app.classList.contains("hidden")){
     transitionSurface(update,{direction,target:views[active]});
   }else update();
 }
-function renderActiveView(active) {
+function renderActiveView(active,entry=null,animateMemoryTabs=false) {
   if (active === "chat") summaryUi.refreshProgress(conversationBound);
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
@@ -221,10 +284,30 @@ function renderActiveView(active) {
     if (!codexModels.length && !settingsData.length) refreshModelPickerSettings().catch(() => {});
   }
   if (active === "settings") {
-    if (versionEntry && !versionEntryOpened) { versionEntryOpened = true; showSettingsCategory("updates"); }
-    loadSettings();
+    if(versionEntry&&!versionEntryOpened){versionEntryOpened=true;showSettingsCategory("updates");}
+    else if(entry){modelManagerKind=entry.kind||"llm";modelManagerMode=entry.mode||"use";settingsReturnView=entry.returnView||"home";showSettingsCategory(entry.category||"");}
+    setModelEditorOpen(false);
+    loadSettings().then(()=>{
+      if(entry?.editor&&currentView()==="settings"&&currentHomeEntry()?.key===entry.key&&!settingsProvider.disabled){
+        settingsProvider.value=entry.editor.provider;
+        showProviderFields(entry.editor.profileId);
+        setModelEditorOpen(true);
+      }
+    });
   }
-  if (active === "memory") showMemoryPage(memoryPage, {animate:false, refresh:true});
+  if(active==="memory"){
+    const page = entry ? entry.page || "overview" : memoryPage;
+    const tab = memoryTabsOrder.includes(memoryPage) && memoryTabsOrder.includes(page);
+    showMemoryPage(page, {
+      animate: animateMemoryTabs && tab, refresh: true, tab, indexConversation: entry?.indexConversation,
+      restore: entry && (() => {
+        memoryReturnView = entry.returnView || "home";
+        mind.restoreNavigationState(entry.mind);
+        if (entry.query !== undefined) librarySearch.elements.query.value = entry.query;
+        organizerReturnSelection = entry.organizerConversation || "";
+      }),
+    });
+  }
   else stopMemoryIndexPolling();
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
@@ -236,16 +319,88 @@ const versionEntry = new URLSearchParams(location.search).get("from") === "workr
 let versionEntryOpened = false;
 const entryReturnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
 const entryWorkroomSession = new URLSearchParams(location.search).get("workroom_session") || "";
-const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({ return: entryReturnView, tools: "1", ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}) });
+const entryWorkroomReturn = new URLSearchParams(location.search).get("return_state") || "";
+const workroomBackUrl = () => "/workroom/?" + new URLSearchParams({
+  return: entryReturnView, tools: "1",
+  ...(entryWorkroomSession ? { session: entryWorkroomSession } : {}),
+  ...(entryWorkroomReturn ? { return_state: entryWorkroomReturn } : {}),
+});
+
+const workroomReturnStorageKey = "sienna.workroom.return";
+
+function rememberWorkroomReturn() {
+  const view = currentView();
+  const key = crypto.randomUUID?.() ?? String(Date.now());
+  const saved = { key, view };
+  if (view === "chat") {
+    const top = messages.getBoundingClientRect().top;
+    const atLatest = distanceFromBottom() <= SCROLL_THRESHOLD;
+    const anchor = atLatest ? null : [...messages.querySelectorAll(".message-group[data-message-id]")]
+      .find(group => group.getBoundingClientRect().bottom > top);
+    saved.chat = {
+      conversation: conversationId, draft: input.value, selectionStart: input.selectionStart,
+      selectionEnd: input.selectionEnd, editingId: editingMessage?.id, followLatest: atLatest,
+      scrollTop: messages.scrollTop,
+      ...(anchor ? {
+        anchorId: Number(anchor.dataset.messageId), anchorOffset: anchor.getBoundingClientRect().top - top,
+      } : {}),
+    };
+  }
+  try {
+    sessionStorage.setItem(workroomReturnStorageKey, JSON.stringify(saved));
+  } catch {
+    return "";
+  }
+  window.history.replaceState({ ...window.history.state, workroomReturnKey: key }, "");
+  return key;
+}
+
+function readWorkroomReturn() {
+  const key = new URL(location.href).searchParams.get("return_state") || window.history.state?.workroomReturnKey;
+  if (!key) return null;
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(workroomReturnStorageKey));
+    return saved?.key === key && saved.view === currentView() ? saved : null;
+  } catch {
+    return null;
+  }
+}
+
+function finishWorkroomReturn(saved, restoreChat = true) {
+  if (restoreChat && saved.chat?.conversation === conversationId && currentView() === "chat") {
+    const chat = saved.chat;
+    input.value = chat.draft;
+    input.setSelectionRange(chat.selectionStart, chat.selectionEnd);
+    editingMessage = messageCache.get(chat.editingId)?.message ?? null;
+    editNotice.classList.toggle("hidden", !editingMessage);
+    resizeComposer();
+    followLatest = chat.followLatest;
+    if (!followLatest) {
+      const anchor = messageNodes.get(chat.anchorId);
+      messages.scrollTop = anchor
+        ? messages.scrollTop + anchor.getBoundingClientRect().top - messages.getBoundingClientRect().top - chat.anchorOffset
+        : chat.scrollTop;
+      updateScrollButton();
+    }
+  }
+  const state = { ...window.history.state };
+  delete state.workroomReturnKey;
+  const url = new URL(location.href);
+  url.searchParams.delete("return_state");
+  window.history.replaceState(state, "", url);
+  try { sessionStorage.removeItem(workroomReturnStorageKey); } catch {}
+}
+
 let drawerFunctionOrigin = "";
-function enterDrawerFunction() {
+function enterDrawerFunction({ keepOpen = false } = {}) {
   drawerFunctionOrigin = currentView();
   window.history.replaceState({ ...window.history.state, restoreFunctions: true }, "");
-  closeDrawer(settingsDrawer, false);
+  if (!keepOpen) closeDrawer(settingsDrawer, false);
 }
 function restoreFunctionDrawer() {
   const url = new URL(location.href);
-  const restore = window.history.state?.restoreFunctions || url.searchParams.get("drawer") === "functions";
+  const returningFromWorkroom = url.searchParams.get("drawer") === "functions";
+  const restore = window.history.state?.restoreFunctions || returningFromWorkroom;
   if (!restore || !["home", "chat"].includes(currentView()) || app.classList.contains("hidden")) return;
   const next = { ...window.history.state };
   delete next.restoreFunctions;
@@ -253,29 +408,23 @@ function restoreFunctionDrawer() {
   window.history.replaceState(next, "", url);
   drawerFunctionOrigin = "";
   showSettingsDrawer();
+  if (returningFromWorkroom) settingsDrawer.classList.add("drawer-ready");
 }
-function returnFromDrawerFunction(target) {
-  if (drawerFunctionOrigin === target) {
-    window.history.back();
-  } else {
-    go(target);
-  }
+function returnFromDrawerFunction(target){navigationBack(()=>go(target||"home"));}
+function go(view,detail={}){
+  settleSurfaceTransition();
+  if(view===currentView()&&renderedView===view&&(!Object.keys(detail).length||(view==="settings"&&detail.category===activeSettingsCategory)||(view==="memory"&&detail.page===memoryPage)))return;
+  const page={view,...detail};
+  if(view==="settings")Object.assign(page,{category:detail.category??"",kind:detail.kind??modelManagerKind,mode:detail.mode??"use",returnView:detail.returnView??currentView()});
+  if(view==="memory")Object.assign(page,{page:detail.page??"overview",returnView:detail.returnView??currentView()});
+  pushHomeEntry(page);showView();
 }
-function go(view) {
-  location.hash = `#/${view}`;
-}
+function openSettings(returnView,category=""){go("settings",{category,returnView,kind:modelManagerKind,mode:"use"});}
 
-function openSettings(returnView, category = "") {
-  settingsReturnView = returnView;
-  showSettingsCategory(category);
-  go("settings");
-}
-
-let memoryReturnView = "settings";
+let memoryReturnView = "home";
 function openMemoryCenter(page = "overview") {
   const from = currentView();
-  if (from !== "memory" && !(from === "settings" && settingsReturnView === "memory")) memoryReturnView = from;
-  if (from === "memory") showMemoryPage(page);
-  else { memoryPage=page; go("memory"); }
+  if(from==="memory")showMemoryPage(page);
+  else go("memory",{page,returnView:from});
 }
 

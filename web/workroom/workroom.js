@@ -1,8 +1,18 @@
 import { renderMarkdown } from "../markdown.js?v=5";
 
 const byId = id => document.getElementById(id);
-const returnView = new URLSearchParams(location.search).get("return") === "chat" ? "chat" : "home";
-byId("workroomReturn").href = "/?drawer=functions#/" + returnView;
+const returnParams = new URLSearchParams(location.search);
+const returnView = returnParams.get("return") === "chat" ? "chat" : "home";
+const returnState = returnParams.get("return_state");
+const workroomReturn = byId("workroomReturn");
+const homeReturn = new URLSearchParams({ drawer: "functions" });
+if (returnState) homeReturn.set("return_state", returnState);
+workroomReturn.href = "/?" + homeReturn + "#/" + returnView;
+workroomReturn.addEventListener("click", event => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  if (returnParams.get("drawer") !== "1") return;
+  if (window.workroomNavigation?.backTo(workroomReturn.href)) event.preventDefault();
+});
 const project = byId("project");
 const channel = byId("channel");
 const responsesBase = byId("responses-base-url");
@@ -607,13 +617,23 @@ async function refreshAndConnect(id) {
 }
 
 function bindWorkroomLifecycle() {
-  const restore = () => {
-    if (current && !document.hidden) return refreshAndConnect(current.id);
+  let suspended = document.hidden;
+  const suspend = () => {
+    if (suspended) return;
+    suspended = true;
+    disconnectStream();
   };
-  document.addEventListener("visibilitychange", () => document.hidden ? disconnectStream() : restore());
-  window.addEventListener("pagehide", disconnectStream);
+  const restore = () => {
+    if (!suspended || document.hidden) return;
+    suspended = false;
+    if (current) return refreshAndConnect(current.id);
+  };
+  document.addEventListener("visibilitychange", () => document.hidden ? suspend() : restore());
+  window.addEventListener("pagehide", suspend);
   window.addEventListener("pageshow", event => {
-    if (event.persisted) return restore();
+    if (!event.persisted) return;
+    if (!byId("workspace").hidden) restoreToolsDrawer();
+    return restore();
   });
 }
 
@@ -787,7 +807,7 @@ async function openSession(id) {
   else showTaskResult(current.status === "completed");
   const url = new URL(location.href);
   url.searchParams.set("session", id);
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
   try { sessionStorage.setItem(sessionPreference, id); } catch { /* The URL still identifies the session. */ }
 }
 
@@ -824,7 +844,7 @@ function newSession() {
   renderHistory();
   const url = new URL(location.href);
   url.searchParams.delete("session");
-  history.replaceState(null, "", url);
+  history.replaceState(history.state, "", url);
 }
 
 async function perform(action) {
@@ -1372,7 +1392,9 @@ byId("preview-app").addEventListener("click", async () => {
   byId("release-status").textContent = "正在启动隔离预览…";
   try {
     const preview = await mobileManager("/preview/start", "POST", { kind: "local", session_id: current.id });
-    location.href = `/workroom/preview.html?session=${encodeURIComponent(current.id)}&preview=${encodeURIComponent(preview.id)}&origin=${returnView}`;
+    const query = new URLSearchParams({ session: current.id, preview: preview.id, origin: returnView });
+    if (returnState) query.set("return_state", returnState);
+    location.href = "/workroom/preview.html?" + query;
   } catch (error) {
     byId("release-status").textContent = error.message;
     button.disabled = false;
@@ -1428,8 +1450,22 @@ byId("workroomVersions").addEventListener("click", event => {
   event.preventDefault();
   const query = new URLSearchParams({ from: "workroom", return: returnView });
   if (current?.id) query.set("workroom_session", current.id);
+  if (returnState) query.set("return_state", returnState);
+  if (byId("tools-menu").open) history.replaceState({ ...history.state, restoreWorkroomTools: true }, "");
   location.href = "/?" + query + "#/settings";
 });
+
+function restoreToolsDrawer({ fromUrl = false } = {}) {
+  const state = { ...history.state };
+  if (!state.restoreWorkroomTools && !(fromUrl && new URLSearchParams(location.search).get("tools") === "1")) return;
+  if (state.restoreWorkroomTools) {
+    delete state.restoreWorkroomTools;
+    history.replaceState(state, "");
+  }
+  const drawer = byId("tools-menu");
+  showDrawer(drawer);
+  drawer.classList.add("drawer-ready");
+}
 
 function updateResponsesSettings(settings) {
   responsesBase.value = settings.base_url;
@@ -1457,18 +1493,25 @@ async function boot() {
     byId("workspace").hidden = false;
     byId("open-history").hidden = false;
     byId("open-tools").hidden = false;
-    newSession();
     let remembered;
     try { remembered = sessionStorage.getItem(sessionPreference); } catch { /* Storage can be disabled. */ }
     const recent = config.sessions.find(item => item.id === id)
       ?? config.sessions.find(item => !terminalStates.has(item.status))
       ?? config.sessions.find(item => item.id === remembered)
       ?? config.sessions[0];
-    if (recent) await openSession(recent.id);
-    else if (!config.channels.official && !config.channels.responses) {
+    if (!recent) newSession();
+    restoreToolsDrawer({ fromUrl: true });
+    if (recent) {
+      const revision = selection + 1;
+      try {
+        await openSession(recent.id);
+      } catch (error) {
+        if (selection === revision) newSession();
+        throw error;
+      }
+    } else if (!config.channels.official && !config.channels.responses) {
       displayError(new Error("可在项目与模型中配置 Responses API，或登录 Codex 官方账号。"));
     }
-    if (new URLSearchParams(location.search).get("tools") === "1") showDrawer(byId("tools-menu"));
   } catch (error) {
     status.textContent = "连接失败";
     displayError(error, error.status === 401);

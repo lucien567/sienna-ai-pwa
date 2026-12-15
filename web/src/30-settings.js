@@ -64,6 +64,37 @@ chatBubbleStyleSelect.addEventListener("change", () => {
 let modelSheetSignature = null;
 let localCliStatus = null;
 let modelManagerKind = "llm";
+let modelManagerMode="use";
+function syncModelEditorPresentation(){
+  const editing=modelManagerMode==="manage"&&document.querySelector("#modelEditDrawer").open;
+  document.querySelector("#modelEditorPanel").classList.toggle("hidden",!editing);
+  document.querySelector("#modelProfilesPanel").classList.toggle("hidden",editing);
+  document.querySelector(".model-mode-pills").classList.toggle("hidden",editing);
+}
+function setModelEditorOpen(open){
+  document.querySelector("#modelEditDrawer").open=open;
+  document.querySelector("#modelProfilesDrawer").open=!open;
+  if(!open)apiKey.value="";
+  syncModelEditorPresentation();
+}
+function openModelEditor(provider,profileId){
+  navigateSubpage({...captureHomePage("settings"),editor:{provider,profileId}});
+  settingsProvider.value=provider;
+  showProviderFields(profileId);
+  settingsMessage.textContent="";
+  setModelEditorOpen(true);
+}
+function setModelManagerMode(mode,refresh=true){
+  modelManagerMode=mode==="manage"?"manage":"use";
+  const manage=modelManagerMode==="manage";
+  document.querySelectorAll("[data-model-mode]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.modelMode===modelManagerMode)));
+  for(const id of ["modelUseKinds","modelUsePanel"])document.querySelector("#"+id).classList.toggle("hidden",manage);
+  syncModelEditorPresentation();
+  document.querySelector("#modelNewConfig").classList.toggle("hidden",!manage);
+  document.querySelector("#modelProfilesTitle").textContent=manage?"已保存的服务商与连接":"可用模型";
+  document.querySelector("#chooseChatModel").classList.toggle("hidden",modelManagerKind!=="llm");
+  if(refresh){setModelEditorOpen(false);renderModelConnectionOverview();}
+}
 let memoryRecallSettingsData = {};
 
 function localCliHint(provider) {
@@ -355,6 +386,7 @@ async function selectChatModel(item, button) {
   try {
     await switchChatProvider(item);
     renderModelSheet(document.querySelector("#modelSearch").value);
+    if(currentView()==="settings"&&activeSettingsCategory==="model")renderModelConnectionOverview();
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
   } finally {
@@ -412,11 +444,13 @@ function showSettingsCategory(category = "") {
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
+    loadBackgroundModelCalls();
     refreshReplyDiagnostics();
   }
   if (category === "updates") loadMobileUpdates();
   if(currentView()==="settings")settleSurfaceTransition();
-  const previous = activeSettingsCategory;
+  const previous=activeSettingsCategory;
+  if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
   const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
@@ -425,7 +459,7 @@ function showSettingsCategory(category = "") {
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
     document.querySelectorAll("[data-settings-category]").forEach(section => {
       section.classList.toggle("hidden", section.dataset.settingsCategory !== category
-        || (section.id === "summaryModelSettings" && modelManagerKind !== "llm"));
+        || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
     document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
@@ -524,7 +558,8 @@ function renderModelConnectionOverview() {
   const recallProfile = recallConfig?.profiles?.find(item => item.id === currentRecall.profile_id);
   const recallModel = currentRecall?.model || recallProfile?.model;
   document.querySelector("#modelCurrentTitle").textContent = `当前${MODEL_KIND_LABELS[modelManagerKind]}使用`;
-  document.querySelector("#summaryModelSettings").classList.toggle("hidden", activeSettingsCategory !== "model" || modelManagerKind !== "llm");
+  document.querySelector("#summaryModelSettings").classList.toggle("hidden",activeSettingsCategory!=="model"||modelManagerKind!=="llm"||modelManagerMode!=="use");
+  setModelManagerMode(modelManagerMode,false);
   const disable = document.querySelector("#disableRecallModel");
   disable.classList.toggle("hidden", !currentRecall);
   disable.disabled = modelSwitchPending;
@@ -559,7 +594,7 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        if ((profile.model_kind || "llm") !== modelManagerKind) continue;
+        if(modelManagerMode==="use"&&(profile.model_kind||"llm")!==modelManagerKind)continue;
         const connectionId = id + ":" + (profile.connection_id || profile.id);
         connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
         profiles.push({ provider: id, type: label, id: profile.id, connectionId,
@@ -568,7 +603,7 @@ function renderModelConnectionOverview() {
           current: modelManagerKind === "llm" ? providerId === id && saved.active_profile_id === profile.id
             : currentRecall?.provider === id && recallProfile?.id === profile.id && (!currentRecall.model || currentRecall.model === profile.model) });
       }
-    } else if (modelManagerKind === "llm") {
+    } else if(modelManagerKind==="llm"||modelManagerMode==="manage"){
       const hint = localCliHint(id);
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
@@ -579,7 +614,7 @@ function renderModelConnectionOverview() {
   document.querySelector("#modelProfileCount").textContent = `${connections.size} 个 API 连接 · ${profiles.length} 个选项`;
   const groups = new Map();
   for (const profile of profiles) {
-    const selected = selectedProvider === profile.provider
+    const selected = modelManagerMode==="use"?profile.current:selectedProvider===profile.provider
       && (!["openai_compatible", "anthropic_compatible"].includes(profile.provider)
         || selectedProfile === profile.id);
     const button = document.createElement("button");
@@ -602,18 +637,26 @@ function renderModelConnectionOverview() {
       status.textContent = "正在使用";
       button.append(status);
     }
-    button.addEventListener("click", () => {
-      if (settingsProvider.disabled) return;
-      settingsProvider.value = profile.provider;
-      showProviderFields(profile.id);
-      settingsMessage.textContent = "";
-      document.querySelector("#modelProfilesDrawer").open = false;
-      document.querySelector("#modelEditDrawer").open = true;
+    button.addEventListener("click",async()=>{
+      if(settingsProvider.disabled||modelSwitchPending)return;
+      if(modelManagerMode==="use"){
+        if(profile.provider==="codex"){await openModelSheet();return;}
+        modelSwitchPending=true;button.disabled=true;
+        const status=document.querySelector("#modelSelectionStatus");
+        try{
+          const hint=localCliHint(profile.provider);if(hint)throw Error(hint);
+          if(modelManagerKind==="llm"){await switchChatProvider({provider_id:profile.provider,profile_id:profile.id});status.textContent="已切换，下一条回复生效";}
+          else await saveRecallModelSelection(modelManagerKind,{provider:profile.provider,profile_id:profile.id,model:""});
+        }catch(error){status.textContent=error.message;}
+        finally{modelSwitchPending=false;renderModelConnectionOverview();}
+        return;
+      }
+      openModelEditor(profile.provider,profile.id);
     });
     const groupId = profile.connectionId || "";
     if (!groups.has(groupId)) {
-      const group = document.createElement("section");
-      const heading = document.createElement("p");
+      const group=document.createElement(modelManagerMode==="manage"?"details":"section");group.className="model-connection-group";
+      const heading=document.createElement(modelManagerMode==="manage"?"summary":"p");
       heading.className = "muted";
       heading.textContent = connections.get(groupId) || "本机模型";
       const grid = document.createElement("div");
@@ -632,7 +675,7 @@ function renderModelConnectionOverview() {
   }
   const isNew = ["openai_compatible", "anthropic_compatible"].includes(selectedProvider) && !selectedProfile;
   const add = document.querySelector("#modelNewConfig");
-  add.textContent = `＋ 添加${MODEL_KIND_LABELS[modelManagerKind]}模型`;
+  add.textContent="＋ 添加 API 连接或模型";
   add.setAttribute("aria-pressed", String(isNew));
   const selected = settingsData.find(item => item.provider_id === selectedProvider)
     ?.profiles?.find(profile => profile.id === selectedProfile);
@@ -1341,25 +1384,78 @@ function renderDeploymentStages(list, job) {
 
 const versionTaskLabels = {
   running: "进行中", completed: "完成", skipped: "已跳过", confirm: "待确认",
-  failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待",
+  failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待", cancelled: "已取消",
 };
 
-function renderVersionTask(kind, title, task) {
+const currentVersionStates = new Set(["running", "confirm", "interrupted", "recovery_required", "waiting"]);
+const dismissedVersionFailures = new Map();
+const mainUpdateTasks = { deploy: "deploy", sync: "sync", plan: "cleanup", clean: "cleanup" };
+
+function versionFailureVisible(kind, id, button) {
+  const key = `sienna.version.dismissed.${kind}`;
+  let dismissed = dismissedVersionFailures.get(key);
+  if (!dismissed) {
+    try { dismissed = localStorage.getItem(key); } catch {}
+  }
+  const visible = Boolean(id && dismissed !== id);
+  button.hidden = !visible;
+  button.onclick = visible ? () => {
+    dismissedVersionFailures.set(key, id);
+    try { localStorage.setItem(key, id); } catch {}
+    renderVersionProgress(versionProgress);
+  } : null;
+  return visible;
+}
+
+function mainUpdateFailureSuperseded(update, job, operations) {
+  const kind = mainUpdateTasks[update.phase];
+  const retry = kind === "deploy" ? job : operations[kind];
+  if (!["completed", "skipped"].includes(retry?.status)) return false;
+  // Starting a main update replaces its deployment and clears the prior sync and cleanup tasks.
+  if (kind === "deploy") {
+    return retry.id !== update.id && retry.target?.kind === "branch" && retry.target.name === "main"
+      && !["failed", "restarting"].includes(retry.manager_update?.status);
+  }
+  if (update.phase === "clean" && (retry.phase !== "clean" || retry.status !== "completed")) return false;
+  return retry.update_id !== update.id;
+}
+
+function renderVersionTask(kind, title, task, superseded = false) {
   const panel = document.getElementById(`${kind}Progress`);
   const state = deploymentInProgress(task) ? "running" : task?.status;
+  const current = currentVersionStates.has(state);
+  const parent = document.getElementById(current ? "versionProgress" : "versionOperationHistory");
+  if (panel.parentElement !== parent) parent.append(panel);
+  panel.hidden = !state;
+  const update = versionProgress.update;
+  const partOfFailedUpdate = update?.status === "failed" && mainUpdateTasks[update.phase] === kind
+    && (kind === "deploy" ? task?.id === update.id : task?.update_id === update.id);
+  const failureId = state === "failed" && !superseded ? (partOfFailedUpdate ? update.id : task.id) : null;
+  const dismiss = panel.querySelector(".version-dismiss");
+  const failureKey = partOfFailedUpdate || kind === "mainUpdate" ? "main-update" : kind;
+  const failureVisible = versionFailureVisible(failureKey, failureId, dismiss);
   const list = panel.querySelector("ol");
   const rows = task?.branches || [];
   const count = rows.filter(branch => ["completed", "failed"].includes(branch.status)).length;
   const message = [task?.message, task?.manager_update?.message].filter(Boolean).join(" ");
-  const signature = JSON.stringify([title, task]);
-  if (panel.dataset.signature === signature) return;
+  const signature = JSON.stringify([title, task, failureVisible]);
+  if (panel.dataset.signature === signature) return current;
   panel.dataset.signature = signature;
-  if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state) {
-    panel.open = ["running", "failed", "interrupted", "recovery_required"].includes(state);
+  if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state
+      || panel.dataset.failureVisible !== String(failureVisible)) {
+    panel.open = current || failureVisible;
   }
   panel.dataset.taskId = task?.id || "";
   panel.dataset.status = state || "";
-  panel.querySelector("summary").textContent = `${title} · ${versionTaskLabels[state] || "暂无任务"}${rows.length ? ` · ${count}/${rows.length} 个` : ""}`;
+  panel.dataset.failureVisible = String(failureVisible);
+  const summary = [title, versionTaskLabels[state] || "暂无任务"];
+  if (state === "running") {
+    const stage = task.manager_update?.status === "restarting"
+      ? "重启版本管理服务" : task.stage_labels?.[task.phase];
+    if (stage) summary.push(stage);
+  }
+  if (rows.length) summary.push(`${count}/${rows.length} 个`);
+  panel.querySelector("summary").textContent = summary.join(" · ");
   renderDeploymentStages(list, task || {});
   if (message) {
     const row = document.createElement("li");
@@ -1373,6 +1469,7 @@ function renderVersionTask(kind, title, task) {
     row.textContent = `${versionTaskLabels[branch.status]} · ${branch.name}${branch.message ? ` · ${branch.message}` : ""}`;
     list.append(row);
   }
+  return current;
 }
 
 function renderVersionProgress(data) {
@@ -1384,21 +1481,26 @@ function renderVersionProgress(data) {
     renderMobileTargets();
   }
   renderGitHubSync();
-  renderVersionTask("merge", "合并 PR", operations.merge);
   const deployTitle = job?.target?.kind === "pr" ? "试用部署"
     : job?.target?.kind === "rollback" ? "版本回退"
     : job?.target?.kind === "local" ? "本地部署" : "部署 main";
-  renderVersionTask("deploy", deployTitle, job);
-  renderVersionTask("sync", "同步工作区", operations.sync);
-  renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup);
+  const active = [
+    renderVersionTask("merge", "合并 PR", operations.merge),
+    renderVersionTask("deploy", deployTitle, job),
+    renderVersionTask("sync", "同步工作区", operations.sync),
+    renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup),
+  ].includes(true);
   const step = { deploy: "部署 main", sync: "同步工作区", plan: "核对分支", clean: "清理分支" };
-  document.querySelector("#mainUpdateStatus").textContent = ({
-    running: `一键更新正在进行 · ${step[update?.phase]}`,
-    confirm: "部署和同步已核验，请确认清理清单。",
-    completed: "一键更新完成。",
-    cancelled: "部署和同步已核验，已跳过清理。",
-    failed: `一键更新停在「${step[update?.phase]}」。${update?.message || ""}可用上方按钮单独重试。`,
-  })[update?.status] || "";
+  const updating = currentVersionStates.has(update?.status);
+  document.getElementById("versionProgressEmpty").hidden = active || updating;
+  document.querySelector("#mainUpdateStatus").textContent = update?.status === "running"
+    ? `一键更新正在进行 · ${step[update.phase]}`
+    : update?.status === "confirm" ? "部署和同步已核验，请确认清理清单。" : "";
+  const historyMessage = update?.status === "failed"
+    ? `一键更新停在「${step[update.phase]}」。${update.message || ""}`
+    : update?.status === "cancelled" ? "部署和同步已核验，已跳过清理。" : update?.message;
+  renderVersionTask("mainUpdate", "一键更新", update && !updating ? { ...update, message: historyMessage } : null,
+    update?.status === "failed" && mainUpdateFailureSuperseded(update, job, operations));
   syncVersionActions();
 }
 
@@ -1427,10 +1529,11 @@ function versionUpdatesVisible() {
     && !document.querySelector("#settingsView").classList.contains("hidden");
 }
 
-function scheduleVersionStatus(delay = 1800) {
+function scheduleVersionStatus(delay) {
   clearTimeout(versionStatusRetry);
+  if (versionPreview || !versionUpdatesVisible()) return;
   versionStatusRetry = setTimeout(() => {
-    if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+    if (versionUpdatesVisible()) return loadMobileUpdates({ refreshTargets: false, progressOnly: true });
   }, delay);
 }
 
@@ -1465,7 +1568,8 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
       delete status.dataset.reconnecting;
     }
     renderVersionProgress(data);
-    if (!versionPreview && (versionTaskRunning() || versionOperation)) scheduleVersionStatus();
+    // A task may be started from another page or device while this view is open.
+    scheduleVersionStatus(versionTaskRunning() || versionOperation ? 1000 : 5000);
   } catch (error) {
     if (request !== updateRequest) return;
     versionReady = false;
@@ -1477,6 +1581,7 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
 }
 
 document.addEventListener("visibilitychange", () => {
+  clearTimeout(versionStatusRetry);
   if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
 });
 window.addEventListener("pageshow", event => {
@@ -1619,6 +1724,15 @@ document.querySelector("#manageModels").addEventListener("click", () => {
 });
 settingsProvider.addEventListener("change", () => showProviderFields(""));
 document.querySelector("#settingsProfile").addEventListener("change", showProfileFields);
+document.querySelectorAll("[data-model-mode]").forEach(button=>button.addEventListener("click",()=>{
+  if(!settingsProvider.disabled&&!modelSwitchPending)setModelManagerMode(button.dataset.modelMode);
+}));
+document.querySelector("#chooseChatModel").addEventListener("click",openModelSheet);
+document.querySelector("#modelEditorBack").addEventListener("click",()=>{
+  apiKey.value="";
+  navigationBack(()=>setModelEditorOpen(false));
+});
+document.querySelector("#modelEditDrawer > summary").addEventListener("click",event=>event.preventDefault());
 document.querySelectorAll("[data-model-kind]").forEach(button => button.addEventListener("click", () => {
   if (settingsProvider.disabled || modelSwitchPending) return;
   modelManagerKind = button.dataset.modelKind;
@@ -1631,10 +1745,7 @@ document.querySelector("#modelNewConfig").addEventListener("click", () => {
   if (settingsProvider.disabled) return;
   const preferred = ["openai_compatible", "anthropic_compatible"].includes(settingsProvider.value)
     ? settingsProvider.value : "openai_compatible";
-  settingsProvider.value = preferred;
-  showProviderFields("");
-  document.querySelector("#modelProfilesDrawer").open = false;
-  document.querySelector("#modelEditDrawer").open = true;
+  openModelEditor(preferred,"");
   document.querySelector("#baseUrl").focus();
   settingsMessage.textContent = "";
 });
@@ -1898,6 +2009,37 @@ document.querySelector("#showChatTokenUsage").addEventListener("change", event =
   }
   messages.scrollTop = scrollTop;
 });
+const backgroundModelCalls = document.querySelector("#backgroundModelCalls");
+const backgroundModelCallsStatus = document.querySelector("#backgroundModelCallsStatus");
+
+async function loadBackgroundModelCalls(enabled) {
+  if (!backgroundModelCalls) return;
+  const saving = typeof enabled === "boolean";
+  backgroundModelCalls.disabled = true;
+  try {
+    const response = await fetch(`${API}/app/settings/background-model-calls`, saving ? {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    } : undefined);
+    if (!response.ok) throw new Error(saving ? "后台调用开关保存失败" : "后台调用设置读取失败");
+    const state = await response.json();
+    backgroundModelCalls.checked = state.enabled;
+    const paused = state.paused_connections?.length;
+    backgroundModelCallsStatus.textContent = [
+      saving ? (state.enabled ? "后台调用已开启。" : "后台调用已暂停。") : "",
+      paused ? `${paused} 个连接因认证、权限或额度错误暂停。连接恢复后，发起一次手动调用可解除暂停。` : "",
+    ].filter(Boolean).join(" ");
+    backgroundModelCalls.disabled = false;
+  } catch (error) {
+    backgroundModelCallsStatus.textContent = error.message;
+    if (saving) {
+      backgroundModelCalls.checked = !enabled;
+      backgroundModelCalls.disabled = false;
+    }
+  }
+}
+backgroundModelCalls?.addEventListener("change", event => loadBackgroundModelCalls(event.target.checked));
+
 async function loadUsageSettings() {
   try {
     const response = await fetch(`${API}/app/usage-settings`);
@@ -2042,6 +2184,8 @@ document.querySelector("#disableRecallModel").addEventListener("click", async ()
 const memoryOrganizerForm = document.querySelector("#memoryOrganizerForm");
 const conversationOrganizerForm = document.querySelector("#conversationOrganizerForm");
 const organizerPath = "/app/settings/memory-organizer";
+let organizerReturnSelection = "", organizerPollTimer, organizerRequestSequence=0, catchupPollTimer;
+function organizerVisible() {return currentView()==="memory"&&memoryPage==="organizer"&&!document.hidden;}
 
 async function organizerRequest(path, method = "GET", body) {
   const response = await fetch(API + path, {
@@ -2070,19 +2214,24 @@ async function loadMemoryOrganizerSettings() {
       organizerRequest(organizerPath), refreshModelPickerSettings(),
     ]);
     fields.enabled.checked = settings.enabled;
-    for (const key of ["trigger_tokens", "idle_seconds", "rules"]) fields[key].value = settings[key];
+    for (const key of ["trigger_tokens", "rules"]) fields[key].value = settings[key];
     const items = availableChatModels();
     if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
     renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
-    const selected = picker.value;
+    const selected = organizerReturnSelection || picker.value || conversationId;
+    organizerReturnSelection = "";
     picker.replaceChildren(...conversations.map(row => new Option(row.title, row.id)));
     if (conversations.some(row => row.id === selected)) picker.value = selected;
     fieldset.disabled = false;
     status.textContent = "";
     const scope = document.querySelector("#catchupScope");
-    if(scope){const selectedScope=scope.value;scope.replaceChildren(new Option("全部会话",""),...conversations.map(row=>new Option(row.title,row.id)));if(conversations.some(row=>row.id===selectedScope))scope.value=selectedScope;}
+    if (scope) {
+      const selectedScope = scope.value;
+      scope.replaceChildren(new Option("全部会话", ""), ...conversations.map(row => new Option(row.title, row.id)));
+      if (conversations.some(row => row.id === selectedScope)) scope.value = selectedScope;
+    }
     await updateConversationOrganizer();
-    void loadCatchupStatus(true);
+    void loadCatchupStatus();
   } catch (error) { status.textContent = error.message; }
 }
 
@@ -2097,35 +2246,55 @@ memoryOrganizerForm?.addEventListener("submit", async event => {
   try {
     await organizerRequest(organizerPath, "PUT", {
       enabled: fields.enabled.checked, ...selection,
-      trigger_tokens: fields.trigger_tokens.valueAsNumber, idle_seconds: fields.idle_seconds.valueAsNumber,
+      trigger_tokens: fields.trigger_tokens.valueAsNumber,
       rules: fields.rules.value,
     });
     status.textContent = "已保存";
+    await updateConversationOrganizer();
   } catch (error) { status.textContent = error.message; }
   finally { fieldset.disabled = false; }
 });
 
 async function updateConversationOrganizer(method = "GET") {
+  clearTimeout(organizerPollTimer);
+  const polling=method==="POLL";
+  const sequence=++organizerRequestSequence;
   const fields = conversationOrganizerForm.elements;
   const fieldset = conversationOrganizerForm.querySelector("fieldset");
   const status = document.querySelector("#conversationOrganizerStatus");
   const list = document.querySelector("#memoryOrganizerRuns");
+  const progressBar = document.querySelector("#conversationOrganizerProgress");
+  const progressText = document.querySelector("#conversationOrganizerProgressText");
   const id = fields.conversation.value;
-  fieldset.disabled = true;
-  list.replaceChildren();
+  if(!polling)fieldset.disabled=true;
   if (!id) {
+    list.replaceChildren();
+    fields.conversation.disabled=false;
+    progressText.textContent = "";
+    progressBar.value = 0;
     status.textContent = "暂无可整理的会话";
     return;
   }
-  fields.conversation.disabled = true;
-  status.textContent = "处理中…";
+  if(!polling){fields.conversation.disabled=true;status.textContent="正在读取…";}
   const path = "/app/conversations/" + encodeURIComponent(id) + "/memory-organizer";
   try {
     if (method === "PUT") await organizerRequest(path, method, { instructions: fields.instructions.value });
     if (method === "POST") await organizerRequest(path, method);
-    const { instructions, runs } = await organizerRequest(path);
-    if (method !== "POST") fields.instructions.value = instructions;
-    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败" };
+    const { instructions, runs, progress } = await organizerRequest(path);
+    if(sequence!==organizerRequestSequence||id!==fields.conversation.value)return;
+    const active=runs.find(run=>["queued","running"].includes(run.status));
+    fields.run.disabled=Boolean(active)||!progress.pending_turns;
+    fields.run.textContent=active?(active.status==="queued"?"已排队…":"正在整理…"):"立即整理一批";
+    list.replaceChildren();
+    progressBar.max = progress.threshold_tokens;
+    progressBar.value = Math.min(progress.pending_tokens, progress.threshold_tokens);
+    const pending = `${progress.pending_turns} 轮 · 约 ${progress.pending_tokens} / ${progress.threshold_tokens} Token`;
+    const manualReminder = !progress.automatic && progress.pending_tokens >= progress.threshold_tokens;
+    const reminder = progress.automatic_attempt_used ? "今日已自动尝试，可手动整理"
+      : manualReminder ? "已达阈值，可手动整理" : "";
+    progressText.textContent = [pending, reminder].filter(Boolean).join(" · ");
+    if(method==="GET"||method==="PUT")fields.instructions.value=instructions;
+    const labels = { queued: "排队中", running: "整理中", succeeded: "已完成", failed: "失败", cancelled: "已取消" };
     for (const run of runs) {
       const item = document.createElement("li");
       const time = new Date(run.finished_at || run.started_at || run.queued_at).toLocaleString();
@@ -2134,13 +2303,20 @@ async function updateConversationOrganizer(method = "GET") {
       if (run.error) item.textContent += " · " + run.error;
       list.append(item);
     }
-    status.textContent = method === "PUT" ? "已保存" : method === "POST" ? "已提交整理请求" : runs.length ? "" : "暂无整理记录";
-  } catch (error) {
-    status.textContent = error.message;
-    if (method === "GET") fields.instructions.value = "";
+    const latest=runs[0];
+    status.textContent=active?(active.status==="queued"?"已提交，等待整理":"正在整理，进度自动更新"):
+      method==="PUT"?"已保存":latest?.status==="succeeded"?"最近整理完成 · "+latest.changed_count+" 条记忆变更":
+      latest?.status==="failed"?"最近整理失败 · "+(latest.error||"请手动重试"):
+      runs.length?"当前无运行任务":"暂无整理记录";
+    if(active&&organizerVisible())organizerPollTimer=setTimeout(()=>{
+      if(organizerVisible()&&sequence===organizerRequestSequence)void updateConversationOrganizer("POLL");
+    },1800);
+  } catch(error) {
+    if(sequence!==organizerRequestSequence)return;
+    status.textContent="读取或提交失败："+error.message;
+    fields.run.disabled=false;
   } finally {
-    fieldset.disabled = false;
-    fields.conversation.disabled = false;
+    if(sequence===organizerRequestSequence){fieldset.disabled=false;fields.conversation.disabled=false;}
   }
 }
 
@@ -2152,19 +2328,35 @@ conversationOrganizerForm?.addEventListener("submit", event => {
   updateConversationOrganizer("PUT");
 });
 
-async function loadCatchupStatus(loadLimit=false,action=""){
-  const status=document.querySelector("#catchupStatus"),limit=document.querySelector("#catchupLimit"),progress=document.querySelector("#catchupProgress");if(!status||!limit)return;
-  const controls=["catchupStart","catchupPause","catchupResume","catchupRefresh"].map(id=>document.querySelector("#"+id));
-  if(action)controls.forEach(b=>b.disabled=true);
-  try{
-    const r=await fetch(API+"/app/memory-center/catchup",{method:action?"POST":"GET",headers:{"Content-Type":"application/json"},...(action?{body:JSON.stringify({action,...(action==="pause"?{}:{daily_limit:limit.valueAsNumber}),conversation_id:document.querySelector("#catchupScope").value})}:{})});
-    const data=await r.json();if(!r.ok)throw Error(data.detail||"无法读取追赶状态");
-    if(loadLimit)limit.value=data.daily_limit;
-    progress.max=Math.max(1,data.total);progress.value=data.done;
-    status.textContent=(data.running?"正在整理一批":data.pending===0?(data.started?"已完成当前范围":"尚未开始"):!data.enabled?"已暂停":data.used_24h>=data.daily_limit?"已达到24小时额度":"等待 / 追赶中")+" · "+data.done+"/"+data.total+"轮 · 未纳入 "+data.available+"轮 · 24小时 "+data.used_24h+"/"+data.daily_limit+"批"+(data.error?" · "+data.error:"");
-    controls[1].disabled=!data.enabled;controls[2].disabled=!data.started||data.enabled||!data.pending;controls[0].disabled=false;controls[3].disabled=false;
-  }catch(e){status.textContent=e.message;controls.forEach(b=>b.disabled=false);}
+async function loadCatchupStatus(action = "") {
+  clearTimeout(catchupPollTimer);
+  const status = document.querySelector("#catchupStatus");
+  const scope = document.querySelector("#catchupScope");
+  const progress = document.querySelector("#catchupProgress");
+  const start = document.querySelector("#catchupStart");
+  const run = document.querySelector("#catchupRun");
+  const refresh = document.querySelector("#catchupRefresh");
+  start.disabled = run.disabled = refresh.disabled = scope.disabled = true;
+  try {
+    const data = await organizerRequest("/app/memory-center/catchup", action ? "POST" : "GET",
+      action ? { action, conversation_id: scope.value } : undefined);
+    progress.max = Math.max(1, data.total);
+    progress.value = data.done;
+    const state = { queued: "已排队", running: "正在整理一批" }[data.run_status];
+    const counts = `全局已整理 ${data.done} / ${data.total} 轮 · 未纳入 ${data.available} 轮`;
+    const refreshed="读取于 "+new Date().toLocaleTimeString("zh-CN",{hour12:false});
+    status.textContent = [state,counts,data.error,refreshed].filter(Boolean).join(" · ");
+    run.disabled=data.running||!data.pending;
+    run.textContent=data.running?"正在整理…":"整理一批";
+    if(data.running&&organizerVisible())catchupPollTimer=setTimeout(()=>{if(organizerVisible())void loadCatchupStatus();},2000);
+  } catch (error) {
+    status.textContent = error.message;
+    run.disabled = false;
+  } finally {
+    start.disabled = refresh.disabled = scope.disabled = false;
+  }
 }
-for(const [id,action] of [["catchupStart","start"],["catchupPause","pause"],["catchupResume","resume"],["catchupRefresh",""]]){
-  document.querySelector("#"+id)?.addEventListener("click",()=>loadCatchupStatus(!action,action));
+
+for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["catchupRefresh", ""]]) {
+  document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }

@@ -4,8 +4,9 @@ import test from "node:test";
 import { runInNewContext } from "node:vm";
 
 const script = await readFile(new URL("./workroom/workroom.js", import.meta.url), "utf8");
+const navigationScript = await readFile(new URL("./workroom-navigation.js", import.meta.url), "utf8");
 
-function workroom(initialPreference) {
+function workroom(initialPreference, { previousUrl, returnView, tools = false } = {}) {
   let preference = initialPreference;
   const nodes = new Map();
   const pageEvents = {};
@@ -28,10 +29,12 @@ function workroom(initialPreference) {
     close() { this.open = false; this.listeners.close?.(); },
   });
   const realm = {
-    URLSearchParams,
-    location: { search: "" },
+    URL, URLSearchParams,
+    location: new URL("http://127.0.0.1:18788/workroom/?" + (returnView ? "drawer=1&return=" + returnView : "") + (tools ? "&tools=1" : "")),
+    history: { state: null, back() { pageEvents.wentBack = true; }, replaceState(state) { this.state = state; } },
     document: {
       hidden: false,
+      documentElement: { dataset: {} },
       addEventListener(name, callback) { documentEvents[name] = callback; },
       getElementById(id) {
         if (!nodes.has(id)) nodes.set(id, element());
@@ -46,6 +49,7 @@ function workroom(initialPreference) {
     },
     window: {
       getSelection: () => "", confirm: () => false,
+      matchMedia: () => ({ matches: true }), onpagereveal: null,
       addEventListener(name, callback) { pageEvents[name] = callback; },
     },
     clearTimeout() {},
@@ -53,6 +57,11 @@ function workroom(initialPreference) {
     matchMedia: () => ({ matches: true }),
     requestAnimationFrame() {},
   };
+  if (previousUrl) realm.window.navigation = {
+    currentEntry: { index: 1 },
+    entries: () => [{ url: previousUrl }, {}],
+  };
+  runInNewContext(navigationScript, realm);
   runInNewContext(script.replace(/^import .*\n/, "").replace(/\nboot\(\);\s*$/, "") +
     "\ncurrent = { id: 'session', agent: 'pi', status: 'running' };\nfunction setTestSessions(sessions) { config = { sessions }; renderHistory(); }", realm);
   const node = id => realm.document.getElementById(id);
@@ -61,6 +70,42 @@ function workroom(initialPreference) {
   node("workspace").hidden = false;
   return { realm, node, pageEvents, documentEvents, getPreference: () => preference };
 }
+
+test("the workroom title reuses the matching Home entry and keeps an ordinary link fallback", () => {
+  for (const [previousUrl, expectedBack] of [
+    ["http://127.0.0.1:18788/#/chat", true],
+    ["http://127.0.0.1:18788/#/home", false],
+    ["https://example.com/#/chat", false],
+    [undefined, false],
+  ]) {
+    const { node, pageEvents } = workroom(undefined, { previousUrl, returnView: "chat" });
+    const link = node("workroomReturn");
+    let prevented = false;
+    link.listeners.click({ button: 0, preventDefault() { prevented = true; } });
+    assert.equal(prevented, expectedBack);
+    assert.equal(Boolean(pageEvents.wentBack), expectedBack);
+    assert.equal(link.href, "/?drawer=functions#/chat");
+  }
+  const { node, pageEvents } = workroom(undefined, {
+    previousUrl: "http://127.0.0.1:18788/#/chat", returnView: "chat",
+  });
+  node("workroomReturn").listeners.click({ button: 0, ctrlKey: true, preventDefault() { assert.fail("modified click"); } });
+  assert.equal(pageEvents.wentBack, undefined);
+});
+
+test("the tools drawer restores on arrival without reopening a drawer the user closed", () => {
+  const { realm, node, pageEvents } = workroom(undefined, { tools: true });
+  const drawer = node("tools-menu");
+  runInNewContext("restoreToolsDrawer({ fromUrl: true }); bindWorkroomLifecycle();", realm);
+  assert.equal(drawer.open, true);
+  drawer.close();
+  pageEvents.pageshow({ persisted: true });
+  assert.equal(drawer.open, false);
+  realm.history.state = { restoreWorkroomTools: true };
+  pageEvents.pageshow({ persisted: true });
+  assert.equal(drawer.open, true);
+  assert.deepEqual(Object.keys(realm.history.state), []);
+});
 
 test("tool permission is on by default and stores a user's decision to turn it off", () => {
   const first = workroom();
@@ -173,7 +218,7 @@ test("returning to the workroom restores a pending approval and then catches up 
   ];
   realm.fetch = async (url, options) => {
     calls.push([url, options]);
-    const payload = options.method === "GET" ? details.shift() : { ok: true };
+    const payload = options.method === "GET" ? (details.length > 1 ? details.shift() : details[0]) : { ok: true };
     return { ok: true, json: async () => payload };
   };
   realm.EventSource = class {
@@ -198,7 +243,10 @@ test("returning to the workroom restores a pending approval and then catches up 
   assert.deepEqual(JSON.parse(calls[1][1].body), { allow: true, remember: false, id: approval.id });
 
   pageEvents.pagehide();
-  await pageEvents.pageshow({ persisted: true });
+  realm.document.hidden = false;
+  const resumed = documentEvents.visibilitychange();
+  await Promise.all([resumed, pageEvents.pageshow({ persisted: true })]);
+  assert.equal(calls.length, 3);
   assert.equal(calls[2][0], "/relay/workroom/sessions/session?after=2");
   assert.equal(streams[1].closed, true);
   assert.equal(streams.length, 2);

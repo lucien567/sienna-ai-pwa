@@ -17,6 +17,48 @@ from server.space_context import SpaceContinuity
 
 
 class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
+    async def test_dream_requires_normal_provider_finish_even_with_closed_tags(self):
+        from server.model_calls import call_scope
+
+        text = '<dream>{"title":"海边","body":"我走到了海边。"}</dream>'
+        for provider, reasons in (
+            ("openai_compatible", ("stop", "length", None)),
+            ("anthropic_compatible", ("end_turn", "max_tokens", None)),
+            ("claude_code_cli", ("end_turn", "max_tokens", None)),
+        ):
+            for reason in reasons:
+                with self.subTest(provider=provider, reason=reason), tempfile.TemporaryDirectory() as directory:
+                    root = Path(directory)
+
+                    async def request(*_, **__):
+                        if provider == "anthropic_compatible":
+                            return {"stop_reason": reason, "content": [{"type": "text", "text": text}],
+                                    "usage": {"input_tokens": 7}}
+                        return {"choices": [{"finish_reason": reason, "message": {"content": text}}],
+                                "usage": {"prompt_tokens": 7}}
+
+                    async def process(*_):
+                        return {"subtype": "success", "is_error": False, "stop_reason": reason,
+                                "result": text, "session_id": "mock", "usage": {"input_tokens": 7}}
+
+                    storage = ChatStorage(root / "test.db")
+                    executor = LocalExecutor(storage, root / "providers.json", {
+                        provider: {"base_url": "https://mock.test/v1", "api_key": "test", "model": "mock"},
+                    }, request=request, run_process=process)
+                    job = {"provider_id": provider, "_summary_only": True, "_organizer_only": True,
+                           "_dream_only": True, "text": "dream"}
+                    complete = reason in {"stop", "end_turn"}
+                    with call_scope("dream_manual"):
+                        if complete:
+                            self.assertEqual((await executor.execute(job))["text"], text)
+                        else:
+                            with self.assertRaises(ProviderError):
+                                await executor.execute(job)
+                    with storage._database() as db:
+                        attempts = db.execute("SELECT status, input_tokens FROM model_call_attempts").fetchall()
+                    self.assertEqual([tuple(row) for row in attempts],
+                                     [("succeeded" if complete else "failed", 7)])
+
     async def test_tool_fallback_records_the_completed_api_request(self):
         for provider in ("openai_compatible", "anthropic_compatible"):
             for stream in (False, True):
@@ -1080,16 +1122,20 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "providers.json", {
                 "openai_compatible": {"base_url": "https://mock.test/v1", "model": "mock", "api_key": "test"},
             }, request=request)
-            with patch.object(main, "local_executor", executor):
+            executor.storage.bind_conversation("audit", "codex", "openai_compatible")
+            with patch.object(main, "local_executor", executor), patch.object(main, "storage", executor.storage):
                 for automatic in (True, False):
-                    result = await main._generate_memory_plan("legacy hook prompt", "audit", {
-                        "model_provider": "openai_compatible", "model": "", "profile_id": "",
+                    result = await main._generate_action_decision("legacy hook prompt", "audit", {
+                        "model_provider": "openai_compatible" if automatic else "follow",
+                        "model": "hook-model" if automatic else "", "profile_id": "",
+                        "observe": lambda _: None,
                         "hook_turn_data": {"automatic": automatic, "trigger": f"event {automatic}",
                                            "intent": None if automatic else "recall", "capabilities": {"recall": "search"}},
                     })
                     self.assertEqual(json.loads(result), {"decision": "none"})
 
         first, second = requests
+        self.assertEqual((first["model"], second["model"]), ("hook-model", "mock"))
         self.assertEqual(first["messages"][0], second["messages"][0])
         self.assertIn("内部行动判断", first["messages"][0]["content"])
         for body, event in ((first, "event True"), (second, "event False")):
@@ -1098,6 +1144,31 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("<turn_data", body["messages"][1]["content"])
             self.assertIn(event, body["messages"][1]["content"])
             self.assertNotIn("legacy hook prompt", body["messages"][1]["content"])
+
+    async def test_codex_hook_bounds_connection_retries_and_records_notices(self):
+        from server import main
+        from server.codex_app_server import CodexAppServerEvent
+
+        calls = []
+
+        async def events(prompt, *, command, model):
+            calls.append((prompt, command, model))
+            for kind in ("reconnect_started", "reconnect_ended", "reconnect_started"):
+                yield CodexAppServerEvent(kind)
+            yield CodexAppServerEvent("text_delta", text='{"decision":"none"}')
+            yield CodexAppServerEvent("completed")
+
+        options = {"model_provider": "codex", "model": "hook-model", "profile_id": ""}
+        observed = {}
+        override = "features.unbounded_connection_retries=false"
+        with patch.object(main, "_codex_events", events), patch.dict(main.os.environ, {"CODEX_BIN": "mock-codex"}):
+            await main._generate_action_decision("hook", "audit", {**options, "observe": observed.update})
+            await main._generate_memory_plan("organizer", "audit", options)
+        hook, organizer = calls
+        self.assertEqual(hook[2], "hook-model")
+        self.assertIn(override, hook[1])
+        self.assertNotIn(override, organizer[1])
+        self.assertEqual(observed["codex_reconnect_notices"], 2)
 
     def test_api_reading_context_uses_only_the_fixed_template_as_rules(self):
         from server.main import _reading_context

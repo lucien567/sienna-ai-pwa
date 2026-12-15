@@ -3,6 +3,23 @@ let usageStatsRequest = 0;
 const usageModelFilter = document.querySelector("#statsModelFilter");
 const usagePeriod = document.querySelector("#statsPeriod");
 
+const usageSourceFilter = document.querySelector("#statsSourceFilter");
+const usageConnectionFilter = document.querySelector("#statsConnectionFilter");
+const usageSources = {
+  chat: "普通聊天", legacy_chat: "历史聊天统计", summary_auto: "自动摘要",
+  summary_manual: "手动摘要", summary_preview: "摘要预览",
+  memory_auto: "自动记忆整理", memory_manual: "手动记忆整理",
+  dream_auto: "自动梦境", dream_manual: "手动梦境", hook: "Hook 判断",
+  embedding: "检索向量（Embedding）", rerank: "重排（Rerank）",
+  embedding_index: "后台向量索引", embedding_index_manual: "手动向量索引",
+  reading_auto: "共读主动发言", reading_reconcile: "共读草稿判断",
+};
+if (usageSourceFilter) {
+  for (const [value, label] of Object.entries(usageSources)) {
+    usageSourceFilter.add(new Option(label, value));
+  }
+}
+
 function usagePanelMessage(element, message) {
   element.replaceChildren();
   const note = document.createElement("p");
@@ -63,7 +80,7 @@ function usageDailyLine(target, rows, field, format, fixedMax = 0) {
   svg.setAttribute("viewBox", "0 0 540 190");
   svg.setAttribute("class", "stats-chart");
   svg.setAttribute("role", "img");
-  svg.setAttribute("aria-label", "每日" + (field === "cache_hit_percent" ? "缓存命中率" : "回复耗时") + "趋势");
+  svg.setAttribute("aria-label", "每日" + (field === "cache_hit_percent" ? "缓存命中率" : "调用耗时") + "趋势");
   const node = (name, attrs, value) => {
     const item = document.createElementNS(ns, name);
     for (const [key, val] of Object.entries(attrs)) item.setAttribute(key, String(val));
@@ -108,7 +125,7 @@ function usageModelBreakdown(target, models) {
     const title = document.createElement("strong");
     title.textContent = usageModelName(item.provider_id, item.model_id);
     const count = document.createElement("span");
-    count.textContent = usageNumber(item.replies) + " 次回复";
+    count.textContent = usageNumber(item.replies) + " 条记录";
     head.append(title, count);
     const track = document.createElement("div");
     track.className = "stats-bar";
@@ -129,7 +146,7 @@ function usageModelBreakdown(target, models) {
 }
 function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) {
   target.replaceChildren();
-  if (!data.length || !startDay || !endDay) return usagePanelMessage(target, "暂无回复活跃记录。");
+  if (!data.length || !startDay || !endDay) return usagePanelMessage(target, "暂无记录活跃记录。");
   const byDay = new Map(data.map(item => [item.day, item.replies]));
   // As in Jude, the heatmap is a compact calendar of weeks. For "all"
   // statistics, keep the heatmap to the latest year (totals remain all-time).
@@ -150,7 +167,7 @@ function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) 
   }
   const scroller = document.createElement("div");
   scroller.className = "stats-heatmap-scroll";
-  scroller.setAttribute("aria-label", "按周滚动查看每日回复");
+  scroller.setAttribute("aria-label", "按周滚动查看每日记录");
   const calendar = document.createElement("div");
   calendar.className = "stats-heatmap-calendar";
   const months = document.createElement("div");
@@ -180,7 +197,7 @@ function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) 
       } else {
         const count = byDay.get(date) || 0;
         square.dataset.level = String(count === 0 ? 0 : count < 3 ? 1 : count < 6 ? 2 : count < 12 ? 3 : 4);
-        square.title = date + " · " + count + " 次回复";
+        square.title = date + " · " + count + " 条记录";
       }
       column.append(square);
     }
@@ -193,7 +210,7 @@ function usageActivityHeatmap(target, data, startDay, endDay, period, timeZone) 
   scroller.scrollLeft = scroller.scrollWidth;
   const footnote = document.createElement("p");
   footnote.className = "stats-hint";
-  footnote.textContent = "每列一周、每行一个星期几；颜色越深，回复越多。"
+  footnote.textContent = "每列一周、每行一个星期几；颜色越深，记录越多。"
     + (period === 0 ? "全部记录模式只展示最近一年的热力图。" : "")
     + " 日期按 " + (timeZone || "本地时区") + " 统计。";
   target.append(footnote);
@@ -205,7 +222,7 @@ function usageHistoryTable(target, days) {
   table.className = "stats-daily-table";
   const header = document.createElement("div");
   header.className = "stats-daily-row";
-  for (const text of ["日期（本地）", "缓存命中率", "有缓存统计/回复数"]) {
+  for (const text of ["日期（本地）", "缓存命中率", "有缓存统计/记录数"]) {
     const cell = document.createElement("strong");
     cell.textContent = text;
     header.append(cell);
@@ -227,9 +244,92 @@ function usageHistoryTable(target, days) {
   }
   target.append(table);
 }
+const usageCalls = document.querySelector("#statsCalls");
+const usageCallsStatus = document.querySelector("#statsCallsStatus");
+const usageCallsPrev = document.querySelector("#statsCallsPrev");
+const usageCallsNext = document.querySelector("#statsCallsNext");
+let usageCallParams;
+let usageCallPage = 1;
+let usageCallsHaveMore = false;
+
+async function loadUsageCallDetails(page) {
+  const params = usageCallParams;
+  if (!params || currentView() !== "stats") return;
+  usageCallsPrev.disabled = usageCallsNext.disabled = true;
+  usageCallsStatus.textContent = "正在读取…";
+  const query = new URLSearchParams(params);
+  query.set("detail_page", page);
+  try {
+    const response = await fetch(API + "/app/usage-stats?" + query.toString());
+    if (!response.ok) throw new Error("调用明细暂时无法读取");
+    const result = await response.json();
+    if (params !== usageCallParams || currentView() !== "stats") return;
+    usageCallPage = result.page;
+    usageCallsHaveMore = result.has_more;
+    usageCallsStatus.textContent = "第 " + usageCallPage + " 页";
+    usageCalls.replaceChildren();
+    if (!result.items.length) usagePanelMessage(usageCalls, "所选范围暂无调用记录。");
+    const statuses = {
+      succeeded: "成功", failed: "失败", timeout: "超时", interrupted: "中断",
+      incomplete: "未完成", blocked: "已阻止", running: "进行中",
+    };
+    for (const item of result.items) {
+      const row = document.createElement("div");
+      row.className = "stats-model-row";
+      const head = document.createElement("div");
+      head.className = "stats-model-head";
+      const model = document.createElement("strong");
+      model.textContent = usageModelName(item.provider_id, item.model_id);
+      const status = document.createElement("span");
+      status.textContent = statuses[item.status] || "状态未知";
+      head.append(model, status);
+      const context = document.createElement("small");
+      context.className = "stats-model-detail";
+      context.textContent = [
+        new Date(item.recorded_at).toLocaleString(),
+        usageSources[item.source] || item.source,
+        item.connection_name,
+      ].filter(Boolean).join(" · ");
+      const usage = document.createElement("small");
+      usage.className = "stats-model-detail";
+      const tokens = value => Number.isFinite(value) ? usageNumber(value) : "未提供";
+      usage.textContent = "输入 " + tokens(item.input_tokens) + " · 输出 " + tokens(item.output_tokens)
+        + " · " + usageSeconds(item.elapsed_ms)
+        + (item.transport_retries ? " · 渠道重试 " + usageNumber(item.transport_retries) : "");
+      row.append(head, context, usage);
+      usageCalls.append(row);
+    }
+  } catch {
+    if (params !== usageCallParams || currentView() !== "stats") return;
+    usageCallsStatus.textContent = "调用明细读取失败";
+    if (page === 1 && !usageCalls.childElementCount) {
+      const retry = document.createElement("button");
+      retry.className = "secondary-button";
+      retry.type = "button";
+      retry.textContent = "重试";
+      retry.addEventListener("click", () => {
+        retry.remove();
+        void loadUsageCallDetails(1);
+      });
+      usageCalls.append(retry);
+    }
+  }
+  usageCallsPrev.disabled = usageCallPage <= 1;
+  usageCallsNext.disabled = !usageCallsHaveMore;
+}
+
+usageCallsPrev.addEventListener("click", () => void loadUsageCallDetails(usageCallPage - 1));
+usageCallsNext.addEventListener("click", () => void loadUsageCallDetails(usageCallPage + 1));
+
 async function loadUsageStats() {
   if (currentView() !== "stats") return;
   const token = ++usageStatsRequest;
+  usageCallParams = null;
+  usageCallPage = 1;
+  usageCallsHaveMore = false;
+  usageCalls.replaceChildren();
+  usageCallsStatus.textContent = "";
+  usageCallsPrev.disabled = usageCallsNext.disabled = true;
   const notice = document.querySelector("#statsNotice");
   notice.textContent = "正在读取本地统计…";
   let provider = "", model = "";
@@ -237,7 +337,10 @@ async function loadUsageStats() {
     try { [provider, model] = JSON.parse(usageModelFilter.value); } catch {}
   }
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  const params = new URLSearchParams({ days: usagePeriod.value, provider, model, tz });
+  const params = new URLSearchParams({
+    days: usagePeriod.value, provider, model, tz,
+    source: usageSourceFilter?.value || "", connection: usageConnectionFilter?.value || "",
+  });
   try {
     const response = await fetch(API + "/app/usage-stats?" + params.toString());
     if (!response.ok) throw new Error("统计接口不可用");
@@ -251,19 +354,34 @@ async function loadUsageStats() {
     }
     if ([...usageModelFilter.options].some(opt => opt.value === previousChoice)) usageModelFilter.value = previousChoice;
     else if (previousChoice) { usageModelFilter.value = ""; loadUsageStats(); return; }
+    if (usageConnectionFilter) {
+      const selected = usageConnectionFilter.value;
+      usageConnectionFilter.replaceChildren(new Option("全部渠道", ""));
+      for (const item of result.connection_options || []) {
+        const providerLabel = ROUTES.find(([id]) => id === item.provider_id)?.[1] || item.provider_id;
+        const label = item.connection_name || (item.connection_id.endsWith(":legacy") ? "历史连接未记录" : "默认连接");
+        usageConnectionFilter.add(new Option(`${providerLabel} · ${label}`, item.connection_id));
+      }
+      if ([...usageConnectionFilter.options].some(opt => opt.value === selected)) usageConnectionFilter.value = selected;
+      else if (selected) { loadUsageStats(); return; }
+    }
     const summary = result.summary || {};
     notice.textContent = "已有 " + usageNumber(result.historical_conversations) + " 个会话、" + usageNumber(result.historical_messages) +
-      " 条历史消息。下方用量只统计升级后有记录的 AI 回复，每日数据按 " + (result.time_zone || tz) + " 的本地日期汇总。";
+      " 条历史消息。每日统计按 " + (result.time_zone || tz) + " 的本地日期汇总。";
     const tiles = document.querySelector("#statsSummary");
     tiles.replaceChildren(
-      usageTile("已记录 AI 回复", usageNumber(summary.replies)),
-      usageTile("成功回复", usageNumber(summary.succeeded)),
-      usageTile("输入 Token", summary.input_reported ? usageNumber(summary.input_tokens) : "未提供"),
-      usageTile("输出 Token", summary.output_reported ? usageNumber(summary.output_tokens) : "未提供"),
+      usageTile("模型调用尝试", usageNumber(summary.attempts)),
+      usageTile("成功调用", usageNumber(summary.succeeded_attempts)),
+      usageTile("失败调用", usageNumber(summary.failed_attempts)),
+      usageTile("历史回复记录", usageNumber(summary.historical_replies)),
+      usageTile("已记录任务", usageNumber(summary.tasks)),
+      usageTile("渠道重试", usageNumber(summary.transport_retries)),
+      usageTile("已报告输入 Token", summary.input_reported ? usageNumber(summary.input_tokens) : "未提供"),
+      usageTile("已报告输出 Token", summary.output_reported ? usageNumber(summary.output_tokens) : "未提供"),
       usageTile("缓存 Token", summary.cache_reported ? usageNumber(summary.cached_tokens) : "未提供"),
       usageTile("总体缓存命中", usageCacheRate(summary)),
-      usageTile("平均回复耗时", usageSeconds(summary.avg_elapsed_ms)),
-      usageTile("有缓存统计的回复", usageNumber(summary.cache_reported)),
+      usageTile("平均成功耗时", usageSeconds(summary.avg_elapsed_ms)),
+      usageTile("有缓存统计的记录", usageNumber(summary.cache_reported)),
     );
     const calendarDays = usageDenseDays(result.days || [], result.start_day, result.end_day);
     usageDailyLine(document.querySelector("#statsCacheTrend"), calendarDays, "cache_hit_percent", n => n.toFixed(0) + "%", 100);
@@ -274,10 +392,14 @@ async function loadUsageStats() {
     usageActivityHeatmap(document.querySelector("#statsActivity"), result.days || [],
       result.start_day, result.end_day, Number(usagePeriod.value), result.time_zone);
     usageHistoryTable(document.querySelector("#statsCacheHistory"), result.days || []);
+    usageCallParams = params;
+    void loadUsageCallDetails(1);
   } catch (error) {
     if (token === usageStatsRequest) notice.textContent = "读取失败：" + error.message;
   }
 }
 usagePeriod.addEventListener("change", loadUsageStats);
 usageModelFilter.addEventListener("change", loadUsageStats);
-document.querySelector("#statsBack").addEventListener("click", () => go("settings"));
+usageSourceFilter?.addEventListener("change", loadUsageStats);
+usageConnectionFilter?.addEventListener("change", loadUsageStats);
+document.querySelector("#statsBack").addEventListener("click",()=>navigationBack(()=>go("settings",{category:"advanced"})));

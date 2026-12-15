@@ -596,6 +596,47 @@ class NativeVersionControlTest(unittest.TestCase):
                 manager.merge_pull(97, sha)
             self.assertEqual(manager._run.call_count, 1)
 
+    def test_merge_retries_transient_detail_reads_but_never_repeats_the_write(self):
+        import json
+        from contextlib import nullcontext
+        from unittest.mock import Mock, patch
+        from server.mobile_manager import MobileManager
+
+        sha = "a" * 40
+        path = "repos/owner/repo/pulls/97"
+        details = subprocess.CompletedProcess([], 0, stdout=json.dumps({
+            "state": "open", "draft": False, "mergeable": True, "mergeable_state": "clean",
+            "base": {"ref": "main"}, "head": {"sha": sha},
+        }).encode())
+        timeout = subprocess.TimeoutExpired("gh", 45)
+        gateway_error = subprocess.CompletedProcess([], 1, stderr=b"gh: HTTP 503")
+        denied = subprocess.CompletedProcess([], 1, stderr=b"gh: HTTP 403")
+        for responses, reads, writes, delays, error in (
+            ([timeout, gateway_error, details, timeout], 3, 1, [3, 10], "gh 命令超过 60 秒"),
+            ([timeout, timeout, timeout], 3, 0, [3, 10], "gh 命令超过 45 秒"),
+            ([denied], 1, 0, [], "身份验证或访问权限失败"),
+        ):
+            with self.subTest(error=error), patch("server.mobile_manager.time.sleep") as sleep:
+                manager = MobileManager.__new__(MobileManager)
+                manager.root = Path("/work")
+                manager._version_maintenance = lambda _label, **kwargs: nullcontext({})
+                manager._save_state = Mock()
+                manager._env = Mock(return_value={})
+                manager._github_repo = Mock(return_value="owner/repo")
+                manager.command_runner = Mock(side_effect=responses)
+
+                with self.assertRaisesRegex(RuntimeError, error):
+                    manager.merge_pull(97, sha)
+
+                self.assertEqual([call.args[0] for call in sleep.call_args_list], delays)
+                self.assertEqual(
+                    [(call.args[0], call.kwargs["timeout"]) for call in manager.command_runner.call_args_list],
+                    [(["gh", "api", path], 45)] * reads + [
+                        (["gh", "api", "--method", "PUT", f"{path}/merge",
+                          "-f", f"sha={sha}", "-f", "merge_method=merge"], 60),
+                    ] * writes,
+                )
+
     def test_workspace_sync_preserves_named_branch_with_unique_commit(self):
         from unittest.mock import Mock
         from contextlib import nullcontext
@@ -688,6 +729,7 @@ class NativeVersionControlTest(unittest.TestCase):
     def test_batch_cleanup_plan_excludes_open_occupied_and_diverged_branches(self):
         import json
         from unittest.mock import Mock, patch
+        from urllib.parse import parse_qs, urlsplit
         from server.mobile_manager import MobileManager
 
         main, merged, independent = ("a" * 40, "b" * 40, "c" * 40)
@@ -698,29 +740,61 @@ class NativeVersionControlTest(unittest.TestCase):
         manager._head = Mock(return_value=main)
         manager.port = 18788
         manager._is_ancestor = Mock(side_effect=lambda _source, revision, _main: revision != independent)
-        names = ["eligible", "open", "occupied", "diverged"]
+        eligible = "feat/eligible+one"
+        names = [eligible, "open", "occupied", "diverged", "a-refused", "b-malformed"]
+        local_only = "z-local-only"
         outputs = [
             f"{main}\trefs/heads/main\n" + "".join(f"{merged}\trefs/heads/{name}\n" for name in names),
             "refs/heads/main\n", f"{main}\n",
-            f"refs/heads/diverged {independent}\n",
+            f"refs/heads/diverged {independent}\nrefs/heads/{local_only} {merged}\n",
             "branch refs/heads/occupied\n",
         ]
         manager._git = Mock(side_effect=[subprocess.CompletedProcess([], 0, stdout=out.encode()) for out in outputs * 2])
-        pulls = [
-            {"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
-             "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}
-            for name in names
-        ]
-        pulls.append({**pulls[1], "state": "open", "merged_at": None})
-        manager._run = Mock(return_value=subprocess.CompletedProcess([], 0, stdout=json.dumps([pulls]).encode()))
+        pulls = {
+            name: [{"state": "closed", "merged_at": "timestamp", "base": {"ref": "main"},
+                    "head": {"ref": name, "sha": merged, "repo": {"full_name": "owner/repo"}}}]
+            for name in [*names, local_only]
+        }
+        pulls["open"].append({**pulls["open"][0], "state": "open", "merged_at": None})
+        pulls[local_only].append({
+            **pulls[local_only][0], "state": "open", "merged_at": None,
+            "head": {**pulls[local_only][0]["head"], "repo": {"full_name": "owner/fork"}},
+        })
+        requested = []
+
+        def run(args, **kwargs):
+            self.assertEqual(args[:4], ["gh", "api", "--paginate", "--slurp"])
+            endpoint = urlsplit(args[-1])
+            self.assertEqual(endpoint.path, "repos/owner/repo/pulls")
+            query = parse_qs(endpoint.query)
+            owner, name = query["head"][0].split(":", 1)
+            self.assertEqual(owner, "owner")
+            state = query["state"][0]
+            requested.append((name, state))
+            if name == "a-refused":
+                raise RuntimeError("GitHub 查询失败")
+            if name == "b-malformed":
+                return subprocess.CompletedProcess(args, 0, stdout=b'{"unexpected":"response"}')
+            pages = [[pr] for pr in pulls[name] if state == "all" or pr["state"] == state]
+            return subprocess.CompletedProcess(args, 0, stdout=json.dumps(pages or [[]]).encode())
+
+        manager._run = Mock(side_effect=run)
         with patch("server.mobile_manager._health_probe", return_value=True):
             _, plan, _ = manager._cleanup_candidates("/work")
-            self.assertEqual(plan, [{"name": "eligible", "local": None, "remote": merged, "merged_head": merged}])
-            reopened = {**pulls[0], "state": "open", "merged_at": None}
-            manager._run.return_value = subprocess.CompletedProcess([], 0, stdout=json.dumps([[reopened]]).encode())
-            _, verified, _ = manager._cleanup_candidates("/work", confirmed=plan)
-        self.assertEqual(verified, [])
-        self.assertIn("?state=open&", manager._run.call_args.args[0][-1])
+            self.assertEqual(plan, [
+                {"name": eligible, "local": None, "remote": merged, "merged_head": merged},
+                {"name": local_only, "local": merged, "remote": None, "merged_head": merged},
+            ])
+            self.assertCountEqual(requested, [
+                ("a-refused", "all"), ("b-malformed", "all"), (eligible, "all"), ("open", "all"), (local_only, "all"),
+            ])
+            pulls[eligible].append({**pulls[eligible][0], "state": "open", "merged_at": None})
+            requested.clear()
+            confirmed = [dict(plan[0], name="a-refused"), *plan]
+            _, verified, existing = manager._cleanup_candidates("/work", confirmed=confirmed)
+        self.assertEqual(verified, [plan[1]])
+        self.assertIn("refs/heads/a-refused", existing)
+        self.assertCountEqual(requested, [("a-refused", "open"), (eligible, "open"), (local_only, "open")])
 
     def test_batch_cleanup_reports_partial_result_and_rejects_changed_ref(self):
         from contextlib import nullcontext
@@ -755,14 +829,14 @@ class NativeVersionControlTest(unittest.TestCase):
         read = Mock(side_effect=[timeout, timeout, "ok"])
         feedback = {}
         with patch("server.mobile_manager.time.sleep") as sleep:
-            self.assertEqual(manager._cleanup_read(read, "查询 PR 记录失败", feedback), "ok")
+            self.assertEqual(manager._retry_github_read(read, "查询 PR 记录失败", feedback), "ok")
             self.assertEqual([call.args[0] for call in sleep.call_args_list], [3, 10])
         self.assertEqual(read.call_count, 3)
         self.assertIn("第 3/3 次", feedback["message"])
         denied = Mock(side_effect=RuntimeError("身份验证或访问权限失败"))
         with patch("server.mobile_manager.time.sleep") as sleep:
             with self.assertRaises(RuntimeError):
-                manager._cleanup_read(denied, "查询 PR 记录失败", feedback)
+                manager._retry_github_read(denied, "查询 PR 记录失败", feedback)
             sleep.assert_not_called()
         self.assertEqual(denied.call_count, 1)
 

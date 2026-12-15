@@ -44,6 +44,7 @@ function fixture(data, { waitForInjections } = {}) {
   const dialog = { open: false, showModal() { this.open = true; } };
   const context = vm.createContext({
     API: "/relay", createMindUI,
+    refreshModelPickerSettings: async () => {}, renderTextModelSelect() {}, textModelSelection: JSON.parse,
     auth: () => ({}),
     memoryTab: "all", memoryFeed: null, memoryLoadToken: 0, memoryLoading: false,
     memoryList: list, memoryListStatus: { textContent: "" }, memoryLoadMore: loadMore,
@@ -52,9 +53,10 @@ function fixture(data, { waitForInjections } = {}) {
     formatMemoryTime: String,
     memoryElement: (tag, className, text) => {
       const element = {
-        tag, className, textContent: text, children: [],
+        tag, className, textContent: text, children: [], handlers: {},
         append(...children) { this.children.push(...children); },
-        addEventListener() {},
+        replaceChildren(...children) { this.children = children; },
+        addEventListener(event, handler) { this.handlers[event] = handler; },
       };
       elements.push(element);
       return element;
@@ -340,10 +342,18 @@ test("write detail keeps raw receipts accessible without expanding verbose secti
   assert.ok(!ui.elements.some(element => element.tag === "details" && element.open === true));
 });
 
-test("an obsolete library reload does not append core memories to the current filter", async () => {
+test("ordinary memory ignores an obsolete reload and applies both filters", async () => {
   const ui = fixture({ writes: [], injections: [] });
-  const library = { children: [], replaceChildren() { this.children = []; },
-    append(item) { this.children.push(item); } };
+  const library = { replaceChildren() {}, querySelector() { return null; } };
+  function filterGroup(...values) {
+    const buttons = values.map(filter => ({
+      dataset: { filter },
+      setAttribute(name, value) { this[name] = value; },
+    }));
+    return { querySelectorAll: () => buttons, buttons };
+  }
+  const type = filterGroup("", "feel", "knowledge");
+  const status = filterGroup("", "active", "archived");
   ui.context.document.querySelector = selector => selector === "#memoryLibraryList" ? library : {};
   const registryResolvers = [];
   vm.runInContext("globalThis.testMind = mind", ui.context);
@@ -354,17 +364,121 @@ test("an obsolete library reload does not append core memories to the current fi
     return { items: [], next_cursor: null };
   };
 
-  ui.context.testMind.setCategory("feel");
+  ui.context.testMind.restoreNavigationState({ category: "feel", layer: "archived" });
+  ui.context.testMind.libraryFilters(type, status);
+  assert.deepEqual(type.buttons.map(button => button["aria-pressed"]), ["false", "true", "false"]);
+  assert.deepEqual(status.buttons.map(button => button["aria-pressed"]), ["false", "false", "true"]);
   const stale = ui.context.loadMemoryLibrary();
-  ui.context.testMind.setCategory("");
-  const current = ui.context.loadMemoryLibrary();
+  const byType = type.buttons[2].onclick();
+  assert.equal(ui.context.testMind.layer, "archived");
+  assert.deepEqual(type.buttons.map(button => button["aria-pressed"]), ["false", "false", "true"]);
   registryResolvers[1]();
-  await current;
   registryResolvers[0]();
-  await stale;
+  await Promise.all([byType, stale]);
 
-  assert.equal(requests.filter(path => path === "core").length, 1);
-  assert.equal(library.children.filter(child => child.tag === "details").length, 1);
+  const byStatus = status.buttons[1].onclick();
+  assert.deepEqual(status.buttons.map(button => button["aria-pressed"]), ["false", "true", "false"]);
+  registryResolvers[2]();
+  await byStatus;
+  assert.deepEqual(requests, [
+    "library?query=&category=knowledge&layer=archived",
+    "library?query=&category=knowledge&layer=active",
+  ]);
+});
+
+test("core timeline presents saved snapshots and reasons without generating content", async () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const root = {
+    replaceChildren(...children) {
+      this.children = children;
+      for (const child of children) child.parentNode = this;
+    },
+    append(child) { this.children.push(child); },
+  };
+  const formed = "2026-12-01T06:00:00Z";
+  const merged = "2026-12-02T06:00:00.042145Z";
+  const revised = "2026-12-02T06:00:00.057459Z";
+  const requests = [];
+  ui.context.memoryCenterRequest = async (path, method) => {
+    requests.push([path, method]);
+    if (path === "core/2/history") return { items: [
+      { version: 3, active: true, content: "当前正文", reason: "当前理由", changed_at: revised, operation: "write" },
+      { version: 2, active: true, content: "合并后的正文", reason: "两条认知来自同一段经历，合并保留。", source_ids: "[15,16]", changed_at: merged, operation: "merge" },
+      { version: 1, active: true, content: "最初正文", reason: "初次形成", changed_at: formed, operation: "write" },
+    ] };
+    if (method === "POST") return {};
+    assert.equal(path, "core");
+    return { items: [
+      { id: 2, version: 3, active: true, content: "当前正文", created_at: formed, updated_at: revised },
+      { id: 1, version: 2, active: false, content: "旧正文", reason: "已并入当前认知", created_at: formed, updated_at: merged },
+    ] };
+  };
+  await ui.context.loadCoreLibrary(root);
+  assert.deepEqual(requests, [["core", undefined]]);
+  const [current, archive] = root.children;
+  assert.equal(current.children[0].textContent, "当前生效");
+  assert.equal(archive.children[0].textContent, "曾经的认知");
+  assert.notEqual(archive.open, true);
+  const [card] = current.children[1].children;
+  assert.equal(current.children[1].children.length, 1);
+  assert.match(card.children[0].textContent, /^首次形成 · 2026/);
+  assert.equal(card.children[1].textContent, "当前正文");
+  assert.match(card.children[2].textContent, /^最近修订 · 2026/);
+  assert.ok(ui.textBlocks.some(block => block.title === "归档原因" && block.text === "已并入当前认知"));
+
+  const history = card.children[3];
+  assert.equal(history.children[0].textContent, "回望认知的变化");
+  assert.notEqual(history.open, true);
+  history.open = true;
+  await history.handlers.toggle();
+  const [firstDay, secondDay] = history.children[1].children;
+  assert.match(firstDay.children[1].children[0].textContent, /首次形成$/);
+  assert.equal(firstDay.children[1].children[1].textContent, "最初正文");
+  const [, merge, update] = secondDay.children;
+  assert.match(merge.children[0].textContent, /\.042145 · 合并认知$/);
+  assert.match(update.children[0].textContent, /\.057459 · 补充或修订$/);
+  assert.equal(merge.children[1].textContent, "合并后的正文");
+  assert.ok(ui.textBlocks.some(block => block.title === "变化理由" && block.text === "两条认知来自同一段经历，合并保留。"));
+  assert.ok(ui.textBlocks.some(block => block.title === "来源消息" && block.text === "[15,16]"));
+  assert.deepEqual(requests, [["core", undefined], ["core/2/history", undefined]]);
+  const restore = merge.children.at(-1);
+  assert.equal(restore.textContent, "恢复这条认知");
+  await restore.handlers.click();
+  assert.ok(requests.some(([path, method]) => path === "core/2/restore/2?expected_version=3" && method === "POST"));
+});
+
+test("restored memory tabs use the same directional animation as dock taps", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const content = { scrollTop: 0 };
+  const view = {
+    classList: { contains: () => false },
+    querySelector: selector => selector === ".memory-content" ? content : null,
+    querySelectorAll: () => [],
+  };
+  const header = { setAttribute() {}, classList: { toggle() {} }, replaceChildren() {} };
+  ui.context.document.querySelector = selector => selector === "#memoryView" ? view
+    : selector === "#memoryView .memory-content" ? content : header;
+  const motions = [], events = [];
+  Object.assign(ui.context, {
+    clearTimeout() {},
+    settleSurfaceTransition() {},
+    transitionSurface: (update, options) => {
+      assert.equal(options.target, content);
+      motions.push(options.direction);
+      events.push("animate");
+      update();
+    },
+    captureHomePage: () => ({ view: "memory" }),
+    navigateSubpage: () => events.push("navigate"),
+    loadCoreLibrary: () => {},
+  });
+  vm.runInContext('mind.overview = () => {}; mind.thoughts = () => {};', ui.context);
+  ui.context.showMemoryPage("overview", { animate: false });
+  ui.context.showMemoryPage("core", { tab: true });
+  ui.context.showMemoryPage("thoughts", { tab: true });
+  ui.context.showMemoryPage("overview", { tab: true, refresh: true, restore: () => events.push("restore") });
+  assert.deepEqual(motions, ["tab-forward", "tab-forward", "tab-back"]);
+  assert.deepEqual(events, ["navigate", "animate", "navigate", "animate", "animate", "restore"]);
 });
 
 test("memory center opens one panel and loads only its associated data", () => {
@@ -379,16 +493,15 @@ test("memory center opens one panel and loads only its associated data", () => {
   const back = { setAttribute(_name, label) { this.label = label; } };
   const content = { scrollTop: 0 };
   const view = {
-    querySelector: () => content,
+    querySelector: selector => selector === ".memory-content" ? content : null,
     querySelectorAll: selector => selector === "[data-memory-page]" ? panels : [],
   };
-  const menu = { open: true };
   const subtitle = {};
   const dock = { classList: { toggle() {} } };
   ui.context.clearTimeout = () => {};
   ui.context.document.querySelector = selector => ({
     "#memoryView": view, "#memoryTitle": title, "#memoryBack": back,
-    "#mindMenu": menu, "#mindSubtitle": subtitle, "#mindDock": dock,
+    "#mindSubtitle": subtitle, "#mindDock": dock,
   })[selector];
   const loaded = [];
   ui.context.loadMemoryOrganizerSettings = () => loaded.push("organizer");
@@ -396,39 +509,92 @@ test("memory center opens one panel and loads only its associated data", () => {
   ui.context.showMemoryPage("organizer", { animate: false });
   assert.deepEqual(panels.filter(panel => !panel.hidden).map(panel => panel.dataset.memoryPage), ["organizer"]);
   assert.deepEqual(loaded, ["organizer"]);
-  assert.equal(title.textContent, "自动整理");
-  assert.equal(back.label, "返回记忆中心");
+  assert.equal(title.textContent, "记忆整理");
+  assert.equal(back.label, "返回上一级");
 });
 
-test("model management returns to the memory configuration it opened from", () => {
-  const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
-  const navigation = readFileSync(new URL("./src/10-navigation.js", import.meta.url), "utf8");
-  const handlers = events.slice(events.indexOf('document.querySelector("#settingsHome")'),
-    events.indexOf('document.querySelector("#readingReturn")'));
-  const navigate = navigation.slice(navigation.indexOf("function returnFromDrawerFunction"),
-    navigation.indexOf('let memoryReturnView'));
-  const callbacks = new Map();
-  const location = { hash: "#/memory" };
-  const context = {
-    location, drawerFunctionOrigin: "home", memoryPage: "recall", modelManagerKind: "llm",
-    document: {
-      querySelector: selector => ({ addEventListener: (_, handler) => callbacks.set(selector, handler) }),
-      querySelectorAll: selector => [{ dataset: { memoryConnections: "embedding" },
-        addEventListener: (_, handler) => callbacks.set(selector, handler) }],
-    },
-    showSettingsCategory(category) { context.activeSettingsCategory = category; },
+test("retrieval tabs and index drill-down preserve the selected page and scroll position", () => {
+  const ui = fixture({ writes: [], injections: [] });
+  const tabs = ["recall", "recall-settings", "index"].map(memoryTab => ({
+    dataset: { memoryTab }, setAttribute(_name, value) { this.selected = value; },
+  }));
+  const tabBar = { classList: { toggle(_name, hidden) { tabBar.hidden = hidden; } } };
+  const content = { scrollTop: 0 };
+  const view = {
+    classList: { contains: () => false },
+    querySelector: selector => ({ ".memory-content": content, "#memoryToolTabs": tabBar })[selector],
+    querySelectorAll: selector => selector === "[data-memory-tab]" ? tabs : [],
   };
-  vm.runInNewContext(navigate + handlers, context);
-  for (const page of ["recall", "organizer"]) {
-    context.memoryPage = page;
-    callbacks.get("[data-memory-connections]")();
-    assert.equal(location.hash, "#/settings");
-    assert.equal(context.activeSettingsCategory, "model");
-    assert.equal(context.modelManagerKind, "embedding");
-    callbacks.get("#settingsHome")();
-    assert.equal(location.hash, "#/memory");
-    assert.equal(context.memoryPage, page);
-  }
+  const header = { setAttribute(_name, value) { this.label = value; }, classList: { toggle() {} } };
+  const loaded = [];
+  const navigation = [];
+  const conversation = { id: "chat-a", title: "聊天 A" };
+  Object.assign(ui.context, {
+    clearTimeout() {},
+    settleSurfaceTransition() {},
+    transitionSurface: update => update(),
+    captureHomePage: () => ({ view: "memory" }),
+    navigateSubpage: (entry, options) => navigation.push([entry.page, options.replace]),
+    loadMemoryRecallSettings: () => loaded.push("settings"),
+    loadMemoryIndex: () => loaded.push("index"),
+  });
+  ui.context.document.querySelector = selector => selector.startsWith("#memoryView") && selector.endsWith(".memory-content")
+    ? content : selector === "#memoryView" ? view : header;
+  vm.runInContext('loadMemoryIndexListing = kind => globalThis.onListing(kind, historyIndexConversation?.id);', ui.context);
+  ui.context.onListing = (kind, id) => loaded.push([kind, id]);
+
+  ui.context.showMemoryPage("recall-settings");
+  assert.equal(tabBar.hidden, false);
+  assert.equal(tabs[1].selected, "page");
+  assert.deepEqual(loaded, ["settings"]);
+  ui.context.showMemoryPage("index", { tab: true });
+  content.scrollTop = 140;
+  ui.context.showMemoryPage("index-history");
+  assert.deepEqual(navigation, [["index", true], ["index-history", false]]);
+  content.scrollTop = 220;
+  ui.context.showMemoryPage("index-history", { indexConversation: conversation });
+  assert.equal(tabBar.hidden, true);
+  assert.deepEqual(loaded.at(-1), ["history", "chat-a"]);
+  assert.equal(header.label, "返回会话列表");
+  ui.context.showMemoryPage("index-history", { direction: "back" });
+  assert.equal(content.scrollTop, 220);
+  assert.deepEqual(loaded.at(-1), ["history", undefined]);
+  ui.context.showMemoryPage("index", { direction: "back" });
+  assert.equal(content.scrollTop, 140);
+  assert.equal(tabs[2].selected, "page");
+});
+
+test("navigation retains real subpage origins", () => {
+  const navigation=readFileSync(new URL("./src/10-navigation.js",import.meta.url),"utf8");
+  const code=navigation.slice(navigation.indexOf("let renderedView = null;"),navigation.indexOf("function showView("));
+  const location={hash:"#/memory"};const entries=[{state:null,hash:location.hash}];let cursor=0;
+  const history={get state(){return entries[cursor].state;},replaceState(state,_,hash){entries[cursor].state=state;if(hash){entries[cursor].hash=hash;location.hash=hash;}},
+    pushState(state,_,hash){entries.splice(cursor+1);entries.push({state,hash});cursor++;location.hash=hash;},
+    back(){cursor--;location.hash=entries[cursor].hash;}};
+  const context={location,window:{history},currentView:()=>location.hash.slice(2),memoryPage:"organizer",memoryReturnView:"settings",
+    activeSettingsCategory:"connections",modelManagerKind:"llm",modelManagerMode:"use",settingsReturnView:"home",
+    mind:{navigationState:()=>({category:"",layer:""})},librarySearch:{elements:{query:{value:""}}},settleSurfaceTransition(){},
+    document:{querySelector:()=>({elements:{conversation:{value:"daily"}}}),querySelectorAll:()=>[]}};
+  vm.createContext(context);vm.runInContext(code,context);
+  vm.runInContext('renderedView="memory";rememberHomeEntry();pushHomeEntry({view:"settings",category:"model",kind:"llm"});',context);
+  assert.equal(location.hash,"#/settings");assert.equal(history.state.siennaPage.category,"model");
+  context.activeSettingsCategory="model";vm.runInContext('renderedView="settings";navigationBack();',context);
+  assert.equal(location.hash,"#/memory");assert.equal(history.state.siennaPage.page,"organizer");assert.equal(history.state.siennaPage.organizerConversation,"daily");
+  vm.runInContext('renderedView="memory";navigateSubpage({view:"memory",page:"library"});',context);
+  assert.equal(history.state.siennaPage.page,"library");
+  context.memoryPage="library";
+  vm.runInContext('navigateSubpage({view:"memory",page:"thoughts"},{replace:true});',context);
+  assert.equal(history.state.siennaPage.page,"thoughts");
+  assert.equal(history.state.siennaPage.depth,1);
+  context.memoryPage="thoughts";vm.runInContext("navigationBack();",context);
+  assert.equal(history.state.siennaPage.page,"organizer");
+  vm.runInContext('renderedView="memory";pushHomeEntry({view:"settings",category:"model",mode:"manage"});',context);
+  context.activeSettingsCategory="model";context.modelManagerMode="manage";
+  vm.runInContext('renderedView="settings";navigateSubpage({view:"settings",category:"model",mode:"manage",editor:{provider:"openai_compatible",profileId:"p1"}});',context);
+  assert.equal(history.state.siennaPage.editor.profileId,"p1");
+  vm.runInContext("navigationBack();",context);
+  assert.equal(history.state.siennaPage.mode,"manage");
+  assert.equal(history.state.siennaPage.editor,undefined);
 });
 
 test("connection and model saves send independent fields for an existing profile", async () => {
@@ -555,9 +721,10 @@ test("chat and memory model controls offer only the corresponding types", () => 
   }
 });
 
-test("the regulator loads persisted settings and sends the edited drive value", async () => {
+test("the regulator and action editor save their own parameters and preserve the action switch", async () => {
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.dataset = {}; }
+    get childElementCount() { return this.children.length; }
     setAttribute(name, value) { this[name] = value; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
@@ -570,18 +737,41 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   }
 
   const root = new Element("main");
+  const actionRoot = new Element("main");
   let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
   const writes = [];
-  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24 } };
+  const dreamRequests = [];
+  const follow = { model_provider: "follow", profile_id: "", model: "" };
+  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 },
+    "inner-actions": { enabled: true, daily_limit: 24, hooks: [{ id: "first", enabled: true }], ...follow } };
+  let actionSettings = { ...defaults["inner-actions"] };
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
-      querySelector: selector => selector === "#mindSettings" ? root : null,
+      querySelector: selector => ({ "#mindSettings": root, "#mindActions": actionRoot })[selector],
     },
     fetch: async (url, request) => {
+      if (url === "/relay/app/memory-center/dreams/generate") {
+        dreamRequests.push(request.method);
+        return { ok: true, json: async () => ({ status: "succeeded" }) };
+      }
       const section = url.split("/").at(-1);
+      if (section === "actions" || section.startsWith("actions?")) {
+        return { ok: true, json: async () => ({
+          quota: { used: 2, limit: actionSettings.daily_limit, resets_at: "明天" },
+          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" }],
+        }) };
+      }
+      if (section === "inner-actions") {
+        if (request.method === "PUT") {
+          const settings = JSON.parse(request.body);
+          writes.push({ section, settings });
+          actionSettings = { ...actionSettings, ...settings };
+        }
+        return { ok: true, json: async () => ({ settings: actionSettings, defaults: defaults[section] }) };
+      }
       if (section in defaults) {
-        const settings = request.method === "PUT" ? JSON.parse(request.body) : { edited: true };
+        const settings = request.method === "PUT" ? JSON.parse(request.body) : { ...defaults[section] };
         if (request.method === "PUT") writes.push({ section, settings });
         return { ok: true, json: async () => ({ settings, defaults: defaults[section] }) };
       }
@@ -599,7 +789,9 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     },
   });
   const mind = vm.runInContext(mindSource.replace("export function", "function") +
-    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+    `\ncreateMindUI({api: "/relay", headers: () => ({}), formatTime: String, refreshModelPickerSettings: async () => {},
+      renderTextModelSelect: (field, data, label) => { field.value = data.model_provider; field.followLabel = label; },
+      textModelSelection: JSON.parse})`, context);
   await mind.settingsPage();
   const initial = root.querySelectorAll("input").find(input => input.type === "number");
   assert.equal(initial.value, 0.3);
@@ -614,19 +806,77 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
   await mind.settingsPage();
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
-  const click = async label => {
-    const button = root.querySelectorAll("button").find(button => button.textContent === label);
+  const click = async (label, container = root) => {
+    const button = container.querySelectorAll("button").find(button => button.textContent === label);
     assert.ok(button, label);
     await button.handlers.click({ currentTarget: button });
   };
-  await click("恢复默认（保留历史）");
+  const checkActions = dreamSection => {
+    const row = root.querySelectorAll("div").find(node => node.className === "mind-settings-actions");
+    assert.ok(row);
+    assert.deepEqual(row.querySelectorAll("button").map(button => button.textContent), ["保存配置", "重新读取", "恢复默认"]);
+    const hint = root.querySelectorAll("p").find(node => node.id === row.children[2]["aria-describedby"]);
+    assert.match(hint?.textContent, /保留历史/);
+    const generate = root.querySelectorAll("button").find(button => button.textContent === "手动生成梦境");
+    assert.equal(Boolean(generate), dreamSection);
+  };
+  checkActions(false);
+  await click("恢复默认");
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
-  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
+  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
-    await click("恢复默认（保留历史）");
+    checkActions(section === "dreams");
+    if (section === "dreams") {
+      await click("手动生成梦境");
+      assert.deepEqual(dreamRequests, ["POST"]);
+      assert.ok(root.querySelectorAll("p").some(node => node.textContent === "梦境已保存"));
+    }
+    await click("恢复默认");
     assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
   }
+  assert.ok(!root.querySelectorAll("button").some(button => button.textContent === "Hook 与行动"));
+
+  stored.actions = { write: { label: "写随记", satisfy: { reflection: 0.7 } }, read: { label: "阅读", satisfy: { reflection: 0.9 } } };
+  await click("情绪与驱力");
+  const feedback = root.querySelectorAll("select").find(select => select.children.some(option => option.value === "read"));
+  assert.equal(feedback.value, "write");
+  feedback.value = "read";
+  feedback.handlers.change();
+  const feedbackSection = root.querySelectorAll("details").find(node => node.dataset.group === "actions");
+  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.type === "number");
+  assert.equal(feedbackValue.value, 0.9);
+
+  await mind.actions();
+  const day = actionRoot.querySelectorAll("details").find(node => node.className === "mind-action-day");
+  assert.equal(day.open, true);
+  assert.ok(day.querySelectorAll("button").some(button => button.textContent === "取消意图"));
+  await click("详细设置", actionRoot);
+  const picker = actionRoot.querySelectorAll("select")[0];
+  assert.equal(picker.value, "follow");
+  assert.equal(picker.followLabel, "跟随聊天模型");
+  const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
+  picker.value = JSON.stringify(selection);
+  picker.handlers.change();
+  const toggles = actionRoot.querySelectorAll("input").filter(input => input.type === "checkbox");
+  assert.equal(toggles.length, 2);
+  const total = toggles.find(input => input["aria-label"] === "自主行动总开关");
+  total.checked = false;
+  await total.handlers.change();
+  assert.equal(actionSettings.enabled, false);
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
+  await click("保存配置", actionRoot);
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: {
+    daily_limit: 24, hooks: defaults["inner-actions"].hooks, ...selection,
+  } });
+  assert.equal(actionSettings.enabled, false);
+  assert.equal(total.checked, false);
+  await click("恢复默认", actionRoot);
+  assert.equal(Object.hasOwn(writes.at(-1).settings, "enabled"), false);
+  assert.equal(actionSettings.enabled, false);
+  assert.equal(actionSettings.model_provider, "follow");
+  await click("运行记录", actionRoot);
+  assert.equal(actionRoot.querySelectorAll("section").find(node => node.className === "mind-action-journal").hidden, false);
 });
 
 

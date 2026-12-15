@@ -3,15 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="10012523992938127475">
+  <meta name="sienna-frontend" content="8660707505923791170">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=10012523992938127475">
+  <link rel="manifest" href="manifest.webmanifest?v=8660707505923791170">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=10012523992938127475">
+  <link rel="stylesheet" href="workroom-navigation.css?v=8660707505923791170">
+  <script src="workroom-navigation.js?v=8660707505923791170"></script>
+  <link rel="stylesheet" href="app.css?v=8660707505923791170">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -154,7 +156,7 @@
             </div>
           </section>
           <section class="version-card version-controls" aria-labelledby="versionProgressTitle">
-            <h2 id="versionProgressTitle">运行进度</h2>
+            <h2 id="versionProgressTitle">当前运行进度</h2>
             <p id="updateStatus" class="version-note version-status" role="status"></p>
             <p id="mainUpdateStatus" class="version-note version-status" role="status"></p>
             <div id="mainCleanupDecision" class="version-actions" hidden>
@@ -162,11 +164,12 @@
               <button id="cancelMainCleanup" type="button">跳过清理</button>
             </div>
             <div id="versionProgress">
-              <details id="mergeProgress" class="version-category"><summary>合并 PR · 暂无任务</summary><ol class="deployment-stages"></ol></details>
-              <details id="deployProgress" class="version-category"><summary>部署 main · 暂无任务</summary><ol class="deployment-stages"></ol></details>
-              <details id="syncProgress" class="version-category"><summary>同步工作区 · 暂无任务</summary><ol class="deployment-stages"></ol></details>
-              <details id="cleanupProgress" class="version-category"><summary>清理分支 · 暂无任务</summary><ol class="deployment-stages"></ol></details>
+              <details id="mergeProgress" class="version-category" hidden><summary>合并 PR</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="deployProgress" class="version-category" hidden><summary>部署 main</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="syncProgress" class="version-category" hidden><summary>同步工作区</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="cleanupProgress" class="version-category" hidden><summary>清理分支</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
             </div>
+            <p id="versionProgressEmpty" class="version-note" hidden>当前没有正在进行或待处理的任务。</p>
           </section>
           <dialog id="cleanupConfirm" class="version-card" aria-labelledby="cleanupConfirmTitle">
             <h2 id="cleanupConfirmTitle">确认清理已合并分支</h2>
@@ -181,9 +184,15 @@
               <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
               <div id="rollbackBackups" class="settings-list"></div>
             </details>
-            <details class="version-category">
-              <summary><span>部署记录</span><span></span></summary>
-              <div id="deploymentHistory" class="settings-list"></div>
+            <details class="version-category" id="versionHistory">
+              <summary><span>历史操作记录</span></summary>
+              <div id="versionOperationHistory">
+                <details id="mainUpdateProgress" class="version-category" hidden><summary>一键更新</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              </div>
+              <details class="version-category">
+                <summary><span>部署记录</span></summary>
+                <div id="deploymentHistory" class="settings-list"></div>
+              </details>
             </details>
           </div>
         </section>
@@ -191,8 +200,6 @@
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
             <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>对话、向量和重排模型</small></span><span aria-hidden="true">›</span></button>
-            <button type="button" data-cp="tiny" data-memory-shortcut="recall"><span class="connection-service-icon" aria-hidden="true">⌕</span><span><strong>记忆检索</strong><small>自动召回、向量与重排模型</small></span><span aria-hidden="true">›</span></button>
-            <button type="button" data-cp="tiny" data-memory-shortcut="organizer"><span class="connection-service-icon" aria-hidden="true">≡</span><span><strong>记忆整理</strong><small>整理规则与运行记录</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
         </section>
@@ -248,27 +255,33 @@
         </section>
         <section class="settings-section model-settings hidden" data-settings-category="model">
           <h2>模型管理</h2>
-          <div class="memory-tabs" data-cp-group aria-label="模型用途">
+          <div class="model-mode-pills" aria-label="模型管理方式">
+            <button type="button" data-model-mode="use" aria-pressed="true">模型使用</button>
+            <button type="button" data-model-mode="manage" aria-pressed="false">服务商管理</button>
+          </div>
+          <div id="modelUseKinds" class="memory-tabs" data-cp-group aria-label="模型用途">
             <button data-model-kind="llm" type="button" aria-pressed="true">对话模型</button>
             <button data-model-kind="embedding" type="button" aria-pressed="false">向量模型</button>
             <button data-model-kind="reranker" type="button" aria-pressed="false">重排模型</button>
           </div>
-          <div class="model-manager-panel">
+          <div id="modelUsePanel" class="model-manager-panel">
             <h3 id="modelCurrentTitle">当前对话使用</h3>
             <div id="modelCurrentSummary" class="model-current-summary" aria-live="polite"></div>
             <button id="disableRecallModel" class="secondary-button hidden" type="button">停用此用途模型</button>
+            <button id="chooseChatModel" class="secondary-button" type="button">选择对话模型</button>
             <p id="modelSelectionStatus" class="muted" role="status"></p>
           </div>
-          <div class="model-manager-panel">
+          <div id="modelProfilesPanel" class="model-manager-panel">
             <details id="modelProfilesDrawer" class="model-config-drawer" open>
-              <summary><strong>已保存模型与连接</strong><small id="modelProfileCount"></small></summary>
+              <summary><strong id="modelProfilesTitle">可用模型</strong><small id="modelProfileCount"></small></summary>
               <div class="model-manager-heading"><button id="modelNewConfig" class="secondary-button" type="button">＋ 新建 API 连接</button></div>
               <div id="modelSavedProfiles"></div>
             </details>
           </div>
-          <div class="model-manager-panel">
+          <div id="modelEditorPanel" class="model-manager-panel hidden">
             <details id="modelEditDrawer" class="model-config-drawer">
               <summary><strong id="modelEditTitle">编辑模型</strong></summary>
+              <button id="modelEditorBack" type="button" class="secondary-button">返回连接列表</button>
               <form id="settingsForm" autocomplete="off">
               <label id="settingsProviderRow">接入协议<select id="settingsProvider"></select></label>
               <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
@@ -295,15 +308,17 @@
                 <div id="modelConnectionInfo" class="muted"></div>
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
-                <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
-                <label>模型用途（可纠正旧分类）<select id="apiModelKind">
+                <label>模型用途<select id="apiModelKind">
                   <option value="llm">对话、摘要和自动整理</option>
                   <option value="embedding">向量检索</option>
                   <option value="reranker">重排</option>
                 </select></label>
+                <details class="model-config-drawer model-extra-settings"><summary>更多模型选项</summary>
+                <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
                 <label>用途备注<input id="apiModelPurpose" maxlength="200"></label>
                 <label class="privacy-confirm pill-switch-row"><input id="visionEnabled" type="checkbox" class="pill-switch" role="switch"><span>支持图片输入</span></label>
                 <label class="privacy-confirm pill-switch-row"><input id="apiStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
+                </details>
                 <div class="model-form-actions">
                   <button id="loadModels" class="secondary-button" type="button">获取模型</button>
                   <button id="saveSettings" class="secondary-button" type="submit" formnovalidate>保存模型配置</button>
@@ -322,6 +337,12 @@
           <label>摘要使用的模型<select id="summaryModelSelect"><option value="follow">跟随当前会话模型</option></select></label>
           <p class="muted" id="summaryModelNotice" role="status"></p>
           <button id="saveSummaryModel" class="secondary-button" type="button">保存摘要模型</button>
+        </section>
+        <section class="settings-section hidden" data-settings-category="advanced">
+          <h2>后台模型调用</h2>
+          <label class="privacy-confirm pill-switch-row"><input id="backgroundModelCalls" type="checkbox" class="pill-switch" role="switch" disabled><span>允许后台自动调用模型</span></label>
+          <p class="muted">控制自动记忆整理、自动梦境、Hook 判断和后台向量索引。聊天、手动操作和本地维护可以继续。</p>
+          <p id="backgroundModelCallsStatus" class="muted" role="status"></p>
         </section>
         <section class="settings-section hidden" data-settings-category="advanced">
           <h2>回复诊断</h2>
@@ -433,40 +454,66 @@
         <button id="memoryBack" class="plain-button" type="button" aria-label="返回上一级">‹</button>
         <div class="mind-heading"><h1 id="memoryTitle">Mind</h1><small id="mindSubtitle">内心地层</small></div>
         <details id="mindMenu" class="mind-menu">
-          <summary aria-label="更多内心地层功能" title="更多">···</summary>
-          <nav aria-label="更多内心地层功能">
-            <button type="button" data-memory-target="core">核心记忆 · 基岩</button>
-            <button type="button" data-memory-target="library" data-mind-type="">全部普通记忆</button>
-            <button type="button" data-memory-target="thoughts">念头池</button>
-            <button type="button" data-memory-target="inside">内心信笺</button>
+          <summary aria-label="更多记忆中心功能">···</summary>
+          <nav aria-label="更多记忆中心功能">
             <button type="button" data-memory-target="actions">行动与意图</button>
             <button type="button" data-memory-target="mind-settings">内心调节器</button>
-            <span class="mind-menu-label">技术设置与运行详情</span>
-            <button type="button" data-memory-target="recent">近期原话</button>
-            <button type="button" data-memory-target="organizer">自动整理 / 历史追赶</button>
-            <button type="button" data-memory-target="recall">检索与注入</button>
-            <button type="button" data-memory-target="index">索引管理</button>
+            <button type="button" data-memory-target="organizer">记忆整理</button>
+            <button type="button" data-memory-target="recall">检索与索引</button>
             <button type="button" data-memory-target="transfer">导入与导出</button>
             <button id="openConversationSummary" type="button" aria-haspopup="dialog" aria-controls="summaryDialog">会话摘要</button>
           </nav>
         </details>
       </header>
+      <nav id="mindArchiveTabs" class="mind-section-tabs hidden" aria-label="记忆档案">
+        <button type="button" data-memory-tab="core" data-memory-target="core">核心记忆</button>
+        <button type="button" data-memory-tab="library" data-memory-target="library">普通记忆</button>
+      </nav>
+      <nav id="mindInnerTabs" class="mind-section-tabs hidden" aria-label="内心世界">
+        <button type="button" data-memory-tab="thoughts" data-memory-target="thoughts">念头池</button>
+        <button type="button" data-memory-tab="inside" data-memory-target="inside">内心信笺</button>
+      </nav>
+      <nav id="memoryToolTabs" class="memory-tabs hidden" aria-label="检索与索引">
+        <button type="button" data-memory-tab="recall" data-memory-target="recall">运行记录</button>
+        <button type="button" data-memory-tab="recall-settings" data-memory-target="recall-settings">召回设置</button>
+        <button type="button" data-memory-tab="index" data-memory-target="index">索引管理</button>
+      </nav>
       <div class="memory-content">
         <div data-memory-page="overview">
-          <div class="mind-intro"><h2>Lucien 的内心</h2><p>有些沉下来，有些又浮起。</p></div>
           <form id="mindSearch" class="mind-search" role="search"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索全部普通记忆" placeholder="掘地三尺"><button type="submit">搜索</button></form>
           <div id="mindOverview" class="mind-overview"></div>
         </div>
-        <section class="memory-panel hidden" data-memory-page="core"><p class="mind-page-note">基岩 · 长期认知与重要约定。保留每次修改的理由和历史版本。</p><div id="mindCore"></div></section>
+        <section class="memory-panel hidden" data-memory-page="core">
+          <header class="mind-core-intro">
+            <h2>时间留下的我</h2>
+            <p>有些经历成为回忆，有些回忆改变了我。</p>
+          </header>
+          <div id="mindCore"></div>
+        </section>
         <section class="memory-panel hidden" data-memory-page="thoughts"><div id="mindThoughts"></div></section>
         <section class="memory-panel hidden" data-memory-page="inside"><p class="mind-page-note">没有说出口的内心信笺，按时间留存。</p><div id="mindInside"></div></section>
         <section class="memory-panel hidden" data-memory-page="actions"><p class="mind-page-note">行动意图、实际完成的操作与随记。</p><div id="mindActions"></div></section>
         <section class="memory-panel hidden" data-memory-page="mind-settings"><p class="mind-page-note">调整内心系统的运行参数。修改后需保存才生效。</p><div id="mindSettings"></div></section>
         <section class="memory-panel hidden" data-memory-page="library">
-          <p class="mind-page-note" id="mindLibraryNote"></p>
-          <div class="mind-tabs hidden" id="mindLibraryTypes"></div><div class="mind-tabs mind-layers" id="mindLibraryLayers"></div>
+          <div class="mind-library-filters">
+            <div id="mindLibraryType" class="mind-layers" role="group" aria-label="记忆类型">
+              <button type="button" data-filter="" aria-pressed="true">全部</button>
+              <button type="button" data-filter="feel" aria-pressed="false">感受</button>
+              <button type="button" data-filter="memory" aria-pressed="false">经历</button>
+              <button type="button" data-filter="knowledge" aria-pressed="false">知识</button>
+              <button type="button" data-filter="dream" aria-pressed="false">梦境</button>
+            </div>
+            <div id="mindLibraryLayer" class="mind-layers" role="group" aria-label="记忆状态">
+              <button type="button" data-filter="" aria-pressed="true">全部</button>
+              <button type="button" data-filter="active" aria-pressed="false">活跃</button>
+              <button type="button" data-filter="faded" aria-pressed="false">淡了</button>
+              <button type="button" data-filter="sleeping" aria-pressed="false">沉睡</button>
+              <button type="button" data-filter="pinned" aria-pressed="false">钉选</button>
+              <button type="button" data-filter="archived" aria-pressed="false">归档</button>
+            </div>
+          </div>
           <form id="memoryLibrarySearch" class="mind-search" role="search">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索记忆" placeholder="搜索这一层"><button type="submit">搜索</button>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 5 5"/></svg><input name="query" type="search" maxlength="200" aria-label="搜索记忆" placeholder="搜索普通记忆"><button type="submit">搜索</button>
             <button id="newLibraryMemory" class="hidden" type="button">新增记忆</button>
           </form>
           <p id="memoryLibraryStatus" class="muted" role="status"></p>
@@ -481,45 +528,71 @@
           <p id="recentMemoryStatus" class="muted" role="status"></p>
           <div id="recentMemoryList" class="memory-list"></div>
         </section>
-        <section class="memory-panel hidden" data-memory-page="organizer">
-          <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
-          <form id="memoryOrganizerForm" autocomplete="off">
-            <fieldset disabled>
-              <label class="pill-switch-row"><span>自动整理长期记忆</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
-              <label>待整理内容达到多少 Token 时运行 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" required></label>
-              <label>会话空闲多少秒后运行 <input type="number" autocomplete="off" name="idle_seconds" min="30" max="86400" required></label>
-              <label>自动整理模型 <select name="route"></select></label>
-              <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
-              <button class="secondary-button" type="submit">保存设置</button>
-            </fieldset>
-            <p class="muted" role="status" id="memoryOrganizerStatus"></p>
-          </form>
-          <section class="mind-paper" id="memoryCatchupPanel">
-            <h3>历史记忆追赶</h3><p class="mind-caption">补记旧会话中尚未整理的互动。只写入历史普通记忆，不改变当前驱力与核心约定。</p>
-            <label class="mind-field"><span>追赶范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
-            <label class="mind-field"><span>每24小时批次上限</span><input id="catchupLimit" type="number" autocomplete="off" min="1" max="50" value="8"></label>
-            <progress id="catchupProgress" max="1" value="0"></progress><p id="catchupStatus" class="mind-caption" role="status"></p>
-            <div class="mind-inline"><button id="catchupStart" class="secondary-button" type="button">开始 / 纳入历史</button><button id="catchupPause" class="secondary-button" type="button">暂停</button><button id="catchupResume" class="secondary-button" type="button">继续</button><button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button></div>
-            <p class="mind-caption">每批沿用后台整理模型，可能产生费用。暂停后不再开始新批次，正在执行的一批可完成。</p>
-          </section>
+        <section class="memory-panel hidden organizer-workspace" data-memory-page="organizer">
           <form id="conversationOrganizerForm" autocomplete="off">
-            <h2>会话整理</h2>
-            <label>会话 <select name="conversation" disabled></select></label>
+            <label class="organizer-session">当前会话 <select name="conversation" disabled></select></label>
+            <div class="organizer-focus">
+              <strong>待整理内容</strong>
+              <p id="conversationOrganizerProgressText" class="muted" role="status"></p>
+              <progress id="conversationOrganizerProgress" max="8000" value="0" aria-label="待整理 Token 进度"></progress>
+            </div>
             <fieldset disabled>
-              <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
-              <div class="conversation-organizer-actions">
+              <button class="primary-button organizer-run" type="button" name="run">立即整理一批</button>
+              <p class="muted" role="status" id="conversationOrganizerStatus"></p>
+              <details class="organizer-fold">
+                <summary>会话整理要求</summary>
+                <label><span class="visually-hidden">会话整理要求</span><textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
                 <button class="secondary-button" type="submit">保存要求</button>
-                <button class="secondary-button" type="button" name="run">立即整理</button>
-              </div>
-              <div class="conversation-organizer-record-head"><strong>整理记录</strong><button class="secondary-button" type="button" name="refresh">刷新记录</button></div>
+              </details>
+              <details class="organizer-fold">
+                <summary>整理记录</summary>
+                <button class="secondary-button" type="button" name="refresh">刷新记录</button>
+                <ul id="memoryOrganizerRuns"></ul>
+              </details>
             </fieldset>
-            <p class="muted" role="status" id="conversationOrganizerStatus"></p>
-            <ul id="memoryOrganizerRuns"></ul>
           </form>
+          <details class="organizer-fold">
+            <summary>整理设置</summary>
+            <form id="memoryOrganizerForm" autocomplete="off">
+              <fieldset disabled>
+                <label class="pill-switch-row"><span>达到阈值后自动整理（每天最多一次）</span><input type="checkbox" name="enabled" class="pill-switch" role="switch"></label>
+                <label>待整理内容的 Token 阈值 <input type="number" autocomplete="off" name="trigger_tokens" min="128" max="8000" value="8000" required></label>
+                <label>整理模型 <select name="route"></select></label>
+                <label>全局整理规则 <textarea name="rules" maxlength="4000" rows="4"></textarea></label>
+                <button class="secondary-button" type="submit">保存设置</button>
+              </fieldset>
+              <button class="secondary-button" type="button" data-memory-connections="llm">管理模型连接</button>
+              <p class="muted" role="status" id="memoryOrganizerStatus"></p>
+            </form>
+          </details>
+          <details class="organizer-fold" id="memoryCatchupPanel">
+            <summary>历史补整理</summary>
+            <p class="mind-caption">补记旧会话中尚未整理的互动。每次手动处理一批。</p>
+            <label class="mind-field"><span>处理范围</span><select id="catchupScope"><option value="">全部会话</option></select></label>
+            <progress id="catchupProgress" max="1" value="0" aria-label="历史补整理进度"></progress>
+            <p id="catchupStatus" class="mind-caption" role="status"></p>
+            <div class="mind-inline">
+              <button id="catchupStart" class="secondary-button" type="button">纳入待整理</button>
+              <button id="catchupRun" class="primary-button" type="button">整理一批</button>
+              <button id="catchupRefresh" class="secondary-button" type="button">刷新进度</button>
+            </div>
+          </details>
         </section>
-        <section class="memory-panel hidden" data-memory-page="recall">
-          <details class="memory-panel-group">
-            <summary>召回设置</summary>
+        <section class="memory-panel hidden" data-memory-page="recall" aria-label="运行记录">
+          <div class="memory-tabs memory-record-filters" data-cp-group role="tablist" aria-label="记忆记录类型">
+            <button id="memoryAllTab" type="button" role="tab" aria-selected="false">全部记录</button>
+            <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
+            <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="true">注入记录</button>
+          </div>
+          <div class="memory-record-toolbar">
+            <p id="memoryListStatus" class="muted" role="status"></p>
+            <button id="refreshMemoryRecords" class="secondary-button" type="button">刷新</button>
+          </div>
+          <div id="memoryList" class="memory-list"></div>
+          <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
+        </section>
+        <section class="memory-panel hidden" data-memory-page="recall-settings" aria-label="召回设置">
+          <div class="memory-panel-group memory-recall-settings">
             <button class="secondary-button" type="button" data-memory-connections>管理模型连接</button>
             <form id="memoryRecallForm" autocomplete="off">
               <fieldset disabled>
@@ -543,33 +616,37 @@
               </fieldset>
               <p class="muted" role="status" id="memoryRecallStatus"></p>
             </form>
-          </details>
-          <div class="memory-tabs" data-cp-group role="tablist" aria-label="记忆记录类型">
-          <button id="memoryAllTab" type="button" role="tab" aria-selected="false">全部记录</button>
-          <button id="memoryWritesTab" type="button" role="tab" aria-selected="false">记忆写入</button>
-          <button id="memoryInjectionsTab" type="button" role="tab" aria-selected="true">注入记录</button>
           </div>
-          <p class="memory-intro">查看核心记忆、Breath、会话原话及内心状态的实际记录。写入与注入分开统计；已发送不代表模型一定使用。旧外部记录仍可回看。</p>
-          <p id="memoryListStatus" class="muted" role="status"></p>
-          <div id="memoryList" class="memory-list"></div>
-          <button id="memoryLoadMore" class="secondary-button hidden" type="button">继续加载</button>
         </section>
-        <section class="memory-panel hidden" data-memory-page="index">
-          <p id="memoryIndexStatus" role="status"></p>
-          <progress id="memoryIndexProgress" max="1" value="0" aria-label="Breath 长期记忆索引进度"></progress>
-          <p id="memoryIndexCounts" class="muted"></p>
-          <progress id="historyIndexProgress" max="1" value="0" aria-label="历史原话索引进度"></progress>
-          <p id="historyIndexCounts" class="muted"></p>
-          <div class="memory-panel-actions">
-            <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试缺失索引</button>
-            <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>重建索引</button>
-            <button data-memory-connections="embedding" type="button" class="secondary-button">向量模型设置</button>
+        <section class="memory-panel hidden" data-memory-page="index" aria-label="索引管理">
+          <p id="memoryIndexStatus" class="muted" role="status"></p>
+          <div class="memory-index-overview">
+            <button class="memory-index-card memory-index-breath" data-memory-target="index-breath" type="button">
+              <span class="memory-index-card-head"><strong>Breath 长期记忆</strong><span aria-hidden="true">›</span></span>
+              <span id="memoryIndexState" class="memory-index-card-state">读取中</span>
+              <span class="memory-index-card-counts"><span id="memoryIndexCounts"></span><strong id="memoryIndexPercent"></strong></span>
+              <progress id="memoryIndexProgress" max="1" value="0" aria-label="Breath 长期记忆索引进度"></progress>
+              <span id="memoryIndexPending" class="memory-index-card-pending"></span>
+            </button>
+            <button class="memory-index-card memory-index-history" data-memory-target="index-history" type="button">
+              <span class="memory-index-card-head"><strong>历史原话</strong><span aria-hidden="true">›</span></span>
+              <span id="historyIndexState" class="memory-index-card-state">读取中</span>
+              <span class="memory-index-card-counts"><span id="historyIndexCounts"></span><strong id="historyIndexPercent"></strong></span>
+              <progress id="historyIndexProgress" max="1" value="0" aria-label="历史原话索引进度"></progress>
+              <span id="historyIndexPending" class="memory-index-card-pending"></span>
+            </button>
           </div>
           <div class="memory-panel-actions">
-            <button data-memory-target="index-breath" type="button" class="secondary-button">Breath 记忆</button>
-            <button data-memory-target="index-history" type="button" class="secondary-button">历史原话</button>
             <button data-memory-target="recall-test" type="button" class="secondary-button">检索测试</button>
           </div>
+          <details class="memory-panel-group" id="memoryIndexMaintenance">
+            <summary>索引维护</summary>
+            <p class="muted">选用云端向量模型时，重试和重建会调用所选服务，可能产生费用。</p>
+            <div class="memory-panel-actions">
+              <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试缺失索引</button>
+              <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>重建索引</button>
+            </div>
+          </details>
         </section>
         <section class="memory-panel hidden" data-memory-page="index-breath">
           <form id="breathIndexSearch" class="memory-index-controls" autocomplete="off">
@@ -619,25 +696,32 @@
       </div>
       <nav id="mindDock" class="mind-dock" aria-label="内心地层分类">
         <button type="button" data-memory-target="overview"  data-mind-nav="home" aria-current="page"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 4l9 6.5M5 10v10h14V10M9 20v-6h6v6"/></svg></span><span>地层</span></button>
-        <button type="button" data-memory-target="library" data-mind-type="feel" data-mind-nav="feel" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v3m0 14v3M2 12h3m14 0h3M5 5l2 2m10 10 2 2M5 19l2-2M17 7l2-2"/></svg></span><span>感受</span></button>
-        <button type="button" data-memory-target="library" data-mind-type="memory" data-mind-nav="memory" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg></span><span>记忆</span></button>
-        <button type="button" data-memory-target="library" data-mind-type="knowledge" data-mind-nav="knowledge" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v15M3 4c4-1 6 0 9 2 3-2 5-3 9-2v14c-4-1-6 0-9 2-3-2-5-3-9-2z"/></svg></span><span>知识</span></button>
-        <button type="button" data-memory-target="library" data-mind-type="dream" data-mind-nav="dream" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 15a9 9 0 0 1-11-11 9 9 0 1 0 11 11z"/></svg></span><span>梦</span></button>
+        <button type="button" data-memory-target="core" data-mind-nav="archive" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 4h12v16l-6-4-6 4z"/></svg></span><span>记忆档案</span></button>
+        <button type="button" data-memory-target="thoughts" data-mind-nav="inner" aria-current="false"><span class="mind-dock-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span>内心世界</span></button>
       </nav>
     </section>
 
     <section id="statsView" class="view stats-view hidden" aria-labelledby="statsTitle">
       <header class="page-header"><button id="statsBack" class="plain-button" type="button" aria-label="返回诊断设置">‹</button><h1 id="statsTitle">使用统计</h1><span aria-hidden="true"></span></header>
       <div class="stats-body">
-        <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label></div>
+        <div class="stats-filters"><label>时间范围<select id="statsPeriod"><option value="7">最近 7 天</option><option value="30" selected>最近 30 天</option><option value="90">最近 90 天</option><option value="365">最近一年</option><option value="0">全部记录</option></select></label><label>模型<select id="statsModelFilter"><option value="">全部模型</option></select></label><label>调用来源<select id="statsSourceFilter"><option value="">全部来源</option></select></label><label>渠道<select id="statsConnectionFilter"><option value="">全部渠道</option></select></label></div>
         <p id="statsNotice" class="stats-notice" role="status">正在读取使用数据…</p>
         <div id="statsSummary" class="stats-summary-grid"></div>
+        <section class="stats-panel" aria-labelledby="statsCallsTitle">
+          <h2 id="statsCallsTitle">调用明细</h2>
+          <div id="statsCalls"></div>
+          <div class="stats-model-detail">
+            <button id="statsCallsPrev" class="secondary-button" type="button" disabled>上一页</button>
+            <span id="statsCallsStatus" role="status"></span>
+            <button id="statsCallsNext" class="secondary-button" type="button" disabled>下一页</button>
+          </div>
+        </section>
         <section class="stats-panel"><h2>缓存命中率趋势</h2><p class="stats-hint">按日汇总实际报告缓存用量的请求；未报告缓存数据的不参与比例计算。</p><div id="statsCacheTrend"></div></section>
-        <section class="stats-panel"><h2>回复耗时趋势</h2><p class="stats-hint">成功回复的平均完整等待时间。</p><div id="statsLatencyTrend"></div></section>
+        <section class="stats-panel"><h2>耗时趋势</h2><p class="stats-hint">成功调用的平均耗时。历史记录沿用原来的回复耗时。</p><div id="statsLatencyTrend"></div></section>
         <section class="stats-panel"><h2>模型使用分布</h2><p class="stats-hint">按实际调用时使用的模型分别记录，不随会话切换而改变。</p><div id="statsModelSplit"></div></section>
-        <section class="stats-panel"><h2>每日回复活跃度</h2><div id="statsActivity"></div></section>
+        <section class="stats-panel"><h2>每日调用活跃度</h2><div id="statsActivity"></div></section>
         <section class="stats-panel"><h2>缓存历史分析</h2><div id="statsCacheHistory"></div></section>
-        <p class="stats-footnote">统计来自本地 SQLite 中已记录的 AI 回复。升级前未保存的 Token 用量无法补回；模型未提供的缓存数据不会视为 0%。</p>
+        <p class="stats-footnote">包含可用的历史聊天统计。Token 仅汇总渠道报告的用量，服务商账单请以服务商为准。</p>
       </div>
     </section>
 
@@ -934,8 +1018,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=10012523992938127475" defer></script>
-  <script src="caramel-home.js?v=10012523992938127475" defer></script>
-  <script type="module" src="app.js?v=10012523992938127475"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=8660707505923791170" defer></script>
+  <script src="caramel-home.js?v=8660707505923791170" defer></script>
+  <script type="module" src="app.js?v=8660707505923791170"></script>
 </body>
 </html>

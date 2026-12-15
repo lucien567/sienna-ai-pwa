@@ -10,14 +10,14 @@ function response(status, body = {}) {
   return { status, ok: status >= 200 && status < 300, json: async () => body };
 }
 
-async function previewPage(fetch) {
+async function previewPage(fetch, search = "?session=workroom-session&preview=preview-id") {
   const elements = new Map();
   const redirects = [];
   vm.runInNewContext(script, {
     URL, URLSearchParams, fetch,
     location: {
-      search: "?session=workroom-session&preview=preview-id",
-      href: origin + "/workroom/preview.html?session=workroom-session&preview=preview-id",
+      search,
+      href: origin + "/workroom/preview.html" + search,
       replace: url => redirects.push(url),
     },
     document: {
@@ -55,6 +55,15 @@ test("closing renews an expired formal session and returns to the original workr
     ["/relay/mobile-manager/preview/stop", "POST"],
   ]);
   assert.deepEqual(page.redirects, ["/workroom/?session=workroom-session&return=home&tools=1"]);
+});
+
+test("closing either preview path carries the original Home return key", async () => {
+  const stopped = async () => response(200, { id: "preview-id", status: "stopped" });
+  const local = await previewPage(stopped, "?session=workroom-session&preview=preview-id&origin=chat&return_state=return-key");
+  assert.deepEqual(local.redirects, ["/workroom/?session=workroom-session&return=chat&tools=1&return_state=return-key"]);
+  const versions = await previewPage(stopped, "?preview=preview-id&return=settings&back="
+    + encodeURIComponent("?return=chat&workroom_session=workroom-session&return_state=return-key"));
+  assert.deepEqual(versions.redirects, ["/?from=workroom&return=chat&workroom_session=workroom-session&return_state=return-key#/settings"]);
 });
 
 test("reloading the toolbar for a stopped preview returns to the workroom", async () => {

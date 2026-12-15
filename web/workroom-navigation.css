@@ -1,0 +1,50 @@
+@view-transition { navigation: auto; }
+
+/* Also used by the in-page navigation in app.css. */
+@keyframes home-forward-out { to { transform: translateX(-9%); opacity: .75; } }
+@keyframes home-forward-in {
+  from { transform: translateX(100%); opacity: .98; }
+  to { transform: translateX(0); opacity: 1; }
+}
+@keyframes home-back-out { to { transform: translateX(100%); opacity: .98; } }
+@keyframes home-back-in {
+  from { transform: translateX(-9%); opacity: .75; }
+  to { transform: translateX(0); opacity: 1; }
+}
+
+html[data-workroom-motion]::view-transition-group(root),
+html[data-workroom-motion]::view-transition-old(root),
+html[data-workroom-motion]::view-transition-new(root) {
+  animation-duration: var(--motion-base, .22s);
+  animation-timing-function: var(--motion-ease-out, cubic-bezier(.2,.75,.25,1));
+}
+html[data-workroom-motion]::view-transition,
+html[data-workroom-arrival] #startup {
+  background: #f9f0e6;
+}
+html[data-workroom-motion]::view-transition-old(root),
+html[data-workroom-motion]::view-transition-new(root) {
+  mix-blend-mode: normal;
+}
+html[data-workroom-motion="forward"]::view-transition-old(root) { animation-name: home-forward-out; }
+html[data-workroom-motion="forward"]::view-transition-new(root) { animation-name: home-forward-in; }
+html[data-workroom-motion="back"]::view-transition-old(root) {
+  animation-name: home-back-out;
+  z-index: 2;
+}
+html[data-workroom-motion="back"]::view-transition-new(root) {
+  animation-name: home-back-in;
+  z-index: 1;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  html[data-workroom-fallback="forward"] body { --workroom-entry-offset: 24px; }
+  html[data-workroom-fallback="back"] body { --workroom-entry-offset: -18px; }
+  html[data-workroom-fallback] body {
+    animation: workroom-entry var(--motion-base, .22s) var(--motion-ease-out, cubic-bezier(.2,.75,.25,1));
+  }
+}
+@keyframes workroom-entry {
+  from { transform: translateX(var(--workroom-entry-offset)); opacity: .82; }
+  to { transform: none; opacity: 1; }
+}
