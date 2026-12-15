@@ -2745,6 +2745,12 @@ body:has(#settingsView:not(.hidden) #mobileUpdates:not(.hidden)) #homeSelectShee
 #mobileUpdates .version-category:not([open]) > :not(summary) { display: none !important; }
 #mobileUpdates .version-category[open] { padding-bottom: 10px; }
 #mobileUpdates .version-category .visually-hidden { position: absolute !important; }
+#mobileUpdates .version-notice-actions { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; }
+#mobileUpdates .version-notice-actions:has(> p:empty) { display: none; }
+#mobileUpdates .version-dismiss {
+  min-height: 36px; padding: 4px 10px; border: 1px solid #e6d1c0; border-radius: 999px;
+  background: #f9eee4; color: #765344; font-size: .78rem;
+}
 #mobileUpdates .version-actions { padding: 8px 0 12px; }
 #mobileUpdates button { box-shadow: none; }
 #app #mobileUpdates .home-select-control > select {
@@ -3102,13 +3108,45 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 #memoryView .home-select-surface::after { border-color:#7892a5; }
 #memoryView .mind-field > .home-select-control { flex:1; width:auto; min-width:0; }
+#memoryView [data-memory-page="mind-settings"] { grid-template-columns:minmax(0,1fr); }
+#memoryView #mindSettings { min-width:0; overflow-wrap:anywhere; }
 #memoryView #mindSettings .mind-tabs {
-  display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,.65fr) minmax(0,.65fr) minmax(0,1.35fr); gap:4px;
+  display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px;
 }
 #memoryView #mindSettings .mind-tabs button {
-  min-width:0; min-height:42px; padding:6px 2px; font-size:clamp(.66rem,3.1vw,.83rem); white-space:nowrap;
+  min-width:0; min-height:44px; padding:6px 8px; font-size:.83rem; white-space:normal;
 }
 #memoryView #mindSettings .mind-tabs button.active { background:#799ab5; border-color:#799ab5; }
+#memoryView #mindSettings label.mind-field {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr); gap:4px 8px;
+}
+#memoryView #mindSettings label.mind-field:has(> input[type="number"]) {
+  grid-template-columns:minmax(0,1fr) minmax(0,5.2rem);
+}
+#memoryView #mindSettings label.mind-field:has(> input.pill-switch) {
+  grid-template-columns:minmax(0,1fr) auto;
+}
+#memoryView #mindSettings label.mind-field > span { min-width:0; }
+#memoryView #mindSettings label.mind-field > :is(input:not([type="checkbox"]),select,.home-select-control) {
+  width:100%; min-width:0; max-width:100%;
+}
+#memoryView #mindSettings .mind-field > .pill-switch { justify-self:end; margin:0; }
+#memoryView #mindSettings .mind-field > .mind-field-help { grid-column:1/-1; margin:0 0 3px; }
+#memoryView #mindSettings .mind-config-section > summary { display:list-item; }
+#memoryView #mindSettings .mind-settings-group {
+  background:var(--mind-group-bg); border-color:var(--mind-group-line);
+}
+#memoryView #mindSettings [data-group="model"] { --mind-group-bg:#edf3f6; --mind-group-line:#d5e2e9; }
+#memoryView #mindSettings [data-group="quota"] { --mind-group-bg:#edf2ed; --mind-group-line:#d6e2d8; }
+#memoryView #mindSettings [data-group="night"] { --mind-group-bg:#f0edf5; --mind-group-line:#e0dbea; }
+#memoryView #mindSettings [data-group="actions"] { --mind-group-bg:#f9f2ec; --mind-group-line:#eddfd2; }
+#memoryView #mindSettings [data-group="triggers"] { --mind-group-bg:#f6eef0; --mind-group-line:#eadce2; }
+#memoryView #mindSettings .mind-settings-group > h4 { margin:0 0 3px; padding:5px; font-size:.9rem; font-weight:600; }
+#memoryView #mindSettings .mind-settings-group > :is(p,.mind-choice-pills) { margin-inline:5px; }
+@media (max-width:600px) {
+  #memoryView #mindSettings .mind-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  #memoryView #mindSettings .mind-config-section { padding-inline:7px; }
+}
 #memoryView .mind-thought-tabs { grid-template-columns:repeat(2,minmax(0,1fr)); }
 #memoryView .mind-thought-empty { text-align:center; padding:24px 0; }
 #memoryView [data-memory-page="recent"] .memory-panel-actions {

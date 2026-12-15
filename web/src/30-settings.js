@@ -1387,9 +1387,48 @@ const versionTaskLabels = {
   failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待",
 };
 
+const dismissedVersionFailures = new Map();
+const mainUpdateTasks = { deploy: "deploy", sync: "sync", plan: "cleanup", clean: "cleanup" };
+
+function versionFailureVisible(kind, id, button) {
+  const key = `sienna.version.dismissed.${kind}`;
+  let dismissed = dismissedVersionFailures.get(key);
+  if (!dismissed) {
+    try { dismissed = localStorage.getItem(key); } catch {}
+  }
+  const visible = Boolean(id && dismissed !== id);
+  button.hidden = !visible;
+  button.onclick = visible ? () => {
+    dismissedVersionFailures.set(key, id);
+    try { localStorage.setItem(key, id); } catch {}
+    renderVersionProgress(versionProgress);
+  } : null;
+  return visible;
+}
+
+function mainUpdateFailureSuperseded(update, job, operations) {
+  const kind = mainUpdateTasks[update.phase];
+  const retry = kind === "deploy" ? job : operations[kind];
+  if (!["completed", "skipped"].includes(retry?.status)) return false;
+  // Starting a main update replaces its deployment and clears the prior sync and cleanup tasks.
+  if (kind === "deploy") {
+    return retry.id !== update.id && retry.target?.kind === "branch" && retry.target.name === "main"
+      && !["failed", "restarting"].includes(retry.manager_update?.status);
+  }
+  if (update.phase === "clean" && (retry.phase !== "clean" || retry.status !== "completed")) return false;
+  return retry.update_id !== update.id;
+}
+
 function renderVersionTask(kind, title, task) {
   const panel = document.getElementById(`${kind}Progress`);
   const state = deploymentInProgress(task) ? "running" : task?.status;
+  const update = versionProgress.update;
+  const partOfFailedUpdate = update?.status === "failed" && mainUpdateTasks[update.phase] === kind
+    && (kind === "deploy" ? task?.id === update.id : task?.update_id === update.id);
+  const failureId = state === "failed" ? (partOfFailedUpdate ? update.id : task.id) : null;
+  const dismiss = panel.querySelector(".version-dismiss");
+  const failureVisible = versionFailureVisible(partOfFailedUpdate ? "main-update" : kind, failureId, dismiss);
+  panel.hidden = Boolean(failureId && !failureVisible);
   const list = panel.querySelector("ol");
   const rows = task?.branches || [];
   const count = rows.filter(branch => ["completed", "failed"].includes(branch.status)).length;
@@ -1398,7 +1437,7 @@ function renderVersionTask(kind, title, task) {
   if (panel.dataset.signature === signature) return;
   panel.dataset.signature = signature;
   if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state) {
-    panel.open = ["running", "failed", "interrupted", "recovery_required"].includes(state);
+    panel.open = ["running", "confirm", "failed", "interrupted", "recovery_required"].includes(state);
   }
   panel.dataset.taskId = task?.id || "";
   panel.dataset.status = state || "";
@@ -1435,12 +1474,17 @@ function renderVersionProgress(data) {
   renderVersionTask("sync", "同步工作区", operations.sync);
   renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup);
   const step = { deploy: "部署 main", sync: "同步工作区", plan: "核对分支", clean: "清理分支" };
+  const failureId = update?.status === "failed" && !mainUpdateFailureSuperseded(update, job, operations)
+    ? update.id : null;
+  const failureVisible = versionFailureVisible("main-update", failureId, document.querySelector("#dismissMainUpdate"));
   document.querySelector("#mainUpdateStatus").textContent = ({
     running: `一键更新正在进行 · ${step[update?.phase]}`,
     confirm: "部署和同步已核验，请确认清理清单。",
     completed: "一键更新完成。",
     cancelled: "部署和同步已核验，已跳过清理。",
-    failed: `一键更新停在「${step[update?.phase]}」。${update?.message || ""}可用上方按钮单独重试。`,
+    failed: failureVisible
+      ? `一键更新停在「${step[update.phase]}」。${update.message || ""}可用上方按钮单独重试。`
+      : "",
   })[update?.status] || "";
   syncVersionActions();
 }

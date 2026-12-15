@@ -188,8 +188,8 @@ export function createMindUI({
  function insideCard(x){const d=el("details","mind-inside");d.append(el("summary","","Inside · "+label(x.mark)),el("p","",x.body));return d;}
  function actionFooter(message){const d=el("details","mind-action-footer");d.append(el("summary","","Action"));d.addEventListener("toggle",async()=>{if(!d.open||d.dataset.loaded)return;try{const r=await center("actions/reply/"+message.id);d.querySelectorAll("p").forEach(x=>x.remove());for(const x of r.items)d.append(el("p","mind-caption",receiptText(x)));if(r.items.length)d.dataset.loaded="1";else d.append(el("p","mind-caption","暂无已记录的操作"));}catch(e){d.append(el("p","mind-caption",e.message));}});return d;}
  function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
- function edit(obj,k,path,render){const v=obj[k],parent=path.at(-1),name=label(k);
-  if(Array.isArray(v)){const d=el("details","mind-config-section");d.append(el("summary","",name+" · "+v.length));if(HELP[k])d.append(el("p","mind-field-help",HELP[k]));if(k==="hooks"){for(let i=0;i<v.length;i++){const c=el("div","mind-card");for(const a of Object.keys(v[i]))c.append(edit(v[i],a,[...path,k],render));c.append(button("移除规则",()=>{v.splice(i,1);render();}));d.append(c);}d.append(button("新增 Hook",()=>{v.push({id:"hook_"+Date.now(),enabled:true,type:"state",drive:"*",threshold:.6,action:"auto",hour:12,minute:0,event:"reply",silence_minutes:180,delay_minutes:0,expires_minutes:60,cooldown_minutes:30});render();}));return d;}
+ function edit(obj,k,path,render,group){const v=obj[k],parent=path.at(-1),name=label(k);
+  if(Array.isArray(v)){const d=group||el("details","mind-config-section");if(!group)d.append(el("summary","",name+" · "+v.length));if(HELP[k])d.append(el("p","mind-field-help",HELP[k]));if(k==="hooks"){for(let i=0;i<v.length;i++){const c=el("div","mind-card");for(const a of Object.keys(v[i]))c.append(edit(v[i],a,[...path,k],render));c.append(button("移除规则",()=>{v.splice(i,1);render();}));d.append(c);}d.append(button("新增 Hook",()=>{v.push({id:"hook_"+Date.now(),enabled:true,type:"state",drive:"*",threshold:.6,action:"auto",hour:12,minute:0,event:"reply",silence_minutes:180,delay_minutes:0,expires_minutes:60,cooldown_minutes:30});render();}));return d;}
    const choices=k==="links"?[...Object.keys(registry?.drives||{}),"fatigue"]:k==="enabled_actions"?["write","recall"]:[];
    const pills=el("div","mind-choice-pills");for(const a of choices){const n=button(label(a),()=>{const i=v.indexOf(a);if(i<0)v.push(a);else v.splice(i,1);n.setAttribute("aria-pressed",String(v.includes(a)));if(k==="links"){if(obj.fallback&&!v.includes(obj.fallback))obj.fallback=null;render();}},"mind-choice-pill");n.setAttribute("aria-pressed",String(v.includes(a)));pills.append(n);}d.append(pills);return d;}
   if(v&&typeof v==="object"){const d=el("details","mind-config-section");d.append(el("summary","",name));if(HELP[k])d.append(el("p","mind-field-help",HELP[k]));const rootMap=path.length===0&&["drives","moods","actions"].includes(k),map=["cross","thought_links","fatigue_links","themes","satisfy","inhibit","stimulate"].includes(k)||["cross","thought_links"].includes(parent);
@@ -200,7 +200,49 @@ export function createMindUI({
   if(choices)return field(name,select(choices,v,a=>{obj[k]=a===""?null:a;if(k==="type"){Object.assign(obj,{drive:obj.drive||"*",threshold:obj.threshold??.6,hour:obj.hour??12,minute:obj.minute??0,event:obj.event||"reply",silence_minutes:obj.silence_minutes??180});render();}}),HELP[k]);
   const n=el("input");n.type=typeof v==="boolean"?"checkbox":typeof v==="number"?"number":k==="color"?"color":"text";if(n.type==="number"){n.step="any";n.autocomplete="off";}if(n.type==="checkbox"){n.checked=v;n.className="pill-switch";n.setAttribute("role","switch");}else n.value=v??"";n.addEventListener("input",()=>obj[k]=n.type==="checkbox"?n.checked:n.type==="number"?Number(n.value):n.value);return field(name,n,HELP[k]);
  }
- async function settingsPage(){const root=document.querySelector("#mindSettings"),requestId=++seq;root.replaceChildren();const nav=el("div","mind-tabs"),opts=[["drives","情绪与驱力"],["thoughts","念头"],["dreams","梦境"],["inner-actions","Hook 与行动"]];tabs(nav,opts,section,v=>{section=v;settingsPage();});root.append(nav);const area=el("div","mind-paper");root.append(area);const selected=section;
+ function hookSettings(area, data, render) {
+  const groups = [
+   ["model", "模型与开关", ["enabled", "conversation_id"]],
+   ["quota", "频率与额度", ["decision_interval", "action_cooldown", "daily_limit"]],
+   ["night", "夜间规则", ["allow_night", "timezone", "night_start", "night_end"]],
+   ["actions", "行动能力", ["enabled_actions"]],
+   ["triggers", "触发规则", ["hooks"]],
+  ];
+  const known = new Set(["model_provider", "profile_id", "model", ...groups.flatMap(([, , keys]) => keys)]);
+  for (const [kind, title, keys] of groups) {
+   const modelGroup = kind === "model";
+   const group = el(modelGroup ? "section" : "details", "mind-config-section mind-settings-group");
+   group.setAttribute("data-group", kind);
+   group.append(el(modelGroup ? "h4" : "summary", "", title));
+   if (modelGroup) {
+    const picker = el("select");
+    renderTextModelSelect(picker, data, "跟随聊天模型");
+    picker.addEventListener("change", () => Object.assign(data, textModelSelection(picker.value)));
+    group.append(field("Hook 模型", picker));
+   }
+   for (const key of keys) {
+    if (!Object.hasOwn(data, key)) continue;
+    if (Array.isArray(data[key])) edit(data, key, [], render, group);
+    else group.append(edit(data, key, [], render));
+   }
+   if (kind === "triggers") {
+    for (const key of Object.keys(data).filter(key => !known.has(key))) group.append(edit(data, key, [], render));
+   }
+   area.append(group);
+  }
+ }
+ async function settingsPage(){
+ const root = document.querySelector("#mindSettings"), requestId = ++seq, selected = section;
+ const nav = el("div", "mind-tabs"), area = el("div", "mind-paper");
+ const opts = [["drives","情绪与驱力"],["thoughts","念头"],["dreams","梦境"],["inner-actions","Hook 与行动"]];
+ nav.setAttribute("role", "group");
+ nav.setAttribute("aria-label", "内心调节器分类");
+ for (const [key, title] of opts) {
+  const tab = button(title, () => { section = key; settingsPage(); }, key === selected ? "active" : "");
+  tab.setAttribute("aria-pressed", String(key === selected));
+  nav.append(tab);
+ }
+ root.replaceChildren(nav, area);
  try{
   await loadRegistry();
   const r=await settings(selected);
@@ -215,16 +257,8 @@ export function createMindUI({
    if(selected==="drives")registry=data;
    area.replaceChildren(el("h3","",opts.find(x=>x[0]===selected)[1]));
    if(selected==="dreams")area.append(el("p","mind-caption","每天最多自动尝试一次。可手动生成梦境。"));
-   if (selected==="inner-actions") {
-    const picker=el("select");
-    renderTextModelSelect(picker,data,"跟随聊天模型");
-    picker.addEventListener("change",()=>Object.assign(data,textModelSelection(picker.value)));
-    area.append(field("Hook 模型",picker));
-   }
-   for(const k of Object.keys(data)){
-    if(selected==="inner-actions"&&["model_provider","profile_id","model"].includes(k))continue;
-    area.append(edit(data,k,[],render));
-   }
+   if(selected==="inner-actions")hookSettings(area,data,render);
+   else for(const k of Object.keys(data))area.append(edit(data,k,[],render));
    const status=el("p","mind-caption",notice),row=el("div","mind-inline");row.append(button("保存配置",async e=>{e.currentTarget.disabled=true;try{data=(await settings(selected,"PUT",data)).settings;notice="已保存";}catch(e){notice=e.message;}render();}),button("重新读取",()=>settingsPage()));row.append(button("恢复默认（保留历史）",async e=>{
    e.currentTarget.disabled=true;
    try {
