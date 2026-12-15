@@ -40,3 +40,15 @@ test("lists, tables, line breaks and ordinary links keep their chat presentation
   assert.match(chatMarkdownHtml("| A |\n| --- |\n| B |"), /class="markdown-table-wrap"><table>/);
   assert.match(chatMarkdownHtml("甲\n乙 [链接](https://example.com)"), /甲<br>\n乙 <a[^>]*rel="noopener noreferrer"/);
 });
+
+test("common kaomoji and emoji keep their visible characters without disabling Markdown", () => {
+  const result = chatMarkdownHtml(String.raw`你好(*^_^*) ¯\_(ツ)_/¯ \(^o^)/ (｡•́︿•̀｡) 👩🏽‍💻
+
+>_<
+
+> 引用 *斜体*`);
+  assert.match(result, /你好\(\*\^_\^\*\) ¯\\_\(ツ\)_\/¯ \\\(\^o\^\)\/ \(｡•́︿•̀｡\) 👩🏽‍💻/);
+  assert.match(result, /<p>&gt;_&lt;<\/p>/);
+  assert.match(result, /<blockquote>\n<p>引用 <em>斜体<\/em><\/p>/);
+  assert.match(chatMarkdownHtml("(*真的强调*)"), /<em>真的强调<\/em>/);
+});

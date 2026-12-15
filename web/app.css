@@ -3500,6 +3500,13 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 
 /* Chat Markdown keeps the Home palette and bubble spacing. */
+#messages .chat-markdown {
+  font-family:system-ui,"PingFang SC","Noto Sans CJK SC","Microsoft YaHei","Apple Color Emoji","Segoe UI Emoji","Noto Color Emoji",sans-serif;
+  font-weight:400;
+  line-height:1.72;
+}
+#messages .chat-markdown :is(strong,h1,h2,h3,h4,h5,h6) { font-weight:650; }
+#messages .chat-markdown p:not(:last-child) { margin-block-end:.9em; }
 #messages .chat-markdown mark {
   color:inherit; background:#f6df9b; border-radius:.2em; padding-inline:.12em;
 }

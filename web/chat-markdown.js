@@ -40,16 +40,28 @@ markdown.inline.ruler.before("text", "chat_style", (state, silent) => {
   return true;
 });
 
-markdown.block.ruler.before("paragraph", "chat_alignment", (state, start, end, silent) => {
+// Protect familiar kaomoji whose arms or surrounding stars are Markdown delimiters.
+const kaomoji = /\\(?:_\([^()\s]{1,12}\)_\/|\((?=[^()\s]*[\^≧≦▽ω‿﹏°•￣])[^()\s]{1,18}\)\/)|\*(?=[^*()（）\s]*[\^´｀≧≦∀▽ω‿﹏°•￣｡])[^*()（）\s]{1,18}\*(?=[)）])/y;
+markdown.inline.ruler.before("escape", "chat_kaomoji", (state, silent) => {
+  kaomoji.lastIndex = state.pos;
+  const match = kaomoji.exec(state.src);
+  if (!match || kaomoji.lastIndex > state.posMax) return false;
+  if (match[0][0] === "*" && !/[（(]/.test(state.src[state.pos - 1] || "")) return false;
+  if (!silent) state.pending += match[0];
+  state.pos = kaomoji.lastIndex;
+  return true;
+});
+
+markdown.block.ruler.before("blockquote", "chat_paragraph", (state, start, end, silent) => {
   if (state.sCount[start] - state.blkIndent >= 4) return false;
   const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
   const match = /^:(center|right)\[(.+)\][ \t]*$/.exec(line);
-  if (!match) return false;
+  if (!match && line.trimEnd() !== ">_<") return false;
   if (silent) return true;
   const open = state.push("paragraph_open", "p", 1);
-  open.attrSet("class", "chat-md-" + match[1]);
+  if (match) open.attrSet("class", "chat-md-" + match[1]);
   const inline = state.push("inline", "", 0);
-  inline.content = match[2];
+  inline.content = match ? match[2] : ">_<";
   inline.children = [];
   state.push("paragraph_close", "p", -1);
   state.line = start + 1;
