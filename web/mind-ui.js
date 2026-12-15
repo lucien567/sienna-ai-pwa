@@ -244,7 +244,18 @@ export function createMindUI({
   render();
   await showTab(actionTab);
  }
- function insideCard(x){const d=el("details","mind-inside");d.append(el("summary","","Inside · "+label(x.mark)),el("p","",x.body));return d;}
+ function insideCard(x, { chat = false } = {}) {
+  const details = el("details", chat ? "mind-inside mind-inside-chat" : "mind-inside");
+  const summary = el("summary", "", chat ? "" : "Inside · " + label(x.mark));
+  if (chat) {
+   summary.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20.2 3.8a6 6 0 0 0-8.5 0L3 12.5V21h8.5l8.7-8.7a6 6 0 0 0 0-8.5ZM3 21 16 8m.5 7H9"/></svg>';
+   summary.append(el("span", "", "未说出口的话"));
+  }
+  details.append(summary);
+  if (chat) details.append(el("small", "mind-inside-mood", label(x.mark)));
+  details.append(el("p", "", x.body));
+  return details;
+ }
  function actionFooter(message){const d=el("details","mind-action-footer");d.append(el("summary","","Action"));d.addEventListener("toggle",async()=>{if(!d.open||d.dataset.loaded)return;try{const r=await center("actions/reply/"+message.id);d.querySelectorAll("p").forEach(x=>x.remove());for(const x of r.items)d.append(el("p","mind-caption",receiptText(x)));if(r.items.length)d.dataset.loaded="1";else d.append(el("p","mind-caption","暂无已记录的操作"));}catch(e){d.append(el("p","mind-caption",e.message));}});return d;}
  function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
  function edit(obj, key, path, render, group) {

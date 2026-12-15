@@ -402,9 +402,9 @@ test("core timeline presents saved snapshots and reasons without generating cont
   ui.context.memoryCenterRequest = async (path, method) => {
     requests.push([path, method]);
     if (path === "core/2/history") return { items: [
-      { version: 3, active: true, content: "当前正文", reason: "当前理由", changed_at: revised },
-      { version: 2, active: true, content: "合并后的正文", reason: "两条认知来自同一段经历，合并保留。", source_ids: "[15,16]", changed_at: merged },
-      { version: 1, active: true, content: "最初正文", reason: "初次形成", changed_at: formed },
+      { version: 3, active: true, content: "当前正文", reason: "当前理由", changed_at: revised, operation: "write" },
+      { version: 2, active: true, content: "合并后的正文", reason: "两条认知来自同一段经历，合并保留。", source_ids: "[15,16]", changed_at: merged, operation: "merge" },
+      { version: 1, active: true, content: "最初正文", reason: "初次形成", changed_at: formed, operation: "write" },
     ] };
     if (method === "POST") return {};
     assert.equal(path, "core");
@@ -435,8 +435,8 @@ test("core timeline presents saved snapshots and reasons without generating cont
   assert.match(firstDay.children[1].children[0].textContent, /首次形成$/);
   assert.equal(firstDay.children[1].children[1].textContent, "最初正文");
   const [, merge, update] = secondDay.children;
-  assert.match(merge.children[0].textContent, /\.042145 · 认知变化$/);
-  assert.match(update.children[0].textContent, /\.057459 · 认知变化$/);
+  assert.match(merge.children[0].textContent, /\.042145 · 合并认知$/);
+  assert.match(update.children[0].textContent, /\.057459 · 补充或修订$/);
   assert.equal(merge.children[1].textContent, "合并后的正文");
   assert.ok(ui.textBlocks.some(block => block.title === "变化理由" && block.text === "两条认知来自同一段经历，合并保留。"));
   assert.ok(ui.textBlocks.some(block => block.title === "来源消息" && block.text === "[15,16]"));

@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "9257794190732431048";
-import { createSummaryUi } from "./summary-ui.js?v=9257794190732431048";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9257794190732431048";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=9257794190732431048";
-import { createReadingRoom } from "./reading.js?v=9257794190732431048";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9257794190732431048";
-import { createVoiceSettings } from "./voice-settings.js?v=9257794190732431048";
-import { installSelectSheet } from "./select-sheet.js?v=9257794190732431048";
+const FRONTEND_BUILD = "1027565762541463561";
+import { createSummaryUi } from "./summary-ui.js?v=1027565762541463561";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1027565762541463561";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=1027565762541463561";
+import { createReadingRoom } from "./reading.js?v=1027565762541463561";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1027565762541463561";
+import { createVoiceSettings } from "./voice-settings.js?v=1027565762541463561";
+import { installSelectSheet } from "./select-sheet.js?v=1027565762541463561";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -569,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=9257794190732431048";
+import { createMindUI } from "./mind-ui.js?v=1027565762541463561";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2135,7 +2135,11 @@ function coreDateLabel(value, formatter, fallback = "未记录") {
 
 function coreChangeLabel(version) {
   if (version.version === 1) return "首次形成";
-  if (version.active === false || version.active === 0) return "已归档";
+  const archived = version.active === false || version.active === 0;
+  if (version.operation === "merge") return archived ? "合并归档" : "合并认知";
+  if (version.operation === "restore") return "恢复认知";
+  if (archived) return "已归档";
+  if (version.operation === "write") return "补充或修订";
   return "认知变化";
 }
 
@@ -5919,7 +5923,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ].filter(Boolean);
     usageLine.textContent = summary.join(" · ");
   }
-  const inside = message.from === "ai" ? (message.meta?.presentation?.inside || []).map(mind.insideCard) : [];
+  const inside = message.from === "ai"
+    ? (message.meta?.presentation?.inside || []).map(letter => mind.insideCard(letter, { chat: true }))
+    : [];
   const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
   content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {

@@ -1000,11 +1000,17 @@ class ChatStorage:
         with self._database() as db:
             return [dict(row) for row in db.execute("SELECT * FROM core_memories WHERE active=1 OR ? ORDER BY id", (include_inactive,))]
 
-    def core_memory_history(self, memory_id: int) -> list[dict]:
+    def core_memory_history(self, memory_id: int, *, include_operations: bool = False) -> list[dict]:
         self.initialize()
         with self._database() as db:
-            return [dict(row) for row in db.execute(
+            versions = [dict(row) for row in db.execute(
                 "SELECT * FROM core_memory_versions WHERE memory_id=? ORDER BY version DESC", (memory_id,))]
+            if include_operations:
+                operations = {row["version"]: row["operation"] for row in db.execute(
+                    "SELECT version, operation FROM core_memory_notifications WHERE memory_id=? ORDER BY id", (memory_id,))}
+                for version in versions:
+                    version["operation"] = operations.get(version["version"])
+            return versions
 
     def write_core_memory(self, content: str, reason: str, source_message_ids: list[int], *,
                           memory_id: int | None = None, expected_version: int | None = None,

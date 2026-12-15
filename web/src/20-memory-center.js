@@ -1564,7 +1564,11 @@ function coreDateLabel(value, formatter, fallback = "未记录") {
 
 function coreChangeLabel(version) {
   if (version.version === 1) return "首次形成";
-  if (version.active === false || version.active === 0) return "已归档";
+  const archived = version.active === false || version.active === 0;
+  if (version.operation === "merge") return archived ? "合并归档" : "合并认知";
+  if (version.operation === "restore") return "恢复认知";
+  if (archived) return "已归档";
+  if (version.operation === "write") return "补充或修订";
   return "认知变化";
 }
 
