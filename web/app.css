@@ -3526,11 +3526,77 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #messages .chat-markdown .task-list-item-checkbox {
   width:15px; height:15px; margin:0 .4em 0 -1.2em; vertical-align:-2px; accent-color:#a6876d;
 }
-#messages .chat-markdown .markdown-table-wrap tr:nth-child(even) {
-  background:color-mix(in srgb,currentColor 4%,transparent);
+#messages .chat-markdown :is(h1,h2,h3,h4,h5,h6):not(:first-child) {
+  margin-block-start:1em;
 }
-#messages .chat-markdown .hljs-keyword { color:#e6c9b1; }
-#messages .chat-markdown :is(.hljs-string,.hljs-regexp) { color:#c6e1a2; }
-#messages .chat-markdown :is(.hljs-number,.hljs-literal) { color:#f3cc9e; }
-#messages .chat-markdown .hljs-comment { color:#ceac92; }
-#messages .chat-markdown :is(.hljs-title,.hljs-attr,.hljs-built_in) { color:#a7d3e0; }
+#messages .chat-markdown :is(h1,h2,h3,h4,h5,h6):not(:last-child) {
+  margin-block-end:.42em;
+}
+#messages .chat-markdown h1 { font-size:1.28em; }
+#messages .chat-markdown h2 { font-size:1.17em; }
+#messages .chat-markdown h3 { font-size:1.08em; }
+#messages .chat-markdown :is(h5,h6) { color:color-mix(in srgb,var(--home-ink) 65%,var(--home-muted)); }
+#messages .chat-markdown :is(ul,ol) { padding-inline-start:1.5em; }
+#messages .chat-markdown li::marker { color:color-mix(in srgb,var(--home-ink) 40%,var(--ice-accent)); }
+#messages .chat-markdown li > :is(ul,ol) { margin-block:.15em .25em; }
+#messages .chat-markdown blockquote {
+  padding:.28em .75em;
+  border:0;
+  border-inline-start:3px solid var(--ice-accent);
+  border-radius:0 7px 7px 0;
+  background:color-mix(in srgb,var(--home-line) 20%,transparent);
+  color:color-mix(in srgb,var(--home-ink) 72%,var(--home-muted));
+}
+#messages .chat-markdown .markdown-table-wrap {
+  border:1px solid var(--home-line);
+  border-radius:10px;
+}
+#messages .chat-markdown .markdown-table-wrap :is(th,td) {
+  padding:.44em .72em;
+  border:0;
+  border-block-end:1px solid var(--home-line);
+  vertical-align:top;
+}
+#messages .chat-markdown .markdown-table-wrap thead th {
+  background:color-mix(in srgb,var(--home-line) 50%,var(--home-glass-strong));
+}
+#messages .chat-markdown .markdown-table-wrap tbody tr:nth-child(even) {
+  background:color-mix(in srgb,var(--home-line) 22%,transparent);
+}
+#messages .chat-markdown .markdown-table-wrap tbody tr:last-child td { border-block-end:0; }
+#messages .chat-markdown .markdown-code-block {
+  color:var(--home-ink);
+  background:color-mix(in srgb,var(--home-glass-strong) 75%,var(--home-line));
+  border-color:var(--home-line);
+}
+#messages .chat-markdown .markdown-code-toolbar {
+  gap:.65em;
+  color:var(--home-ink);
+  background:color-mix(in srgb,var(--home-line) 50%,var(--home-glass-strong));
+  border-block-end:1px solid var(--home-line);
+}
+#messages .chat-markdown .markdown-code-toolbar span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+#messages .chat-markdown .markdown-code-toolbar button {
+  flex-shrink:0;
+  color:inherit;
+}
+#messages .chat-markdown .markdown-code-toolbar button:hover {
+  background:color-mix(in srgb,currentColor 8%,transparent);
+}
+#messages .chat-markdown .hljs-keyword {
+  color:color-mix(in srgb,var(--home-ink) 72%,var(--ice-accent));
+  font-weight:650;
+}
+#messages .chat-markdown :is(.hljs-string,.hljs-regexp) {
+  color:color-mix(in srgb,var(--home-ink) 35%,#2a684c);
+}
+#messages .chat-markdown :is(.hljs-number,.hljs-literal) {
+  color:color-mix(in srgb,var(--home-ink) 38%,#97404d);
+}
+#messages .chat-markdown .hljs-comment {
+  color:color-mix(in srgb,var(--home-ink) 32%,var(--home-muted));
+  font-style:italic;
+}
+#messages .chat-markdown :is(.hljs-title,.hljs-attr,.hljs-built_in) {
+  color:color-mix(in srgb,var(--home-ink) 35%,#335d87);
+}
