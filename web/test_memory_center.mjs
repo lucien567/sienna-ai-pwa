@@ -418,6 +418,11 @@ test("garden uses saved recognition text and only draws recorded growth", () => 
   assert.equal(earlier.children[2].textContent, "先形成的认知");
   assert.equal(plant.children[2].textContent, "真实认知");
   assert.match(plant.children[1].textContent, /^12月\d+日$/);
+  assert.equal(plant["aria-haspopup"], "dialog");
+  plant.onclick();
+  const [observation] = ui.context.memoryDetailBody.children;
+  assert.equal(observation.children[1].textContent, "真实认知");
+  assert.equal(observation.children[3].children[0].textContent, "回望认知的变化");
   const winterPlant = plant.children[0].innerHTML;
   assert.equal((winterPlant.match(/#C0D2A4/g) || []).length, 1);
   assert.equal(nodes.get("#garden-months").children[11]["aria-pressed"], "true");
@@ -428,7 +433,7 @@ test("garden uses saved recognition text and only draws recorded growth", () => 
   assert.equal(plant.children[0].innerHTML, winterPlant);
   const scene = nodes.get("#garden-landscape").innerHTML;
   nodes.get("#garden-months").children[0].onclick();
-  assert.equal(nodes.get("#garden-index").children.length, 0);
+  assert.equal(nodes.get("#garden-index").children[0].className, "garden-empty");
   assert.equal((scene.match(/scale\(1.23\)/g) || []).length, 2);
   assert.equal((nodes.get("#garden-landscape").innerHTML.match(/scale\(1.23\)/g) || []).length, 2);
   assert.equal(nodes.get("#garden-archive-list").children.length, 8);
@@ -438,7 +443,7 @@ test("garden uses saved recognition text and only draws recorded growth", () => 
   assert.equal(nodes.get("#garden-archive-list").children.length, 8);
   const search = nodes.get("#garden-search");
   search.oninput({target: {value: "归档"}});
-  assert.equal(nodes.get("#garden-index").children.length, 0);
+  assert.equal(nodes.get("#garden-index").children[0].className, "garden-empty");
   assert.equal(nodes.get("#garden-archive-list").children.length, 1);
 });
 

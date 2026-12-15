@@ -1640,7 +1640,7 @@ async function loadCoreHistory(item) {
     .finally(() => { delete item.historyRequest; }));
 }
 
-function coreMemoryCard(item, onRestore, {historyOnly = false} = {}) {
+function coreMemoryCard(item, onRestore) {
   const card = memoryElement("article", "mind-core-card");
   const formed = coreDateLabel(item.created_at, coreDayFormat);
   const revised = coreDateLabel(item.updated_at, coreDayFormat);
@@ -1648,7 +1648,7 @@ function coreMemoryCard(item, onRestore, {historyOnly = false} = {}) {
   if (item.created_at) date.dateTime = item.created_at;
   const lastChanged = revised === "未记录" || item.updated_at === item.created_at
     ? revised : revised + " " + coreDateLabel(item.updated_at, coreClockFormat);
-  if (!historyOnly) card.append(date, memoryElement("p", "mind-core-prose", item.content));
+  card.append(date, memoryElement("p", "mind-core-prose", item.content));
   card.append(memoryElement("p", "mind-core-meta", "最近修订 · " + lastChanged));
   if (!item.active) card.append(memoryTextBlock("归档原因", item.reason, "未记录"));
 
@@ -1670,6 +1670,17 @@ function coreMemoryCard(item, onRestore, {historyOnly = false} = {}) {
   });
   card.append(history);
   return card;
+}
+
+function openCoreObservation(item, opener, onRestore) {
+  const card = coreMemoryCard(item, () => {
+    if (memoryDetailDialog.open && memoryDetailBody.firstElementChild === card) {
+      closeSurfaceDialog(memoryDetailDialog);
+    }
+    onRestore();
+  });
+  beginMemoryDetail("植物观察手记", opener);
+  memoryDetailBody.replaceChildren(card);
 }
 
 // Drawing and controls from design/mind/garden-preview.html.
@@ -1780,10 +1791,10 @@ function mountCoreGarden(root, records, restore, state) {
   const initial = newest ? dates(newest) : new Date();
   let year = state?.year ?? initial.getFullYear(), month = state?.month ?? initial.getMonth() + 1;
   let season = state?.season ?? art.seasons.findIndex(s => s.months.includes(initial.getMonth()+1));
-  let query = state?.query ?? "", selected = state?.selected ?? null, expanded = state?.expanded ?? false;
+  let query = state?.query ?? "", selected = state?.selected ?? null;
   if (!years.includes(year)) years.unshift(year);
   $("garden-search").value = query;
-  const onRestore = () => restore({year,month,season,query,selected,expanded,indexPage,archivePage});
+  const onRestore = () => restore({year,month,season,query,selected,indexPage,archivePage});
   let refreshArt;
   let indexPage = state?.indexPage ?? 0, archivePage = state?.archivePage ?? 0;
   function pageItems(items, page, pageSize, target, change) {
@@ -1808,11 +1819,6 @@ function mountCoreGarden(root, records, restore, state) {
       render();
     });
     indexPage = index.page;
-    if (!index.items.some(r => r.id === selected)) {
-      selected = index.items[0]?.id ?? null;
-      expanded = false;
-    }
-    const current = index.items.find(r => r.id === selected);
     $("garden-year").value = String(year);
     const drawLandscape = () => {
       $("garden-scene").style.background = art.seasons[season].bg;
@@ -1844,10 +1850,28 @@ function mountCoreGarden(root, records, restore, state) {
     $("garden-count").textContent=active.length+" 条认知"+(query?" · 跨年月":month?" · "+year+" 年 "+month+" 月":" · "+year+" 年");
     $("garden-index").replaceChildren();
     const portraits = new Map();
-    index.items.forEach(r=>{const b=btn("",()=>{selected=r.id;expanded=false;render();$("garden-note").scrollIntoView({block:"nearest",behavior:"smooth"});},r.id===selected);b.className="garden-plant";const pic=node("div");pic.innerHTML=art.portrait(r,season);portraits.set(r,pic);b.append(pic,node("small","",coreDateLabel(r.created_at, plantDate)),node("strong","",r.content),node("small","",r.id===selected?"正在观察":"查看植物手记"));$("garden-index").append(b);});
-    $("garden-note").replaceChildren();
-    if(current){const n=node("article","garden-note");n.append(node("small","","❧ 植物观察手记"),node("h3","","认知原文"),node("small","","首次形成 · "+dateLabel(current.created_at)),node("hr"),node("p",expanded?"":"excerpt",current.content),btn(expanded?"收起植物手记":"翻开完整手记",()=>{expanded=!expanded;render();}));if(expanded) n.append(coreMemoryCard(current,onRestore,{historyOnly:true}));$("garden-note").append(n);}
-    else $("garden-note").append(node("p","garden-empty","此索引暂无匹配的认知"));
+    for (const record of index.items) {
+      const button = btn("", () => {
+        selected = record.id;
+        for (const plant of $("garden-index").children) {
+          plant.setAttribute("data-observed", String(plant === button));
+        }
+        drawLandscape();
+        openCoreObservation(record, button, onRestore);
+      });
+      button.className = "garden-plant";
+      button.setAttribute("aria-haspopup", "dialog");
+      button.setAttribute("data-observed", String(record.id === selected));
+      const picture = node("div");
+      picture.innerHTML = art.portrait(record, season);
+      portraits.set(record, picture);
+      button.append(picture, node("small", "", coreDateLabel(record.created_at, plantDate)),
+        node("strong", "", record.content), node("small", "", "查看植物手记"));
+      $("garden-index").append(button);
+    }
+    if (!index.items.length) {
+      $("garden-index").append(node("p", "garden-empty", "此索引暂无匹配的认知"));
+    }
     renderArchive();
     refreshArt = record => {
       if (portraits.has(record)) portraits.get(record).innerHTML = art.portrait(record, season);
