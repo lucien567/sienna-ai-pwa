@@ -2642,6 +2642,7 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
 #mobileUpdates .version-sync { display: grid; align-content: start; justify-items: start; gap: 6px; }
 #mobileUpdates .version-note { color: #816653; font-size: .83rem; overflow-wrap: anywhere; }
 #mobileUpdates .version-status:empty { display: none; }
+#mobileUpdates .version-controls:has(#updateStatus[data-reconnecting]) #versionProgressEmpty { display: none; }
 #mobileUpdates summary { min-height: 34px; align-content: center; cursor: pointer; font-weight: 650; }
 #mobileUpdates summary .version-note { font-weight: 400; margin-inline-start: 4px; }
 #mobileUpdates label { display: block; margin: 4px 0; font-size: .85rem; }

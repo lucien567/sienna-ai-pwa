@@ -1451,7 +1451,14 @@ function renderVersionTask(kind, title, task, superseded = false) {
   panel.dataset.taskId = task?.id || "";
   panel.dataset.status = state || "";
   panel.dataset.failureVisible = String(failureVisible);
-  panel.querySelector("summary").textContent = `${title} · ${versionTaskLabels[state] || "暂无任务"}${rows.length ? ` · ${count}/${rows.length} 个` : ""}`;
+  const summary = [title, versionTaskLabels[state] || "暂无任务"];
+  if (state === "running") {
+    const stage = task.manager_update?.status === "restarting"
+      ? "重启版本管理服务" : task.stage_labels?.[task.phase];
+    if (stage) summary.push(stage);
+  }
+  if (rows.length) summary.push(`${count}/${rows.length} 个`);
+  panel.querySelector("summary").textContent = summary.join(" · ");
   renderDeploymentStages(list, task || {});
   if (message) {
     const row = document.createElement("li");
@@ -1525,10 +1532,11 @@ function versionUpdatesVisible() {
     && !document.querySelector("#settingsView").classList.contains("hidden");
 }
 
-function scheduleVersionStatus(delay = 1800) {
+function scheduleVersionStatus(delay) {
   clearTimeout(versionStatusRetry);
+  if (versionPreview || !versionUpdatesVisible()) return;
   versionStatusRetry = setTimeout(() => {
-    if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+    if (versionUpdatesVisible()) return loadMobileUpdates({ refreshTargets: false, progressOnly: true });
   }, delay);
 }
 
@@ -1563,7 +1571,8 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
       delete status.dataset.reconnecting;
     }
     renderVersionProgress(data);
-    if (!versionPreview && (versionTaskRunning() || versionOperation)) scheduleVersionStatus();
+    // A task may be started from another page or device while this view is open.
+    scheduleVersionStatus(versionTaskRunning() || versionOperation ? 1000 : 5000);
   } catch (error) {
     if (request !== updateRequest) return;
     versionReady = false;
@@ -1575,6 +1584,7 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
 }
 
 document.addEventListener("visibilitychange", () => {
+  clearTimeout(versionStatusRetry);
   if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
 });
 window.addEventListener("pageshow", event => {

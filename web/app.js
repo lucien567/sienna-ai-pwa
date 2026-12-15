@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "18297232787257721891";
-import { createSummaryUi } from "./summary-ui.js?v=18297232787257721891";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=18297232787257721891";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=18297232787257721891";
-import { createReadingRoom } from "./reading.js?v=18297232787257721891";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=18297232787257721891";
-import { createVoiceSettings } from "./voice-settings.js?v=18297232787257721891";
-import { installSelectSheet } from "./select-sheet.js?v=18297232787257721891";
+const FRONTEND_BUILD = "12925504884329430515";
+import { createSummaryUi } from "./summary-ui.js?v=12925504884329430515";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12925504884329430515";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=12925504884329430515";
+import { createReadingRoom } from "./reading.js?v=12925504884329430515";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12925504884329430515";
+import { createVoiceSettings } from "./voice-settings.js?v=12925504884329430515";
+import { installSelectSheet } from "./select-sheet.js?v=12925504884329430515";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -489,7 +489,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=18297232787257721891";
+import { createMindUI } from "./mind-ui.js?v=12925504884329430515";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -3642,7 +3642,14 @@ function renderVersionTask(kind, title, task, superseded = false) {
   panel.dataset.taskId = task?.id || "";
   panel.dataset.status = state || "";
   panel.dataset.failureVisible = String(failureVisible);
-  panel.querySelector("summary").textContent = `${title} · ${versionTaskLabels[state] || "暂无任务"}${rows.length ? ` · ${count}/${rows.length} 个` : ""}`;
+  const summary = [title, versionTaskLabels[state] || "暂无任务"];
+  if (state === "running") {
+    const stage = task.manager_update?.status === "restarting"
+      ? "重启版本管理服务" : task.stage_labels?.[task.phase];
+    if (stage) summary.push(stage);
+  }
+  if (rows.length) summary.push(`${count}/${rows.length} 个`);
+  panel.querySelector("summary").textContent = summary.join(" · ");
   renderDeploymentStages(list, task || {});
   if (message) {
     const row = document.createElement("li");
@@ -3716,10 +3723,11 @@ function versionUpdatesVisible() {
     && !document.querySelector("#settingsView").classList.contains("hidden");
 }
 
-function scheduleVersionStatus(delay = 1800) {
+function scheduleVersionStatus(delay) {
   clearTimeout(versionStatusRetry);
+  if (versionPreview || !versionUpdatesVisible()) return;
   versionStatusRetry = setTimeout(() => {
-    if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+    if (versionUpdatesVisible()) return loadMobileUpdates({ refreshTargets: false, progressOnly: true });
   }, delay);
 }
 
@@ -3754,7 +3762,8 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
       delete status.dataset.reconnecting;
     }
     renderVersionProgress(data);
-    if (!versionPreview && (versionTaskRunning() || versionOperation)) scheduleVersionStatus();
+    // A task may be started from another page or device while this view is open.
+    scheduleVersionStatus(versionTaskRunning() || versionOperation ? 1000 : 5000);
   } catch (error) {
     if (request !== updateRequest) return;
     versionReady = false;
@@ -3766,6 +3775,7 @@ async function loadMobileUpdates({ refreshTargets = true, progressOnly = false }
 }
 
 document.addEventListener("visibilitychange", () => {
+  clearTimeout(versionStatusRetry);
   if (versionUpdatesVisible()) void loadMobileUpdates({ refreshTargets: false });
 });
 window.addEventListener("pageshow", event => {

@@ -146,3 +146,78 @@ test("running and unresolved tasks stay in current progress and terminal results
   assert.equal(page.get("mainUpdateProgress").parentElement, history);
   assert.equal(page.get("#mainUpdateStatus").textContent, "");
 });
+
+test("a running task summary follows each reported phase even with details collapsed", () => {
+  const page = versionPage();
+  const job = {
+    id: "deploy", status: "running", phase: "fetch", stage_labels: { fetch: "获取版本", health: "验证健康" },
+    stages: { fetch: "running", health: "waiting" },
+  };
+  page.render({ job });
+  const panel = page.get("deployProgress");
+  assert.match(panel.querySelector("summary").textContent, /进行中 · 获取版本/);
+  panel.open = false;
+  page.render({ job: { ...job, phase: "health", stages: { fetch: "completed", health: "running" } } });
+  assert.equal(panel.open, false);
+  assert.match(panel.querySelector("summary").textContent, /进行中 · 验证健康/);
+  page.render({ job: { ...job, status: "completed", manager_update: { status: "restarting" } } });
+  assert.match(panel.querySelector("summary").textContent, /进行中 · 重启版本管理服务/);
+});
+
+function versionPolling(responses) {
+  const timers = new Map();
+  let token = 0;
+  let running = false;
+  const status = { dataset: {} };
+  const requests = [];
+  const context = {
+    updatePull: {}, updateRequest: 0, versionPreview: false, versionStatusRetry: null,
+    versionOperation: false, historyJob: null,
+    document: { hidden: false, querySelector: selector => selector === "#updateStatus" ? status
+      : { classList: { contains: () => false } } },
+    setTimeout(fn, delay) { timers.set(++token, { fn, delay }); return token; },
+    clearTimeout(id) { timers.delete(id); },
+    async mobileManagerRequest(path) {
+      requests.push(path);
+      const data = responses.shift();
+      if (data instanceof Error) throw data;
+      return { version: "test", ...data };
+    },
+    deploymentInProgress: job => job?.status === "running",
+    showRunningVersion() {},
+    renderVersionProgress(data) { running = data.job?.status === "running"; },
+    versionTaskRunning: () => running,
+    syncVersionActions() {},
+  };
+  const pollStart = settings.indexOf("function versionUpdatesVisible");
+  const listeners = settings.indexOf('document.addEventListener("visibilitychange"', pollStart);
+  runInNewContext(settings.slice(pollStart, listeners), context);
+  return { context, requests, status, timers, async tick() {
+    const [id, timer] = [...timers][0];
+    timers.delete(id);
+    await timer.fn();
+  } };
+}
+
+test("a visible idle page discovers a task, switches to frequent polling, and pauses when hidden", async () => {
+  const page = versionPolling([{ job: null }, { job: { id: "job", status: "running" } }]);
+  await page.context.loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+  const idleDelay = [...page.timers.values()][0].delay;
+  await page.tick();
+  const activeDelay = [...page.timers.values()][0].delay;
+  assert.ok(activeDelay < idleDelay);
+  assert.deepEqual(page.requests, ["/progress", "/progress"]);
+  page.context.document.hidden = true;
+  await page.tick();
+  assert.equal(page.requests.length, 2);
+  assert.equal(page.timers.size, 0);
+});
+
+test("polling reconnects after downtime and then shows live progress again", async () => {
+  const page = versionPolling([new Error("offline"), { job: { id: "job", status: "running" } }]);
+  await page.context.loadMobileUpdates({ refreshTargets: false, progressOnly: true });
+  assert.match(page.status.textContent, /重连/);
+  await page.tick();
+  assert.equal(page.status.textContent, "");
+  assert.equal(page.timers.size, 1);
+});
