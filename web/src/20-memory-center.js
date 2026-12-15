@@ -1730,7 +1730,7 @@ document.querySelector("#newLibraryMemory")?.classList.add("hidden");
 
 const mind = createMindUI({
   api: API, headers: auth, formatTime: formatMemoryTime,
-  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage,
+  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(),
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{query:e.currentTarget.elements.query.value.trim()});});

@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="15193976557448213437">
+  <meta name="sienna-frontend" content="17965381675394194043">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=15193976557448213437">
+  <link rel="manifest" href="manifest.webmanifest?v=17965381675394194043">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=15193976557448213437">
-  <script src="workroom-navigation.js?v=15193976557448213437"></script>
-  <link rel="stylesheet" href="app.css?v=15193976557448213437">
+  <link rel="stylesheet" href="workroom-navigation.css?v=17965381675394194043">
+  <script src="workroom-navigation.js?v=17965381675394194043"></script>
+  <link rel="stylesheet" href="app.css?v=17965381675394194043">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -520,26 +520,26 @@
         </section>
         <section class="memory-panel hidden organizer-workspace" data-memory-page="organizer">
           <form id="conversationOrganizerForm" autocomplete="off">
-            <label>当前会话 <select name="conversation" disabled></select></label>
+            <label class="organizer-session">当前会话 <select name="conversation" disabled></select></label>
             <div class="organizer-focus">
               <strong>待整理内容</strong>
               <p id="conversationOrganizerProgressText" class="muted" role="status"></p>
               <progress id="conversationOrganizerProgress" max="8000" value="0" aria-label="待整理 Token 进度"></progress>
-              <fieldset disabled>
-                <button class="primary-button organizer-run" type="button" name="run">立即整理一批</button>
-                <p class="muted" role="status" id="conversationOrganizerStatus"></p>
-                <details class="organizer-fold">
-                  <summary>会话整理要求</summary>
-                  <label>会话整理要求 <textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
-                  <button class="secondary-button" type="submit">保存要求</button>
-                </details>
-                <details class="organizer-fold">
-                  <summary>整理记录</summary>
-                  <button class="secondary-button" type="button" name="refresh">刷新记录</button>
-                  <ul id="memoryOrganizerRuns"></ul>
-                </details>
-              </fieldset>
             </div>
+            <fieldset disabled>
+              <button class="primary-button organizer-run" type="button" name="run">立即整理一批</button>
+              <p class="muted" role="status" id="conversationOrganizerStatus"></p>
+              <details class="organizer-fold">
+                <summary>会话整理要求</summary>
+                <label><span class="visually-hidden">会话整理要求</span><textarea name="instructions" maxlength="2000" rows="3"></textarea></label>
+                <button class="secondary-button" type="submit">保存要求</button>
+              </details>
+              <details class="organizer-fold">
+                <summary>整理记录</summary>
+                <button class="secondary-button" type="button" name="refresh">刷新记录</button>
+                <ul id="memoryOrganizerRuns"></ul>
+              </details>
+            </fieldset>
           </form>
           <details class="organizer-fold">
             <summary>整理设置</summary>
@@ -1008,8 +1008,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=15193976557448213437" defer></script>
-  <script src="caramel-home.js?v=15193976557448213437" defer></script>
-  <script type="module" src="app.js?v=15193976557448213437"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=17965381675394194043" defer></script>
+  <script src="caramel-home.js?v=17965381675394194043" defer></script>
+  <script type="module" src="app.js?v=17965381675394194043"></script>
 </body>
 </html>

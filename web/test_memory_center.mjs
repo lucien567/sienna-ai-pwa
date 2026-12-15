@@ -637,9 +637,10 @@ test("chat and memory model controls offer only the corresponding types", () => 
   }
 });
 
-test("the regulator loads persisted settings and sends the edited drive value", async () => {
+test("the regulator and action editor save their own parameters and preserve the action switch", async () => {
   class Element {
-    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; }
+    constructor(tag) { this.tag = tag; this.children = []; this.handlers = {}; this.dataset = {}; }
+    get childElementCount() { return this.children.length; }
     setAttribute(name, value) { this[name] = value; }
     append(...children) { this.children.push(...children); }
     replaceChildren(...children) { this.children = children; }
@@ -652,15 +653,18 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   }
 
   const root = new Element("main");
+  const actionRoot = new Element("main");
   let stored = { drives: { reflection: { enabled: true, initial: 0.3 } } };
   const writes = [];
   const dreamRequests = [];
   const follow = { model_provider: "follow", profile_id: "", model: "" };
-  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 }, "inner-actions": { daily_limit: 24, ...follow } };
+  const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 },
+    "inner-actions": { enabled: true, daily_limit: 24, hooks: [{ id: "first", enabled: true }], ...follow } };
+  let actionSettings = { ...defaults["inner-actions"] };
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
-      querySelector: selector => selector === "#mindSettings" ? root : null,
+      querySelector: selector => ({ "#mindSettings": root, "#mindActions": actionRoot })[selector],
     },
     fetch: async (url, request) => {
       if (url === "/relay/app/memory-center/dreams/generate") {
@@ -668,6 +672,20 @@ test("the regulator loads persisted settings and sends the edited drive value", 
         return { ok: true, json: async () => ({ status: "succeeded" }) };
       }
       const section = url.split("/").at(-1);
+      if (section === "actions" || section.startsWith("actions?")) {
+        return { ok: true, json: async () => ({
+          quota: { used: 2, limit: actionSettings.daily_limit, resets_at: "明天" },
+          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" }],
+        }) };
+      }
+      if (section === "inner-actions") {
+        if (request.method === "PUT") {
+          const settings = JSON.parse(request.body);
+          writes.push({ section, settings });
+          actionSettings = { ...actionSettings, ...settings };
+        }
+        return { ok: true, json: async () => ({ settings: actionSettings, defaults: defaults[section] }) };
+      }
       if (section in defaults) {
         const settings = request.method === "PUT" ? JSON.parse(request.body) : { ...defaults[section] };
         if (request.method === "PUT") writes.push({ section, settings });
@@ -687,7 +705,7 @@ test("the regulator loads persisted settings and sends the edited drive value", 
     },
   });
   const mind = vm.runInContext(mindSource.replace("export function", "function") +
-    `\ncreateMindUI({api: "/relay", headers: () => ({}), refreshModelPickerSettings: async () => {},
+    `\ncreateMindUI({api: "/relay", headers: () => ({}), formatTime: String, refreshModelPickerSettings: async () => {},
       renderTextModelSelect: (field, data, label) => { field.value = data.model_provider; field.followLabel = label; },
       textModelSelection: JSON.parse})`, context);
   await mind.settingsPage();
@@ -704,8 +722,8 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
   await mind.settingsPage();
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
-  const click = async label => {
-    const button = root.querySelectorAll("button").find(button => button.textContent === label);
+  const click = async (label, container = root) => {
+    const button = container.querySelectorAll("button").find(button => button.textContent === label);
     assert.ok(button, label);
     await button.handlers.click({ currentTarget: button });
   };
@@ -721,7 +739,7 @@ test("the regulator loads persisted settings and sends the edited drive value", 
   checkActions(false);
   await click("恢复默认");
   assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
-  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"], ["Hook 与行动", "inner-actions"]]) {
+  for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
     checkActions(section === "dreams");
@@ -730,19 +748,51 @@ test("the regulator loads persisted settings and sends the edited drive value", 
       assert.deepEqual(dreamRequests, ["POST"]);
       assert.ok(root.querySelectorAll("p").some(node => node.textContent === "梦境已保存"));
     }
-    if (section === "inner-actions") {
-      const picker = root.querySelectorAll("select")[0];
-      assert.equal(picker.value, "follow");
-      assert.equal(picker.followLabel, "跟随聊天模型");
-      const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
-      picker.value = JSON.stringify(selection);
-      picker.handlers.change();
-      await click("保存配置");
-      assert.deepEqual(writes.at(-1), { section, settings: { daily_limit: 24, ...selection } });
-    }
     await click("恢复默认");
     assert.deepEqual(writes.at(-1), { section, settings: defaults[section] });
   }
+  assert.ok(!root.querySelectorAll("button").some(button => button.textContent === "Hook 与行动"));
+
+  stored.actions = { write: { label: "写随记", satisfy: { reflection: 0.7 } }, read: { label: "阅读", satisfy: { reflection: 0.9 } } };
+  await click("情绪与驱力");
+  const feedback = root.querySelectorAll("select").find(select => select.children.some(option => option.value === "read"));
+  assert.equal(feedback.value, "write");
+  feedback.value = "read";
+  feedback.handlers.change();
+  const feedbackSection = root.querySelectorAll("details").find(node => node.dataset.group === "actions");
+  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.type === "number");
+  assert.equal(feedbackValue.value, 0.9);
+
+  await mind.actions();
+  const day = actionRoot.querySelectorAll("details").find(node => node.className === "mind-action-day");
+  assert.equal(day.open, true);
+  assert.ok(day.querySelectorAll("button").some(button => button.textContent === "取消意图"));
+  await click("详细设置", actionRoot);
+  const picker = actionRoot.querySelectorAll("select")[0];
+  assert.equal(picker.value, "follow");
+  assert.equal(picker.followLabel, "跟随聊天模型");
+  const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
+  picker.value = JSON.stringify(selection);
+  picker.handlers.change();
+  const toggles = actionRoot.querySelectorAll("input").filter(input => input.type === "checkbox");
+  assert.equal(toggles.length, 2);
+  const total = toggles.find(input => input["aria-label"] === "自主行动总开关");
+  total.checked = false;
+  await total.handlers.change();
+  assert.equal(actionSettings.enabled, false);
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
+  await click("保存配置", actionRoot);
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: {
+    daily_limit: 24, hooks: defaults["inner-actions"].hooks, ...selection,
+  } });
+  assert.equal(actionSettings.enabled, false);
+  assert.equal(total.checked, false);
+  await click("恢复默认", actionRoot);
+  assert.equal(Object.hasOwn(writes.at(-1).settings, "enabled"), false);
+  assert.equal(actionSettings.enabled, false);
+  assert.equal(actionSettings.model_provider, "follow");
+  await click("运行记录", actionRoot);
+  assert.equal(actionRoot.querySelectorAll("section").find(node => node.className === "mind-action-journal").hidden, false);
 });
 
 

@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "15193976557448213437";
-import { createSummaryUi } from "./summary-ui.js?v=15193976557448213437";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15193976557448213437";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=15193976557448213437";
-import { createReadingRoom } from "./reading.js?v=15193976557448213437";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15193976557448213437";
-import { createVoiceSettings } from "./voice-settings.js?v=15193976557448213437";
-import { installSelectSheet } from "./select-sheet.js?v=15193976557448213437";
+const FRONTEND_BUILD = "17965381675394194043";
+import { createSummaryUi } from "./summary-ui.js?v=17965381675394194043";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17965381675394194043";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17965381675394194043";
+import { createReadingRoom } from "./reading.js?v=17965381675394194043";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17965381675394194043";
+import { createVoiceSettings } from "./voice-settings.js?v=17965381675394194043";
+import { installSelectSheet } from "./select-sheet.js?v=17965381675394194043";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -565,7 +565,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=15193976557448213437";
+import { createMindUI } from "./mind-ui.js?v=17965381675394194043";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2297,7 +2297,7 @@ document.querySelector("#newLibraryMemory")?.classList.add("hidden");
 
 const mind = createMindUI({
   api: API, headers: auth, formatTime: formatMemoryTime,
-  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(), openPage: showMemoryPage,
+  openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(),
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{query:e.currentTarget.elements.query.value.trim()});});
