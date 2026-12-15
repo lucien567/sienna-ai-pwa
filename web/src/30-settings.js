@@ -1441,9 +1441,6 @@ function renderVersionTask(kind, title, task, superseded = false) {
   const signature = JSON.stringify([title, task, failureVisible]);
   if (panel.dataset.signature === signature) return current;
   panel.dataset.signature = signature;
-  if (state && !current && task.id === panel.dataset.taskId && currentVersionStates.has(panel.dataset.status)) {
-    document.getElementById("versionHistory").open = true;
-  }
   if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state
       || panel.dataset.failureVisible !== String(failureVisible)) {
     panel.open = current || failureVisible;

@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "12925504884329430515";
-import { createSummaryUi } from "./summary-ui.js?v=12925504884329430515";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12925504884329430515";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=12925504884329430515";
-import { createReadingRoom } from "./reading.js?v=12925504884329430515";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12925504884329430515";
-import { createVoiceSettings } from "./voice-settings.js?v=12925504884329430515";
-import { installSelectSheet } from "./select-sheet.js?v=12925504884329430515";
+const FRONTEND_BUILD = "449367602686494396";
+import { createSummaryUi } from "./summary-ui.js?v=449367602686494396";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=449367602686494396";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=449367602686494396";
+import { createReadingRoom } from "./reading.js?v=449367602686494396";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=449367602686494396";
+import { createVoiceSettings } from "./voice-settings.js?v=449367602686494396";
+import { installSelectSheet } from "./select-sheet.js?v=449367602686494396";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -489,7 +489,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=12925504884329430515";
+import { createMindUI } from "./mind-ui.js?v=449367602686494396";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -3632,9 +3632,6 @@ function renderVersionTask(kind, title, task, superseded = false) {
   const signature = JSON.stringify([title, task, failureVisible]);
   if (panel.dataset.signature === signature) return current;
   panel.dataset.signature = signature;
-  if (state && !current && task.id === panel.dataset.taskId && currentVersionStates.has(panel.dataset.status)) {
-    document.getElementById("versionHistory").open = true;
-  }
   if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state
       || panel.dataset.failureVisible !== String(failureVisible)) {
     panel.open = current || failureVisible;

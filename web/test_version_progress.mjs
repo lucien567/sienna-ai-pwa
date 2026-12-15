@@ -142,9 +142,15 @@ test("running and unresolved tasks stay in current progress and terminal results
   page.render({ job: { id: "deploy", status: "completed" }, update: { id: "update", status: "completed" } });
   assert.equal(page.get("versionProgressEmpty").hidden, false);
   assert.equal(page.get("deployProgress").parentElement, history);
-  assert.equal(page.get("versionHistory").open, true);
+  assert.equal(page.get("versionHistory").open, false);
   assert.equal(page.get("mainUpdateProgress").parentElement, history);
   assert.equal(page.get("#mainUpdateStatus").textContent, "");
+
+  page.get("versionHistory").open = true;
+  page.render({ job: { id: "retry", status: "running" } });
+  page.render({ job: { id: "retry", status: "failed" } });
+  assert.equal(page.get("versionHistory").open, true);
+  assert.equal(page.get("deployProgress").parentElement, history);
 });
 
 test("a running task summary follows each reported phase even with details collapsed", () => {
