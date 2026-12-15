@@ -21,7 +21,14 @@ function versionPage(storage = new Map()) {
       },
       replaceChildren(...children) { this.children = children; },
       prepend(child) { this.children.unshift(child); },
-      append(child) { this.children.push(child); },
+      append(child) {
+        if (child.parentElement) {
+          const siblings = child.parentElement.children;
+          siblings.splice(siblings.indexOf(child), 1);
+        }
+        this.children.push(child);
+        child.parentElement = this;
+      },
     };
   }
   function get(id) {
@@ -46,11 +53,13 @@ test("dismissing one failure survives reload and a new failure still appears", (
   const close = page.get("deployProgress").querySelector(".version-dismiss");
   assert.equal(typeof close.onclick, "function");
   close.onclick();
-  assert.equal(page.get("deployProgress").hidden, true);
+  assert.equal(page.get("deployProgress").open, false);
+  assert.equal(page.get("deployProgress").hidden, false);
 
   const reloaded = versionPage(page.storage);
   reloaded.render(failure);
-  assert.equal(reloaded.get("deployProgress").hidden, true);
+  assert.equal(reloaded.get("deployProgress").open, false);
+  assert.equal(reloaded.get("deployProgress").hidden, false);
   reloaded.render({ job: { id: "new", status: "failed" } });
   assert.equal(reloaded.get("deployProgress").hidden, false);
   assert.equal(reloaded.get("deployProgress").open, true);
@@ -60,10 +69,14 @@ test("the main update stops reporting its old failure once the corresponding ret
   const page = versionPage();
   const update = { id: "main-attempt", status: "failed", phase: "sync", message: "旧错误" };
   page.render({ update, operations: { sync: { update_id: update.id, status: "failed" } } });
-  assert.match(page.get("#mainUpdateStatus").textContent, /旧错误/);
+  assert.equal(page.get("mainUpdateProgress").open, true);
+  assert.match(page.get("mainUpdateProgress").querySelector("ol").children[0].textContent, /旧错误/);
   page.render({ update, operations: { sync: { status: "running" }, cleanup: { status: "completed" } } });
-  assert.match(page.get("#mainUpdateStatus").textContent, /旧错误/);
+  assert.equal(page.get("mainUpdateProgress").open, true);
+  assert.match(page.get("mainUpdateProgress").querySelector("ol").children[0].textContent, /旧错误/);
   page.render({ update, operations: { sync: { status: "completed" } } });
+  assert.equal(page.get("mainUpdateProgress").open, false);
+  assert.equal(page.get("syncProgress").dataset.status, "completed");
   assert.equal(page.get("#mainUpdateStatus").textContent, "");
 });
 
@@ -85,9 +98,10 @@ test("cancelling a cleanup review cannot clear an unfinished cleanup failure", (
   const page = versionPage();
   const update = { id: "update", status: "failed", phase: "clean", message: "清理未完成" };
   page.render({ update, operations: { cleanup: { status: "skipped", phase: "check" } } });
-  assert.match(page.get("#mainUpdateStatus").textContent, /清理未完成/);
+  assert.equal(page.get("mainUpdateProgress").open, true);
+  assert.match(page.get("mainUpdateProgress").querySelector("ol").children[0].textContent, /清理未完成/);
   page.render({ update, operations: { cleanup: { status: "completed", phase: "clean" } } });
-  assert.equal(page.get("#mainUpdateStatus").textContent, "");
+  assert.equal(page.get("mainUpdateProgress").open, false);
 });
 
 test("dismissing a failed main update also dismisses its failed step, while an unrelated failure remains", () => {
@@ -99,8 +113,36 @@ test("dismissing a failed main update also dismisses its failed step, while an u
       merge: { id: "merge", status: "failed" },
     },
   });
-  page.get("#dismissMainUpdate").onclick();
+  page.get("mainUpdateProgress").querySelector(".version-dismiss").onclick();
+  assert.equal(page.get("mainUpdateProgress").open, false);
+  assert.equal(page.get("syncProgress").open, false);
+  assert.equal(page.get("syncProgress").hidden, false);
+  assert.equal(page.get("mergeProgress").open, true);
+});
+
+test("running and unresolved tasks stay in current progress and terminal results move to history", () => {
+  const page = versionPage();
+  page.render({
+    job: { id: "deploy", status: "completed", manager_update: { status: "restarting" } },
+    operations: {
+      sync: { id: "sync", status: "completed" },
+      merge: { id: "merge", status: "interrupted" },
+      cleanup: { id: "cleanup", status: "confirm" },
+    },
+  });
+  const current = page.get("versionProgress");
+  const history = page.get("versionOperationHistory");
+  assert.equal(page.get("deployProgress").parentElement, current);
+  assert.equal(page.get("mergeProgress").parentElement, current);
+  assert.equal(page.get("cleanupProgress").parentElement, current);
+  assert.equal(page.get("syncProgress").parentElement, history);
+  assert.equal(page.get("versionProgressEmpty").hidden, true);
+  assert.equal(page.get("versionHistory").open, false);
+
+  page.render({ job: { id: "deploy", status: "completed" }, update: { id: "update", status: "completed" } });
+  assert.equal(page.get("versionProgressEmpty").hidden, false);
+  assert.equal(page.get("deployProgress").parentElement, history);
+  assert.equal(page.get("versionHistory").open, true);
+  assert.equal(page.get("mainUpdateProgress").parentElement, history);
   assert.equal(page.get("#mainUpdateStatus").textContent, "");
-  assert.equal(page.get("syncProgress").hidden, true);
-  assert.equal(page.get("mergeProgress").hidden, false);
 });

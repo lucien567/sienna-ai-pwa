@@ -1384,9 +1384,10 @@ function renderDeploymentStages(list, job) {
 
 const versionTaskLabels = {
   running: "进行中", completed: "完成", skipped: "已跳过", confirm: "待确认",
-  failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待",
+  failed: "失败", interrupted: "已中断", recovery_required: "需要恢复", waiting: "等待", cancelled: "已取消",
 };
 
+const currentVersionStates = new Set(["running", "confirm", "interrupted", "recovery_required", "waiting"]);
 const dismissedVersionFailures = new Map();
 const mainUpdateTasks = { deploy: "deploy", sync: "sync", plan: "cleanup", clean: "cleanup" };
 
@@ -1419,28 +1420,37 @@ function mainUpdateFailureSuperseded(update, job, operations) {
   return retry.update_id !== update.id;
 }
 
-function renderVersionTask(kind, title, task) {
+function renderVersionTask(kind, title, task, superseded = false) {
   const panel = document.getElementById(`${kind}Progress`);
   const state = deploymentInProgress(task) ? "running" : task?.status;
+  const current = currentVersionStates.has(state);
+  const parent = document.getElementById(current ? "versionProgress" : "versionOperationHistory");
+  if (panel.parentElement !== parent) parent.append(panel);
+  panel.hidden = !state;
   const update = versionProgress.update;
   const partOfFailedUpdate = update?.status === "failed" && mainUpdateTasks[update.phase] === kind
     && (kind === "deploy" ? task?.id === update.id : task?.update_id === update.id);
-  const failureId = state === "failed" ? (partOfFailedUpdate ? update.id : task.id) : null;
+  const failureId = state === "failed" && !superseded ? (partOfFailedUpdate ? update.id : task.id) : null;
   const dismiss = panel.querySelector(".version-dismiss");
-  const failureVisible = versionFailureVisible(partOfFailedUpdate ? "main-update" : kind, failureId, dismiss);
-  panel.hidden = Boolean(failureId && !failureVisible);
+  const failureKey = partOfFailedUpdate || kind === "mainUpdate" ? "main-update" : kind;
+  const failureVisible = versionFailureVisible(failureKey, failureId, dismiss);
   const list = panel.querySelector("ol");
   const rows = task?.branches || [];
   const count = rows.filter(branch => ["completed", "failed"].includes(branch.status)).length;
   const message = [task?.message, task?.manager_update?.message].filter(Boolean).join(" ");
-  const signature = JSON.stringify([title, task]);
-  if (panel.dataset.signature === signature) return;
+  const signature = JSON.stringify([title, task, failureVisible]);
+  if (panel.dataset.signature === signature) return current;
   panel.dataset.signature = signature;
-  if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state) {
-    panel.open = ["running", "confirm", "failed", "interrupted", "recovery_required"].includes(state);
+  if (state && !current && task.id === panel.dataset.taskId && currentVersionStates.has(panel.dataset.status)) {
+    document.getElementById("versionHistory").open = true;
+  }
+  if (panel.dataset.taskId !== task?.id || panel.dataset.status !== state
+      || panel.dataset.failureVisible !== String(failureVisible)) {
+    panel.open = current || failureVisible;
   }
   panel.dataset.taskId = task?.id || "";
   panel.dataset.status = state || "";
+  panel.dataset.failureVisible = String(failureVisible);
   panel.querySelector("summary").textContent = `${title} · ${versionTaskLabels[state] || "暂无任务"}${rows.length ? ` · ${count}/${rows.length} 个` : ""}`;
   renderDeploymentStages(list, task || {});
   if (message) {
@@ -1455,6 +1465,7 @@ function renderVersionTask(kind, title, task) {
     row.textContent = `${versionTaskLabels[branch.status]} · ${branch.name}${branch.message ? ` · ${branch.message}` : ""}`;
     list.append(row);
   }
+  return current;
 }
 
 function renderVersionProgress(data) {
@@ -1466,26 +1477,26 @@ function renderVersionProgress(data) {
     renderMobileTargets();
   }
   renderGitHubSync();
-  renderVersionTask("merge", "合并 PR", operations.merge);
   const deployTitle = job?.target?.kind === "pr" ? "试用部署"
     : job?.target?.kind === "rollback" ? "版本回退"
     : job?.target?.kind === "local" ? "本地部署" : "部署 main";
-  renderVersionTask("deploy", deployTitle, job);
-  renderVersionTask("sync", "同步工作区", operations.sync);
-  renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup);
+  const active = [
+    renderVersionTask("merge", "合并 PR", operations.merge),
+    renderVersionTask("deploy", deployTitle, job),
+    renderVersionTask("sync", "同步工作区", operations.sync),
+    renderVersionTask("cleanup", "清理分支", operations.cleanup || data.cleanup),
+  ].includes(true);
   const step = { deploy: "部署 main", sync: "同步工作区", plan: "核对分支", clean: "清理分支" };
-  const failureId = update?.status === "failed" && !mainUpdateFailureSuperseded(update, job, operations)
-    ? update.id : null;
-  const failureVisible = versionFailureVisible("main-update", failureId, document.querySelector("#dismissMainUpdate"));
-  document.querySelector("#mainUpdateStatus").textContent = ({
-    running: `一键更新正在进行 · ${step[update?.phase]}`,
-    confirm: "部署和同步已核验，请确认清理清单。",
-    completed: "一键更新完成。",
-    cancelled: "部署和同步已核验，已跳过清理。",
-    failed: failureVisible
-      ? `一键更新停在「${step[update.phase]}」。${update.message || ""}可用上方按钮单独重试。`
-      : "",
-  })[update?.status] || "";
+  const updating = currentVersionStates.has(update?.status);
+  document.getElementById("versionProgressEmpty").hidden = active || updating;
+  document.querySelector("#mainUpdateStatus").textContent = update?.status === "running"
+    ? `一键更新正在进行 · ${step[update.phase]}`
+    : update?.status === "confirm" ? "部署和同步已核验，请确认清理清单。" : "";
+  const historyMessage = update?.status === "failed"
+    ? `一键更新停在「${step[update.phase]}」。${update.message || ""}`
+    : update?.status === "cancelled" ? "部署和同步已核验，已跳过清理。" : update?.message;
+  renderVersionTask("mainUpdate", "一键更新", update && !updating ? { ...update, message: historyMessage } : null,
+    update?.status === "failed" && mainUpdateFailureSuperseded(update, job, operations));
   syncVersionActions();
 }
 

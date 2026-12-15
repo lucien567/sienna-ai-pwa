@@ -3,15 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="5052476758790771461">
+  <meta name="sienna-frontend" content="18297232787257721891">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=5052476758790771461">
+  <link rel="manifest" href="manifest.webmanifest?v=18297232787257721891">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="app.css?v=5052476758790771461">
+  <link rel="stylesheet" href="app.css?v=18297232787257721891">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -154,22 +154,20 @@
             </div>
           </section>
           <section class="version-card version-controls" aria-labelledby="versionProgressTitle">
-            <h2 id="versionProgressTitle">运行进度</h2>
+            <h2 id="versionProgressTitle">当前运行进度</h2>
             <p id="updateStatus" class="version-note version-status" role="status"></p>
-            <div class="version-notice-actions">
-              <p id="mainUpdateStatus" class="version-note version-status" role="status"></p>
-              <button id="dismissMainUpdate" class="version-dismiss" type="button" hidden>关闭失败提示</button>
-            </div>
+            <p id="mainUpdateStatus" class="version-note version-status" role="status"></p>
             <div id="mainCleanupDecision" class="version-actions" hidden>
               <button id="reviewMainCleanup" type="button">查看清理清单</button>
               <button id="cancelMainCleanup" type="button">跳过清理</button>
             </div>
             <div id="versionProgress">
-              <details id="mergeProgress" class="version-category"><summary>合并 PR · 暂无任务</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
-              <details id="deployProgress" class="version-category"><summary>部署 main · 暂无任务</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
-              <details id="syncProgress" class="version-category"><summary>同步工作区 · 暂无任务</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
-              <details id="cleanupProgress" class="version-category"><summary>清理分支 · 暂无任务</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="mergeProgress" class="version-category" hidden><summary>合并 PR</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="deployProgress" class="version-category" hidden><summary>部署 main</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="syncProgress" class="version-category" hidden><summary>同步工作区</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              <details id="cleanupProgress" class="version-category" hidden><summary>清理分支</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
             </div>
+            <p id="versionProgressEmpty" class="version-note" hidden>当前没有正在进行或待处理的任务。</p>
           </section>
           <dialog id="cleanupConfirm" class="version-card" aria-labelledby="cleanupConfirmTitle">
             <h2 id="cleanupConfirmTitle">确认清理已合并分支</h2>
@@ -184,9 +182,15 @@
               <summary><span>历史备份</span><span id="versionBackupCount" class="version-note"></span></summary>
               <div id="rollbackBackups" class="settings-list"></div>
             </details>
-            <details class="version-category">
-              <summary><span>部署记录</span><span></span></summary>
-              <div id="deploymentHistory" class="settings-list"></div>
+            <details class="version-category" id="versionHistory">
+              <summary><span>历史操作记录</span></summary>
+              <div id="versionOperationHistory">
+                <details id="mainUpdateProgress" class="version-category" hidden><summary>一键更新</summary><button class="version-dismiss" type="button" hidden>关闭失败提示</button><ol class="deployment-stages"></ol></details>
+              </div>
+              <details class="version-category">
+                <summary><span>部署记录</span></summary>
+                <div id="deploymentHistory" class="settings-list"></div>
+              </details>
             </details>
           </div>
         </section>
@@ -975,8 +979,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=5052476758790771461" defer></script>
-  <script src="caramel-home.js?v=5052476758790771461" defer></script>
-  <script type="module" src="app.js?v=5052476758790771461"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=18297232787257721891" defer></script>
+  <script src="caramel-home.js?v=18297232787257721891" defer></script>
+  <script type="module" src="app.js?v=18297232787257721891"></script>
 </body>
 </html>
