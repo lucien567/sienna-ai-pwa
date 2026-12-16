@@ -65,3 +65,17 @@ test("bubble boundaries preserve Markdown blocks and whole-message mode", () => 
   assert.equal(chatMessageSegments(reference)[0].text, reference);
   assert.deepEqual(chatMessageSegments("```js\n甲\n```"), [{ type: "code", text: "```js\n甲\n```" }]);
 });
+
+test("angle-bracket kaomoji survive chat rendering and bubble splitting", () => {
+  for (const [face, escaped] of [
+    ["> ⤙ < ྀི", "&gt; ⤙ &lt; ྀི"],
+    ["> ︿ <", "&gt; ︿ &lt;"],
+    [">*_*<", "&gt;*_*&lt;"],
+  ]) {
+    assert.equal(chatMarkdownHtml(face), `<p>${escaped}</p>\n`);
+    assert.deepEqual(chatMessageSegments(`${face}\n\n> 引用 < 符号`).map(part => part.text), [
+      `${face}\n\n> 引用 < 符号`,
+    ]);
+  }
+  assert.match(chatMarkdownHtml("> 引用 < 符号"), /<blockquote>/);
+});

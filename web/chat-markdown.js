@@ -52,17 +52,27 @@ markdown.inline.ruler.before("escape", "chat_kaomoji", (state, silent) => {
   return true;
 });
 
+// Opposing angle brackets framing symbols can look like a blockquote marker.
+const angleKaomoji = /^>[ \t]*(?![<>\s])[\p{P}\p{S}\p{M}\p{Lm}][\p{P}\p{S}\p{M}\p{Lm} \t]*<[ \t]*(?:[\p{M}\p{Lm}]+[ \t]*)?$/u;
+
 markdown.block.ruler.before("blockquote", "chat_paragraph", (state, start, end, silent) => {
   if (state.sCount[start] - state.blkIndent >= 4) return false;
   const line = state.src.slice(state.bMarks[start] + state.tShift[start], state.eMarks[start]);
   const match = /^:(center|right)\[(.+)\][ \t]*$/.exec(line);
-  if (!match && line.trimEnd() !== ">_<") return false;
+  if (!match && !angleKaomoji.test(line)) return false;
   if (silent) return true;
   const open = state.push("paragraph_open", "p", 1);
-  if (match) open.attrSet("class", "chat-md-" + match[1]);
   const inline = state.push("inline", "", 0);
-  inline.content = match ? match[2] : ">_<";
   inline.children = [];
+  if (match) {
+    open.attrSet("class", "chat-md-" + match[1]);
+    inline.content = match[2];
+  } else {
+    open.map = [start, start + 1];
+    const face = new state.Token("text", "", 0);
+    face.content = line;
+    inline.children.push(face);
+  }
   state.push("paragraph_close", "p", -1);
   state.line = start + 1;
   return true;
