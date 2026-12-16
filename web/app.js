@@ -1,11 +1,11 @@
-const FRONTEND_BUILD = "17843423758629363620";
-import { createSummaryUi } from "./summary-ui.js?v=17843423758629363620";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17843423758629363620";
-import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=17843423758629363620";
-import { createReadingRoom } from "./reading.js?v=17843423758629363620";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17843423758629363620";
-import { createVoiceSettings } from "./voice-settings.js?v=17843423758629363620";
-import { installSelectSheet } from "./select-sheet.js?v=17843423758629363620";
+const FRONTEND_BUILD = "6247199440708444449";
+import { createSummaryUi } from "./summary-ui.js?v=6247199440708444449";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=6247199440708444449";
+import { renderMarkdown, chatMessageSegments } from "./markdown.js?v=6247199440708444449";
+import { createReadingRoom } from "./reading.js?v=6247199440708444449";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6247199440708444449";
+import { createVoiceSettings } from "./voice-settings.js?v=6247199440708444449";
+import { installSelectSheet } from "./select-sheet.js?v=6247199440708444449";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -569,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17843423758629363620";
+import { createMindUI } from "./mind-ui.js?v=6247199440708444449";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -7304,6 +7304,7 @@ input.addEventListener("keydown", event => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) updateHomeTime();
   if (app.classList.contains("hidden")) return;
   if (document.hidden) stream?.close();
   else history().then(connectStream).catch(() => status.textContent = "暂时离线");
