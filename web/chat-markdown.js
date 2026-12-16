@@ -41,7 +41,7 @@ markdown.inline.ruler.before("text", "chat_style", (state, silent) => {
 });
 
 // Protect familiar kaomoji whose arms or surrounding stars are Markdown delimiters.
-const kaomoji = /\\(?:_\([^()\s]{1,12}\)_\/|\((?=[^()\s]*[\^≧≦▽ω‿﹏°•￣])[^()\s]{1,18}\)\/)|\*(?=[^*()（）\s]*[\^´｀≧≦∀▽ω‿﹏°•￣｡])[^*()（）\s]{1,18}\*(?=[)）])/y;
+const kaomoji = /\\(?:_\([\p{Zs}\t]*[^()\s][^()\r\n\u2028\u2029]{0,17}\)_\/|\((?=[^()\r\n\u2028\u2029]*[\^≧≦▽ω‿﹏°•￣\p{M}])[^()\r\n\u2028\u2029]{1,18}\)\/)|\*(?:(?=[^*()（）\s]*[\^´｀≧≦∀▽ω‿﹏°•￣｡])[^*()（）\s]{1,18}|(?=[^*()（）\n]*[\p{S}\p{M}])(?:(?![*()（）])[\p{P}\p{S}\p{M}\p{Lm}\p{Zs}\t]){1,18})\*(?=[)）])/uy;
 markdown.inline.ruler.before("escape", "chat_kaomoji", (state, silent) => {
   kaomoji.lastIndex = state.pos;
   const match = kaomoji.exec(state.src);
@@ -53,7 +53,7 @@ markdown.inline.ruler.before("escape", "chat_kaomoji", (state, silent) => {
 });
 
 // Opposing angle brackets framing symbols can look like a blockquote marker.
-const angleKaomoji = /^>[ \t]*(?![<>\s])[\p{P}\p{S}\p{M}\p{Lm}][\p{P}\p{S}\p{M}\p{Lm} \t]*<[ \t]*(?:[\p{M}\p{Lm}]+[ \t]*)?$/u;
+const angleKaomoji = /^>[\p{Zs}\t]*(?![<>])[\p{P}\p{S}\p{M}\p{Lm}][\p{P}\p{S}\p{M}\p{Lm}\p{Zs}\t]*<[\p{Zs}\t]*(?:[\p{M}\p{Lm}]+[\p{Zs}\t]*)?$/u;
 
 markdown.block.ruler.before("blockquote", "chat_paragraph", (state, start, end, silent) => {
   if (state.sCount[start] - state.blkIndent >= 4) return false;

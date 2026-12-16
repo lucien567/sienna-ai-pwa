@@ -69,6 +69,7 @@ test("bubble boundaries preserve Markdown blocks and whole-message mode", () => 
 test("angle-bracket kaomoji survive chat rendering and bubble splitting", () => {
   for (const [face, escaped] of [
     ["> ⤙ < ྀི", "&gt; ⤙ &lt; ྀི"],
+    [">　•́　<　ྀི", "&gt;　•́　&lt;　ྀི"],
     ["> ︿ <", "&gt; ︿ &lt;"],
     [">*_*<", "&gt;*_*&lt;"],
   ]) {
@@ -78,4 +79,18 @@ test("angle-bracket kaomoji survive chat rendering and bubble splitting", () => 
     ]);
   }
   assert.match(chatMarkdownHtml("> 引用 < 符号"), /<blockquote>/);
+});
+
+test("inline kaomoji with spaces and combining marks coexist with standard Markdown", () => {
+  for (const face of [
+    String.raw`¯\_( ツ )_/¯`,
+    String.raw`\( •́‿•̀ )/`,
+    "（*｡•́ ︿ •̀｡*）",
+  ]) {
+    assert.equal(
+      chatMarkdownHtml(`**你好** ${face} [链接](https://example.com)`),
+      `<p><strong>你好</strong> ${face} <a href="https://example.com" target="_blank" rel="noopener noreferrer">链接</a></p>\n`,
+    );
+  }
+  assert.equal(chatMarkdownHtml("(*真的 强调*)"), "<p>(<em>真的 强调</em>)</p>\n");
 });
