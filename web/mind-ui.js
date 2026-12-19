@@ -260,7 +260,7 @@ export function createMindUI({
  }
  function actionFooter(message){const d=el("details","mind-action-footer");d.append(el("summary","","Action"));d.addEventListener("toggle",async()=>{if(!d.open||d.dataset.loaded)return;try{const r=await center("actions/reply/"+message.id);d.querySelectorAll("p").forEach(x=>x.remove());for(const x of r.items)d.append(el("p","mind-caption",receiptText(x)));if(r.items.length)d.dataset.loaded="1";else d.append(el("p","mind-caption","暂无已记录的操作"));}catch(e){d.append(el("p","mind-caption",e.message));}});return d;}
  function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
- function edit(obj, key, path, render, group) {
+ function edit(obj, key, path, render, numericDrafts, group) {
   const value = obj[key], parent = path.at(-1), name = label(key);
   if (Array.isArray(value)) {
    const area = group || el("details", "mind-config-section");
@@ -270,7 +270,7 @@ export function createMindUI({
     value.forEach((rule, index) => {
      const row = el("details", "mind-config-section");
      row.append(el("summary", "", rule.id || "Hook " + (index + 1)));
-     for (const field of Object.keys(rule)) row.append(edit(rule, field, [...path, key], render));
+     for (const field of Object.keys(rule)) row.append(edit(rule, field, [...path, key], render, numericDrafts));
      row.append(button("移除规则", () => { value.splice(index, 1); render(); }, "secondary-button mind-setting-remove"));
      area.append(row);
     });
@@ -314,10 +314,10 @@ export function createMindUI({
    }
    for (const id of actionPicker && keys.length ? [feedbackAction] : keys) {
     if (actionPicker) {
-     edit(value, id, [...path, key], render, area);
+     edit(value, id, [...path, key], render, numericDrafts, area);
      continue;
     }
-    const child = edit(value, id, [...path, key], render);
+    const child = edit(value, id, [...path, key], render, numericDrafts);
     if (links && !rootMap) {
      const row = el("div", "mind-setting-link");
      const remove = button("解除", () => { delete value[id]; render(); }, "secondary-button mind-setting-remove");
@@ -383,14 +383,26 @@ export function createMindUI({
    }
   }), HELP[key]);
   const input = el("input");
-  input.type = typeof value === "boolean" ? "checkbox" : typeof value === "number" ? "number" : key === "color" ? "color" : "text";
-  if (input.type === "number") { input.step = "any"; input.autocomplete = "off"; }
-  if (input.type === "checkbox") {
+  input.type = typeof value === "boolean" ? "checkbox" : key === "color" ? "color" : "text";
+  if (typeof value === "number") {
+   // Keep the native text editor and decimal keyboard usable through an empty
+   // value or an unfinished negative/decimal number. The config stays numeric.
+   input.inputMode = "decimal";
+   input.autocomplete = "off";
+   input.dataset.numeric = "";
+   if (!numericDrafts.has(obj)) numericDrafts.set(obj, new Map());
+   const drafts = numericDrafts.get(obj);
+   input.value = drafts.get(key) ?? String(value);
+   input.addEventListener("input", () => drafts.set(key, input.value));
+  } else if (input.type === "checkbox") {
    input.checked = value;
    input.className = "pill-switch";
    input.setAttribute("role", "switch");
-  } else input.value = value ?? "";
-  input.addEventListener("input", () => obj[key] = input.type === "checkbox" ? input.checked : input.type === "number" ? Number(input.value) : input.value);
+   input.addEventListener("input", () => obj[key] = input.checked);
+  } else {
+   input.value = value ?? "";
+   input.addEventListener("input", () => obj[key] = input.value);
+  }
   return field(name, input, HELP[key]);
  }
 
@@ -424,7 +436,7 @@ export function createMindUI({
   ],
  };
 
- function renderSettingsGroups(area, selected, data, render) {
+ function renderSettingsGroups(area, selected, data, render, numericDrafts) {
   const groups = settingsGroups[selected];
   const known = new Set(groups.flatMap(([, , keys]) => keys));
   const extra = Object.keys(data).filter(key => !known.has(key));
@@ -445,8 +457,8 @@ export function createMindUI({
    for (const key of fields) {
     if (hookModel && modelKeys.includes(key)) continue;
     if (Array.isArray(data[key]) || key === "drives" || key === "moods" || key === "actions") {
-     edit(data, key, [], render, group);
-    } else group.append(edit(data, key, [], render));
+     edit(data, key, [], render, numericDrafts, group);
+    } else group.append(edit(data, key, [], render, numericDrafts));
    }
    area.append(group);
   }
@@ -465,6 +477,7 @@ export function createMindUI({
    await loadRegistry();
    const result = initial ?? await settings(selected);
    let data = editableSettings(selected, result.settings), notice = "";
+   let numericDrafts = new WeakMap();
    if (selected === "inner-actions") {
     try { await refreshModelPickerSettings(); }
     catch (error) { notice = "模型列表读取失败：" + error.message; }
@@ -475,20 +488,34 @@ export function createMindUI({
     if (selected === "drives") registry = data;
     area.replaceChildren();
     if (selected === "dreams") area.append(el("p", "mind-caption", "每天最多自动尝试一次。可手动生成梦境。"));
-    renderSettingsGroups(area, selected, data, render);
+    renderSettingsGroups(area, selected, data, render, numericDrafts);
     const status = el("p", "mind-caption", notice);
     status.setAttribute("role", "status");
     const row = el("div", "mind-settings-actions");
     async function persist(reset) {
      for (const control of row.children) control.disabled = true;
      try {
+      const payload = reset ? (selected === "drives" ? undefined : editableSettings(selected, result.defaults)) : JSON.parse(JSON.stringify(data, function(key, value) {
+       const raw = numericDrafts.get(this)?.get(key);
+       if (raw === undefined) return value;
+       const text = raw.trim(), number = Number(text);
+       if (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(text) || !Number.isFinite(number)) {
+        throw Error(label(key) + "：请输入有效数字");
+       }
+       return number;
+      }));
       const response = reset && selected === "drives" ? await settings("drives/reset", "POST")
-       : await settings(selected, "PUT", reset ? editableSettings(selected, result.defaults) : data);
+       : await settings(selected, "PUT", payload);
       data = editableSettings(selected, response.settings);
+      numericDrafts = new WeakMap();
       notice = reset ? "已恢复默认" : "已保存";
       if (isCurrent()) void onSaved?.();
-     } catch (error) { notice = error.message; }
-     render();
+      render();
+     } catch (error) {
+      notice = error.message;
+      status.textContent = notice;
+      for (const control of row.children) control.disabled = false;
+     }
     }
     const save = button("保存配置", () => persist(false), "secondary-button mind-settings-save");
     const reload = button("重新读取", () => settingsEditor(area, selected, isCurrent, { onSaved }), "secondary-button mind-settings-reload");

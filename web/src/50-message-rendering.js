@@ -240,7 +240,7 @@ function regenerateReply(message, sourceMessage, button) {
   });
 }
 
-async function resendHistoricalMessage(message, text = message?.text || "") {
+async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null) {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
     { headers: auth() },
@@ -271,8 +271,10 @@ async function resendHistoricalMessage(message, text = message?.text || "") {
     throw new Error(result?.error || "历史消息重发失败");
   }
   clearEditMode();
-  input.value = "";
-  resizeComposer();
+  if (submittedDraft !== null && input.value === submittedDraft && !composerComposing) {
+    input.value = "";
+    resizeComposer();
+  }
   await loadConversation();
   const hasReply = [...messageCache.values()].some(({ message: item }) =>
     item.from === "ai" && item.meta?.reply_to_message_id === result.id,

@@ -3236,7 +3236,7 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #memoryView .mind-settings-editor label.mind-field {
   display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.15fr); gap:4px 8px; padding:5px 0;
 }
-#memoryView .mind-settings-editor label.mind-field:has(> input[type="number"]) {
+#memoryView .mind-settings-editor label.mind-field:has(> input[data-numeric]) {
   grid-template-columns:minmax(0,1fr) minmax(0,5.2rem);
 }
 #memoryView .mind-settings-editor label.mind-field:has(> input.pill-switch) { grid-template-columns:minmax(0,1fr) auto; }

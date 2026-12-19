@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "1932874496607493455";
-import { createSummaryUi } from "./summary-ui.js?v=1932874496607493455";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1932874496607493455";
-import { renderMarkdown } from "./markdown.js?v=1932874496607493455";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=1932874496607493455";
-import { createReadingRoom } from "./reading.js?v=1932874496607493455";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1932874496607493455";
-import { createVoiceSettings } from "./voice-settings.js?v=1932874496607493455";
-import { installSelectSheet } from "./select-sheet.js?v=1932874496607493455";
+const FRONTEND_BUILD = "15912352816739994151";
+import { createSummaryUi } from "./summary-ui.js?v=15912352816739994151";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15912352816739994151";
+import { renderMarkdown } from "./markdown.js?v=15912352816739994151";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=15912352816739994151";
+import { createReadingRoom } from "./reading.js?v=15912352816739994151";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15912352816739994151";
+import { createVoiceSettings } from "./voice-settings.js?v=15912352816739994151";
+import { installSelectSheet } from "./select-sheet.js?v=15912352816739994151";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=1932874496607493455";
+import { createMindUI } from "./mind-ui.js?v=15912352816739994151";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -5986,7 +5986,7 @@ function regenerateReply(message, sourceMessage, button) {
   });
 }
 
-async function resendHistoricalMessage(message, text = message?.text || "") {
+async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null) {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
     { headers: auth() },
@@ -6017,8 +6017,10 @@ async function resendHistoricalMessage(message, text = message?.text || "") {
     throw new Error(result?.error || "历史消息重发失败");
   }
   clearEditMode();
-  input.value = "";
-  resizeComposer();
+  if (submittedDraft !== null && input.value === submittedDraft && !composerComposing) {
+    input.value = "";
+    resizeComposer();
+  }
   await loadConversation();
   const hasReply = [...messageCache.values()].some(({ message: item }) =>
     item.from === "ai" && item.meta?.reply_to_message_id === result.id,
@@ -7223,9 +7225,25 @@ function mountHomeMusicBox(home){
   updatePhase();applyMode();
   return {stop,destroy(){stop();observer.disconnect();document.removeEventListener("visibilitychange",visibility);window.removeEventListener("pagehide",stop);box.remove();toggle.remove();windowEl.hidden=false}};
 }
+let composerSubmitting = false;
+let composerComposing = false;
+let failedComposerDraft = "";
+
+function restoreFailedComposerDraft() {
+  if (composerComposing || !failedComposerDraft) return;
+  const current = input.value;
+  const prefix = failedComposerDraft + (current ? "\n" : "");
+  const start = input.selectionStart, end = input.selectionEnd;
+  input.value = prefix + current;
+  failedComposerDraft = "";
+  input.setSelectionRange(prefix.length + start, prefix.length + end);
+  resizeComposer();
+}
+
 document.querySelector("#composer").addEventListener("submit", async event => {
   event.preventDefault();
-  if (send.disabled) return;
+  if (send.disabled || composerSubmitting || composerComposing) return;
+  restoreFailedComposerDraft();
   const draft = input.value;
   const text = draft.trim();
   if (!text && !selectedFiles.length) return;
@@ -7236,24 +7254,24 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       showMemoryToast("编辑历史消息时不能新增附件", true, 2200);
       return;
     }
+    composerSubmitting = true;
     send.disabled = true;
-    input.readOnly = true;
     try {
-      await resendHistoricalMessage(editingMessage, text);
+      await resendHistoricalMessage(editingMessage, text, draft);
     } catch (error) {
       status.textContent = "编辑重发未开始";
       showMemoryToast(error.message, true, 2600);
     } finally {
+      composerSubmitting = false;
       send.disabled = false;
-      input.readOnly = false;
       if (keepComposerFocus) input.focus();
     }
     return;
   }
   const filesToSend = [...selectedFiles];
   const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
+  composerSubmitting = true;
   send.disabled = true;
-  input.readOnly = true;
   conversationsButton.disabled = true;
   files.disabled = true;
   imageFiles.disabled = true;
@@ -7325,8 +7343,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       showTypingIndicator();
       status.textContent = "等待模型响应";
     } else {
-      input.value = draft;
-      resizeComposer();
+      failedComposerDraft = draft;
+      restoreFailedComposerDraft();
       hideTypingIndicator();
       uploadFeedback?.remove();
       uploadFeedback = null;
@@ -7339,8 +7357,8 @@ document.querySelector("#composer").addEventListener("submit", async event => {
           : error.message.includes("图片输入") ? error.message : "发送失败 · 重试";
     }
   } finally {
+    composerSubmitting = false;
     send.disabled = false;
-    input.readOnly = false;
     conversationsButton.disabled = false;
     files.disabled = false;
     imageFiles.disabled = false;
@@ -7645,13 +7663,29 @@ clearFiles.addEventListener("click", () => {
   showSelectedFiles();
 });
 
-input.addEventListener("input", () => {
+input.addEventListener("compositionstart", () => { composerComposing = true; });
+function finishComposerComposition() {
+  composerComposing = false;
+  // Wait for the IME's final input event before restoring a failed send.
+  setTimeout(() => {
+    if (composerComposing) return;
+    restoreFailedComposerDraft();
+    resizeComposer();
+    schedulePinToLatest();
+  }, 0);
+}
+input.addEventListener("compositionend", finishComposerComposition);
+input.addEventListener("blur", () => {
+  if (composerComposing) finishComposerComposition();
+});
+input.addEventListener("input", event => {
+  if (composerComposing || event.isComposing) return;
   resizeComposer();
   schedulePinToLatest();
 });
 
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey && !event.isComposing && event.keyCode !== 229) {
+  if (event.key === "Enter" && !event.shiftKey && !composerComposing && !event.isComposing && event.keyCode !== 229) {
     event.preventDefault();
     document.querySelector("#composer").requestSubmit();
   }

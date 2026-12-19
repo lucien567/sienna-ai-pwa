@@ -178,8 +178,10 @@ test("streaming and history keep rich structure and render the same bubbles", as
   assert.deepEqual(html(reloaded.messages.children[0]), streamed);
 });
 
-test("history sync settles the preview keyed to the user message", async () => {
+test("history sync settles the preview without resetting the composer draft", async () => {
   const ui = fixture();
+  const draft = {value: "正在输入", selectionStart: 2, selectionEnd: 2, readOnly: false};
+  ui.context.input = {...draft};
   ui.delta(1, "局部");
   const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
   await ui.history("完整回复");
@@ -187,6 +189,7 @@ test("history sync settles the preview keyed to the user message", async () => {
   assert.equal(ui.messages.children[0], preview);
   assert.equal(preview.id, "");
   assert.equal(preview.querySelector(".message-content").children[0].textContent, "完整回复");
+  assert.deepEqual(ui.context.input, draft);
 });
 
 test("deltas queued before history sync cannot duplicate a saved reply", async () => {
@@ -239,4 +242,72 @@ test("autonomous messages keep their own source and do not settle an active user
   assert.equal(cached.message.meta.reply_to_message_id, null);
   assert.equal(cached.replyTo, null);
   assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
+});
+
+test("composer accepts a new draft during send and leaves IME text intact", async () => {
+  const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
+  const sendCode = events.slice(0, events.indexOf("function startConversation"));
+  const eventCode = events.slice(events.indexOf('input.addEventListener("compositionstart"'), events.indexOf('document.addEventListener("visibilitychange"'));
+  const handlers = {}, timers = [];
+  const input = {
+    value: "", readOnly: false, selectionStart: 0, selectionEnd: 0,
+    addEventListener(name, callback) { handlers[name] = callback; },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; },
+    blur() {}, focus() {},
+  };
+  const send = { disabled: false, setAttribute() {}, removeAttribute() {} };
+  let resizeCount = 0, submitted = 0, markRequestStarted;
+  const requestStarted = new Promise(resolve => {
+    markRequestStarted = resolve;
+  });
+  let failRequest;
+  const composer = {
+    addEventListener(name, callback) { handlers[name] = callback; },
+    requestSubmit() { submitted++; },
+  };
+  const context = vm.createContext({
+    document: { querySelector: () => composer }, input, send,
+    window: { matchMedia: () => ({ matches: true }) }, editingMessage: null, selectedFiles: [],
+    conversationsButton: {}, files: {}, imageFiles: {}, cameraFile: {}, clearFiles: {},
+    lastHumanMessage: null, conversationId: "main", agentId: "claude", providerId: "openai_compatible",
+    API: "/relay", SENDER_ID: "sienna", auth: () => ({}), status: {}, uploadFeedback: null,
+    ensureSelectedProviderVision: async () => {}, hideTypingIndicator() {}, showMemoryToast() {},
+    resizeComposer() { resizeCount++; }, schedulePinToLatest() {},
+    setTimeout(callback) { timers.push(callback); },
+    fetch() { return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); }); },
+  });
+  vm.runInContext(sendCode + eventCode, context);
+  handlers.compositionstart();
+  input.value = "nihao";
+  handlers.input({ isComposing: true });
+  const enter = { key: "Enter", isComposing: false, keyCode: 13, preventDefault() { assert.fail("IME Enter must not send"); } };
+  handlers.keydown(enter);
+  await handlers.submit({ preventDefault() {} });
+  assert.equal(submitted, 0);
+  assert.equal(resizeCount, 0);
+  handlers.compositionend();
+  input.value = "你好";
+  timers.shift()();
+  assert.equal(input.value, "你好");
+  input.value = "";
+  handlers.input({ isComposing: false });
+  input.value = "你好";
+  handlers.input({ isComposing: false });
+  const sending = handlers.submit({ preventDefault() {} });
+  await requestStarted;
+  assert.equal(send.disabled, true);
+  assert.equal(input.readOnly, false);
+  assert.equal(input.value, "");
+  handlers.compositionstart();
+  input.value = "xiayitiao";
+  failRequest(new Error("offline"));
+  await sending;
+  assert.equal(input.value, "xiayitiao");
+  assert.equal(send.disabled, false);
+  handlers.compositionend();
+  input.value = "下一条";
+  input.selectionStart = input.selectionEnd = input.value.length;
+  timers.shift()();
+  assert.equal(input.value, "你好\n下一条");
+  assert.equal(input.selectionEnd, input.value.length);
 });

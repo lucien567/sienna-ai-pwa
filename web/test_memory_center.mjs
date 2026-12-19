@@ -840,8 +840,8 @@ test("the regulator and action editor save their own parameters and preserve the
       renderTextModelSelect: (field, data, label) => { field.value = data.model_provider; field.followLabel = label; },
       textModelSelection: JSON.parse})`, context);
   await mind.settingsPage();
-  const initial = root.querySelectorAll("input").find(input => input.type === "number");
-  assert.equal(initial.value, 0.3);
+  const initial = root.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  assert.equal(initial.value, "0.3");
   assert.equal(initial.autocomplete, "off");
   const enabled = root.querySelectorAll("input").find(input => input.type === "checkbox");
   assert.equal(enabled.className, "pill-switch");
@@ -852,7 +852,7 @@ test("the regulator and action editor save their own parameters and preserve the
   await save.handlers.click({ currentTarget: save });
   assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
   await mind.settingsPage();
-  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
+  assert.equal(root.querySelectorAll("input").find(input => input.inputMode === "decimal").value, "0.6");
   const click = async (label, container = root) => {
     const button = container.querySelectorAll("button").find(button => button.textContent === label);
     assert.ok(button, label);
@@ -869,7 +869,7 @@ test("the regulator and action editor save their own parameters and preserve the
   };
   checkActions(false);
   await click("恢复默认");
-  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
+  assert.equal(root.querySelectorAll("input").find(input => input.inputMode === "decimal").value, "0.3");
   for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
@@ -891,8 +891,8 @@ test("the regulator and action editor save their own parameters and preserve the
   feedback.value = "read";
   feedback.handlers.change();
   const feedbackSection = root.querySelectorAll("details").find(node => node.dataset.group === "actions");
-  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.type === "number");
-  assert.equal(feedbackValue.value, 0.9);
+  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  assert.equal(feedbackValue.value, "0.9");
 
   await mind.actions();
   const day = actionRoot.querySelectorAll("details").find(node => node.className === "mind-action-day");
@@ -912,9 +912,20 @@ test("the regulator and action editor save their own parameters and preserve the
   await total.handlers.change();
   assert.equal(actionSettings.enabled, false);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
+  const dailyLimit = actionRoot.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  const writeCount = writes.length;
+  dailyLimit.value = "";
+  dailyLimit.handlers.input();
+  await click("保存配置", actionRoot);
+  assert.equal(writes.length, writeCount);
+  assert.ok(actionRoot.querySelectorAll("p").some(node => /请输入有效数字/.test(node.textContent)));
+  assert.equal(actionRoot.querySelectorAll("input").find(input => input.inputMode === "decimal"), dailyLimit);
+  assert.equal(dailyLimit.value, "");
+  dailyLimit.value = "12";
+  dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: {
-    daily_limit: 24, hooks: defaults["inner-actions"].hooks, ...selection,
+    daily_limit: 12, hooks: defaults["inner-actions"].hooks, ...selection,
   } });
   assert.equal(actionSettings.enabled, false);
   assert.equal(total.checked, false);
