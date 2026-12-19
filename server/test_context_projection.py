@@ -76,6 +76,17 @@ class SummaryRuleSettingsTest(unittest.TestCase):
 
 
 class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
+    def test_background_context_reuses_saved_capsule_and_bounds_recent_raw(self):
+        from server.context_projection import background_context
+
+        messages = history(20, chars=700)
+        for saved in (None, state(2)):
+            result = background_context(messages, saved, settings={"recent_tokens": 1000})
+            self.assertEqual([row["id"] for row in result.tail], [19, 20])
+            self.assertEqual(result.capsule, saved["capsule"] if saved else None)
+            self.assertIsNone(result.state_to_persist)
+            self.assertIn("未加载", result.summary_detail)
+
     async def test_progress_matches_projection_and_excludes_covered_history(self):
         from server.context_projection import summary_working_tokens
         rows = [message(1, "user", "旧原话"), message(2, "assistant", "旧回复"),

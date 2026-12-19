@@ -386,6 +386,28 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             self.assertIn("自动检查时可以选择安静", args[6])
             self.assertNotIn("UNREAD_SECRET", args[6])
 
+    async def test_background_switch_blocks_progress_without_consuming_reservation(self):
+        from server import main
+        from server.model_calls import set_background_enabled
+
+        body = main.ReadingTalk(position=500, agent_id="codex", provider_id="codex")
+        with patch.object(main, "reading_library", self.library), patch.object(
+            main.reply_coordinator, "submit", new_callable=AsyncMock
+        ) as submit, patch.object(main.reply_coordinator, "is_busy", return_value=False):
+            submit.return_value = {"id": 4}
+            set_background_enabled(self.storage, False)
+            self.assertEqual(await main.reading_auto_comment(self.book["id"], body),
+                             {"started": False, "reason": "background_disabled"})
+            submit.assert_not_awaited()
+            saved = self.library.save_annotation(self.book["id"], 12, 24, "x" * 12, "这句让我想到你")
+            annotation = main.ReadingTalk(position=550, annotation_id=saved["id"],
+                                          agent_id="codex", provider_id="codex")
+            self.assertTrue((await main.reading_auto_comment(self.book["id"], annotation))["started"])
+            submit.assert_awaited_once()
+            set_background_enabled(self.storage, True)
+            self.assertTrue((await main.reading_auto_comment(self.book["id"], body))["started"])
+            self.assertEqual(submit.await_count, 2)
+
     async def test_annotation_auto_comment_uses_notes_and_preserves_selected_provider(self):
         from server import main
         from server.main import ReadingTalk
@@ -566,7 +588,10 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
 
         captured = {}
 
+        from server.model_calls import call_scope, current_call, set_background_enabled, utc_stamp
+
         async def isolated_events(prompt, **kwargs):
+            captured["scope"] = current_call.get()
             captured["prompt"] = prompt
             captured.update(kwargs)
             yield type("Event", (), {"kind": "text_delta", "text": '{"action":"publish","text":""}'})()
@@ -580,10 +605,18 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             patch.object(main, "stream_chat_events", side_effect=AssertionError("normal chat path used")),
             patch.object(main.local_executor, "chat_settings", return_value={"resolved_model": "test-model"}),
         ):
-            result = await main.reconcile_reading_auto_comment(draft, dialogue)
+            eligible_at = utc_stamp()
+            with call_scope("reading_auto", "reading-fixture", 7, task_id="reading-task", automatic=True,
+                            eligible_at=eligible_at, storage=self.storage):
+                result = await main.reconcile_reading_auto_comment(draft, dialogue)
+            set_background_enabled(self.storage, False)
+            self.assertIsNone(await main.reconcile_reading_auto_comment(draft, dialogue))
 
         self.assertEqual(result, draft)
-        build.assert_called_once_with(main._READING_RECONCILE_POLICY)
+        build.assert_called_once_with(main._READING_RECONCILE_POLICY, bounded_connection_retries=True)
+        self.assertTrue(captured["scope"].automatic)
+        self.assertEqual(captured["scope"].task_id, "reading-task")
+        self.assertEqual(captured["scope"].eligible_at, eligible_at)
         self.assertEqual(captured["command"], ["isolated"])
         self.assertEqual(captured["model"], "test-model")
         self.assertEqual(captured["reasoning_effort"], "low")

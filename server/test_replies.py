@@ -1064,6 +1064,16 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual({int(item["user_message_id"]) for item in events}, {user_id})
         self.assertEqual({int(item["assistant_message_id"]) for item in events}, {assistant_id})
 
+    async def test_autonomous_message_has_no_retry_source(self):
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.save_message("main", "sienna", "codex", "user", "old message", [])
+        row = self.storage.save_message("main", "lucien", "codex", "assistant", "autonomous", [],
+                                        presentation={"source_type": "autonomous_action"})
+        with self.assertRaises(ReplyError) as error:
+            await self.coordinator.retry(row["id"], "regenerate")
+        self.assertEqual(error.exception.status_code, 409)
+        self.assertEqual(self.codex_calls, [])
+
     async def test_regenerate_reuses_the_original_user_and_assistant_messages(self):
         await self.coordinator.submit(
             "regenerate", "sienna", "codex", "codex", "再想一次", [],
@@ -1292,6 +1302,39 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.codex_calls[0][2]["xinchao_now"]["text"], "NOW")
         self.assertEqual(self.codex_calls[1][2]["xinchao_session"]["text"], "SESSION-CACHED")
         self.assertEqual(self.codex_calls[1][2]["xinchao_now"]["text"], "NOW")
+
+    async def test_background_switch_applies_to_queued_auto_reply_and_not_manual_turns(self):
+        from server.model_calls import current_call, set_background_enabled
+
+        conversations = []
+
+        async def context(conversation_id, message_id, _external):
+            scope = current_call.get()
+            if scope.automatic:
+                self.assertIsNotNone(scope.eligible_at)
+                # Turn off during context preparation, before provider dispatch.
+                set_background_enabled(self.storage, False)
+            conversations.append((conversation_id, scope.automatic))
+            return projected_input(message_id)
+
+        async def reply(conversation_id, _message_id, _external, _attachments):
+            self.assertFalse(current_call.get().automatic)
+            return "手动共读回复"
+
+        self.coordinator.context_prompt = context
+        self.coordinator.codex_reply = reply
+        conv = "reading-paused-auto"
+        auto = await self.coordinator.submit(conv, "co-reading", "codex", "codex", "自动点评", [])
+        await self.coordinator.wait_idle(conv)
+        rows = self.storage.history(conv, 0, 20)
+        self.assertEqual([row["text"] for row in rows if row["role"] == "assistant"], ["[SKIP]"])
+        self.assertEqual(conversations, [(conv, True)])
+        user = await self.coordinator.submit(conv, "sienna", "codex", "codex", "看这段", [])
+        await self.coordinator.wait_idle(conv)
+        self.assertEqual(conversations, [(conv, True), (conv, False)])
+        rows = self.storage.history(conv, 0, 20)
+        self.assertEqual([(row["reply_to_message_id"], row["text"]) for row in rows if row["role"] == "assistant"],
+                         [(auto["id"], "[SKIP]"), (user["id"], "手动共读回复")])
 
     async def test_codex_auto_draft_does_not_block_manual_and_reconciles_after_it(self):
         auto_started = asyncio.Event()

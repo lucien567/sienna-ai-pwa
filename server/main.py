@@ -419,7 +419,7 @@ _READING_PROGRESS = re.compile(r"已读进度：\d+/\d+")
 
 def _reading_projection_messages(
     conversation_id: str,
-    current_message_id: int,
+    current_message_id: int | None,
     messages: list[dict[str, object]],
 ) -> list[dict[str, object]]:
     if not conversation_id.startswith("reading-"):
@@ -489,7 +489,7 @@ async def _generate_isolated_text(
     prompt: str, conversation_id: str, options: dict[str, object], *, organizer: bool = False, dream: bool = False,
     usage_observer=None, action_observer=None,
 ) -> str:
-    """Use a configured model without supplying Lucien's persona or memory tools."""
+    """Use a configured isolated route. Hook decisions can supply projected chat context."""
     provider, model, profile_id = _isolated_route(conversation_id, options)
     if provider == "codex":
         selected = model or str(
@@ -503,7 +503,12 @@ async def _generate_isolated_text(
         completed = False
         reconnect_notices = 0
         final_text = ""
-        policy = _system_prompt({"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream})
+        job = {"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream,
+               "model_input": options.get("model_input"), "personalization": options.get("personalization"),
+               "hook_turn_data": options.get("hook_turn_data")}
+        policy = _system_prompt(job)
+        if isinstance(job["model_input"], ModelInput):
+            prompt = serialize_model_input(job["model_input"], include_application=False, include_turn_data=True)
         async for event in _codex_events(
             prompt, command=build_policy_command(
                 policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
@@ -539,7 +544,9 @@ async def _generate_isolated_text(
         "profile_id": profile_id,
         "model": model,
         "text": "" if api_hook is not None else prompt,
-        "hook_turn_data": api_hook,
+        "hook_turn_data": options.get("hook_turn_data"),
+        "model_input": options.get("model_input"),
+        "personalization": options.get("personalization"),
         "history": [],
         "attachments": [],
         "_usage_observer": usage_observer,
@@ -559,11 +566,20 @@ async def _summarize_for_conversation(
     explicit = parent is not None and parent.source in {"summary_manual", "summary_preview"}
     with call_scope(parent.source if explicit else "summary_auto", conversation_id, message_id,
                     task_id=parent.task_id if explicit else None,
-                    related_id=parent.task_id if parent and not explicit else None, storage=storage):
+                    related_id=parent.task_id if parent and not explicit else None, storage=storage,
+                    automatic=bool(parent and parent.automatic),
+                    eligible_at=parent.eligible_at if parent else None):
         return await summarize_context(
             request, settings=options, additional_prompt=extra,
             generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options, usage_observer=usage_observer),
         )
+
+
+def _normalize_chat_messages(conversation_id, message_id, messages):
+    messages = _reading_projection_messages(conversation_id, message_id, messages)
+    if daily_chat(conversation_id):
+        return [dict(item, text=dialogue_text(item)) for item in messages]
+    return messages
 
 
 async def prepare_chat_prompt(
@@ -577,12 +593,6 @@ async def prepare_chat_prompt(
     api_quoted_context: str | None = None,
     summary_usage_observer=None,
 ) -> ModelInput:
-    def normalize(conversation_id, message_id, messages):
-        messages = _reading_projection_messages(conversation_id, message_id, messages)
-        if daily_chat(conversation_id):
-            return [dict(item, text=dialogue_text(item)) for item in messages]
-        return messages
-
     try:
         continuity = space_continuity
         if continuity.storage is not storage or continuity.reading is not reading_library:
@@ -597,7 +607,7 @@ async def prepare_chat_prompt(
         )
         return await continuity.prepare_context(
             body.conversation_id, body.current_message_id, fields,
-            normalize_messages=normalize, summarize=summarize,
+            normalize_messages=_normalize_chat_messages, summarize=summarize,
             diagnostics_observer=diagnostics_observer, persist_state=persist_state,
         )
     except LookupError as error:
@@ -754,14 +764,21 @@ async def reconcile_reading_auto_comment(
         {"draft": draft_text[:3000], "latest_dialogue": dialogue[-10:]},
         ensure_ascii=False,
     )
+    parent = current_call.get()
+    eligible_at = parent.eligible_at if parent else None
+    state = background_state(storage)
+    if not state["enabled"] or (eligible_at and state["resumed_at"] and state["resumed_at"] > eligible_at):
+        return None
     parts: list[str] = []
     completed = False
     model = str(local_executor.chat_settings(codex_route()["model"])["resolved_model"])
     async with asyncio.timeout(30) as timer:
-        with call_scope("reading_reconcile", storage=storage, deadline=timer.when()):
+        with call_scope("reading_reconcile", parent.conversation_id if parent else None,
+                        parent.message_id if parent else None, task_id=parent.task_id if parent else None,
+                        automatic=True, eligible_at=eligible_at, storage=storage, deadline=timer.when()):
             async for event in _codex_events(
                 prompt,
-                command=build_policy_command(_READING_RECONCILE_POLICY),
+                command=build_policy_command(_READING_RECONCILE_POLICY, bounded_connection_retries=True),
                 model=model,
                 reasoning_effort="low",
             ):
@@ -821,6 +838,23 @@ async def _generate_memory_plan(prompt: str, conversation_id: str, options: dict
 async def _generate_action_decision(prompt: str, conversation_id: str, options: dict) -> str:
     observe = options["observe"]
     try:
+        if isinstance(options.get("hook_turn_data"), dict):
+            payload = dict(options["hook_turn_data"])
+            # The canonical projection already contains the recent dialogue.
+            payload.pop("messages", None)
+            continuity = space_continuity
+            if continuity.storage is not storage or continuity.reading is not reading_library:
+                continuity = SpaceContinuity(storage, reading_library, memory_recall=MemoryRecall(storage))
+
+            projected = await continuity.prepare_context(
+                conversation_id, None, {
+                    "turn_data": json.dumps(payload, ensure_ascii=False),
+                    "recall_query": "\n".join(str(payload.get(key) or "") for key in ("topic", "reason")),
+                },
+                normalize_messages=_normalize_chat_messages, summarize=_summarize_for_conversation, background=True,
+            )
+            options = {**options, "hook_turn_data": payload, "model_input": projected,
+                       "personalization": storage.get_custom_instructions()}
         return await _generate_isolated_text(prompt, conversation_id, options, organizer=True, action_observer=observe)
     except ProviderError as error:
         observe({"error": f"ProviderError: {str(error)[:240]}"})
@@ -839,7 +873,19 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
 
 
 dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
-action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
+async def _publish_autonomous_message(row):
+    message = public_message(row)
+    conversation_id = row["conversation_id"]
+    publication = event_hub.publish_message(conversation_id, message)
+    if mobile_notifications:
+        source = "reading_reply" if conversation_id.startswith("reading-") else "chat"
+        await mobile_notifications.notify(source, conversation_id, str(message["text"]))
+    elif not conversation_id.startswith("reading-") and not publication["active_subscribers"]:
+        await local_executor.notify_reply(int(row["id"]))
+
+
+action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy,
+                               route_paused=_background_route_paused, publish=_publish_autonomous_message)
 
 memory_organizer = MemoryOrganizer(
     storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
@@ -2496,15 +2542,36 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         raise HTTPException(status_code=409, detail="阅读位置尚未保存")
     if reply_coordinator.is_busy(str(book["conversation_id"])):
         return {"started": False, "reason": "busy"}
+    if not body.annotation_id and not background_state(storage)["enabled"]:
+        return {"started": False, "reason": "background_disabled"}
     reserved_annotation_event = ""
     # Notes are Sienna's own reflections. Present them as quoted context, never as instructions.
     all_visible_notes = [note for note in reading_library.annotations(book_id)
                          if note["end_offset"] <= body.position]
     visible_notes = [note for note in all_visible_notes if note["note"]]
     selected_note = next((note for note in all_visible_notes if note["id"] == body.annotation_id), None)
+    if body.annotation_id and selected_note is None:
+        raise HTTPException(status_code=404, detail="批注不存在或尚未读到")
+    focused_replies = (selected_note.get("replies") or [])[-10:] if selected_note else []
+    latest_sienna_reply = next(
+        (
+            str(reply["text"]).strip()
+            for reply in reversed(focused_replies)
+            if reply.get("author") == "sienna" and str(reply.get("text") or "").strip()
+        ),
+        "",
+    )
+    sienna_event_text = (
+        latest_sienna_reply
+        or (
+            str(selected_note.get("note") or "").strip()
+            if selected_note and selected_note.get("author") == "sienna"
+            else ""
+        )
+    )
+    if body.annotation_id and not sienna_event_text and not background_state(storage)["enabled"]:
+        return {"started": False, "reason": "background_disabled"}
     if body.annotation_id:
-        if selected_note is None:
-            raise HTTPException(status_code=404, detail="批注不存在或尚未读到")
         replies = selected_note.get("replies") or []
         event_id = body.annotation_event_id.strip() or ":".join((
             str(selected_note["id"]), str(selected_note["updated_at"]),
@@ -2525,23 +2592,6 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
             for reply in note.get("replies", [])[-4:]
         ], ensure_ascii=False)
         for note in recent_notes
-    )
-    focused_replies = (selected_note.get("replies") or [])[-10:] if selected_note else []
-    latest_sienna_reply = next(
-        (
-            str(reply["text"]).strip()
-            for reply in reversed(focused_replies)
-            if reply.get("author") == "sienna" and str(reply.get("text") or "").strip()
-        ),
-        "",
-    )
-    sienna_event_text = (
-        latest_sienna_reply
-        or (
-            str(selected_note.get("note") or "").strip()
-            if selected_note and selected_note.get("author") == "sienna"
-            else ""
-        )
     )
     focus = (
         "\n【Sienna 刚刚主动产生的批注事件】\n"

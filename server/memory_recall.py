@@ -405,7 +405,7 @@ class MemoryRecall:
 
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
                      history_message_id=None, history_matches=None, history_excluded=(), preview=None,
-                     history_as_of=None) -> list[dict]:
+                     history_as_of=None, local_only=False) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
@@ -417,7 +417,7 @@ class MemoryRecall:
         timeout = options["timeout_ms"] / 1000
         deadline = loop.time() + max(0, timeout - (monotonic() - started))
         model_deadline = deadline - min(.15, timeout / 4)  # reserve time to verify current versions
-        reranker = options["reranker"] if self.model else None
+        reranker = options["reranker"] if self.model and not local_only else None
         search_deadline = model_deadline - (min(.30, timeout / 3) if reranker else 0)
         recent = [line.strip()[-350:] for line in recent[-6:] if line.strip()]
         request = request.strip()[-600:]
@@ -434,7 +434,7 @@ class MemoryRecall:
         ))[:64]
         terms = current_terms + context_terms
         errors: list[str] = []
-        embedding = options["embedding"]
+        embedding = None if local_only else options["embedding"]
         vector_minimum = options["min_relevance"]
         preview_similarities = {}
         search_history = history_message_id is not None or history_as_of is not None
@@ -458,7 +458,7 @@ class MemoryRecall:
 
         async def full_text_matches():
             try:
-                if preview is not None:
+                if preview is not None or local_only:
                     return await self._by(search_deadline, asyncio.to_thread, self.storage.breath_lexical_hits,
                                           terms, read_only=True)
                 return await self._by(search_deadline, asyncio.to_thread, self.storage.breath_lexical_hits, terms)

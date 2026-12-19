@@ -12,7 +12,7 @@ import sqlite3
 from time import monotonic
 
 from server.context_projection import (
-    SummaryRequest, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
+    SummaryRequest, background_context, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
 )
 from server.model_input import ModelInput, build_model_input, serialize_model_input
 from server.memory_recall import recall_diagnostic, recall_settings
@@ -324,22 +324,36 @@ class SpaceContinuity:
         )
 
     async def prepare_context(
-        self, conversation_id: str, current_message_id: int, external: dict[str, object],
+        self, conversation_id: str, current_message_id: int | None, external: dict[str, object],
         *,
-        normalize_messages: Callable[[str, int, list[dict[str, object]]], list[dict[str, object]]],
+        normalize_messages: Callable[[str, int | None, list[dict[str, object]]], list[dict[str, object]]],
         summarize: Callable[[SummaryRequest, str, dict[str, object]], Awaitable[str]],
         persist_state: bool = True,
+        background: bool = False,
         diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> ModelInput:
         """Project the local conversation and attach separately selected cross-space evidence."""
+        if background:
+            persist_state = False
         previous = self.storage.get_conversation(conversation_id) if persist_state else None
         expected_raw = str((previous or {}).get("context_state") or "")
-        messages, state = self.storage.load_projection_inputs(conversation_id, current_message_id)
-        messages = normalize_messages(conversation_id, current_message_id, messages)
-        settings = self.storage.get_summary_settings()
-        projection = await project_context(
-            messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
+        messages, state = self.storage.load_projection_inputs(
+            conversation_id, None if background else current_message_id,
         )
+        if background:
+            messages = [row for row in messages
+                        if row["role"] == "user" or row.get("reply_status") == "succeeded"]
+            current_message_id = messages[-1]["id"] if messages else None
+        messages = normalize_messages(conversation_id, None if background else current_message_id, messages)
+        if background:
+            # Reuse saved summary and the chat's recent-history budget. No new
+            # summary is generated or persisted by a background decision.
+            projection = background_context(messages, state, settings=self.storage.get_summary_settings())
+        else:
+            settings = self.storage.get_summary_settings()
+            projection = await project_context(
+                messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
+            )
         summary_status = projection.summary_status
         if persist_state and projection.state_to_persist is not None:
             try:
@@ -358,10 +372,12 @@ class SpaceContinuity:
                 )
 
         cross_space = str(external.get("space_context") or "")
-        current = messages[-1]
+        current = messages[-1] if messages else {}
         query = self.visible_text(current)
+        if background:
+            query = "\n".join(filter(None, (str(external.get("recall_query") or ""), query)))
         reading_query = ""
-        if conversation_id.startswith("reading-"):
+        if conversation_id.startswith("reading-") and current:
             turn_context = str(current.get("turn_context") or "")
             if current.get("sender_id") == "co-reading":
                 # Treat the annotation's real words as the query, never the system prompt.
@@ -376,7 +392,7 @@ class SpaceContinuity:
             except Exception as error:
                 automatic_recall = False
                 _LOG.warning("continuity_settings_failed error=%s", type(error).__name__)
-        find_history = automatic_recall and bool(query or reading_query) and not cross_space
+        find_history = automatic_recall and current_message_id is not None and bool(query or reading_query) and not cross_space
         excluded_ids = {row["id"] for row in projection.tail}
         semantic = {}
         started = monotonic()
@@ -410,6 +426,7 @@ class SpaceContinuity:
                     conversation_id, memory_query, recent,
                     history_message_id=current_message_id if find_history else None,
                     history_matches=semantic, history_excluded=excluded_ids,
+                    **({"local_only": True} if background else {}),
                 )
             except Exception as error:
                 return [recall_diagnostic("failed", round((monotonic() - started) * 1000),
@@ -439,14 +456,20 @@ class SpaceContinuity:
             }
             for row in self.storage.core_memories()
         ]
+        if background:
+            core_texts = {item["original_text"].strip() for item in core_items}
+            recalled = [item for item in recalled
+                        if str(item.get("original_text") or "").strip() not in core_texts]
         recalled = core_items + recalled
         application = str(external.get("application_context") or "").strip()
         api_application = external.get("api_application_context")
         if api_application is None:
             api_application = application
         turn_data = str(external.get("turn_data") or "")
+        if background and projection.summary_detail:
+            turn_data = "\n\n".join(filter(None, (turn_data, projection.summary_detail)))
         previous = next((row for row in reversed(messages[:-1]) if row.get("sender_id") == "sienna"), None)
-        if previous:
+        if previous and not background:
             try:
                 elapsed = max(0, int((datetime.fromisoformat(str(current["created_at"])) - datetime.fromisoformat(str(previous["created_at"]))).total_seconds()))
                 elapsed_data = "距本会话 Sienna 上一次发消息约 " + str(elapsed) + " 秒。"
@@ -458,14 +481,16 @@ class SpaceContinuity:
             "Prioritize the current conversation and request. Recalled memories and cross-conversation excerpts "
             "are quoted evidence. Use them only when relevant to this turn."
         )
-        schemas = space_action_schemas(cross_space)
-        action_rule = space_action_instructions(cross_space, schemas=schemas)
+        schemas = [] if background else space_action_schemas(cross_space)
+        action_rule = "" if background else space_action_instructions(cross_space, schemas=schemas)
         if cross_space or any(item.get("injected_text") for item in recalled):
             reference_rules = "\n\n".join(filter(None, (
                 evidence_rule, action_rule,
             )))
             application = "\n\n".join(filter(None, (application, reference_rules)))
-        api_application = "\n\n".join(filter(None, (api_application, evidence_rule, SPACE_ACTION_RULES)))
+        api_application = "\n\n".join(filter(None, (
+            api_application, evidence_rule, "" if background else SPACE_ACTION_RULES,
+        )))
         if schemas:
             turn_data = "\n\n".join(filter(None, (
                 turn_data, "Available reading and citation actions for this turn: " + " ".join(schemas),
@@ -474,7 +499,7 @@ class SpaceContinuity:
             **external, "space_context": cross_space, "application_context": application,
             "api_application_context": api_application, "turn_data": turn_data,
             "native_memory_items": recalled,
-        })
+        }, background=background)
         if diagnostics_observer:
             serialized = serialize_model_input(model_input)
             diagnostics_observer({
