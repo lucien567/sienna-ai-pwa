@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "17590466478897378395";
-import { createSummaryUi } from "./summary-ui.js?v=17590466478897378395";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17590466478897378395";
-import { renderMarkdown } from "./markdown.js?v=17590466478897378395";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=17590466478897378395";
-import { createReadingRoom } from "./reading.js?v=17590466478897378395";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17590466478897378395";
-import { createVoiceSettings } from "./voice-settings.js?v=17590466478897378395";
-import { installSelectSheet } from "./select-sheet.js?v=17590466478897378395";
+const FRONTEND_BUILD = "15332655814406342502";
+import { createSummaryUi } from "./summary-ui.js?v=15332655814406342502";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15332655814406342502";
+import { renderMarkdown } from "./markdown.js?v=15332655814406342502";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=15332655814406342502";
+import { createReadingRoom } from "./reading.js?v=15332655814406342502";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15332655814406342502";
+import { createVoiceSettings } from "./voice-settings.js?v=15332655814406342502";
+import { installSelectSheet } from "./select-sheet.js?v=15332655814406342502";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17590466478897378395";
+import { createMindUI } from "./mind-ui.js?v=15332655814406342502";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -2945,7 +2945,13 @@ function modelConnectionLabel(config, profile) {
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
 function availableChatModels(purpose = "chat") {
-  const items = (localCliHint("codex") ? [] : codexModels).map(model => {
+  // A configured hidden model can be reselected; the catalog's ordinary discovery list stays filtered.
+  const configured = purpose === "chat" ? [
+    chatModelSettings.resolved_model, chatModelSettings.default_model,
+    ...Object.keys(chatModelSettings.reasoning_efforts || {}),
+  ].filter(model => codexCapability(model)) : [];
+  const models = [...new Set([...codexModels, ...configured])];
+  const items = (localCliHint("codex") ? [] : models).map(model => {
     const capability = codexCapability(model);
     return {
       provider_id: "codex",
@@ -3136,7 +3142,7 @@ function renderModelSheet(filter = "") {
     reasoning.replaceChildren(button);
     return;
   }
-  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位。`;
+  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
   reasoning.replaceChildren(...efforts.map(effort => {
     const button = document.createElement("button");
     button.type = "button";
@@ -3197,6 +3203,8 @@ async function selectChatModel(item, button) {
 }
 
 async function saveReasoningEffort(effort, button) {
+  if (modelSwitchPending) return;
+  modelSwitchPending = true;
   const previous = chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
@@ -3217,6 +3225,8 @@ async function saveReasoningEffort(effort, button) {
     window.CaramelPudding?.flow(oldChoice, newChoice);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
+  } finally {
+    modelSwitchPending = false;
     button.disabled = false;
   }
 }

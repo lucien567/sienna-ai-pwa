@@ -721,6 +721,56 @@ test("switching a model sends only the existing selection identity", async () =>
   ]);
 });
 
+test("configured hidden Codex models retain their catalog effort choices", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
+  const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  const nodes = new Map();
+  class Element {
+    constructor() { this.children = []; this.dataset = {}; this.attributes = {}; this.events = {}; }
+    get childElementCount() { return this.children.length; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    getAttribute(key) { return this.attributes[key]; }
+    addEventListener(key, value) { this.events[key] = value; }
+    querySelector() { return new Element(); }
+  }
+  const context = {
+    codexModelCapabilities: [
+      {id: "visible", supported_reasoning_efforts: ["low", "high"], default_reasoning_effort: "low"},
+      {id: "hidden", visibility: "hide", supported_reasoning_efforts: efforts, default_reasoning_effort: "low"},
+      {id: "unconfigured", visibility: "hide", supported_reasoning_efforts: efforts, default_reasoning_effort: "low"},
+    ],
+    chatModelSettings: {resolved_model: "hidden", default_model: "visible", reasoning_efforts: {hidden: "max"}},
+    codexModels: ["visible"], providerId: "codex", settingsData: [], localCliHint: () => "",
+    modelProviderFilter: "", modelSheetSignature: "", ROUTES: [],
+    document: {
+      createElement: () => new Element(),
+      querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, new Element());
+        return nodes.get(selector);
+      },
+    },
+  };
+  vm.runInNewContext(code("const REASONING_LABELS", "const SETTINGS_TITLES")
+    + code("function codexCapability", "function updateModelPill")
+    + code("function modelConnectionLabel", "function renderSummaryModelSettings")
+    + code("function isActiveChatModel", "async function switchChatProvider"), context);
+  context.renderModelSheet();
+  const buttons = nodes.get("#reasoningChoices").children;
+  assert.deepEqual(Array.from(buttons, button => button.textContent), ["低", "中", "高", "极高", "最高", "极致"]);
+  assert.equal(buttons[4].getAttribute("aria-pressed"), "true");
+  context.chatModelSettings = {...context.chatModelSettings, resolved_model: "visible"};
+  context.renderModelSheet();
+  assert.equal(nodes.get("#reasoningChoices").children.length, 2);
+  assert.deepEqual(Array.from(context.availableChatModels(), item => item.model), ["visible", "hidden"]);
+  assert.deepEqual(Array.from(context.availableChatModels(null), item => item.model), ["visible"]);
+  context.chatModelSettings = {...context.chatModelSettings, resolved_model: "hidden"};
+  context.renderModelSheet();
+  assert.equal(nodes.get("#reasoningChoices").children[4].getAttribute("aria-pressed"), "true");
+});
+
 test("chat and memory model controls offer only the corresponding types", () => {
   const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
   const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
@@ -732,7 +782,7 @@ test("chat and memory model controls offer only the corresponding types", () => 
     ...profile, provider: "openai_compatible", profile_id: profile.id,
   }));
   const context = {
-    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined,
+    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined, chatModelSettings: {},
     settingsData: [{ provider_id: "openai_compatible", profiles }],
     ROUTES: [["openai_compatible", "OpenAI Compatible"]],
     Option: function (text, value) { Object.assign(this, { text, value }); },

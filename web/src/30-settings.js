@@ -180,7 +180,13 @@ function modelConnectionLabel(config, profile) {
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
 function availableChatModels(purpose = "chat") {
-  const items = (localCliHint("codex") ? [] : codexModels).map(model => {
+  // A configured hidden model can be reselected; the catalog's ordinary discovery list stays filtered.
+  const configured = purpose === "chat" ? [
+    chatModelSettings.resolved_model, chatModelSettings.default_model,
+    ...Object.keys(chatModelSettings.reasoning_efforts || {}),
+  ].filter(model => codexCapability(model)) : [];
+  const models = [...new Set([...codexModels, ...configured])];
+  const items = (localCliHint("codex") ? [] : models).map(model => {
     const capability = codexCapability(model);
     return {
       provider_id: "codex",
@@ -371,7 +377,7 @@ function renderModelSheet(filter = "") {
     reasoning.replaceChildren(button);
     return;
   }
-  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位。`;
+  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
   reasoning.replaceChildren(...efforts.map(effort => {
     const button = document.createElement("button");
     button.type = "button";
@@ -432,6 +438,8 @@ async function selectChatModel(item, button) {
 }
 
 async function saveReasoningEffort(effort, button) {
+  if (modelSwitchPending) return;
+  modelSwitchPending = true;
   const previous = chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
@@ -452,6 +460,8 @@ async function saveReasoningEffort(effort, button) {
     window.CaramelPudding?.flow(oldChoice, newChoice);
   } catch (error) {
     showMemoryToast(error.message, true, 2600);
+  } finally {
+    modelSwitchPending = false;
     button.disabled = false;
   }
 }

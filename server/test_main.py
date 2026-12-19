@@ -982,6 +982,10 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "id": "codex-a", "display_name": "Codex A",
             "supported_reasoning_efforts": ["low", "high"],
             "default_reasoning_effort": "low",
+        }, {
+            "id": "codex-hidden", "display_name": "Hidden model", "visibility": "hide",
+            "supported_reasoning_efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+            "default_reasoning_effort": "low",
         }]
         with (
             patch("server.main.list_codex_models", return_value=["codex-a"]),
@@ -999,6 +1003,11 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             unsupported = await self.request("PUT", "/relay/app/settings/chat-model", {
                 "model": "codex-a", "reasoning_effort": "xhigh",
             }, headers)
+            hidden = await self.request("PUT", "/relay/app/settings/chat-model", {
+                "model": "codex-hidden", "reasoning_effort": "ultra",
+            }, headers)
+        self.assertEqual(hidden.status_code, 200)
+        self.assertEqual(hidden.json()["chat_model"]["reasoning_effort"], "ultra")
         self.assertEqual(chat_model.json()["chat_model"]["resolved_model"], "codex-a")
         self.assertEqual(chat_model.json()["chat_model"]["reasoning_effort"], "high")
         self.assertEqual(unsupported.status_code, 400)
@@ -1023,8 +1032,8 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.services.calls[:8]], [
-            "settings", "update_chat_settings", "update_settings", "list_models",
+        self.assertEqual([name for name, _ in self.services.calls[:9]], [
+            "settings", "update_chat_settings", "update_chat_settings", "update_settings", "list_models",
             "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 

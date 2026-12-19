@@ -1491,8 +1491,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             configured = reloaded.update_chat_settings({"stream_enabled": True}, "default-model")
             self.assertEqual(configured["model"], "chat-model")
             self.assertEqual(configured["reasoning_efforts"], {"chat-model": "high"})
-            reloaded.update_chat_settings({"model": "other-model"}, "default-model")
-            self.assertEqual(reloaded.chat_settings("default-model")["reasoning_efforts"], {"chat-model": "high"})
+            reloaded.update_chat_settings({"model": "other-model", "reasoning_effort": "ultra"}, "default-model")
+            switched_back = reloaded.update_chat_settings({"model": "chat-model"}, "default-model")
+            self.assertEqual(switched_back["reasoning_efforts"], {"chat-model": "high", "other-model": "ultra"})
+            self.assertEqual(switched_back["resolved_model"], "chat-model")
             cleared = reloaded.update_chat_settings({"model": ""}, "default-model")
 
         self.assertTrue(cleared["legacy_default"])
