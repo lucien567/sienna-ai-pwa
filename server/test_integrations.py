@@ -518,7 +518,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             if anthropic:
                 events = [
                     {"type": "message_start", "message": {"usage": {
-                        "input_tokens": 12, "cache_read_input_tokens": 4, "cache_creation_input_tokens": 0,
+                        "input_tokens": 12 if already_used else 2,
+                        "cache_read_input_tokens": 10 if already_used else 0,
+                        "cache_creation_input_tokens": 0 if already_used else 10,
                     }}},
                     {"type": "content_block_start", "index": 0,
                      "content_block": {"type": "text", "text": ""}},
@@ -584,8 +586,15 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 for provider in ("openai_compatible", "anthropic_compatible"):
                     executor.chat["claude_stream_enabled"] = provider == "anthropic_compatible"
                     deltas = []
+                    projected = ModelInput(
+                        capsule={"text": "persistent summary"}, memories=(), xinchao_session=None,
+                        xinchao_now=None, application_context="", quoted_context="dynamic context",
+                        space_context="", history=(
+                            {"id": 1, "role": "assistant", "text": "stable history"},
+                        ), current_message={"id": 2, "role": "user", "text": "test"},
+                    )
                     result = await executor.execute({
-                        "provider_id": provider, "conversation_id": "main",
+                        "provider_id": provider, "model_input": projected, "conversation_id": "main",
                         "text": "test", "history": [], "attachments": [],
                         "_reply_delta_observer": deltas.append,
                     })
@@ -593,11 +602,24 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result["text"], "先查\n\n完成")
                     self.assertEqual(deltas, ["先查", "\n\n", "完成"])
                     self.assertEqual(result["usage"]["requests"], 2)
-                    self.assertEqual(result["usage"]["input_tokens"], 32)
-                    self.assertEqual(result["usage"]["cached_input_tokens"], 8)
-                    self.assertEqual(result["usage"]["cache_creation_input_tokens"], 0)
-                    self.assertEqual(result["usage"]["total_tokens"], 36)
+                    if provider == "anthropic_compatible":
+                        self.assertEqual(result["usage"]["input_tokens"], 34)
+                        self.assertEqual(result["usage"]["cached_input_tokens"], 10)
+                        self.assertEqual(result["usage"]["cache_creation_input_tokens"], 10)
+                        self.assertEqual(result["usage"]["total_tokens"], 38)
+                    else:
+                        self.assertEqual(result["usage"]["input_tokens"], 32)
+                        self.assertEqual(result["usage"]["cached_input_tokens"], 8)
+                        self.assertEqual(result["usage"]["cache_creation_input_tokens"], 0)
+                        self.assertEqual(result["usage"]["total_tokens"], 36)
         self.assertEqual(len(calls), 4)
+        initial, continuation = calls[2:]
+        self.assertEqual(initial["messages"], continuation["messages"][:len(initial["messages"])])
+        self.assertEqual(initial["system"], continuation["system"])
+        self.assertEqual(initial["tools"], continuation["tools"])
+        for message in initial["messages"][:2]:
+            self.assertEqual(message["content"][0]["cache_control"], {"type": "ephemeral"})
+        self.assertNotIn("cache_control", json.dumps(continuation["messages"][2:]))
 
     @patch.dict("server.integrations.os.environ", {"DYNAMIC_MIND_TOKEN": "fake-runtime-token"})
     async def test_claude_cli_loads_scoped_mcp_without_putting_token_in_arguments(self):
@@ -1008,13 +1030,30 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             await executor.execute({**base_job, "provider_id": "openai_compatible", "model_input": rotated,
                                     "_projection_observer": fingerprints.append})
 
+            for candidate in (
+                next_turn,
+                replace(model_input, capsule=None),
+                replace(model_input, history=()),
+                replace(model_input, capsule=None, history=()),
+                replace(model_input, capsule=None, history=(), native_memory_items=()),
+            ):
+                await executor.execute({**base_job, "provider_id": "anthropic_compatible", "model_input": candidate})
+            executor.configs["anthropic_compatible"]["prefix_cache_enabled"] = False
+            await executor.execute({**base_job, "provider_id": "anthropic_compatible"})
+
         anthropic = calls[0][1]
         self.assertIn("trusted app rule", anthropic["system"])
         self.assertNotIn("quoted book text", anthropic["system"])
-        self.assertIn("<core_memory", anthropic["messages"][0]["content"])
-        self.assertIn("stable bedrock &lt;quote&gt;", anthropic["messages"][0]["content"])
+        self.assertIn("<core_memory", anthropic["messages"][0]["content"][0]["text"])
+        self.assertIn("stable bedrock &lt;quote&gt;", anthropic["messages"][0]["content"][0]["text"])
         self.assertNotIn("stable bedrock", anthropic["system"])
-        self.assertIn("<context_capsule", anthropic["messages"][1]["content"])
+        self.assertIn("<context_capsule", anthropic["messages"][1]["content"][0]["text"])
+        self.assertEqual([
+            i for i, message in enumerate(anthropic["messages"])
+            if isinstance(message["content"], list) and message["content"][-1].get("cache_control")
+        ], [1, 3])
+        for index in (1, 3):
+            self.assertEqual(anthropic["messages"][index]["content"][-1]["cache_control"], {"type": "ephemeral"})
         dynamic = anthropic["messages"][-2]["content"]
         for marker in ("<xinchao_session", "<xinchao_now", 'subject="Lucien"', "<quoted_context",
                        "<space_context", '<turn_data source="home"', 'instruction_scope="none"'):
@@ -1025,8 +1064,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([item["role"] for item in anthropic["messages"][2:]], [
             "assistant", "user", "user", "user",
         ])
-        self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][3]["content"])
-        self.assertEqual(anthropic["messages"][2]["content"], "[ID=10 2026-12-05T12:37Z]\nearlier assistant")
+        self.assertIn("sender_id=xinchao-bridge-cabin", anthropic["messages"][3]["content"][0]["text"])
+        self.assertEqual(anthropic["messages"][2]["content"], [{"type": "text", "text": "[ID=10 2026-12-05T12:37Z]\nearlier assistant"}])
         self.assertEqual(anthropic["messages"][-1]["content"], "[ID=12 2026-12-05T12:38Z]\ncurrent text")
 
         openai = calls[1][1]
@@ -1051,6 +1090,20 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(following["messages"][:2], calls[3][1]["messages"][:2])
         self.assertEqual(second["core_memory"], rotated["core_memory"])
         self.assertNotEqual(second["summary"], rotated["summary"])
+
+        def cache_positions(body):
+            return [i for i, message in enumerate(body["messages"])
+                    if isinstance(message["content"], list) and message["content"][-1].get("cache_control")]
+
+        next_anthropic = calls[4][1]
+        self.assertEqual(cache_positions(next_anthropic), [1, 4])
+        self.assertEqual(anthropic["messages"][:3], next_anthropic["messages"][:3])
+        old_end = dict(anthropic["messages"][3]["content"][0])
+        old_end.pop("cache_control")
+        self.assertEqual(next_anthropic["messages"][3]["content"], [old_end])
+        self.assertEqual(next_anthropic["messages"][4]["content"][0]["text"], anthropic["messages"][-1]["content"])
+        self.assertEqual([cache_positions(body) for _, body in calls[5:]], [[2], [1], [0], [], []])
+        self.assertEqual(calls[-1][1]["messages"], openai["messages"][1:])
 
     async def test_chat_pipeline_keeps_dynamic_availability_and_legacy_context_out_of_system(self):
         from server import main
@@ -1679,6 +1732,55 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active["base_url"], "https://other.test/v1")
             self.assertEqual(active["api_key"], "second")
             self.assertEqual(active["model"], "two")
+
+    async def test_rejected_anthropic_cache_request_is_not_retried(self):
+        requests = []
+
+        async def request(url, **kwargs):
+            requests.append(kwargs["body"])
+            raise HTTPError(url, 400, "unsupported cache_control", {}, None)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            executor = LocalExecutor(storage, root / "settings.json", {
+                "anthropic_compatible": {"base_url": "https://gateway.test/v1", "api_key": "key", "model": "test"},
+            }, request=request, space_continuity=SpaceContinuity(storage, None))
+            model_input = ModelInput(
+                capsule={"text": "summary"}, memories=(), xinchao_session=None, xinchao_now=None,
+                application_context="", quoted_context="", space_context="", history=(),
+                current_message={"id": 1, "role": "user", "text": "question"},
+            )
+            with self.assertRaises(ProviderError):
+                await executor.execute({"provider_id": "anthropic_compatible", "model_input": model_input})
+        self.assertEqual(len(requests), 1)
+        self.assertIn("tools", requests[0])
+        self.assertEqual(requests[0]["messages"][0]["content"][0]["cache_control"], {"type": "ephemeral"})
+
+    async def test_anthropic_prefix_cache_setting_is_connection_scoped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = "anthropic_compatible"
+            executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "settings.json", {})
+            connection = {"base_url": "https://gateway.test/v1", "api_key": "first"}
+            await executor.update_settings(provider, {**connection, "model": "one"})
+            first = executor.saved[provider]["profiles"][0]
+            first_id = first["id"]
+            first.pop("prefix_cache_enabled")  # pre-existing connection
+            settings = await executor.settings()
+            config = next(item for item in settings if item["provider_id"] == provider)
+            self.assertTrue(config["profiles"][0]["prefix_cache_enabled"])
+            await executor.update_settings(provider, {"source_profile_id": first_id, "model": "two"})
+            await executor.update_settings(provider, {"profile_id": first_id, "prefix_cache_enabled": False})
+            await executor.update_settings(provider, {"source_profile_id": first_id, "model": "three"})
+            reloaded = LocalExecutor(executor.storage, root / "settings.json", {})
+            profiles = reloaded.saved[provider]["profiles"]
+            self.assertEqual(len(profiles), 3)
+            self.assertTrue(all(profile["prefix_cache_enabled"] is False for profile in profiles))
+            await reloaded.update_settings(provider, {"profile_id": first_id, "model": "one"})
+            self.assertFalse(reloaded._config(provider, first_id)["prefix_cache_enabled"])
+            await reloaded.update_settings(provider, {"profile_id": first_id, "prefix_cache_enabled": True})
+            self.assertTrue(all(profile["prefix_cache_enabled"] for profile in reloaded.saved[provider]["profiles"]))
 
     async def test_push_uses_sqlite_and_removes_expired_subscriptions(self):
         sent = []
