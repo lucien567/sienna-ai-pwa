@@ -6,6 +6,7 @@ without importing its unrelated feature tables.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -31,6 +32,10 @@ class ChatStorage:
         self.path = Path(path)
         self._initialized = False
         self._init_lock = threading.Lock()
+        self._summary_locks: dict[str, asyncio.Lock] = {}
+
+    def summary_lock(self, conversation_id: str) -> asyncio.Lock:
+        return self._summary_locks.setdefault(conversation_id, asyncio.Lock())
 
     def _connect(self) -> sqlite3.Connection:
         connection = sqlite3.connect(self.path, timeout=5)
@@ -1767,6 +1772,7 @@ class ChatStorage:
             "provider_id": "TEXT NOT NULL DEFAULT 'codex'",
             "title": "TEXT",
             "context_state": "TEXT",
+            "summary_preview": "TEXT",
             "archived": "INTEGER NOT NULL DEFAULT 0",
             "summary_additional_prompt": "TEXT NOT NULL DEFAULT ''",
             "memory_organizer_instructions": "TEXT NOT NULL DEFAULT ''",
@@ -2092,6 +2098,48 @@ class ChatStorage:
         except (TypeError, ValueError):
             raw = {}
         return normalize_summary_settings(raw)
+
+    def summary_input_scale(self, route: dict) -> float:
+        self.initialize()
+        key = self._summary_calibration_key(route)
+        with self._database() as db:
+            row = db.execute("SELECT value FROM app_preferences WHERE key=?", (key,)).fetchone()
+        try:
+            samples = json.loads(row["value"]) if row else []
+        except (ValueError, TypeError):
+            samples = []
+        if not isinstance(samples, list):
+            return 1.0
+        ratios = [value for value in samples if type(value) in (int, float) and 0 < value < 100]
+        return max(1.0, max(ratios)) if len(ratios) >= 3 else 1.0
+
+    @staticmethod
+    def _summary_calibration_key(route: dict) -> str:
+        identity = [route.get(name, "") for name in ("provider_id", "model", "profile_id", "destination_fingerprint")]
+        return "summary_input_scale:" + hashlib.sha256(json.dumps(identity).encode()).hexdigest()
+
+    def record_summary_input_sample(self, route: dict, estimated: int, usage: dict) -> None:
+        actual = usage.get("input_tokens")
+        output = usage.get("output_tokens")
+        total = usage.get("total_tokens")
+        if (estimated < 1_000 or type(actual) is not int or actual <= 0 or type(output) is not int
+                or total != actual + output or sum(usage.get(field) or 0 for field in
+                    ("cache_creation_input_tokens", "cached_input_tokens")) > actual):
+            return
+        self.initialize()
+        key = self._summary_calibration_key(route)
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT value FROM app_preferences WHERE key=?", (key,)).fetchone()
+            try:
+                samples = json.loads(row["value"]) if row else []
+            except (TypeError, ValueError):
+                samples = []
+            if not isinstance(samples, list):
+                samples = []
+            samples = [*samples[-7:], actual / estimated]
+            db.execute("INSERT INTO app_preferences(key,value) VALUES(?,?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(samples)))
 
     def set_summary_settings(self, settings: dict[str, object]) -> dict[str, object]:
         from server.summary_settings import normalize_summary_settings
@@ -2970,7 +3018,7 @@ class ChatStorage:
         expected_later_count: int,
     ) -> int:
         """Replace one user turn by removing it and its tail from this conversation only."""
-        from server.context_projection import validated_summary_state
+        from server.context_projection import encode_summary_state, retained_summary_state
 
         self.initialize()
         with self._database() as db:
@@ -3005,8 +3053,11 @@ class ChatStorage:
                     "WHERE conversation_id = ? AND id <= ? ORDER BY id",
                     (conversation_id, message_id),
                 ).fetchall()
-                if validated_summary_state([dict(row) for row in retained_prefix], state):
+                retained = retained_summary_state([dict(row) for row in retained_prefix], state)
+                if retained is not None and retained is state:
                     preserved_summary = summary_raw
+                elif retained is not None:
+                    preserved_summary = encode_summary_state(retained)
             db.execute(
                 "DELETE FROM messages WHERE conversation_id = ? AND id >= ?",
                 (conversation_id, message_id),
@@ -3014,10 +3065,12 @@ class ChatStorage:
             db.execute(
                 """
                 UPDATE conversations
-                SET codex_thread_id = '', memory_loaded = 0, context_state = ?
+                SET codex_thread_id = '', memory_loaded = 0,
+                    summary_preview = CASE WHEN context_state IS ? THEN summary_preview ELSE NULL END,
+                    context_state = ?
                 WHERE id = ?
                 """,
-                (preserved_summary, conversation_id),
+                (preserved_summary, preserved_summary, conversation_id),
             )
         return later_count
 
@@ -3130,10 +3183,11 @@ class ChatStorage:
 
     def save_context_state(self, conversation_id: str, state: dict[str, object]) -> None:
         self.initialize()
-        encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        from server.context_projection import encode_summary_state
+        encoded = encode_summary_state(state)
         with self._database() as db:
             cursor = db.execute(
-                "UPDATE conversations SET context_state = ? WHERE id = ?",
+                "UPDATE conversations SET context_state = ?, summary_preview = NULL WHERE id = ?",
                 (encoded, conversation_id),
             )
             if cursor.rowcount == 0:
@@ -3143,13 +3197,40 @@ class ChatStorage:
         self, conversation_id: str, expected_raw: str, state: dict[str, object],
     ) -> bool:
         self.initialize()
-        encoded = json.dumps(state, ensure_ascii=False, separators=(",", ":"))
+        from server.context_projection import encode_summary_state
+        encoded = encode_summary_state(state)
         with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if state.get("version") == 3:
+                from server.context_projection import validated_summary_state
+                rows = db.execute(
+                    "SELECT id, conversation_id, sender_id FROM messages WHERE conversation_id=? ORDER BY id",
+                    (conversation_id,),
+                ).fetchall()
+                if validated_summary_state([dict(row) for row in rows], state) is None:
+                    return False
             cursor = db.execute(
-                "UPDATE conversations SET context_state = ? WHERE id = ? AND COALESCE(context_state, '') = ?",
+                "UPDATE conversations SET context_state = ?, summary_preview = NULL WHERE id = ? AND COALESCE(context_state, '') = ?",
                 (encoded, conversation_id, expected_raw),
             )
             return cursor.rowcount == 1
+
+    def load_summary_preview(self, conversation_id: str, expected_raw: str) -> dict | None:
+        self.initialize()
+        with self._database() as db:
+            row = db.execute("SELECT summary_preview FROM conversations WHERE id=? AND COALESCE(context_state, '')=?",
+                             (conversation_id, expected_raw)).fetchone()
+        try:
+            preview = json.loads(row["summary_preview"]) if row and row["summary_preview"] else None
+        except (TypeError, ValueError):
+            preview = None
+        return preview if isinstance(preview, dict) else None
+
+    def save_summary_preview(self, conversation_id: str, expected_raw: str, preview: dict) -> bool:
+        self.initialize()
+        with self._database() as db:
+            return db.execute("UPDATE conversations SET summary_preview=? WHERE id=? AND COALESCE(context_state, '')=?",
+                              (json.dumps(preview, ensure_ascii=False, separators=(",", ":")), conversation_id, expected_raw)).rowcount == 1
 
     def delete_conversation(self, conversation_id: str) -> list[str]:
         self.initialize()

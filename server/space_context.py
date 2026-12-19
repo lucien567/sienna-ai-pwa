@@ -12,7 +12,7 @@ import sqlite3
 from time import monotonic
 
 from server.context_projection import (
-    SummaryRequest, background_context, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
+    SummaryProblem, SummaryRequest, background_context, encode_summary_state, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
 )
 from server.model_input import ModelInput, build_model_input, serialize_model_input
 from server.memory_recall import recall_diagnostic, recall_settings
@@ -330,6 +330,7 @@ class SpaceContinuity:
         summarize: Callable[[SummaryRequest, str, dict[str, object]], Awaitable[str]],
         persist_state: bool = True,
         background: bool = False,
+        summary_input_scale: float = 1.0,
         diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> ModelInput:
         """Project the local conversation and attach separately selected cross-space evidence."""
@@ -351,25 +352,35 @@ class SpaceContinuity:
             projection = background_context(messages, state, settings=self.storage.get_summary_settings())
         else:
             settings = self.storage.get_summary_settings()
+            if not persist_state:
+                # A speculative reply cannot commit a summary; reuse existing
+                # evidence instead of generating paid results that would be discarded.
+                settings["enabled"] = False
+            settings["_input_scale"] = summary_input_scale
+            extra = str((previous or self.storage.get_conversation(conversation_id) or {}).get("summary_additional_prompt") or "")
+
+            def checkpoint(next_state):
+                nonlocal expected_raw
+                try:
+                    saved = self.storage.save_context_state_if_unchanged(conversation_id, expected_raw, next_state)
+                except (sqlite3.Error, OSError) as error:
+                    raise SummaryProblem("save_failed", "摘要保存失败：无法写入数据库") from error
+                if not saved:
+                    raise SummaryProblem("save_conflict", "摘要保存失败：会话摘要或历史已被其他操作更新")
+                expected_raw = encode_summary_state(next_state)
+
             projection = await project_context(
                 messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
+                checkpoint=checkpoint if persist_state else None, additional_prompt=extra, input_scale=summary_input_scale,
             )
+            if projection.summary_status == "save_conflict":
+                messages, state = self.storage.load_projection_inputs(conversation_id, current_message_id)
+                messages = normalize_messages(conversation_id, current_message_id, messages)
+                projection = fallback_context(messages, validated_summary_state(messages, state), "save_failed",
+                                              projection.summary_detail, settings=settings)
         summary_status = projection.summary_status
-        if persist_state and projection.state_to_persist is not None:
-            try:
-                saved = self.storage.save_context_state_if_unchanged(
-                    conversation_id, expected_raw, projection.state_to_persist,
-                )
-                detail = "" if saved else "摘要保存失败：会话摘要已被其他操作更新"
-            except (sqlite3.Error, OSError) as error:
-                saved = False
-                detail = "摘要保存失败：无法写入数据库"
-                _LOG.warning("Automatic summary save failed: %s", type(error).__name__)
-            summary_status = "saved" if saved else "save_failed"
-            if not saved:
-                projection = fallback_context(
-                    messages, validated_summary_state(messages, state), summary_status, detail,
-                )
+        if persist_state and summary_status == "generated":
+            summary_status = "saved"
 
         cross_space = str(external.get("space_context") or "")
         current = messages[-1] if messages else {}
@@ -466,8 +477,10 @@ class SpaceContinuity:
         if api_application is None:
             api_application = application
         turn_data = str(external.get("turn_data") or "")
-        if background and projection.summary_detail:
-            turn_data = "\n\n".join(filter(None, (turn_data, projection.summary_detail)))
+        if projection.history_notice:
+            application = "\n\n".join(filter(None, (application, projection.history_notice)))
+        if projection.history_notice or (background and projection.summary_detail):
+            turn_data = "\n\n".join(filter(None, (turn_data, projection.history_notice or projection.summary_detail)))
         previous = next((row for row in reversed(messages[:-1]) if row.get("sender_id") == "sienna"), None)
         if previous and not background:
             try:
@@ -507,9 +520,9 @@ class SpaceContinuity:
                 "summary_status": summary_status,
                 "summary_detail": projection.summary_detail,
                 "summary_estimated_tokens": estimate_text_tokens(capsule_as_text(model_input.capsule)),
-                "summary_covered_messages": len(messages) - len(projection.tail),
-                "summary_covered_through_id": messages[-len(projection.tail) - 1]["id"]
-                if len(projection.tail) < len(messages) else None,
+                "summary_covered_messages": sum(row["id"] <= (projection.covered_through_message_id or 0) for row in messages),
+                "summary_covered_through_id": projection.covered_through_message_id,
+                "history_notice": projection.history_notice,
                 "uncovered_messages": len(projection.tail),
                 "input_chars": len(serialized),
                 "estimated_input_tokens": estimate_text_tokens(serialized),

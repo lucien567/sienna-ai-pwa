@@ -19,11 +19,7 @@ from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_
 
 _LOG = logging.getLogger(__name__)
 _ALLOWED_KINDS = {"active", "open", "decision", "correction"}
-_ROTATION_TOKENS = 40_000
-_TAIL_TOKENS = 12_000
-_FALLBACK_TOKENS = 24_000
 _MAX_CAPSULE_TOKENS = 2_000
-_MAX_REBUILD_TOKENS = 200_000
 _MESSAGE_OVERHEAD = 8
 _SUMMARY_TIMEOUT_SECONDS = 180
 
@@ -35,13 +31,13 @@ class SummaryRequest:
     proposed_covered_through_message_id: int
     rebuild: bool
     manual_revision: dict[str, object] | None = None
-    target_tokens: int = 2_000
-    append_only: bool = False
+    target_tokens: int = 3_000
     length_budget: int | None = None
+    compacting: bool = False
 
     @property
     def output_budget(self) -> int:
-        return self.length_budget if self.length_budget is not None else self.target_tokens * 3 // 2
+        return self.length_budget if self.length_budget is not None else int(DEFAULT_SUMMARY_SETTINGS["output_safety_tokens"])
 
 
 @dataclass(frozen=True)
@@ -52,6 +48,8 @@ class ProjectionResult:
     mode: Literal["plain", "incremental", "rebuild", "fallback"]
     summary_status: str = "not_needed"
     summary_detail: str = ""
+    history_notice: str = ""
+    covered_through_message_id: int | None = None
 
 
 class SummaryProblem(Exception):
@@ -89,9 +87,9 @@ def _capsule_tokens(value: dict[str, object]) -> int:
     return estimate_text_tokens(json.dumps(value, ensure_ascii=False, separators=(",", ":")))
 
 
-def summary_working_tokens(uncovered: list[dict[str, object]], capsule: dict[str, object] | None) -> int:
-    """Use the exact same token estimate for progress and compression."""
-    return _messages_tokens(uncovered) + (_capsule_tokens(capsule) if capsule else 0)
+def summary_working_tokens(uncovered: list[dict[str, object]]) -> int:
+    """Count only uncovered raw history for the trigger and progress ring."""
+    return _messages_tokens(uncovered)
 
 
 def capsule_as_text(value: dict[str, object] | None) -> str:
@@ -119,6 +117,7 @@ def _valid_capsule(
     target_tokens: int = 2_000,
     *,
     previous_capsule: dict[str, object] | None = None,
+    safety_tokens: int | None = None,
 ) -> dict[str, object] | None:
     if not isinstance(value, dict):
         return None
@@ -126,7 +125,7 @@ def _valid_capsule(
         # Free text has no 12-item schema. Keep a broad safety ceiling rather
         # than treating the requested target length as a strict rejection limit.
         raw = value["text"]
-        ceiling = max(12_000, target_tokens * 4)
+        ceiling = safety_tokens if safety_tokens is not None else max(12_000, target_tokens * 4)
         if previous_capsule is not None:
             ceiling = max(ceiling, _capsule_tokens(previous_capsule))
         if not raw.strip() or _capsule_tokens(value) > ceiling:
@@ -141,7 +140,7 @@ def _valid_capsule(
                     or int(source["id"]) > covered_through):
                 return None
         return value
-    if _capsule_tokens(value) > _MAX_CAPSULE_TOKENS:
+    if _capsule_tokens(value) > (safety_tokens if safety_tokens is not None else _MAX_CAPSULE_TOKENS):
         return None
     items = value.get("items")
     bridge = value.get("bridge")
@@ -186,7 +185,12 @@ def _valid_state(
     conversation_id: str,
     current_message_id: int,
 ) -> dict[str, object] | None:
-    if not isinstance(value, dict) or value.get("version") not in {1, 2}:
+    if isinstance(value, dict) and value.get("version") == 3:
+        segments = valid_summary_segments(list(messages_by_id.values()), value)
+        if not segments or len(segments) != len(value.get("segments", [])):
+            return None
+        return summary_state(segments, updated_at=value.get("updated_at"), pending=value.get("pending_through_message_id"))
+    if not isinstance(value, dict) or value.get("version") not in (1, 2):
         return None
     covered = value.get("covered_through_message_id")
     rotations = value.get("rotations_since_rebuild")
@@ -224,6 +228,84 @@ def validated_summary_state(
         str(messages[-1]["conversation_id"]),
         int(messages[-1]["id"]),
     )
+
+
+def summary_segment(start: int, end: int, capsule: dict, *, manual_revision=None) -> dict:
+    segment = {"start_message_id": start, "end_message_id": end, "capsule": capsule,
+               "estimated_tokens": estimate_text_tokens(capsule_as_text(capsule))}
+    if manual_revision is not None:
+        segment["manual_revision"] = manual_revision
+    return segment
+
+
+def joined_capsule(segments: list[dict]) -> dict | None:
+    if not segments:
+        return None
+    if len(segments) == 1:
+        return segments[0]["capsule"]
+    return {"text": "\n\n".join(capsule_as_text(segment["capsule"]) for segment in segments)}
+
+
+def encode_summary_state(state: dict) -> str:
+    persisted = {key: value for key, value in state.items() if key != "capsule"} if state.get("version") == 3 else state
+    return json.dumps(persisted, ensure_ascii=False, separators=(",", ":"))
+
+
+def summary_state(segments: list[dict], *, updated_at=None, pending=None) -> dict:
+    state = {"version": 3, "segments": segments, "capsule": joined_capsule(segments),
+             "covered_through_message_id": segments[-1]["end_message_id"],
+             "updated_at": updated_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
+             "manually_edited": any("manual_revision" in segment for segment in segments)}
+    if type(pending) is int and pending > state["covered_through_message_id"]:
+        state["pending_through_message_id"] = pending
+    return state
+
+
+def valid_summary_segments(messages: list[dict], state: dict | None) -> list[dict]:
+    """Return the contiguous valid prefix, including a legacy capsule as one segment."""
+    if not messages or not isinstance(state, dict):
+        return []
+    indexed = {row["id"]: row for row in messages}
+    conversation_id = str(messages[-1]["conversation_id"])
+    if state.get("version") != 3:
+        valid = _valid_state(state, indexed, conversation_id, messages[-1]["id"])
+        if not valid or not capsule_as_text(valid["capsule"]):
+            return []
+        revision = valid.get("manual_revision") or (valid["capsule"] if valid.get("manually_edited") else None)
+        return [summary_segment(messages[0]["id"], valid["covered_through_message_id"], valid["capsule"], manual_revision=revision)]
+    if not isinstance(state.get("updated_at"), str) or not isinstance(state.get("segments"), list):
+        return []
+    positions = {row["id"]: index for index, row in enumerate(messages)}
+    valid = []
+    next_position = 0
+    for segment in state["segments"]:
+        if not isinstance(segment, dict) or next_position >= len(messages):
+            break
+        start, end = segment.get("start_message_id"), segment.get("end_message_id")
+        if (type(start) is not int or type(end) is not int or start != messages[next_position]["id"]
+                or end not in positions or positions[end] < next_position or end >= messages[-1]["id"]):
+            break
+        capsule = _valid_capsule(segment.get("capsule"), indexed, conversation_id, end, safety_tokens=400_000)
+        revision = segment.get("manual_revision")
+        if not capsule or not capsule_as_text(capsule) or (revision is not None and not _valid_capsule(
+                revision, indexed, conversation_id, end, safety_tokens=400_000)):
+            break
+        valid.append(summary_segment(start, end, capsule, manual_revision=revision))
+        next_position = positions[end] + 1
+    return valid
+
+
+def retained_summary_state(messages: list[dict], state: dict | None) -> dict | None:
+    """Invalidate only the suffix affected by a history truncation."""
+    segments = valid_summary_segments(messages, state)
+    if not segments:
+        return None
+    if state.get("version") != 3:
+        return state
+    pending = state.get("pending_through_message_id")
+    if len(segments) == len(state["segments"]) and (type(pending) is not int or pending < messages[-1]["id"]):
+        return state
+    return summary_state(segments)
 
 
 def conversation_units(messages: list[dict[str, object]]) -> list[list[dict[str, object]]]:
@@ -271,21 +353,38 @@ def fallback_context(
     valid_state: dict[str, object] | None,
     status: str = "not_needed",
     detail: str = "",
+    *, settings: dict | None = None,
+    state_to_persist: dict | None = None,
 ) -> ProjectionResult:
-    if valid_state is None:
-        return ProjectionResult(None, messages, None, "fallback", status, detail)
-    covered = int(valid_state["covered_through_message_id"])
+    options = normalize_summary_settings(settings)
+    segments = valid_summary_segments(messages, valid_state)
+    covered = segments[-1]["end_message_id"] if segments else 0
     uncovered = [item for item in messages if int(item["id"]) > covered]
-    return ProjectionResult(
-        valid_state["capsule"],
-        # On summary failure, keep every uncovered message: silently dropping the
-        # middle would make an uncompressed discussion inaccessible this turn.
-        uncovered,
-        None,
-        "fallback",
-        status,
-        detail,
-    )
+    # The two budgets govern history only. Keep whole recent turns and whole
+    # summary fragments; report any gap without advancing persisted coverage.
+    raw_budget = max(options["trigger_tokens"], options["recent_tokens"])
+    tail = []
+    total = 0
+    for unit in reversed(conversation_units(uncovered)):
+        size = _messages_tokens(unit)
+        if total + size > raw_budget:
+            break
+        tail = unit + tail
+        total += size
+    if uncovered and not tail:
+        raise SummaryProblem("input_budget", "最新完整对话轮次超过历史上下文预算，请调整摘要设置或缩短消息。")
+    selected = []
+    for segment in reversed(segments):
+        proposed = [segment, *selected]
+        if estimate_text_tokens(capsule_as_text(joined_capsule(proposed))) > options["capacity_tokens"]:
+            break
+        selected = proposed
+    notice = ""
+    if len(tail) < len(uncovered) or len(selected) < len(segments):
+        notice = "本轮历史超过摘要或原文容量预算，较早的部分历史未加载；原始聊天及已保存摘要仍保留。"
+        detail = "\n".join(filter(None, (detail, notice)))
+    return ProjectionResult(joined_capsule(selected), tail, state_to_persist, "fallback", status, detail,
+                            notice, covered or None)
 
 
 def background_context(
@@ -293,17 +392,18 @@ def background_context(
     *, settings: dict[str, object] | None = None,
 ) -> ProjectionResult:
     """Reuse a valid capsule and the configured recent dialogue window without compression."""
-    projection = fallback_context(messages, validated_summary_state(messages, stored_state))
+    state = validated_summary_state(messages, stored_state)
+    covered = state["covered_through_message_id"] if state else 0
+    tail = [row for row in messages if row["id"] > covered]
+    capsule = state["capsule"] if state else None
     budget = int(normalize_summary_settings(settings)["recent_tokens"])
-    if _messages_tokens(projection.tail) <= budget:
-        return projection
-    length = _tail_length(conversation_units(projection.tail), budget)
-    if length >= len(projection.tail):
-        return projection
-    return ProjectionResult(
-        projection.capsule, projection.tail[-length:], None, "fallback",
-        "not_needed", "本轮未加载较早的未摘要原文；可见原文为当前会话的近期部分。",
-    )
+    if _messages_tokens(tail) <= budget:
+        return ProjectionResult(capsule, tail, None, "fallback")
+    length = _tail_length(conversation_units(tail), budget)
+    if length >= len(tail):
+        return ProjectionResult(capsule, tail, None, "fallback")
+    return ProjectionResult(capsule, tail[-length:], None, "fallback", "not_needed",
+                            "本轮未加载较早的未摘要原文；可见原文为当前会话的近期部分。")
 
 
 async def generate_summary(
@@ -333,7 +433,7 @@ async def generate_summary(
             )
         checked = _valid_capsule(
             candidate, messages_by_id, conversation_id,
-            request.proposed_covered_through_message_id, target_tokens=request.target_tokens,
+            request.proposed_covered_through_message_id, safety_tokens=request.output_budget,
         )
     except (ValueError, TypeError) as error:
         raise SummaryProblem("validation_failed", "摘要内容校验失败：返回格式无效") from error
@@ -351,111 +451,124 @@ async def project_context(
     *,
     force: bool = False,
     settings: dict[str, object] | None = None,
+    checkpoint: Callable[[dict], None] | None = None,
+    additional_prompt: str = "",
+    input_scale: float = 1.0,
 ) -> ProjectionResult:
+    from server.codex_chat import plan_summary_chunks, summary_prompt_fits
+
     if not messages:
         return ProjectionResult(None, [], None, "plain")
     options = normalize_summary_settings(settings)
-
     conversation_id = str(messages[-1]["conversation_id"])
-    messages_by_id = {int(item["id"]): item for item in messages}
-    current_state = _valid_state(
-        stored_state,
-        messages_by_id,
-        conversation_id,
-        int(messages[-1]["id"]),
-    )
-    covered = int(current_state["covered_through_message_id"]) if current_state else 0
-    uncovered = [item for item in messages if int(item["id"]) > covered]
-    current_capsule = current_state["capsule"] if current_state else None
-    working_tokens = summary_working_tokens(uncovered, current_capsule)
-    if not force and not options["enabled"]:
-        return ProjectionResult(current_capsule, uncovered, None, "plain", "disabled")
-    if not force and working_tokens < options["trigger_tokens"]:
-        return ProjectionResult(current_capsule, uncovered, None, "plain")
-
-    # Inspect links in the complete history, including replies to older,
-    # already covered messages, before choosing a new boundary.
+    indexed = {int(row["id"]): row for row in messages}
     units = conversation_units(messages)
-    tail = messages[-_tail_length(units, int(options["recent_tokens"])):]
-    tail_start = int(tail[0]["id"])
-    incremental_messages = [item for item in uncovered if int(item["id"]) < tail_start]
-    if not incremental_messages:
-        return ProjectionResult(current_capsule, uncovered, None, "plain") if force else fallback_context(messages, current_state)
+    boundaries = {unit[-1]["id"] for unit in units}
+    segments = valid_summary_segments(messages, stored_state)
+    # A newly linked late reply may invalidate a previously safe turn boundary.
+    safe_segments = []
+    for segment in segments:
+        if segment["end_message_id"] not in boundaries:
+            break
+        safe_segments.append(segment)
+    repair_needed = len(safe_segments) != len(segments)
+    current_state = summary_state(segments, updated_at=(stored_state or {}).get("updated_at"),
+                                  pending=(stored_state or {}).get("pending_through_message_id")) if segments else None
+    saved_state = None
+    target = options["target_tokens"]
+    capacity = options["capacity_tokens"]
+    safety = options["output_safety_tokens"]
 
-    target = int(options["target_tokens"])
-    proposed_covered = int(incremental_messages[-1]["id"])
-    rotations = int(current_state["rotations_since_rebuild"]) if current_state else 0
-    manual_revision = (
-        current_state.get("manual_revision") or (
-            current_capsule if current_state.get("manually_edited") else None
-        )
-    ) if current_state else None
-    raw_prefix = [item for item in messages if int(item["id"]) < tail_start]
-    boundary_safe = not covered or any(
-        int(unit[-1]["id"]) == covered for unit in units
-    )
-    needs_rebuild = rotations >= 3 or not boundary_safe
-    can_rebuild = needs_rebuild and _messages_tokens(raw_prefix) <= _MAX_REBUILD_TOKENS
+    def persist(new_segments, pending=None):
+        nonlocal segments, current_state, saved_state
+        next_state = summary_state(new_segments, pending=pending)
+        if checkpoint is not None:
+            checkpoint(next_state)
+        segments, current_state, saved_state = new_segments, next_state, next_state
 
-    if not boundary_safe and not can_rebuild:
-        return fallback_context(
-            messages, current_state, "validation_failed", "原摘要边界位于轮次中间，原文超过重建预算",
-        )
+    def request_for(rows, *, compacting=False, previous=None, revision=None, desired=None, end=None):
+        return SummaryRequest(previous, rows, rows[-1]["id"] if rows else end, False,
+                              manual_revision=revision, target_tokens=target if desired is None else desired,
+                              length_budget=safety, compacting=compacting)
 
-    def make_request(*, rebuild: bool = False, append_budget: int | None = None) -> SummaryRequest:
-        return SummaryRequest(
-            previous_capsule=None if rebuild else current_capsule,
-            messages=raw_prefix if rebuild else incremental_messages,
-            proposed_covered_through_message_id=proposed_covered,
-            rebuild=rebuild,
-            manual_revision=manual_revision,
-            target_tokens=target if append_budget is None else min(append_budget, max(500, target // 2)),
-            append_only=append_budget is not None,
-            length_budget=append_budget,
-        )
+    async def compact(pending):
+        # Reclaim only the needed oldest prefix. Each successful replacement
+        # is committed before any further model call; failed replacements leave
+        # every original fragment intact.
+        compacted_through = 0
+        while estimate_text_tokens(capsule_as_text(joined_capsule(segments))) > capacity:
+            total = estimate_text_tokens(capsule_as_text(joined_capsule(segments)))
+            excess = total - capacity
+            selected = []
+            request = None
+            for segment in segments:
+                proposed = [*selected, segment]
+                text = joined_capsule(proposed)
+                size = estimate_text_tokens(capsule_as_text(text))
+                desired = max(1, min(target, size - excess, size // 2))
+                revision = joined_capsule([{"capsule": part["manual_revision"]} for part in proposed if "manual_revision" in part])
+                candidate = request_for([], compacting=True, previous=text, revision=revision, desired=desired,
+                                        end=segment["end_message_id"])
+                if not summary_prompt_fits(candidate, options, additional_prompt, input_scale):
+                    break
+                selected, request = proposed, candidate
+                if size >= excess + min(target, max(1, capacity // 4)):
+                    break
+            if not selected:
+                raise SummaryProblem("validation_failed", "较早摘要片段超过单次整理预算，已保留原摘要", reason="input_budget")
+            if selected[-1]["end_message_id"] <= compacted_through:
+                raise SummaryProblem("validation_failed", "本次较早摘要已整理，仍超过累计容量；已保留整理成果")
+            result = await generate_summary(request, summarize, indexed, conversation_id)
+            revision = request.manual_revision
+            replacement = summary_segment(selected[0]["start_message_id"], selected[-1]["end_message_id"],
+                                          result, manual_revision=revision)
+            proposed = [replacement, *segments[len(selected):]]
+            if estimate_text_tokens(capsule_as_text(joined_capsule(proposed))) >= total:
+                raise SummaryProblem("validation_failed", "较早摘要整理未缩短内容，已保留原片段")
+            persist(proposed, pending)
+            compacted_through = selected[-1]["end_message_id"]
 
-    request = make_request()
     try:
-        validated_capsule = None
-        if boundary_safe and current_capsule and isinstance(current_capsule.get("text"), str):
-            # Reserve room for subsequent appends and preserve the old text verbatim.
-            room = request.output_budget - _capsule_tokens(current_capsule) - 4
-            if room >= 500:
-                try:
-                    delta = await generate_summary(
-                        make_request(append_budget=room), summarize, messages_by_id, conversation_id,
-                    )
-                except SummaryProblem as error:
-                    if error.reason not in {"output_budget", "input_budget"}:
-                        raise
-                else:
-                    if isinstance(delta.get("text"), str):
-                        validated_capsule = {"text": current_capsule["text"] + "\n\n" + delta["text"]}
-
-        if validated_capsule is None:
-            if can_rebuild:
-                request = make_request(rebuild=True)
-            try:
-                validated_capsule = await generate_summary(request, summarize, messages_by_id, conversation_id)
-            except SummaryProblem as error:
-                if not (request.rebuild and boundary_safe and error.reason == "input_budget"):
-                    raise
-                request = make_request()
-                validated_capsule = await generate_summary(request, summarize, messages_by_id, conversation_id)
+        # Migrate lazily without a model call, including human-edited legacy text.
+        if segments and (stored_state.get("version") != 3 or len(segments) != len(stored_state.get("segments", []))):
+            persist(segments, current_state.get("pending_through_message_id"))
+        covered = segments[-1]["end_message_id"] if segments else 0
+        uncovered = [row for row in messages if row["id"] > covered]
+        enabled = force or options["enabled"]
+        pending = (current_state or {}).get("pending_through_message_id")
+        if not enabled:
+            result = fallback_context(messages, current_state, "disabled", settings=options, state_to_persist=saved_state)
+            return ProjectionResult(result.capsule, result.tail, saved_state, "fallback" if result.history_notice else "plain",
+                                    "disabled", result.summary_detail, result.history_notice, result.covered_through_message_id)
+        if not repair_needed and estimate_text_tokens(capsule_as_text(joined_capsule(segments))) > capacity:
+            await compact(pending)
+        if not (force or pending or summary_working_tokens(uncovered) >= options["trigger_tokens"]):
+            result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+            return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
+                                    "generated" if saved_state else "not_needed", result.summary_detail,
+                                    result.history_notice, result.covered_through_message_id)
+        tail = messages[-_tail_length(units, options["recent_tokens"]):]
+        if repair_needed:
+            segments = safe_segments
+            covered = segments[-1]["end_message_id"] if segments else 0
+            uncovered = [row for row in messages if row["id"] > covered]
+        evidence = [row for row in uncovered if row["id"] < tail[0]["id"]]
+        if not evidence:
+            return fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+        pending = evidence[-1]["id"]
+        chunks = plan_summary_chunks(evidence, options, additional_prompt, input_scale)
+        for chunk in chunks:
+            request = request_for(chunk)
+            result = await generate_summary(request, summarize, {row["id"]: row for row in chunk}, conversation_id)
+            segment = summary_segment(chunk[0]["id"], chunk[-1]["id"], result)
+            remaining = pending if chunk[-1]["id"] < pending else None
+            persist([*segments, segment], remaining)
+            await compact(remaining)
     except SummaryProblem as error:
-        _LOG.warning("Context projection %s failed: %s",
-                     "rebuild" if request.rebuild else "incremental", error.status)
-        return fallback_context(messages, current_state, error.status, str(error))
-
-    mode: Literal["incremental", "rebuild"] = "rebuild" if request.rebuild else "incremental"
-    next_state = {
-        "version": 2 if "text" in validated_capsule else 1,
-        "capsule": validated_capsule,
-        "covered_through_message_id": proposed_covered,
-        "rotations_since_rebuild": 0 if request.rebuild else rotations + 1,
-        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    if manual_revision is not None:
-        next_state["manual_revision"] = manual_revision
-        next_state["manually_edited"] = True
-    return ProjectionResult(validated_capsule, tail, next_state, mode, "generated")
+        _LOG.warning("Context projection failed: %s", error.status)
+        return fallback_context(messages, current_state, error.status, str(error), settings=options,
+                                state_to_persist=saved_state)
+    result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
+    return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
+                            "generated" if saved_state else "not_needed", result.summary_detail,
+                            result.history_notice, result.covered_through_message_id)

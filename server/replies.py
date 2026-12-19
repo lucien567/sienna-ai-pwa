@@ -15,6 +15,7 @@ from uuid import uuid4
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
+from server.context_projection import SummaryProblem
 from server.integrations import ProviderError, native_grow_receipt
 from server.reading import split_turn_context as _split_turn_context
 from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
@@ -960,7 +961,7 @@ class ReplyCoordinator:
                     and (
                         not legacy_context or not thread_id or projected_input.space_context or projected_input.native_memory_text
                         or any(i.get("classification") == "core_memory" and i.get("injected_text") for i in projected_input.native_memory_items)
-                        or projection_mode in {"incremental", "rebuild"}
+                        or projection_mode in {"incremental", "rebuild", "fallback"}
                     )
                 )
                 use_projection = bool(
@@ -1061,6 +1062,9 @@ class ReplyCoordinator:
                         reply_text, presentation = self.voice_service.decorate_reply(reply_text, presentation, conversation_id)
                 except Exception:
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
+
+            if projection_diagnostics.get("history_notice"):
+                presentation["history_notice"] = projection_diagnostics["history_notice"]
 
             inside_letters = parse_inside(raw_mind_reply, set(active_drives(drive_config)) | set(active_moods(drive_config))) if memory_eligible and not independent_auto else []
             if inside_letters:
@@ -1302,6 +1306,8 @@ class ReplyCoordinator:
             _LOG.exception("%s reply failed", agent_id)
             if isinstance(error, CodexTurnTimeout):
                 text = "Lucien 这次思考超时了。原消息已保留，可以手动重试。"
+            elif isinstance(error, SummaryProblem):
+                text = str(error)
             elif isinstance(error, ProviderError):
                 text = f"模型通道调用失败：{error}"
             else:

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "1426148843640426734";
-import { createSummaryUi } from "./summary-ui.js?v=1426148843640426734";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1426148843640426734";
-import { renderMarkdown } from "./markdown.js?v=1426148843640426734";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=1426148843640426734";
-import { createReadingRoom } from "./reading.js?v=1426148843640426734";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1426148843640426734";
-import { createVoiceSettings } from "./voice-settings.js?v=1426148843640426734";
-import { installSelectSheet } from "./select-sheet.js?v=1426148843640426734";
+const FRONTEND_BUILD = "16783053833851320586";
+import { createSummaryUi } from "./summary-ui.js?v=16783053833851320586";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16783053833851320586";
+import { renderMarkdown } from "./markdown.js?v=16783053833851320586";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=16783053833851320586";
+import { createReadingRoom } from "./reading.js?v=16783053833851320586";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16783053833851320586";
+import { createVoiceSettings } from "./voice-settings.js?v=16783053833851320586";
+import { installSelectSheet } from "./select-sheet.js?v=16783053833851320586";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=1426148843640426734";
+import { createMindUI } from "./mind-ui.js?v=16783053833851320586";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -6197,7 +6197,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ? (message.meta?.presentation?.inside || []).map(letter => mind.insideCard(letter, { chat: true }))
     : [];
   const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
-  content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
+  const historyNotice = message.meta?.presentation?.history_notice ? document.createElement("div") : null;
+  if (historyNotice) {
+    historyNotice.className = "message-usage-line";
+    historyNotice.textContent = message.meta.presentation.history_notice;
+  }
+  content.replaceChildren(...inside, ...bubbles, ...(historyNotice ? [historyNotice] : []), ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

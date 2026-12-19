@@ -1,6 +1,7 @@
 """FastAPI host for the incremental AionsHome migration."""
 
 import asyncio
+import hashlib
 import base64
 import binascii
 import os
@@ -41,11 +42,11 @@ from server.codex_chat import (
     list_codex_models,
     resolve_codex_reasoning_effort,
     stream_chat_events,
-    summarize_context,
+    summarize_context, plan_summary_chunks,
 )
 from server.context_projection import (
     SummaryProblem, SummaryRequest, _valid_capsule, capsule_as_text, estimate_text_tokens,
-    generate_summary, project_context, summary_working_tokens, validated_summary_state,
+    encode_summary_state, generate_summary, project_context, summary_working_tokens, validated_summary_state, summary_segment, summary_state, valid_summary_segments, joined_capsule, conversation_units,
 )
 from server.events import EventHub
 from server.model_calls import background_state, set_background_enabled, call_scope, current_call, paused_connections, connection_pause_reason
@@ -320,7 +321,7 @@ class ChatRequest(BaseModel):
 
 class SummaryContentEdit(BaseModel):
     updated_at: str = Field(min_length=1, max_length=80)
-    text: str = Field(min_length=1, max_length=40_000)
+    text: str = Field(min_length=1, max_length=800_000)
 
 
 class SummaryExtraRulesUpdate(BaseModel):
@@ -329,9 +330,12 @@ class SummaryExtraRulesUpdate(BaseModel):
 
 class SummarySettingsUpdate(BaseModel):
     enabled: bool = True
-    trigger_tokens: int = Field(default=40_000, ge=10_000, le=200_000)
+    trigger_tokens: int = Field(default=25_000, ge=10_000, le=200_000)
     recent_tokens: int = Field(default=12_000, ge=1_000, le=100_000)
-    target_tokens: int = Field(default=2_000, ge=500, le=8_000)
+    target_tokens: int = Field(default=3_000, ge=500, le=8_000)
+    capacity_tokens: int = Field(default=25_000, ge=1_000, le=200_000)
+    chunk_tokens: int = Field(default=25_000, ge=5_000, le=200_000)
+    output_safety_tokens: int = Field(default=12_000, ge=1_000, le=40_000)
     base_rules: str = Field(min_length=1, max_length=8_000)
     model_provider: Literal["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] = "follow"
     model: str = Field(default="", max_length=200)
@@ -555,6 +559,17 @@ async def _generate_isolated_text(
     return str(answer.get("text") or "")
 
 
+def _summary_input_scale(conversation_id, options):
+    provider, model, profile_id = _isolated_route(conversation_id, options)
+    if provider not in {"openai_compatible", "anthropic_compatible"}:
+        return 1.0
+    try:
+        route = local_executor.resolve_route(provider, profile_id, model)
+        return storage.summary_input_scale(route.public())
+    except ProviderError:
+        return 1.0
+
+
 async def _summarize_for_conversation(
     request, conversation_id: str, options: dict[str, object],
     *, usage_observer=None,
@@ -571,6 +586,7 @@ async def _summarize_for_conversation(
                     eligible_at=parent.eligible_at if parent else None):
         return await summarize_context(
             request, settings=options, additional_prompt=extra,
+            input_scale=float(options.get("_input_scale", 1.0)),
             generate=lambda prompt: _generate_isolated_text(prompt, conversation_id, options, usage_observer=usage_observer),
         )
 
@@ -605,11 +621,13 @@ async def prepare_chat_prompt(
         summarize = _summarize_for_conversation if summary_usage_observer is None else partial(
             _summarize_for_conversation, usage_observer=summary_usage_observer,
         )
-        return await continuity.prepare_context(
-            body.conversation_id, body.current_message_id, fields,
-            normalize_messages=_normalize_chat_messages, summarize=summarize,
-            diagnostics_observer=diagnostics_observer, persist_state=persist_state,
-        )
+        async with storage.summary_lock(body.conversation_id):
+            return await continuity.prepare_context(
+                body.conversation_id, body.current_message_id, fields,
+                normalize_messages=_normalize_chat_messages, summarize=summarize,
+                diagnostics_observer=diagnostics_observer, persist_state=persist_state,
+                summary_input_scale=_summary_input_scale(body.conversation_id, storage.get_summary_settings()),
+            )
     except LookupError as error:
         raise HTTPException(status_code=404, detail=str(error)) from error
     except ValueError as error:
@@ -1530,8 +1548,6 @@ async def get_summary_settings():
 
 @app.put("/relay/app/settings/summary")
 async def update_summary_settings(body: SummarySettingsUpdate):
-    if body.trigger_tokens <= body.recent_tokens + body.target_tokens:
-        raise HTTPException(status_code=422, detail="触发阈值需要大于最近原文与摘要目标之和")
     if not body.base_rules.strip():
         raise HTTPException(status_code=422, detail="基础规则不能为空")
     settings = body.model_dump()
@@ -1557,7 +1573,6 @@ def get_conversation_summary_progress(conversation_id: str):
             messages = [dict(item, text=dialogue_text(item)) for item in messages]
         working_tokens = summary_working_tokens(
             [row for row in messages if int(row["id"]) > covered],
-            state["capsule"] if state else None,
         )
     return {"working_tokens": working_tokens, "trigger_tokens": options["trigger_tokens"],
             "automatic_enabled": options["enabled"]}
@@ -1602,112 +1617,139 @@ def _save_summary(conversation_id: str, expected_raw: str, state: dict[str, obje
 
 @app.post("/relay/app/conversations/{conversation_id}/summary/compress")
 async def compress_conversation_summary(conversation_id: str):
-    if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
-    conversation = storage.get_conversation(conversation_id)
-    if conversation is None:
-        raise HTTPException(status_code=404, detail="会话不存在")
-    latest_id = storage.latest_user_message_id(conversation_id)
-    if latest_id is None:
-        return {"changed": False, "summary_status": "not_needed", **_summary_public(conversation_id)}
-    expected_raw = str(conversation.get("context_state") or "")
-    messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
-    messages = _reading_projection_messages(conversation_id, latest_id, messages)
-    if daily_chat(conversation_id):
-        messages = [dict(item, text=dialogue_text(item)) for item in messages]
-    options = storage.get_summary_settings()
-    with call_scope("summary_manual", conversation_id, latest_id, storage=storage):
-        projected = await project_context(
-            messages, prior,
-            lambda request: _summarize_for_conversation(request, conversation_id, options),
-            force=True, settings=options,
-        )
-    if projected.state_to_persist is None:
-        if projected.summary_status != "not_needed":
-            code = 502 if projected.summary_status == "model_failed" else 422
+    async with storage.summary_lock(conversation_id):
+        if reply_coordinator.is_busy(conversation_id):
+            raise HTTPException(status_code=409, detail="正在回复，请稍后再整理摘要")
+        conversation = storage.get_conversation(conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail="会话不存在")
+        latest_id = storage.latest_user_message_id(conversation_id)
+        if latest_id is None:
+            return {"changed": False, "summary_status": "not_needed", **_summary_public(conversation_id)}
+        expected_raw = str(conversation.get("context_state") or "")
+        messages, prior = storage.load_projection_inputs(conversation_id, latest_id)
+        messages = _reading_projection_messages(conversation_id, latest_id, messages)
+        if daily_chat(conversation_id):
+            messages = [dict(item, text=dialogue_text(item)) for item in messages]
+        options = storage.get_summary_settings()
+        options["_input_scale"] = _summary_input_scale(conversation_id, options)
+
+        def checkpoint(state):
+            nonlocal expected_raw
+            try:
+                _save_summary(conversation_id, expected_raw, state)
+            except HTTPException as error:
+                raise SummaryProblem("save_conflict" if error.status_code == 409 else "save_failed", str(error.detail)) from error
+            expected_raw = encode_summary_state(state)
+
+        try:
+            with call_scope("summary_manual", conversation_id, latest_id, storage=storage):
+                projected = await project_context(
+                    messages, prior,
+                    lambda request: _summarize_for_conversation(request, conversation_id, options),
+                    force=True, settings=options, checkpoint=checkpoint,
+                    additional_prompt=str(conversation.get("summary_additional_prompt") or ""),
+                    input_scale=options["_input_scale"],
+                )
+        except SummaryProblem as error:
+            raise HTTPException(status_code=422, detail=str(error)) from error
+        if projected.summary_status not in {"generated", "not_needed"}:
+            code = {"model_failed": 502, "save_conflict": 409, "save_failed": 503}.get(projected.summary_status, 422)
             raise HTTPException(status_code=code, detail=projected.summary_detail)
-        return {"changed": False, "summary_status": "not_needed", **_summary_public(conversation_id)}
-    if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="摘要保存失败：会话状态已变化，请重试")
-    _save_summary(conversation_id, expected_raw, projected.state_to_persist)
-    return {"changed": True, "summary_status": "saved", **_summary_public(conversation_id)}
+        changed = projected.state_to_persist is not None
+        return {"changed": changed, "summary_status": "saved" if changed else "not_needed", **_summary_public(conversation_id)}
 
 
 @app.post("/relay/app/conversations/{conversation_id}/summary/regenerate-preview")
 async def regenerate_conversation_summary_preview(conversation_id: str):
-    """Rebuild only the already-covered portion from original chat, without saving."""
-    if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="正在回复，请稍后再重新生成摘要")
-    state, expected_raw, all_messages = _conversation_summary_details(conversation_id)
-    if state is None:
-        raise HTTPException(status_code=409, detail="本会话还没有可重新生成的摘要，请先压缩较早消息")
-    covered_id = int(state["covered_through_message_id"])
-    evidence = [row for row in _reading_projection_messages(
-        conversation_id, int(all_messages[-1]["id"]), all_messages,
-    ) if int(row["id"]) <= covered_id]
-    if not evidence:
-        raise HTTPException(status_code=409, detail="没有可用于重新生成的原始聊天")
-    options = storage.get_summary_settings()
-    # Regeneration intentionally starts from original evidence, not the old
-    # summary or its manual revisions. The caller must explicitly accept it.
-    request = SummaryRequest(
-        previous_capsule=None, messages=evidence,
-        proposed_covered_through_message_id=covered_id,
-        rebuild=True, manual_revision=None,
-        target_tokens=int(options["target_tokens"]),
-    )
-    try:
-        with call_scope("summary_preview", conversation_id, covered_id, storage=storage):
-            checked = await generate_summary(
-                request, lambda request: _summarize_for_conversation(request, conversation_id, options),
-                {int(row["id"]): row for row in all_messages}, conversation_id,
-            )
-    except SummaryProblem as error:
-        code = 502 if error.status == "model_failed" else 422
-        raise HTTPException(status_code=code, detail=str(error)) from error
-    text = capsule_as_text(checked)
-    if len(text) > 40_000:
-        raise HTTPException(status_code=422, detail="摘要内容校验失败：超过编辑长度上限")
-    if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="会话状态发生变化，请重试")
-    current = storage.get_conversation(conversation_id)
-    if current is None or str(current.get("context_state") or "") != expected_raw:
-        raise HTTPException(status_code=409, detail="原摘要已变化，请重新打开后生成")
-    return {
-        "conversation_id": conversation_id,
-        "text": text,
-        "updated_at": state["updated_at"],
-        "covered_through_message_id": covered_id,
-        "estimated_summary_tokens": estimate_text_tokens(text),
-    }
+    """Rebuild covered history in a separate, resumable preview."""
+    async with storage.summary_lock(conversation_id):
+        if reply_coordinator.is_busy(conversation_id):
+            raise HTTPException(status_code=409, detail="正在回复，请稍后再重新生成摘要")
+        state, expected_raw, all_messages = _conversation_summary_details(conversation_id)
+        if state is None:
+            raise HTTPException(status_code=409, detail="本会话还没有可重新生成的摘要，请先压缩较早消息")
+        covered_id = int(state["covered_through_message_id"])
+        if not any(unit[-1]["id"] == covered_id for unit in conversation_units(all_messages)):
+            raise HTTPException(status_code=422, detail="旧摘要覆盖边界切断了完整对话轮次，请先整理会话摘要")
+        evidence = [row for row in _reading_projection_messages(
+            conversation_id, int(all_messages[-1]["id"]), all_messages,
+        ) if int(row["id"]) <= covered_id]
+        if not evidence:
+            raise HTTPException(status_code=409, detail="没有可用于重新生成的原始聊天")
+        options = storage.get_summary_settings()
+        options["_input_scale"] = _summary_input_scale(conversation_id, options)
+        extra = str((storage.get_conversation(conversation_id) or {}).get("summary_additional_prompt") or "")
+        # Keep incomplete preview fragments separate from active summary state.
+        # A new explicit regeneration after a completed preview starts afresh.
+        plan_key = hashlib.sha256(json.dumps([options["base_rules"], extra], ensure_ascii=False, sort_keys=True).encode()).hexdigest()
+        preview = storage.load_summary_preview(conversation_id, expected_raw) or {}
+        segments = []
+        if preview.get("plan_key") == plan_key and not preview.get("complete"):
+            segments = valid_summary_segments(all_messages, preview.get("state"))
+        completed = segments[-1]["end_message_id"] if segments else 0
+        remaining = [row for row in evidence if row["id"] > completed]
+
+        def save_preview(complete):
+            staged = {"plan_key": plan_key, "state": summary_state(segments), "complete": complete}
+            try:
+                saved = storage.save_summary_preview(conversation_id, expected_raw, staged)
+            except (sqlite3.Error, OSError) as error:
+                raise SummaryProblem("save_failed", "预览保存失败：无法写入数据库") from error
+            if not saved:
+                raise SummaryProblem("save_conflict", "预览保存失败：原摘要已变化")
+
+        try:
+            with call_scope("summary_preview", conversation_id, covered_id, storage=storage):
+                for chunk in plan_summary_chunks(remaining, options, extra, options["_input_scale"]):
+                    request = SummaryRequest(None, chunk, chunk[-1]["id"], True, target_tokens=options["target_tokens"],
+                                             length_budget=options["output_safety_tokens"])
+                    checked = await generate_summary(request, lambda request: _summarize_for_conversation(request, conversation_id, options),
+                                                     {row["id"]: row for row in chunk}, conversation_id)
+                    segments.append(summary_segment(chunk[0]["id"], chunk[-1]["id"], checked))
+                    save_preview(False)
+                save_preview(True)
+        except SummaryProblem as error:
+            code = {"model_failed": 502, "save_conflict": 409, "save_failed": 503}.get(error.status, 422)
+            raise HTTPException(status_code=code, detail=str(error)) from error
+        text = capsule_as_text(joined_capsule(segments))
+        current = storage.get_conversation(conversation_id)
+        if current is None or str(current.get("context_state") or "") != expected_raw:
+            raise HTTPException(status_code=409, detail="原摘要已变化，请重新打开后生成")
+        return {
+            "conversation_id": conversation_id,
+            "text": text,
+            "updated_at": state["updated_at"],
+            "covered_through_message_id": covered_id,
+            "estimated_summary_tokens": estimate_text_tokens(text),
+        }
 
 
 @app.put("/relay/app/conversations/{conversation_id}/summary")
 async def edit_conversation_summary(conversation_id: str, body: SummaryContentEdit):
-    if reply_coordinator.is_busy(conversation_id):
-        raise HTTPException(status_code=409, detail="正在回复，请稍后再修改摘要")
-    state, expected_raw, messages = _conversation_summary_details(conversation_id)
-    if state is None or state["updated_at"] != body.updated_at:
-        raise HTTPException(status_code=409, detail="摘要已更新，请重新打开后修改")
-    capsule = {"text": body.text.strip()}
-    indexed = {int(item["id"]): item for item in messages}
-    if _valid_capsule(
-        capsule, indexed, conversation_id,
-        int(state["covered_through_message_id"]),
-        target_tokens=int(storage.get_summary_settings()["target_tokens"]),
-        previous_capsule=state["capsule"],
-    ) is None:
-        raise HTTPException(status_code=422, detail="摘要内容过长或内容无效")
-    new_state = {
-        **state,
-        "version": 2,
-        "capsule": capsule,
-        "manually_edited": True,
-        "manual_revision": capsule,
-        "updated_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
-    }
-    _save_summary(conversation_id, expected_raw, new_state)
-    return _summary_public(conversation_id)
+    async with storage.summary_lock(conversation_id):
+        if reply_coordinator.is_busy(conversation_id):
+            raise HTTPException(status_code=409, detail="正在回复，请稍后再修改摘要")
+        state, expected_raw, messages = _conversation_summary_details(conversation_id)
+        if state is None or state["updated_at"] != body.updated_at:
+            raise HTTPException(status_code=409, detail="摘要已更新，请重新打开后修改")
+        capsule = {"text": body.text.strip()}
+        indexed = {int(item["id"]): item for item in messages}
+        preview = storage.load_summary_preview(conversation_id, expected_raw) or {}
+        segments = valid_summary_segments(messages, preview.get("state")) if preview.get("complete") else []
+        if (segments and segments[-1]["end_message_id"] == state["covered_through_message_id"]
+                and capsule_as_text(joined_capsule(segments)) == capsule["text"]):
+            reviewed = [summary_segment(part["start_message_id"], part["end_message_id"], part["capsule"],
+                                        manual_revision=part["capsule"]) for part in segments]
+        else:
+            if _valid_capsule(capsule, indexed, conversation_id, int(state["covered_through_message_id"]),
+                              safety_tokens=int(storage.get_summary_settings()["capacity_tokens"]),
+                              previous_capsule=state["capsule"]) is None:
+                raise HTTPException(status_code=422, detail="摘要内容过长或内容无效")
+            reviewed = [summary_segment(messages[0]["id"], state["covered_through_message_id"], capsule, manual_revision=capsule)]
+        new_state = summary_state(reviewed, pending=state.get("pending_through_message_id"))
+        _save_summary(conversation_id, expected_raw, new_state)
+        return _summary_public(conversation_id)
 
 
 @app.get("/relay/app/conversations")

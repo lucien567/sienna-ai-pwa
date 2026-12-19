@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="1426148843640426734">
+  <meta name="sienna-frontend" content="16783053833851320586">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=1426148843640426734">
+  <link rel="manifest" href="manifest.webmanifest?v=16783053833851320586">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=1426148843640426734">
-  <script src="workroom-navigation.js?v=1426148843640426734"></script>
-  <link rel="stylesheet" href="app.css?v=1426148843640426734">
+  <link rel="stylesheet" href="workroom-navigation.css?v=16783053833851320586">
+  <script src="workroom-navigation.js?v=16783053833851320586"></script>
+  <link rel="stylesheet" href="app.css?v=16783053833851320586">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -956,9 +956,12 @@
         <form id="summaryGlobalForm" class="summary-form">
           <label class="privacy-confirm pill-switch-row"><input id="summaryEnabled" type="checkbox" class="pill-switch" role="switch"><span>自动滚动摘要</span></label>
           <div class="summary-control-grid">
-            <label>触发压缩（Token）<input id="summaryTriggerTokens" type="number" autocomplete="off" min="10000" max="200000" step="1000" required></label>
+            <label>未摘要原文触发阈值（Token）<input id="summaryTriggerTokens" type="number" autocomplete="off" min="10000" max="200000" step="1000" required></label>
             <label>最近保留原文（Token）<input id="summaryRecentTokens" type="number" autocomplete="off" min="1000" max="100000" step="1000" required></label>
-            <label>摘要目标长度（Token）<input id="summaryTargetTokens" type="number" autocomplete="off" min="500" max="8000" step="500" required></label>
+            <label>单次摘要建议长度（Token）<input id="summaryTargetTokens" type="number" autocomplete="off" min="500" max="8000" step="500" required></label>
+            <label>累计摘要容量（Token）<input id="summaryCapacityTokens" type="number" autocomplete="off" min="1000" max="200000" step="1000" required></label>
+            <label>单次分块预算（Token）<input id="summaryChunkTokens" type="number" autocomplete="off" min="5000" max="200000" step="1000" required></label>
+            <label>异常输出安全预算（Token）<input id="summarySafetyTokens" type="number" autocomplete="off" min="1000" max="40000" step="1000" required></label>
           </div>
           <label>全家通用摘要规则<textarea id="summaryBaseRules" rows="7" maxlength="8000" required></textarea></label>
           <p class="muted summary-hint">设置影响后续压缩和重新生成，不会立即改写已有摘要。摘要模型在「连接与服务 → 模型管理」设置。</p>
@@ -991,7 +994,7 @@
           <div id="summaryReadText" class="summary-read-text" tabindex="0"></div>
           <div id="summaryEditor" class="hidden">
             <label class="summary-item"><span class="visually-hidden">编辑历史会话摘要</span>
-              <textarea id="summaryText" rows="9" maxlength="40000" placeholder="还没有生成摘要" disabled></textarea>
+              <textarea id="summaryText" rows="9" maxlength="800000" placeholder="还没有生成摘要" disabled></textarea>
             </label>
             <div class="dialog-footer">
               <button id="summaryEditCancel" class="secondary-button" type="button">取消编辑</button>
@@ -1015,7 +1018,7 @@
           <h3>重新生成预览</h3>
           <p class="muted summary-hint">旧摘要尚未修改。核对或编辑下方新摘要，确认后才会替换。</p>
           <label class="summary-item">候选摘要
-            <textarea id="summaryPreviewText" rows="9" maxlength="40000"></textarea>
+            <textarea id="summaryPreviewText" rows="9" maxlength="800000"></textarea>
           </label>
           <div class="dialog-footer">
             <button id="summaryDiscardPreview" type="button" class="secondary-button">放弃预览</button>
@@ -1026,8 +1029,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=1426148843640426734" defer></script>
-  <script src="caramel-home.js?v=1426148843640426734" defer></script>
-  <script type="module" src="app.js?v=1426148843640426734"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=16783053833851320586" defer></script>
+  <script src="caramel-home.js?v=16783053833851320586" defer></script>
+  <script type="module" src="app.js?v=16783053833851320586"></script>
 </body>
 </html>

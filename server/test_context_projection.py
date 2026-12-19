@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from server.context_projection import SummaryProblem, estimate_text_tokens, project_context
+from server.context_projection import SummaryProblem, estimate_text_tokens, project_context, summary_segment, summary_state, valid_summary_segments, capsule_as_text
 
 
 def message(
@@ -97,58 +97,38 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
             self.fail("short history must not call the summary model")
         result = await project_context(rows, previous, summarize)
         self.assertEqual([row["id"] for row in result.tail], [3, 4])
-        self.assertEqual(summary_working_tokens(result.tail, result.capsule),
-                         3 + 8 + 3 + 8 + estimate_text_tokens('{"text":"已有摘要"}'))
-        self.assertEqual(summary_working_tokens([], None), 0)
+        self.assertEqual(summary_working_tokens(result.tail),
+                         3 + 8 + 3 + 8)
+        self.assertEqual(summary_working_tokens([]), 0)
 
     async def test_estimator_and_plain_projection_keep_only_uncovered_raw_messages(self):
         self.assertEqual(estimate_text_tokens("abcd你"), 2)
-        messages = [
-            message(1, "user", "old"),
-            message(2, "assistant", "reply"),
-            message(3, "user", "current", attachments='[{"name":"note.txt"}]'),
-        ]
-        calls = 0
-
+        messages = history(3, 100)
+        messages[-1]["attachments"] = '[{"name":"note.txt"}]'
         async def summarize(_request):
-            nonlocal calls
-            calls += 1
-            return ""
-
-        result = await project_context(messages, state(1), summarize)
-
-        self.assertEqual(result.mode, "plain")
-        self.assertEqual(result.capsule, state(1)["capsule"])
-        self.assertEqual([row["id"] for row in result.tail], [2, 3])
+            self.fail("legacy migration must not call the model")
+        result = await project_context(messages, state(2), summarize)
+        self.assertEqual(result.capsule, state(2)["capsule"])
+        self.assertEqual([row["id"] for row in result.tail], [3])
         self.assertEqual(result.tail[-1]["attachments"], '[{"name":"note.txt"}]')
-        self.assertIsNone(result.state_to_persist)
-        self.assertEqual(calls, 0)
+        self.assertEqual(result.state_to_persist["version"], 3)
+        self.assertEqual(result.state_to_persist["segments"][0]["capsule"], state(2)["capsule"])
 
     async def test_incremental_rotation_replaces_state_at_a_user_bounded_tail(self):
         messages = history()
         previous = state(2, rotations=1)
         requests = []
-
         async def summarize(request):
             requests.append(request)
-            source_id = next(row["id"] for row in request.messages if row["role"] == "user")
-            return candidate(source_id)
-
+            return candidate(request.messages[0]["id"])
         result = await project_context(messages, previous, summarize)
-
         self.assertEqual(result.mode, "incremental")
-        self.assertEqual(len(requests), 1)
-        request = requests[0]
-        self.assertEqual(request.previous_capsule, previous["capsule"])
-        self.assertFalse(request.rebuild)
-        self.assertTrue(all(2 < row["id"] < result.tail[0]["id"] for row in request.messages))
-        self.assertEqual(request.proposed_covered_through_message_id, request.messages[-1]["id"])
+        self.assertGreater(len(requests), 1)
+        self.assertTrue(all(request.previous_capsule is None and not request.rebuild for request in requests))
+        self.assertEqual([row["id"] for request in requests for row in request.messages], list(range(3, result.tail[0]["id"])))
+        self.assertEqual(result.state_to_persist["segments"][0]["capsule"], previous["capsule"])
+        self.assertEqual(result.state_to_persist["covered_through_message_id"], result.tail[0]["id"] - 1)
         self.assertEqual(result.tail[0]["role"], "user")
-        self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
-        self.assertEqual(result.state_to_persist["version"], 1)
-        self.assertEqual(result.state_to_persist["covered_through_message_id"], request.messages[-1]["id"])
-        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 2)
-        self.assertRegex(result.state_to_persist["updated_at"], r"Z$")
 
     async def test_invalid_stored_state_degrades_to_raw_history(self):
         messages = [message(1, "user", "old"), message(2, "user", "current")]
@@ -249,7 +229,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         async def summarize_cabin(_request):
             return candidate(1)
 
-        cabin_result = await project_context(cabin_messages, None, summarize_cabin)
+        cabin_result = await project_context(cabin_messages, None, summarize_cabin, settings={"chunk_tokens": 100_000})
         self.assertEqual(cabin_result.capsule, capsule(1, "needed state"))
 
         self_messages = history()
@@ -263,61 +243,61 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self_result.mode, "fallback")
         self.assertIsNone(self_result.capsule)
 
-    async def test_rebuild_uses_raw_history_and_resets_rotation_count(self):
+    async def test_old_rotation_counter_does_not_rebuild_covered_history(self):
         messages = history()
-        previous = state(1, rotations=3)
+        previous = state(2, rotations=99)
         requests = []
-
         async def summarize(request):
             requests.append(request)
-            source_id = next(row["id"] for row in request.messages if row["role"] == "user")
-            return candidate(source_id)
-
+            return "新增摘要"
         result = await project_context(messages, previous, summarize)
+        self.assertTrue(requests)
+        self.assertTrue(all(not request.rebuild and request.messages[0]["id"] > 2 for request in requests))
+        self.assertEqual(result.state_to_persist["segments"][0]["capsule"], previous["capsule"])
 
-        self.assertEqual(result.mode, "rebuild")
-        self.assertEqual(len(requests), 1)
-        self.assertTrue(requests[0].rebuild)
-        self.assertIsNone(requests[0].previous_capsule)
-        self.assertEqual(requests[0].messages[0]["id"], 1)
-        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 0)
-
-    async def test_oversized_rebuild_advances_using_one_incremental_call(self):
-        messages = history(count=45, chars=5_000)
-        previous = state(2, rotations=3)
+    async def test_partial_failure_checkpoints_and_resumes_below_trigger(self):
+        messages = history(count=19, chars=2000)
+        committed = []
         calls = []
-
         async def summarize(request):
             calls.append(request)
-            return candidate(3)
+            if len(calls) == 2:
+                raise TimeoutError("late")
+            return "已整理第一段"
+        settings = {"recent_tokens": 1000, "chunk_tokens": 14000}
+        result = await project_context(messages, None, summarize, settings=settings, checkpoint=committed.append)
+        self.assertEqual(result.summary_status, "model_failed")
+        self.assertEqual(len(committed), 1)
+        self.assertEqual(result.state_to_persist, committed[0])
+        covered = committed[0]["covered_through_message_id"]
+        self.assertIn("pending_through_message_id", committed[0])
+        resumed = []
+        async def retry(request):
+            resumed.extend(row["id"] for row in request.messages)
+            return "继续整理"
+        result = await project_context(messages, committed[0], retry, settings={**settings, "trigger_tokens": 200000})
+        self.assertEqual(resumed, list(range(covered + 1, messages[-1]["id"])))
+        self.assertEqual(result.state_to_persist["segments"][0], committed[0]["segments"][0])
+        self.assertNotIn("pending_through_message_id", result.state_to_persist)
 
-        result = await project_context(messages, previous, summarize)
-
-        self.assertEqual(result.mode, "incremental")
-        self.assertEqual(len(calls), 1)
-        self.assertFalse(calls[0].rebuild)
-        self.assertEqual(calls[0].previous_capsule, previous["capsule"])
-        self.assertEqual(calls[0].messages[0]["id"], 3)
-        self.assertEqual(result.state_to_persist["covered_through_message_id"], result.tail[0]["id"] - 1)
-
-    async def test_rebuild_input_budget_falls_back_to_incremental_at_safe_boundary(self):
-        previous = state(2, rotations=3)
-        calls = []
-
+    async def test_checkpoint_failure_preserves_saved_prefix(self):
+        messages = history()
+        committed = []
+        def checkpoint(state):
+            if committed:
+                raise SummaryProblem("save_failed", "保存失败")
+            committed.append(state)
         async def summarize(request):
-            calls.append(request)
-            if request.rebuild:
-                raise SummaryProblem("validation_failed", "原文超过分块容量", reason="input_budget")
-            return "合并后的摘要"
-
-        result = await project_context(history(), previous, summarize)
-        self.assertEqual([request.rebuild for request in calls], [True, False])
-        self.assertEqual(calls[1].messages[0]["id"], 3)
-        self.assertEqual(result.mode, "incremental")
-        self.assertEqual(result.capsule, {"text": "合并后的摘要"})
+            return "摘要"
+        result = await project_context(messages, None, summarize, checkpoint=checkpoint)
+        self.assertEqual(result.summary_status, "save_failed")
+        self.assertEqual(result.state_to_persist, committed[0])
+        self.assertEqual(result.capsule, {"text": "摘要"})
+        self.assertTrue(all(row["id"] > committed[0]["covered_through_message_id"] for row in result.tail))
 
     async def test_late_reply_keeps_linked_turns_together_at_both_boundaries(self):
-        from server.codex_chat import _split_summary_evidence
+        from server.codex_chat import plan_summary_chunks
+        from server.summary_settings import normalize_summary_settings
 
         messages = history(count=9, chars=2_000)
         messages[7]["reply_to_message_id"] = 5
@@ -330,21 +310,20 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         result = await project_context(messages, None, summarize, force=True, settings={"recent_tokens": 5000})
         self.assertEqual([row["id"] for row in requests[0].messages], [1, 2, 3, 4])
         self.assertEqual([row["id"] for row in result.tail], [5, 6, 7, 8, 9])
-        with patch("server.codex_chat._SUMMARY_CHUNK_ESTIMATED_TOKENS", 13_000):
-            chunks = _split_summary_evidence(messages)
+        chunks = list(plan_summary_chunks(messages, normalize_summary_settings({"chunk_tokens": 20000})))
         self.assertEqual([[row["id"] for row in chunk] for chunk in chunks], [[1, 2, 3, 4], [5, 6, 7, 8, 9]])
 
     async def test_legacy_model_output_must_have_content_and_fit_the_output_budget(self):
         messages = history()
-        cases = {"empty": {"items": [], "bridge": " "}, "over budget": capsule(1, "界" * 800)}
+        cases = {"empty": {"items": [], "bridge": " "}, "over budget": capsule(1, "界" * 2001)}
         for label, payload in cases.items():
             with self.subTest(label=label):
                 async def summarize(_request):
                     return json.dumps(payload, ensure_ascii=False)
 
-                result = await project_context(messages, None, summarize, settings={"target_tokens": 500})
+                result = await project_context(messages, None, summarize, settings={"target_tokens": 500, "output_safety_tokens": 1000})
                 self.assertEqual(result.summary_status, "validation_failed")
-                self.assertEqual(result.tail, messages)
+                self.assertTrue(result.history_notice)
                 self.assertIsNone(result.state_to_persist)
 
     async def test_summary_failures_fall_back_without_persisting(self):
@@ -353,7 +332,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         outcomes = [
             "",
             '{"items":',
-            candidate(valid_source, text="界" * 2_001),
+            candidate(valid_source, text="界" * 12_001),
             TimeoutError("late"),
         ]
 
@@ -369,7 +348,8 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
                 tail_tokens = sum(estimate_text_tokens(str(row["text"])) + 8 for row in result.tail)
                 self.assertEqual(result.mode, "fallback")
                 self.assertIsNone(result.state_to_persist)
-                self.assertGreaterEqual(tail_tokens, 24_000)
+                self.assertLessEqual(tail_tokens, 25_000)
+                self.assertTrue(result.history_notice)
                 self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
 
     async def test_stalled_summary_times_out_to_fallback(self):
@@ -393,7 +373,7 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
     async def test_existing_capsule_fallback_never_reintroduces_covered_raw_messages(self):
         messages = history()
-        previous = state(5)
+        previous = state(4)
 
         async def summarize(_request):
             raise TimeoutError("late")
@@ -403,27 +383,16 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
         self.assertEqual(result.mode, "fallback")
         self.assertEqual(result.capsule, previous["capsule"])
-        self.assertTrue(all(row["id"] > 5 for row in result.tail))
+        self.assertTrue(all(row["id"] > 4 for row in result.tail))
         self.assertEqual(result.tail[-1]["id"], messages[-1]["id"])
         self.assertEqual([row["id"] for row in result.tail].count(messages[-1]["id"]), 1)
-        self.assertIsNone(result.state_to_persist)
+        self.assertEqual(result.state_to_persist["segments"][0]["capsule"], previous["capsule"])
 
-    async def test_oversized_current_message_stays_whole_without_empty_summary(self):
-        messages = [message(1, "user", "界" * 45_000)]
-        calls = 0
-
+    async def test_oversized_current_message_fails_explicitly_without_model_call(self):
         async def summarize(_request):
-            nonlocal calls
-            calls += 1
-            return ""
-
-        result = await project_context(messages, None, summarize)
-
-        self.assertEqual(result.mode, "fallback")
-        self.assertEqual([row["id"] for row in result.tail], [1])
-        self.assertEqual(result.tail[0]["text"], "界" * 45_000)
-        self.assertEqual(calls, 0)
-
+            self.fail("oversized current turn cannot be summarized")
+        with self.assertRaisesRegex(SummaryProblem, "最新完整对话轮次"):
+            await project_context([message(1, "user", "界" * 45000)], None, summarize)
 
     async def test_manual_rotation_below_automatic_trigger_preserves_recent_raw(self):
         messages = history(count=11, chars=2000)
@@ -439,45 +408,29 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNotNone(forced.state_to_persist)
         self.assertEqual(forced.tail[-1]["id"], messages[-1]["id"])
 
-    async def test_failed_incremental_does_not_drop_uncovered_middle(self):
-        messages = history(count=30, chars=2000)
-        previous = state(1)
-
+    async def test_failed_incremental_reports_omitted_history(self):
+        messages = history(count=31, chars=2000)
+        previous = state(2)
         async def fail(_request):
             raise TimeoutError("summary unavailable")
-
-        with self.assertLogs("server.context_projection", level="WARNING"):
-            result = await project_context(messages, previous, fail)
+        result = await project_context(messages, previous, fail)
         self.assertEqual(result.mode, "fallback")
         self.assertEqual(result.capsule, previous["capsule"])
-        self.assertEqual([row["id"] for row in result.tail], list(range(2, 31)))
-        self.assertIsNone(result.state_to_persist)
+        self.assertTrue(result.history_notice)
+        self.assertEqual(result.tail[-1]["id"], 31)
+        self.assertLessEqual(sum(estimate_text_tokens(row["text"]) + 8 for row in result.tail), 25000)
 
-
-    async def test_manual_revision_is_retained_through_incremental_and_rebuild(self):
-        messages = history(count=25, chars=2000)
-        edited = capsule(1, "人工修订：原方案因复杂度高已否决")
-        previous = state(2, rotations=1)
+    async def test_manual_revision_is_retained_through_incremental_and_migration(self):
+        previous = state(2, rotations=3)
+        edited = capsule(1, "人工修订")
         previous["manual_revision"] = edited
         previous["manually_edited"] = True
-        seen = []
-
         async def summarize(request):
-            seen.append(request)
-            return candidate(3, text="new automatic summary")
-
-        incremental = await project_context(messages, previous, summarize)
-        self.assertEqual(incremental.mode, "incremental")
-        self.assertEqual(seen[-1].manual_revision, edited)
-        self.assertEqual(incremental.state_to_persist["manual_revision"], edited)
-        self.assertTrue(incremental.state_to_persist["manually_edited"])
-
-        previous["rotations_since_rebuild"] = 3
-        rebuilt = await project_context(messages, previous, summarize)
-        self.assertEqual(rebuilt.mode, "rebuild")
-        self.assertIsNone(seen[-1].previous_capsule)
-        self.assertEqual(seen[-1].manual_revision, edited)
-        self.assertEqual(rebuilt.state_to_persist["manual_revision"], edited)
+            self.assertIsNone(request.previous_capsule)
+            return "新自动摘要"
+        result = await project_context(history(), previous, summarize)
+        self.assertEqual(result.state_to_persist["segments"][0]["manual_revision"], edited)
+        self.assertTrue(result.state_to_persist["manually_edited"])
 
     async def test_invalid_manual_revision_is_not_trusted(self):
         messages = history(count=3, chars=100)
@@ -504,10 +457,10 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
         result = await project_context(
             messages, None, summarize,
-            settings={"target_tokens": 4_000, "trigger_tokens": 40_000},
+            settings={"target_tokens": 4_000, "trigger_tokens": 40_000, "chunk_tokens": 100_000},
         )
         self.assertEqual(result.mode, "incremental")
-        self.assertEqual(result.state_to_persist["version"], 2)
+        self.assertEqual(result.state_to_persist["version"], 3)
         self.assertEqual(result.capsule, {"text": narrative})
         self.assertEqual(len(result.capsule["text"].splitlines()), 20)
 
@@ -517,83 +470,78 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
 
         async def summarize(request):
             seen.append(request)
-            return "保留重要原话【消息#1】"
+            return "保留重要原话"
 
-        setting = {"enabled": False, "recent_tokens": 8_000, "trigger_tokens": 40_000}
+        setting = {"enabled": False, "recent_tokens": 8_000, "trigger_tokens": 40_000, "chunk_tokens": 100_000}
         ordinary = await project_context(messages, None, summarize, settings=setting)
-        self.assertEqual(ordinary.mode, "plain")
-        self.assertEqual(len(ordinary.tail), len(messages))
+        self.assertEqual(ordinary.summary_status, "disabled")
+        self.assertTrue(ordinary.history_notice)
         self.assertFalse(seen)
         forced = await project_context(messages, None, summarize, force=True, settings=setting)
         self.assertEqual(forced.mode, "incremental")
-        self.assertEqual(forced.capsule["text"], "保留重要原话【消息#1】")
+        self.assertEqual(forced.capsule["text"], "保留重要原话")
 
     async def test_free_text_append_preserves_old_text_and_manual_revision(self):
-        messages = history()
         previous = state(2, rotations=4)
-        previous.update(version=2, capsule={"text": "已有摘要【消息#1】"})
-        previous["manual_revision"] = {"text": "人工修订"}
-        previous["manually_edited"] = True
-        requests = []
-
+        previous.update(version=2, capsule={"text": "已有摘要【消息#1】"}, manual_revision={"text": "人工修订"}, manually_edited=True)
         async def summarize(request):
-            requests.append(request)
-            return "新增接续【消息#3】"
+            return f"新增接续【消息#{request.messages[0]['id']}】"
+        result = await project_context(history(), previous, summarize)
+        self.assertTrue(result.capsule["text"].startswith("已有摘要【消息#1】\n\n新增接续【消息#3】"))
+        self.assertEqual(result.state_to_persist["segments"][0]["manual_revision"], previous["manual_revision"])
 
-        result = await project_context(messages, previous, summarize)
-        self.assertEqual(result.capsule["text"], "已有摘要【消息#1】\n\n新增接续【消息#3】")
-        self.assertEqual(len(requests), 1)
-        self.assertTrue(requests[0].append_only)
-        self.assertFalse(requests[0].rebuild)
-        self.assertEqual(requests[0].messages[0]["id"], 3)
-        self.assertEqual(result.state_to_persist["manual_revision"], previous["manual_revision"])
-        self.assertEqual(result.state_to_persist["rotations_since_rebuild"], 5)
-
-    async def test_over_budget_base_consolidates_on_next_rotation(self):
-        messages = history()
-        previous = state(2, rotations=4)
-        previous.update(version=2, capsule={"text": "界" * 4_000})
-        requests = []
-
+    async def test_capacity_reclaims_oldest_segments_only(self):
+        messages = history(9, 100)
+        segments = [summary_segment(i, i+1, {"text": "界" * 3000}) for i in (1,3,5)]
+        previous = summary_state(segments)
+        calls = []
         async def summarize(request):
-            requests.append(request)
-            return "从原文重建"
+            calls.append(request)
+            self.assertTrue(request.compacting)
+            self.assertEqual(request.messages, [])
+            return "旧片段合并"
+        result = await project_context(messages, previous, summarize, settings={"capacity_tokens": 7000})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.state_to_persist["segments"][-1], segments[-1])
+        self.assertEqual(result.state_to_persist["segments"][0]["end_message_id"], 4)
+        self.assertEqual(result.state_to_persist["covered_through_message_id"], 6)
 
-        result = await project_context(messages, previous, summarize)
-        self.assertEqual(result.mode, "rebuild")
-        self.assertEqual(len(requests), 1)
-        self.assertEqual(requests[0].messages[0]["id"], 1)
-        self.assertFalse(requests[0].append_only)
-        self.assertEqual(result.capsule, {"text": "从原文重建"})
-
-    async def test_over_budget_delta_consolidates_without_slicing(self):
-        messages = history()
-        previous = state(2, rotations=1)
-        previous.update(version=2, capsule={"text": "界" * 1_800})
-        requests = []
-
+    async def test_soft_target_accepts_long_valid_fragment(self):
         async def summarize(request):
-            requests.append(request)
-            return "新" * 13_000 if request.append_only else "合并后的摘要"
+            return "界" * 5000
+        result = await project_context(history(11, 2000), None, summarize, force=True,
+                                       settings={"target_tokens": 1000, "chunk_tokens": 50000})
+        self.assertEqual(result.summary_status, "generated")
+        self.assertEqual(result.state_to_persist["segments"][0]["estimated_tokens"], 5000)
 
-        result = await project_context(messages, previous, summarize)
-        self.assertEqual([request.append_only for request in requests], [True, False])
-        self.assertEqual(result.capsule, {"text": "合并后的摘要"})
+    async def test_failed_compaction_keeps_new_and_old_fragments(self):
+        messages = history(15, 2000)
+        previous = summary_state([summary_segment(1, 2, {"text": "旧" * 3000})])
+        saved = []
+        async def summarize(request):
+            if request.compacting:
+                raise TimeoutError("late")
+            return "新" * 4000
+        result = await project_context(messages, previous, summarize, force=True,
+                                       settings={"capacity_tokens": 5000}, checkpoint=saved.append)
+        self.assertEqual(result.summary_status, "model_failed")
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0]["segments"][0], previous["segments"][0])
+        self.assertEqual(saved[0]["segments"][1]["estimated_tokens"], 4000)
+        self.assertTrue(result.history_notice)
 
-    async def test_over_budget_consolidation_keeps_old_summary_and_raw(self):
-        messages = history()
-        previous = state(2)
-        previous.update(version=2, capsule={"text": "界" * 4_000})
-
-        async def summarize(_request):
-            return "新" * 3_100
-
-        with self.assertLogs("server.context_projection", level="WARNING"):
-            result = await project_context(messages, previous, summarize)
-        self.assertEqual(result.mode, "fallback")
-        self.assertEqual(result.capsule, previous["capsule"])
-        self.assertEqual(result.tail, messages[2:])
-        self.assertIsNone(result.state_to_persist)
+    async def test_compaction_does_not_repeat_same_prefix_within_one_turn(self):
+        segments = [summary_segment(1, 2, {"text": "旧" * 6000})]
+        previous = summary_state(segments)
+        calls = []
+        async def summarize(request):
+            calls.append(request)
+            return "略" * 5999
+        result = await project_context(history(3,100), previous, summarize, settings={"capacity_tokens": 1000})
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(result.summary_status, "validation_failed")
+        self.assertEqual(result.state_to_persist["segments"][0]["estimated_tokens"], 5999)
+        self.assertTrue(result.history_notice)
 
     async def test_consecutive_user_messages_stay_with_the_reply(self):
         messages = history(count=7, chars=2_000)
@@ -615,36 +563,27 @@ class ContextProjectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in result.tail], [3, 4, 5, 6, 7])
 
     async def test_late_reply_to_covered_message_cannot_create_a_new_split(self):
-        messages = history()
+        messages = history(9, 1000)
         previous = state(2)
         previous.update(version=2, capsule={"text": "已有摘要"})
         messages[-2]["reply_to_message_id"] = 1
-
         async def summarize(_request):
             self.fail("linked history cannot be cut at a new unsafe boundary")
-
-        result = await project_context(messages, previous, summarize)
-        self.assertIsNone(result.state_to_persist)
+        result = await project_context(messages, previous, summarize, force=True)
+        self.assertEqual(result.capsule, previous["capsule"])
         self.assertEqual(result.tail, messages[2:])
 
-    async def test_unsafe_old_boundary_cannot_advance_without_complete_rebuild(self):
+    async def test_unsafe_old_boundary_reprocesses_only_affected_raw_history(self):
         messages = history()
-        previous = state(1)
-
+        previous = summary_state([summary_segment(1, 2, {"text": "第一段"}),
+                                  summary_segment(3, 5, {"text": "旧的切断轮次"})])
         calls = []
-
         async def summarize(request):
-            calls.append(request)
-            return "摘要"
-
-        with patch("server.context_projection._MAX_REBUILD_TOKENS", 1):
-            result = await project_context(messages, previous, summarize)
-
-        self.assertFalse(calls)
-        self.assertEqual(result.summary_status, "validation_failed")
-        self.assertEqual(result.capsule, previous["capsule"])
-        self.assertEqual(result.tail, messages[1:])
-        self.assertIsNone(result.state_to_persist)
+            calls.extend(row["id"] for row in request.messages)
+            return "修复后的摘要"
+        result = await project_context(messages, previous, summarize)
+        self.assertEqual(calls[0], 3)
+        self.assertEqual(result.state_to_persist["segments"][0], previous["segments"][0])
 
     async def test_invalid_inline_source_id_rejects_free_text_summary(self):
         messages = history(count=25, chars=2000)
