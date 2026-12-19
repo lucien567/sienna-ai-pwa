@@ -22,7 +22,7 @@ from server import history_search
 
 from server.reading import _search_terms, _term_score
 from server.reply_headers import dialogue_text
-from server.xinchao_bridge import is_user_originated_sender
+from server.message_sources import is_user_originated_sender
 
 
 _LOG = logging.getLogger("uvicorn.error.space_context")

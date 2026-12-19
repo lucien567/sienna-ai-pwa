@@ -133,9 +133,8 @@ class PersonalizationAppTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "done", "ok": True}
         model_input = ModelInput(
             capsule=None,
-            memories=(),
-            xinchao_session=None,
-            xinchao_now=None,
+
+
             application_context="",
             quoted_context="",
             space_context="",
@@ -169,10 +168,6 @@ class PersonalizationStaticTest(unittest.TestCase):
     def test_runtime_contract_is_not_in_the_static_prompt(self):
         self.assertNotIn("Runtime Contract", build_companion_instructions())
 
-    def test_four_documents_are_not_registered_for_automatic_injection(self):
-        from server.main import memory_service
-        self.assertEqual(memory_service.home_files, [])
-        self.assertFalse(hasattr(memory_service, "shared_file"))
 
     def test_settings_controls_match_html_so_login_script_can_initialize(self):
         # A removed settings control once crashed JS before the login listener bound.

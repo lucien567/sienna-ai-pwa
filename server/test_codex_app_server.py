@@ -270,41 +270,6 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(process.stdin.closed)
 
-    async def test_board_post_approval_denied_diagnostic_omits_private_arguments(self):
-        messages = _happy_messages()
-        messages[3:3] = [
-            {
-                "method": "item/started",
-                "params": {"item": {
-                    "type": "mcpToolCall", "server": "xinchao", "tool": "board_post",
-                    "arguments": {"text": "PRIVATE DRAFT"},
-                }},
-            },
-            {
-                "method": "item/completed",
-                "params": {"item": {
-                    "type": "mcpToolCall", "server": "xinchao", "tool": "board_post",
-                    "arguments": {"text": "PRIVATE DRAFT"},
-                    "status": "failed",
-                    "error": {"message": "MCP tool call requires approval, but approval policy is never"},
-                }},
-            },
-        ]
-        process = _FakeProcess(messages)
-
-        async def spawn(*_args, **_kwargs):
-            return process
-
-        events = [
-            event async for event in stream_codex_app_server(
-                ["codex", "app-server"], env={}, cwd="workspace",
-                model="model", prompt="prompt", image_paths=[],
-                reasoning_summary="auto", spawn=spawn,
-            )
-        ]
-        diagnostics = [e.text for e in events if e.kind == "mcp_board_post"]
-        self.assertEqual(diagnostics, ["started", "approval_denied"])
-        self.assertNotIn("PRIVATE DRAFT", repr(diagnostics))
 
     async def test_completed_snapshot_only_yields_missing_suffix(self):
         process = _FakeProcess(_happy_messages("你好，宝宝。尾巴"))

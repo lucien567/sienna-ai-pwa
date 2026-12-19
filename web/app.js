@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "2475462473733604029";
-import { createSummaryUi } from "./summary-ui.js?v=2475462473733604029";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2475462473733604029";
-import { renderMarkdown } from "./markdown.js?v=2475462473733604029";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=2475462473733604029";
-import { createReadingRoom } from "./reading.js?v=2475462473733604029";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2475462473733604029";
-import { createVoiceSettings } from "./voice-settings.js?v=2475462473733604029";
-import { installSelectSheet } from "./select-sheet.js?v=2475462473733604029";
+const FRONTEND_BUILD = "4393133786167788792";
+import { createSummaryUi } from "./summary-ui.js?v=4393133786167788792";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4393133786167788792";
+import { renderMarkdown } from "./markdown.js?v=4393133786167788792";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=4393133786167788792";
+import { createReadingRoom } from "./reading.js?v=4393133786167788792";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4393133786167788792";
+import { createVoiceSettings } from "./voice-settings.js?v=4393133786167788792";
+import { installSelectSheet } from "./select-sheet.js?v=4393133786167788792";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2475462473733604029";
+import { createMindUI } from "./mind-ui.js?v=4393133786167788792";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5841,7 +5841,7 @@ function renderConversationList() {
       const action = document.createElement("button");
       action.type = "button";
       action.textContent = label;
-      action.disabled = method === "DELETE" && (item.id === "main" || item.xinchao_cabin_target);
+      action.disabled = method === "DELETE" && (item.id === "main");
       action.addEventListener("click", () => manageConversation(item, method));
       menu.append(action);
     }
@@ -5898,9 +5898,7 @@ async function manageConversation(item, method) {
       const reason = result.error || result.detail;
       throw new Error(reason === "conversation is busy"
         ? "正在回复，请等回复结束后再删除。"
-        : reason === "xinchao cabin target cannot be deleted"
-          ? "请先把小屋收件窗口切换到其他对话。"
-          : "操作失败，请检查名称或刷新后重试。");
+        : "操作失败，请检查名称或刷新后重试。");
     }
     if (method === "DELETE") {
       ++conversationRefreshId;
@@ -6182,7 +6180,7 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
   const count = Number(preview.later_message_count || 0);
   const confirmed = window.confirm(
     `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
-    "只截断当前会话；Ombre Brain、心潮等长期记忆不会自动删除。是否继续？",
+    "只截断当前会话；长期记忆不会自动删除。是否继续？",
   );
   if (!confirmed) return false;
 

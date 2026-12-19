@@ -402,29 +402,7 @@ async def stream_codex_app_server(
                 yield CodexAppServerEvent("activity")
                 continue
 
-            # Diagnostic only: never record board arguments, contents, or raw errors.
-            if method in {"item/started", "item/completed"}:
-                item = params.get("item") or {}
-                if (
-                    item.get("type") == "mcpToolCall"
-                    and item.get("server") == "xinchao"
-                    and item.get("tool") == "board_post"
-                ):
-                    if method == "item/started":
-                        outcome = "started"
-                    else:
-                        raw_error = item.get("error") or {}
-                        detail = str(raw_error.get("message") or "") if isinstance(raw_error, dict) else ""
-                        if "approval policy is never" in detail.lower():
-                            outcome = "approval_denied"
-                        elif raw_error:
-                            outcome = "other_error"
-                        elif item.get("status") == "failed":
-                            outcome = "failed_without_error"
-                        else:
-                            outcome = "completed"
-                    yield CodexAppServerEvent("mcp_board_post", text=outcome)
-
+            item = params.get("item") or {}
             if method == "item/completed" and item.get("type") == "agentMessage":
                 item_text = item.get("text")
                 if isinstance(item_text, str) and item_text:

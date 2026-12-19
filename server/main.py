@@ -6,7 +6,6 @@ import base64
 import binascii
 import os
 import gzip
-import hmac
 import json
 import io
 import re
@@ -51,7 +50,7 @@ from server.context_projection import (
 from server.events import EventHub
 from server.model_calls import background_state, set_background_enabled, call_scope, current_call, paused_connections, connection_pause_reason
 from server.provider_usage import normalize_codex_usage
-from server.integrations import LocalExecutor, MemoryService, ProviderError, _system_prompt
+from server.integrations import LocalExecutor, ProviderError, _system_prompt
 from server.image_input import prepare_image
 from server.memory_tags import OPENERS
 from server.memory_observability import MemoryObservability
@@ -77,7 +76,6 @@ from server.voice import VoiceService, voice_router
 from server.mobile_notifications import MobileNotifications
 from server.summary_settings import DEFAULT_SUMMARY_RULES
 from server.tts_providers import TTSError
-from server.xinchao_bridge import parse_bridge_envelope
 
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -178,21 +176,6 @@ attachment_store = AttachmentStore(
 )
 avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
-memory_service = MemoryService(
-    os.environ.get("XINCHAO_URL", "http://127.0.0.1:18110"),
-    os.environ.get("DYNAMIC_MIND_TOKEN", ""),
-    [],  # Keep the four original Markdown files on disk; no routine full-text injection.
-)
-_XINCHAO_BRIDGE_WEBHOOK_TOKEN = os.environ.get("XINCHAO_BRIDGE_WEBHOOK_TOKEN", "").strip()
-_XINCHAO_BRIDGE_CONVERSATION_ID = (
-    os.environ.get("XINCHAO_BRIDGE_CONVERSATION_ID", "main").strip() or "main"
-)[:100]
-
-
-def _xinchao_bridge_conversation_id() -> str:
-    return storage.get_xinchao_bridge_conversation_id(_XINCHAO_BRIDGE_CONVERSATION_ID)
-
-
 local_executor = LocalExecutor(
     storage,
     _DATA_ROOT / "provider-settings.json",
@@ -218,7 +201,6 @@ local_executor = LocalExecutor(
     push_public_key=os.environ.get("VAPID_PUBLIC_KEY", ""),
     push_private_key=os.environ.get("VAPID_PRIVATE_KEY", ""),
     push_subject=os.environ.get("VAPID_SUBJECT", "mailto:sienna@local.invalid"),
-    memory_service=memory_service,
     space_continuity=space_continuity,
 )
 
@@ -312,10 +294,6 @@ class MemoryRecallSettings(BaseModel):
 class ChatRequest(BaseModel):
     conversation_id: str = Field(min_length=1, max_length=100)
     current_message_id: int = Field(ge=1)
-    home_memory: str = Field(default="", max_length=200_000)
-    ob_memory: str = Field(default="", max_length=200_000)
-    xinchao_session: dict[str, object] = Field(default_factory=dict)
-    xinchao_now: dict[str, object] = Field(default_factory=dict)
     application_context: str = Field(default="", max_length=200_000)
     quoted_context: str = Field(default="", max_length=200_000)
     space_context: str = Field(default="", max_length=200_000)
@@ -367,10 +345,6 @@ class ConversationMutation(BaseModel):
     title: str | None = Field(default=None, min_length=1, max_length=120)
     provider_id: str | None = Field(default=None, min_length=1, max_length=50)
     archived: bool | None = None
-
-
-class XinchaoCabinTargetUpdate(BaseModel):
-    conversation_id: str = Field(min_length=1, max_length=100)
 
 
 class ProviderSettingsUpdate(BaseModel):
@@ -725,13 +699,6 @@ async def prepare_provider_prompt(
     message_id: int,
     external: dict[str, object],
 ) -> ModelInput:
-    session = external.get("xinchao_session")
-    if not isinstance(session, dict):
-        legacy = str(external.get("request_context") or "").strip()
-        session = {"text": legacy} if legacy else {}
-    now = external.get("xinchao_now")
-    if not isinstance(now, dict):
-        now = {}
     api_application = external.get("api_application_context")
     api_quoted = external.get("api_quoted_context")
     if api_application is None and "application_context" not in external:
@@ -742,10 +709,6 @@ async def prepare_provider_prompt(
         ChatRequest(
             conversation_id=conversation_id,
             current_message_id=message_id,
-            home_memory=str(external.get("home_memory") or ""),
-            ob_memory=str(external.get("ob_memory") or ""),
-            xinchao_session=session,
-            xinchao_now=now,
             application_context=str(
                 external.get("application_context")
                 if "application_context" in external
@@ -840,7 +803,6 @@ reply_coordinator = ReplyCoordinator(
     storage,
     attachment_store,
     event_hub,
-    memory_service,
     local_executor,
     collect_codex_reply,
     memory_observability,
@@ -932,49 +894,6 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
     )
 
 
-@app.post("/xinchao/wake")
-async def xinchao_bridge_wake(request: Request):
-    """Strict-ACK webhook adapter for the vendored upstream Runtime Bridge."""
-    if len(_XINCHAO_BRIDGE_WEBHOOK_TOKEN) < 24:
-        return JSONResponse({"error": "bridge adapter not configured"}, status_code=503)
-    authorization = request.headers.get("authorization", "")
-    scheme, separator, token = authorization.partition(" ")
-    if (
-        not separator
-        or scheme.casefold() != "bearer"
-        or not hmac.compare_digest(token, _XINCHAO_BRIDGE_WEBHOOK_TOKEN)
-    ):
-        return JSONResponse({"error": "unauthorized"}, status_code=401)
-
-    raw = await request.body()
-    if len(raw) > 16_384:
-        return JSONResponse({"error": "too large"}, status_code=413)
-    try:
-        payload = json.loads(raw.decode("utf-8"))
-        envelope = parse_bridge_envelope(
-            payload,
-            protocol_header=request.headers.get("x-xinchao-protocol", ""),
-            delivery_header=request.headers.get("x-xinchao-delivery-id", ""),
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as error:
-        return JSONResponse({"error": str(error)}, status_code=400)
-
-    try:
-        _message, _duplicate = await reply_coordinator.submit_bridge(
-            _xinchao_bridge_conversation_id(),
-            envelope.delivery_id,
-            envelope.reason,
-            envelope.model_text,
-            envelope.sender_id,
-        )
-    except ReplyError as error:
-        return JSONResponse({"error": str(error)}, status_code=error.status_code)
-    except Exception:
-        return JSONResponse({"error": "bridge delivery was not accepted"}, status_code=503)
-
-    return {"accepted": True, "deliveryId": envelope.delivery_id}
-
-
 @app.post("/relay/app/send", status_code=202)
 async def send_reply(body: ReplySend):
     try:
@@ -1046,10 +965,6 @@ async def mutate_reply_conversation(
 
 @app.delete("/relay/app/conversations/{conversation_id}")
 async def delete_reply_conversation(conversation_id: str):
-    if conversation_id == _xinchao_bridge_conversation_id():
-        return JSONResponse(
-            {"error": "xinchao cabin target cannot be deleted"}, status_code=409,
-        )
     try:
         await reply_coordinator.delete_conversation(conversation_id)
     except ReplyError as error:
@@ -1766,21 +1681,11 @@ async def edit_conversation_summary(conversation_id: str, body: SummaryContentEd
 
 @app.get("/relay/app/conversations")
 async def list_conversations() -> dict[str, object]:
-    target = _xinchao_bridge_conversation_id()
     return {"conversations": [
-        {**item, "archived": bool(item["archived"]), "xinchao_cabin_target": item["id"] == target}
+        {**item, "archived": bool(item["archived"])}
         for item in storage.list_conversations()
         if not str(item["id"]).startswith("reading-")
     ]}
-
-
-@app.put("/relay/app/xinchao/cabin-target")
-async def update_xinchao_cabin_target(body: XinchaoCabinTargetUpdate):
-    try:
-        conversation_id = storage.set_xinchao_bridge_conversation_id(body.conversation_id)
-    except LookupError:
-        return JSONResponse({"error": "conversation not found"}, status_code=404)
-    return {"conversation_id": conversation_id}
 
 
 @app.get("/relay/app/history")
@@ -1793,7 +1698,6 @@ async def list_messages(
     if since and before is not None:
         raise HTTPException(status_code=422, detail="since and before cannot be combined")
     conversation = storage.get_conversation(conversation_id)
-    target = _xinchao_bridge_conversation_id()
     if since:
         rows = storage.history(conversation_id, since, limit)
         has_more = False
@@ -1808,7 +1712,6 @@ async def list_messages(
                 "id": conversation_id,
                 "agent_id": conversation["agent_id"],
                 "provider_id": conversation["provider_id"],
-                "xinchao_cabin_target": conversation_id == target,
             }
             if conversation else None
         ),
@@ -2509,7 +2412,6 @@ def _reading_ai_action(value: str) -> dict[str, object] | None:
     return action
 
 
-_READING_SELF_INTERACTIONS = {"sharing", "reflection", "discovery", "task_progress"}
 
 
 def settle_reading_action(
@@ -2518,7 +2420,7 @@ def settle_reading_action(
     assistant_message_id: int,
     reply_text: str,
 ) -> dict[str, object]:
-    """Commit a completed co-reading action before Xinchao/OB observe it."""
+    """Commit a completed co-reading action."""
     if not conversation_id.startswith("reading-"):
         return {"memory_eligible": False}
     action = _reading_ai_action(reply_text)
@@ -2538,13 +2440,9 @@ def settle_reading_action(
         reading_library.apply_ai_action(
             str(book["id"]), assistant_message_id, position, action,
         )
-    interaction_type = str(action.get("interaction_type") or "").strip().lower()
     return {
         "memory_eligible": True,
         "text": visible_text,
-        "interaction_type": (
-            interaction_type if interaction_type in _READING_SELF_INTERACTIONS else ""
-        ),
     }
 
 
@@ -2729,13 +2627,10 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         "如果引用资料里有 Sienna 刚刚主动产生的批注事件，优先延续该事件中的连续对话；"
         "没有合适回应时仍可选择安静。"
         "严格只输出一行 JSON，不要 Markdown。"
-        "如果这是没有 Sienna 新输入时由你自己完成的动作，可额外填写 "
-        'interaction_type，值只用 sharing/reflection/discovery/task_progress；'
-        "如果引用资料里有 Sienna 刚刚主动产生的批注事件，则省略 interaction_type，由心潮念根据真实对话判断。"
         '{"action":"skip"}；'
-        '{"action":"chat","text":"自然的一两句","interaction_type":"sharing"}；'
-        '{"action":"annotate","quote":"已读原文中的短句","text":"页边批注","color":"blue|yellow|pink|green","interaction_type":"reflection"}；或'
-        '{"action":"reply","annotation_id":"批注ID","text":"回复","interaction_type":"sharing"}。'
+        '{"action":"chat","text":"自然的一两句"}；'
+        '{"action":"annotate","quote":"已读原文中的短句","text":"页边批注","color":"blue|yellow|pink|green"}；或'
+        '{"action":"reply","annotation_id":"批注ID","text":"回复"}。'
     )
     turn_context = (
         _reading_context({**book, "position": body.position}, excerpt, auto=True)

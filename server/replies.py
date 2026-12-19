@@ -16,11 +16,10 @@ from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
 from server.events import EventHub
 from server.context_projection import SummaryProblem
-from server.integrations import ProviderError, native_grow_receipt
+from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
 from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
-from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope, utc_stamp
 from server.provider_usage import USAGE_FIELDS, accumulate_usage
@@ -33,7 +32,6 @@ from server.inner_actions import (
     INSIDE_INSTRUCTIONS, chat_action_context, chat_action_rules, parse_inside,
     record_reply, settle_chat_intent,
 )
-from server.xinchao_bridge import bridge_display_text
 
 
 _LOG = logging.getLogger(__name__)
@@ -50,7 +48,6 @@ _PROVIDER_AGENTS = {
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
-_XINCHAO_SELF_INTERACTIONS = {"sharing", "reflection", "discovery", "task_progress"}
 # shortcut: history recall needs an explicit image reference until the UI can reference a message.
 _HISTORICAL_IMAGE_REFERENCE = re.compile(
     r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
@@ -126,7 +123,6 @@ class ReplyCoordinator:
         storage: ChatStorage,
         attachments: AttachmentStore,
         events: EventHub,
-        memory,
         executor,
         codex_reply: Callable[[str, int, dict[str, object]], Awaitable[object]],
         memory_observability=None,
@@ -137,20 +133,15 @@ class ReplyCoordinator:
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
         mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
-        legacy_memory: bool = False,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
         self.events = events
-        self.memory = memory
-        self.legacy_memory = legacy_memory
         self.executor = executor
         self.mobile_notify = mobile_notify
         self.codex_reply = codex_reply
         self.memory_observability = memory_observability
         self._pending: dict[str, asyncio.Task[None]] = {}
-        self._native_growth_tasks: set[asyncio.Task[None]] = set()
-        self._bridge_lock = asyncio.Lock()
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
@@ -261,64 +252,6 @@ class ReplyCoordinator:
             memory_eligible=True,
         )
         return message
-
-    async def submit_bridge(
-        self,
-        conversation_id: str,
-        delivery_id: str,
-        reason: str,
-        text: str,
-        sender_id: str,
-    ) -> tuple[dict[str, object], bool]:
-        """Accept one upstream Runtime Bridge turn without impersonating Sienna."""
-        conversation_id = conversation_id.strip() or "main"
-        if len(conversation_id) > 100 or not text.strip():
-            raise ReplyError(400, "invalid bridge delivery")
-        async with self._bridge_lock:
-            conversation = self.storage.get_conversation(conversation_id)
-            if conversation is None:
-                agent_id = "codex"
-                provider_id = "codex"
-                self.storage.bind_conversation(conversation_id, agent_id, provider_id)
-            else:
-                provider_id = str(conversation["provider_id"])
-                agent_id = str(conversation["agent_id"])
-            if provider_id != "codex" and provider_id not in await self.executor.available_providers():
-                raise ReplyError(503, "bridge target provider is not configured")
-
-            presentation = {
-                "prose": bridge_display_text(reason, text),
-                "source_type": "xinchao_bridge",
-                "bridge_reason": reason,
-                **({"response_mode": "ambient"} if reason != "self_signal" else {}),
-            }
-            row, duplicate, status = self.storage.reserve_xinchao_bridge_delivery(
-                delivery_id,
-                reason,
-                conversation_id,
-                agent_id,
-                text,
-                sender_id,
-                presentation,
-            )
-            message = public_message(row)
-            if status == "accepted":
-                return message, True
-
-            if not duplicate:
-                self.events.publish_message(conversation_id, message)
-            self._enqueue(
-                conversation_id,
-                agent_id,
-                provider_id,
-                text,
-                int(row["id"]),
-                [],
-                memory_eligible=False,
-                bridge_turn=True,
-            )
-            self.storage.accept_xinchao_bridge_delivery(delivery_id)
-            return message, duplicate
 
     def history_resend_preview(
         self,
@@ -465,7 +398,6 @@ class ReplyCoordinator:
                 and not _reading_event_text(str(source.get("turn_context") or ""))
             ),
             memory_eligible=not bridge_turn,
-            bridge_turn=bridge_turn,
         )
         return message
 
@@ -526,7 +458,6 @@ class ReplyCoordinator:
         automatic_eligible_at: str | None = None,
         turn_context: str = "",
         memory_eligible: bool = True,
-        bridge_turn: bool = False,
     ) -> None:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
@@ -559,7 +490,6 @@ class ReplyCoordinator:
                 automatic_eligible_at=automatic_eligible_at,
                 turn_context=turn_context,
                 memory_eligible=memory_eligible,
-                bridge_turn=bridge_turn,
             )
 
         task = asyncio.create_task(run())
@@ -587,7 +517,6 @@ class ReplyCoordinator:
         automatic_eligible_at: str | None = None,
         turn_context: str = "",
         memory_eligible: bool = True,
-        bridge_turn: bool = False,
     ) -> None:
         reply_started = time.monotonic()
         model_task = uuid4().hex
@@ -705,69 +634,18 @@ class ReplyCoordinator:
             conversation = self.storage.get_conversation(conversation_id) or {}
             source_message = self.storage.message_by_id(message_id) or {}
             source_sender_id = str(source_message.get("sender_id") or "")
-            source_presentation = (
-                public_message(source_message).get("meta", {}).get("presentation", {})
-            )
-            bridge_reason = str(
-                source_presentation.get("bridge_reason")
-                if isinstance(source_presentation, dict) else ""
-            )
             reading_event_text = _reading_event_text(
                 str(source_message.get("turn_context") or turn_context)
             )
             user_arrival = source_sender_id == "sienna" or bool(reading_event_text)
             same_provider = conversation.get("provider_id") == provider_id
             thread_id = str(conversation.get("codex_thread_id") or "") if same_provider else ""
-            include_memory = False
-            xinchao_session_id = f"sienna-pwa:lucien:{conversation_id}"[:120]
-            refresh_xinchao_session = (
-                not bool(conversation.get("memory_loaded"))
-                and reply_message_id is None
-            )
-
-            legacy_context = self.legacy_memory or bridge_turn
-            # Xinchao's realtime hook treats the user's arrival as the first
-            # event of the turn. Let heartbeat + /v1/now settle before taking
-            # the session-start envelope so both views observe the same state.
-            now_result = (
-                await self._xinchao_turn_input(xinchao_session_id)
-                if legacy_context and user_arrival and not bridge_turn
-                else self._empty_xinchao_item(
-                    "xinchao_now", "xinchao_v1_now", "心潮念 /v1/now",
-                )
-            )
-            session_result = (await self._xinchao_session_input(xinchao_session_id, refresh=refresh_xinchao_session)
-                              if legacy_context else self._empty_xinchao_item("xinchao_context", "xinchao_context_session", "旧外部上下文"))
             phase_times["prefetch_done"] = time.monotonic()
-            delivery_mode = "xinchao_native" if legacy_context else "native_local"
             if self.memory_observability:
                 injection_event_id = self.memory_observability.begin(
-                    conversation_id, message_id, provider_id, delivery_mode,
+                    conversation_id, message_id, provider_id, "native_local",
                 )
-            home = ""
-            ob = ""
-            if self.memory_observability:
-                session_item = dict(session_result["item"])
-                section_items = [
-                    dict(item)
-                    for item in session_result.get("sections") or []
-                    if isinstance(item, dict)
-                ]
-                if provider_id == "claude_code_cli" and thread_id:
-                    # Claude resume keeps the session-start envelope in the
-                    # provider-owned window. It is available to the model but
-                    # is not resent by this request.
-                    session_item["selection_status"] = "not_selected"
-                    session_item["title"] = (
-                        "心潮念 xinchao_context(session_start)（Claude resume，本轮未重发）"
-                    )
-                    for item in section_items:
-                        item["selection_status"] = "not_selected"
-                self.memory_observability.save_retrieval(
-                    injection_event_id,
-                    delivery_mode,
-                    [session_item, *section_items, now_result["item"]] if legacy_context else [],
-                )
+                self.memory_observability.save_retrieval(injection_event_id, "native_local", [])
 
             surfaced_ids = set()
 
@@ -889,11 +767,6 @@ class ReplyCoordinator:
             trailing_parts = (
                 (INSIDE_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
                 (thought_rules, thought_data),
-                (
-                    "Home will mirror your final reply into the Xinchao cabin for this letter. "
-                    "Do not call xinchao_cabin_note in this turn."
-                    if bridge_reason == "user_note" else "", "",
-                ),
             )
             application_parts = ((application_context, ""), *leading_parts,
                                  (action_rules, "本轮可用行动和已有意图：\n" + action_data if action_data else ""),
@@ -908,10 +781,6 @@ class ReplyCoordinator:
             )))
             external = {
                 "personalization": self.storage.get_custom_instructions(),
-                "home_memory": home,
-                "ob_memory": ob,
-                "xinchao_session": session_result,
-                "xinchao_now": now_result,
                 "application_context": application_context,
                 "api_application_context": api_application,
                 "turn_data": "\n\n".join(filter(None, (
@@ -954,16 +823,7 @@ class ReplyCoordinator:
                 )
                 next_thread_id = ""
             else:
-                projection_mode = str(projection_diagnostics.get("projection_mode") or "plain")
-                reset_claude = bool(
-                    projected_input is not None
-                    and provider_id == "claude_code_cli"
-                    and (
-                        not legacy_context or not thread_id or projected_input.space_context or projected_input.native_memory_text
-                        or any(i.get("classification") == "core_memory" and i.get("injected_text") for i in projected_input.native_memory_items)
-                        or projection_mode in {"incremental", "rebuild", "fallback"}
-                    )
-                )
+                reset_claude = projected_input is not None and provider_id == "claude_code_cli"
                 use_projection = bool(
                     projected_input is not None
                     and (provider_id != "claude_code_cli" or reset_claude)
@@ -990,16 +850,7 @@ class ReplyCoordinator:
                                 else None
                             ),
                             "thread_id": "" if reset_claude else thread_id,
-                            "include_memory": include_memory and not use_projection,
                             "personalization": external["personalization"],
-                            "home_memory": "" if use_projection else home,
-                            "ob_memory": "" if use_projection else ob,
-                            "xinchao_session": (
-                                {}
-                                if use_projection or (provider_id == "claude_code_cli" and thread_id)
-                                else session_result
-                            ),
-                            "xinchao_now": {} if use_projection else now_result,
                             "application_context": "" if use_projection else application_context,
                             "api_application_context": api_application,
                             "turn_data": external["turn_data"],
@@ -1023,7 +874,6 @@ class ReplyCoordinator:
                 next_thread_id = str(result.get("thread_id") or "")
                 if (
                     provider_id == "claude_code_cli" and projected_input
-                    and (not legacy_context or projected_input.space_context or projected_input.native_memory_text)
                 ):
                     # A resumed provider session must not retain transient cross-space evidence.
                     next_thread_id = ""
@@ -1182,14 +1032,6 @@ class ReplyCoordinator:
                     self.record_interaction(conversation_id, message_id, int(assistant_row["id"]))
                 except Exception:
                     _LOG.warning("Completed interaction indexing failed", exc_info=True)
-            if bridge_reason == "user_note":
-                try:
-                    await self.memory.write_cabin_note(
-                        content=reply_text,
-                        event_id=f"home-cabin-reply-{message_id}",
-                    )
-                except Exception:
-                    _LOG.warning("Xinchao cabin reply writeback failed", exc_info=True)
             _LOG.info(
                 "reply_timing provider=%s conversation=%s message_id=%s "
                 "queue_ms=%s prefetch_ms=%s context_ms=%s provider_total_ms=%s total_ms=%s "
@@ -1218,49 +1060,6 @@ class ReplyCoordinator:
                     await self.executor.notify_reply(int(assistant["id"]))
             except Exception:
                 _LOG.warning("Reply notification failed", exc_info=True)
-            try:
-                xinchao_settlement: dict[str, object] | None = None
-                if self.legacy_memory and source_sender_id == "co-reading" and effective_memory_eligible:
-                    visible_reply = str(reading_outcome.get("text") or "").strip()
-                    if reading_event_text and visible_reply:
-                        xinchao_settlement = await self.memory.record(
-                            {
-                                "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
-                                "session_id": f"sienna-pwa:lucien:{conversation_id}",
-                                "user_text": reading_event_text,
-                                "assistant_text": visible_reply,
-                                "agent_id": agent_id,
-                            }
-                        )
-                    else:
-                        interaction_type = str(
-                            reading_outcome.get("interaction_type") or ""
-                        ).strip()
-                        if interaction_type in _XINCHAO_SELF_INTERACTIONS:
-                            xinchao_settlement = await self.memory.record_self(
-                                {
-                                    "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
-                                    "session_id": f"sienna-pwa:lucien:{conversation_id}",
-                                    "interaction_type": interaction_type,
-                                }
-                            )
-                elif self.legacy_memory and memory_eligible:
-                    xinchao_settlement = await self.memory.record(
-                        {
-                            "event_id": f"pwa-lucien-{conversation_id}-{message_id}",
-                            "session_id": f"sienna-pwa:lucien:{conversation_id}",
-                            "user_text": text,
-                            "assistant_text": reply_text,
-                            "agent_id": agent_id,
-                        }
-                    )
-                if self.memory_observability and isinstance(xinchao_settlement, dict):
-                    self.memory_observability.save_xinchao_settlement(
-                        injection_event_id, xinchao_settlement,
-                    )
-            except Exception:
-                _LOG.warning("Xinchao write failed", exc_info=True)
-
         except BackgroundCallBlocked:
             # A paused automatic comment is a silent completion, not a failed user reply.
             if reply_message_id is None:
@@ -1434,129 +1233,3 @@ class ReplyCoordinator:
             if self._latest_manual.get(conversation_id, 0) == latest:
                 return str(revised).strip()[:3000] if revised and str(revised).strip() != "[SKIP]" else "[SKIP]"
         return "[SKIP]"
-
-    async def _memory_input(self, source: str) -> dict[str, object]:
-        observed = getattr(self.memory, f"read_{source}_observed", None)
-        try:
-            if observed is not None:
-                result = await observed()
-                if isinstance(result, dict) and isinstance(result.get("items"), list):
-                    return result
-            text = str(await getattr(self.memory, f"read_{source}")() or "")
-            return {
-                "text": text,
-                "items": [{
-                    "classification": "long_term_memory",
-                    **self._memory_source(source),
-                    "retrieval_status": "succeeded" if text else "empty",
-                    "selection_status": "selected" if text else "not_selected",
-                    "original_text": text,
-                    "injected_text": text,
-                }],
-            }
-        except Exception as error:
-            _LOG.warning("Memory read failed: read_%s", source, exc_info=True)
-            return {
-                "text": "",
-                "items": [{
-                    **self._memory_source(source),
-                    "retrieval_status": "failed",
-                    "selection_status": "not_selected",
-                    "last_error": safe_error(error)[:300],
-                }],
-            }
-
-    @staticmethod
-    def _empty_xinchao_item(
-        classification: str,
-        source_type: str,
-        title: str,
-    ) -> dict[str, object]:
-        return {
-            "text": "",
-            "item": {
-                "classification": classification,
-                "source_type": source_type,
-                "source_id": None,
-                "title": title,
-                "retrieval_status": "not_requested",
-                "selection_status": "not_selected",
-            },
-        }
-
-    async def _xinchao_session_input(
-        self,
-        session_id: str,
-        *,
-        refresh: bool,
-    ) -> dict[str, object]:
-        observed = getattr(self.memory, "read_session_context_observed", None)
-        if observed is None:
-            return self._empty_xinchao_item(
-                "xinchao_context",
-                "xinchao_context_session",
-                "心潮念 xinchao_context(session_start)",
-            )
-        try:
-            return await observed(session_id, refresh=refresh)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            _LOG.warning("Xinchao session context failed", exc_info=True)
-            result = self._empty_xinchao_item(
-                "xinchao_context",
-                "xinchao_context_session",
-                "心潮念 xinchao_context(session_start)",
-            )
-            result["item"]["retrieval_status"] = "failed"
-            result["item"]["last_error"] = safe_error(error)[:300]
-            return result
-
-    async def _xinchao_turn_input(self, session_id: str) -> dict[str, object]:
-        observed = getattr(self.memory, "read_now_for_turn_observed", None)
-        if observed is None:
-            return self._empty_xinchao_item(
-                "xinchao_now",
-                "xinchao_v1_now",
-                "心潮念 /v1/now",
-            )
-        try:
-            return await observed(session_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            _LOG.warning("Xinchao turn context failed", exc_info=True)
-            result = self._empty_xinchao_item(
-                "xinchao_now",
-                "xinchao_v1_now",
-                "心潮念 /v1/now",
-            )
-            result["item"]["retrieval_status"] = "failed"
-            result["item"]["last_error"] = safe_error(error)[:300]
-            return result
-
-    @classmethod
-    def _not_requested_memory(cls, source: str) -> dict[str, object]:
-        return {
-            "text": "",
-            "items": [{
-                "classification": "long_term_memory",
-                **cls._memory_source(source),
-                "retrieval_status": "not_requested",
-                "selection_status": "not_selected",
-            }],
-        }
-
-    @staticmethod
-    def _memory_source(source: str) -> dict[str, object]:
-        return {
-            "source_type": {
-                "home": "home_combined",
-                "ob": "ob_breath",
-            }[source],
-            "source_id": None,
-            "title": {
-                "home": "Obsidian 小家核心记忆",
-                "ob": "Ombre Brain breath 组合记忆块",
-            }[source],
-        }

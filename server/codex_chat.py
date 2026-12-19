@@ -35,34 +35,6 @@ _MODEL_CATALOG = _CHAT_HOME / "models_cache.json"
 _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
-_NATIVE_MEMORY_NOTE = (
-    "心潮念的原生 MCP 工具可供你自主使用，包括记忆、动态状态、个人备忘和可选的公共留言板。"
-    "Home 已自动结算实际对话和提交 OB grow；不用每轮重复调用 xinchao_event 或 grow，但重要瞬间可自主 hold。"
-    "想贴留言时必须实际调用 board_post，并依据工具返回说明结果；没有调用就不得声称被审批或权限拦住。"
-    "按照真实工具结果行事，不要把私密对话、个人资料或凭据发布到公共空间。"
-)
-
-
-def _native_memory_mcp_overrides() -> list[str]:
-    # Only ordinary Codex chat receives these tools. Do not persist MCP access
-    # in the user's global Codex config or give it to summarizers/other tasks.
-    if not os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
-        return []
-    base_url = (os.environ.get("XINCHAO_URL") or "http://127.0.0.1:18110").rstrip("/")
-    return [
-        f"mcp_servers.xinchao.url={json.dumps(base_url + '/mcp')}",
-        'mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"',
-        'mcp_servers.xinchao.default_tools_approval_mode="approve"',
-        'mcp_servers.xinchao.tools.board_post.approval_mode="approve"',
-        # Home inherits the user's Codex config. Disable unrelated global MCP
-        # servers here instead of widening their approval permissions.
-        "mcp_servers.cua_repl.enabled=false",
-        "mcp_servers.lucien_-_-.enabled=false",
-        "mcp_servers.node_repl.enabled=false",
-        "mcp_servers.xinchao_nian.enabled=false",
-    ]
-
-
 def build_codex_command(
     personalization: str = "", *, native_memory: bool = False,
 ) -> list[str]:
@@ -70,15 +42,13 @@ def build_codex_command(
     if not executable:
         raise RuntimeError("未找到 Codex CLI")
 
-    memory_tools = _native_memory_mcp_overrides()
     instructions = build_companion_instructions(personalization)
-    if memory_tools:
-        instructions += "\n\n" + _NATIVE_MEMORY_NOTE
     if native_memory:
         instructions += "\n\n" + INSTRUCTIONS
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(instructions, ensure_ascii=False)}",
+        "mcp_servers={}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
@@ -93,13 +63,11 @@ def build_codex_command(
     ]
     if current_call.get() and current_call.get().automatic:
         overrides.append("features.unbounded_connection_retries=false")
-    overrides.extend(memory_tools)
-    _LOG.warning("codex_mcp_board_post configured=%s", bool(memory_tools))
     return build_codex_app_server_command(executable, None, overrides)
 
 
 def build_policy_command(
-    policy: str, *, disable_mcp: bool = False, bounded_connection_retries: bool = False,
+    policy: str, *, disable_mcp: bool = True, bounded_connection_retries: bool = False,
 ) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
@@ -134,6 +102,7 @@ def build_context_summary_command() -> list[str]:
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         'model_verbosity="low"',
+        "mcp_servers={}",
         "features.shell_tool=false",
         "features.multi_agent=false",
         "features.code_mode=false",
@@ -445,8 +414,6 @@ async def stream_chat_events(
                 "reconnect_started", "reconnect_ended",
             }:
                 yield {"type": "provider_diagnostic", "phase": event.kind}
-            elif event.kind == "mcp_board_post":
-                _LOG.warning("codex_mcp_board_post event=%s", event.text)
             elif event.kind == "usage":
                 yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
             elif event.kind == "completed":

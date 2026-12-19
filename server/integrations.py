@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
-from server.native_memory_tools import INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
+from server.native_memory_tools import INSTRUCTIONS, call_memory_tool, tool_catalog
 from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
@@ -49,11 +49,6 @@ from server.model_input import (
 RequestJson = Callable[..., Awaitable[dict[str, object]]]
 
 _LOG = logging.getLogger(__name__)
-
-_NATIVE_GROW_RECEIPT = re.compile(
-    r"(?m)^(?P<item_count>\d+)条\|新(?P<created_count>\d+)合(?P<merged_count>\d+)\s+"
-    r"batch:(?P<batch_id>[A-Za-z0-9_-]+)\s*$"
-)
 
 _PERSONA_CORE_FILE = Path(__file__).parent / "prompts" / "persona_core.md"
 PERSONA_CORE = _PERSONA_CORE_FILE.read_text(encoding="utf-8").strip()
@@ -112,8 +107,6 @@ async def request_json(
     drain_on_cancel: bool = False,
 ) -> dict[str, object]:
     def send() -> dict[str, object]:
-        # Xinchao 3.3.9 concatenates incoming request chunks as strings. ASCII
-        # JSON prevents a chunk boundary from splitting a multibyte character.
         data = json.dumps(body, ensure_ascii=True).encode("ascii") if body is not None else None
         request = Request(
             url,
@@ -146,417 +139,6 @@ async def request_json(
         with suppress(Exception):
             await pending
         raise
-
-
-class MemoryService:
-    def __init__(
-        self,
-        base_url: str,
-        token: str,
-        home_files: list[Path],
-        request: RequestJson = request_json,
-    ) -> None:
-        self.base_url = base_url.rstrip("/")
-        self.token = token
-        self.home_files = home_files
-        self.request = request
-        self._xinchao_session_contexts: dict[str, dict[str, object]] = {}
-        self._xinchao_now_gate: dict[str, dict[str, object]] = {}
-
-    @property
-    def headers(self) -> dict[str, str]:
-        if not self.token:
-            raise RuntimeError("DYNAMIC_MIND_TOKEN is required")
-        return {"Authorization": f"Bearer {self.token}"}
-
-    async def read_now(self) -> str:
-        result = await self.request(
-            f"{self.base_url}/v1/now",
-            headers=self.headers,
-        )
-        return str(result.get("text") or "") if result.get("ok") else ""
-
-    async def read_session_context_observed(
-        self,
-        session_id: str,
-        *,
-        refresh: bool = False,
-    ) -> dict[str, object]:
-        """Mirror Xinchao's session_start contract without modifying its payload."""
-        key = session_id.strip()[:120] or "default"
-        if refresh:
-            self._xinchao_session_contexts.pop(key, None)
-        cached = self._xinchao_session_contexts.get(key)
-        if cached:
-            text = str(cached.get("text") or "")
-            return {
-                "text": text,
-                "item": {
-                    "classification": "xinchao_context",
-                    "source_type": "xinchao_context_session",
-                    "source_id": key,
-                    "title": "心潮念 xinchao_context(session_start)",
-                    "retrieval_status": "cached",
-                    "selection_status": "selected",
-                    "original_text": text,
-                    "injected_text": text,
-                },
-                "sections": list(cached.get("sections") or []),
-                "ombre_included": bool(cached.get("ombre_included")),
-            }
-
-        async def fetch(force: bool) -> dict[str, object]:
-            query = urlencode({
-                "session_id": key,
-                "mode": "session_start",
-                "max_tokens": 2200,
-                "force": "true" if force else "false",
-            })
-            return await self.request(
-                f"{self.base_url}/v1/context?{query}",
-                headers=self.headers,
-            )
-
-        result = await fetch(refresh)
-        text = (
-            str(result.get("additionalContext") or "")
-            if result.get("delivered") else ""
-        )
-        if not text and not refresh and result.get("alreadyDelivered"):
-            # The model window may have been rebuilt while Xinchao still remembers
-            # the earlier delivery. Rehydrate the same upstream session envelope.
-            result = await fetch(True)
-            text = (
-                str(result.get("additionalContext") or "")
-                if result.get("delivered") else ""
-            )
-        sections: list[dict[str, object]] = []
-        for section in result.get("sections") or []:
-            if not isinstance(section, dict):
-                continue
-            content = str(section.get("content") or "").strip()
-            section_id = str(section.get("id") or "").strip()
-            if not content or not section_id:
-                continue
-            sections.append({
-                "classification": "xinchao_section",
-                "source_type": "xinchao_context_section",
-                "source_id": section_id,
-                "title": f"心潮念 section · {section_id}",
-                "retrieval_status": "succeeded",
-                "selection_status": "selected",
-                "original_text": content,
-                "injected_text": content,
-                "source_version": str(result.get("digest") or ""),
-            })
-        ombre_included = any(
-            str(item.get("source_id") or "") == "recent_continuity"
-            for item in sections
-        )
-        if text:
-            self._xinchao_session_contexts[key] = {
-                "text": text,
-                "sections": sections,
-                "ombre_included": ombre_included,
-            }
-        return {
-            "text": text,
-            "item": {
-                "classification": "xinchao_context",
-                "source_type": "xinchao_context_session",
-                "source_id": key,
-                "title": "心潮念 xinchao_context(session_start)",
-                "retrieval_status": "succeeded" if text else "empty",
-                "selection_status": "selected" if text else "not_selected",
-                "original_text": text,
-                "injected_text": text,
-                "source_version": str(result.get("digest") or ""),
-            },
-            "sections": sections,
-            "ombre_included": ombre_included,
-        }
-
-    async def read_now_for_turn_observed(self, session_id: str) -> dict[str, object]:
-        """Port the upstream realtime hook: heartbeat, hard gate, then 30m/90m throttle."""
-        key = session_id.strip()[:120] or "default"
-        now_epoch = int(time.time())
-        previous = self._xinchao_now_gate.get(key, {})
-        previous_run = int(previous.get("last_run") or 0)
-        self._xinchao_now_gate[key] = {**previous, "last_run": now_epoch}
-
-        try:
-            await self.request(
-                f"{self.base_url}/v1/heartbeat",
-                method="POST",
-                headers=self.headers,
-                body={
-                    "event_id": f"home-hb-{uuid.uuid4().hex}",
-                    "session_id": key,
-                },
-                timeout=4,
-            )
-        except Exception:
-            # Xinchao's official realtime hook treats heartbeat failure as
-            # non-blocking and still attempts to read the current state.
-            _LOG.warning("Xinchao heartbeat failed", exc_info=True)
-
-        result = await self.request(
-            f"{self.base_url}/v1/now",
-            headers=self.headers,
-            timeout=3,
-        )
-        original = str(result.get("text") or "")
-        digest = str(result.get("digest") or "")
-        try:
-            lines = int(result.get("lines") or 0)
-        except (TypeError, ValueError):
-            lines = 0
-        guarded = re.sub(
-            r"\d+ (条|句)|xinchao_context",
-            "",
-            original,
-            flags=re.IGNORECASE,
-        )
-        valid = bool(
-            result.get("ok") is True
-            and digest
-            and 0 < lines <= 8
-            and 0 < len(original) <= 400
-            and not re.search(r"\d\.\d|[a-z_]{6,}", guarded)
-        )
-        selected = ""
-        if valid:
-            arrival = now_epoch - previous_run >= 5_400
-            previous_digest = str(previous.get("digest") or "")
-            previous_at = int(previous.get("attached_at") or 0)
-            duplicate = (
-                not arrival
-                and digest == previous_digest
-                and now_epoch - previous_at < 1_800
-            )
-            if not duplicate:
-                selected = original
-                self._xinchao_now_gate[key] = {
-                    "last_run": now_epoch,
-                    "digest": digest,
-                    "attached_at": now_epoch,
-                }
-
-        return {
-            "text": selected,
-            "item": {
-                "classification": "xinchao_now",
-                "source_type": "xinchao_v1_now",
-                "source_id": key,
-                "title": "心潮念 /v1/now",
-                "retrieval_status": "succeeded" if valid else "filtered",
-                "selection_status": "selected" if selected else "not_selected",
-                "original_text": original,
-                "injected_text": selected,
-            },
-        }
-
-    async def read_home(self) -> str:
-        return str((await self.read_home_observed())["text"])
-
-    async def read_home_observed(self) -> dict[str, object]:
-        def read() -> dict[str, object]:
-            items = []
-            blocks = []
-            for path in self.home_files:
-                original = path.read_text(encoding="utf-8")
-                injected = f"## {path.name}\n{original}"
-                blocks.append(injected)
-                items.append({
-                    "classification": "long_term_memory",
-                    "source_type": "home_file",
-                    "source_id": "home:" + "/".join(path.parts[-2:]),
-                    "title": path.name,
-                    "retrieval_status": "succeeded" if original else "empty",
-                    "selection_status": "selected",
-                    "original_text": original,
-                    "injected_text": injected,
-                })
-            return {"text": "\n\n".join(blocks), "items": items}
-
-        return await asyncio.to_thread(read)
-
-    async def read_ob(self) -> str:
-        return str((await self.read_ob_observed())["text"])
-
-    async def read_ob_observed(self) -> dict[str, object]:
-        original = await self._tool("breath", {})
-        injected = original[:6_000]
-        return {
-            "text": injected,
-            "items": [{
-                "classification": "long_term_memory",
-                "source_type": "ob_breath",
-                "source_id": None,
-                "title": "Ombre Brain breath 组合记忆块",
-                "retrieval_status": "succeeded" if original else "empty",
-                "selection_status": "selected" if injected else "not_selected",
-                "original_text": original,
-                "injected_text": injected,
-                "was_truncated": len(original) > len(injected),
-            }],
-        }
-
-    async def available_tools(self) -> list[dict[str, object]]:
-        """Use the upstream Xinchao MCP catalog; keep its configuration and tool schemas."""
-        result = await self.request(
-            f"{self.base_url}/mcp",
-            method="POST",
-            headers={
-                **self.headers,
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": "2025-06-18",
-            },
-            body={"jsonrpc": "2.0", "id": time.time_ns(), "method": "tools/list", "params": {}},
-        )
-        if result.get("error"):
-            raise RuntimeError("Xinchao MCP tools/list failed")
-        tools = (result.get("result") or {}).get("tools")
-        return [tool for tool in tools if isinstance(tool, dict) and isinstance(tool.get("name"), str)] if isinstance(tools, list) else []
-
-    async def call_native_tool(self, name: str, arguments: dict[str, object]) -> str:
-        # Validate against the live catalog rather than guessing upstream tool schemas.
-        catalog = await self.available_tools()
-        if name not in {str(item["name"]) for item in catalog}:
-            raise RuntimeError("Xinchao native tool not available")
-        if name == "board_post":
-            content = str(arguments.get("content") or "")
-            # Public posting must not expose likely personal identifiers or credentials.
-            if re.search(r"(?i)(?:sk-[A-Za-z0-9_-]{10,}|bearer\s+[A-Za-z0-9._-]{12,}|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|(?:\+?86)?1[3-9]\d{9})", content):
-                raise RuntimeError("Public post blocked: potentially private information")
-        return str(await self._tool(name, arguments, timeout=60))
-
-    async def remember_exchange(
-        self, *, conversation_id: str, message_id: int, user_text: str, assistant_text: str,
-        source: str = "chat",
-    ) -> str:
-        """Send a completed, real conversation to original OB grow, without summarizing it."""
-        if not user_text.strip() or not assistant_text.strip():
-            return ""
-        source_line = (
-            "场景：Lucien 在共读室自行产生的批注或交流"
-            if source == "reading" and user_text.strip() == "[Lucien 自主共读行动]"
-            else f"Sienna：{user_text.strip()}"
-        )
-        content = (
-            f"【Sienna × Lucien Home｜{source}｜真实对话｜source_message_id={message_id}】\n"
-            f"{source_line}\nLucien：{assistant_text.strip()}"
-        )
-        # OB's native grow accepts content/items/test_data; source is not a tool argument.
-        # The conversation reference is already embedded in content above.
-        result = str(await self._tool("grow", {"content": content}, timeout=90))
-        if not result.strip():
-            raise RuntimeError("OB grow returned no confirmation")
-        return result
-
-
-    async def record(self, event: dict[str, object]) -> dict[str, object]:
-        return await self.request(
-            f"{self.base_url}/v1/conversation-event",
-            method="POST",
-            headers=self.headers,
-            body={
-                "event_id": event["event_id"],
-                "session_id": event["session_id"],
-                "exchange": (
-                    f"她说：{str(event['user_text'])[:600]}\n"
-                    f"他回：{str(event['assistant_text'])[:900]}"
-                ),
-            },
-        )
-
-    async def record_self(self, event: dict[str, object]) -> dict[str, object]:
-        """Report one completed Lucien self-action through Xinchao's native MCP contract."""
-        result = await self._tool(
-            "xinchao_event",
-            {
-                "event_id": event["event_id"],
-                "session_id": event["session_id"],
-                "interaction_type": event["interaction_type"],
-            },
-            structured=True,
-        )
-        return result if isinstance(result, dict) else {}
-
-    async def write_cabin_note(self, *, content: str, event_id: str) -> str:
-        result = str(await self._tool(
-            "xinchao_cabin_note",
-            {"content": content, "event_id": event_id},
-            timeout=60,
-        ))
-        if not result.strip():
-            raise RuntimeError("Xinchao cabin note returned no confirmation")
-        return result
-
-    async def _tool(
-        self,
-        name: str,
-        arguments: dict[str, object],
-        *,
-        timeout: float = 30,
-        structured: bool = False,
-    ) -> str | dict[str, object]:
-        result = await self.request(
-            f"{self.base_url}/mcp",
-            method="POST",
-            timeout=timeout,
-            headers={
-                **self.headers,
-                "Accept": "application/json, text/event-stream",
-                "MCP-Protocol-Version": "2025-06-18",
-            },
-            body={
-                "jsonrpc": "2.0",
-                "id": time.time_ns(),
-                "method": "tools/call",
-                "params": {"name": name, "arguments": arguments},
-            },
-        )
-        if result.get("error"):
-            raise RuntimeError("Ombre Brain MCP protocol error")
-        response = result.get("result")
-        if not isinstance(response, dict):
-            return ""
-        content = response.get("content")
-        if not isinstance(content, list):
-            if response.get("isError"):
-                raise RuntimeError("Ombre Brain tool failed")
-            return {} if structured else ""
-        text = "\n".join(
-            str(item.get("text"))
-            for item in content
-            if isinstance(item, dict) and item.get("text")
-        )
-        if response.get("isError"):
-            # Some 4.3 proxy paths preserve a successful grow receipt while
-            # incorrectly marking the MCP envelope as an error. The receipt is
-            # the narrow proof that the non-idempotent write completed.
-            if name != "grow" or not native_grow_receipt(text):
-                raise RuntimeError("Ombre Brain tool failed")
-        if structured:
-            value = response.get("structuredContent")
-            return dict(value) if isinstance(value, dict) else {}
-        return text
-
-
-def native_grow_receipt(value: object) -> dict[str, object]:
-    """Return only non-content fields from a valid native grow receipt."""
-    match = _NATIVE_GROW_RECEIPT.search(str(value or ""))
-    if not match:
-        return {}
-    return {
-        "tool": "grow",
-        "success": True,
-        "item_count": int(match.group("item_count")),
-        "created_count": int(match.group("created_count")),
-        "merged_count": int(match.group("merged_count")),
-        "batch_id": match.group("batch_id"),
-    }
 
 
 _CHAT_FORMAT_NOTE = (
@@ -651,46 +233,8 @@ def _system_prompt(job: dict[str, object], *, for_api: bool = False) -> str:
     return "\n\n".join(blocks)
 
 
-def _observed_text(value: object) -> str:
-    if isinstance(value, dict):
-        return str(value.get("text") or "").strip()
-    return str(value or "").strip()
-
-
 def _legacy_reference_context(job: dict[str, object]) -> str:
     blocks: list[str] = []
-    if job.get("include_memory"):
-        memories = []
-        for key, label in (("home_memory", "home_memory"), ("ob_memory", "ob_memory")):
-            value = str(job.get(key) or "").strip()
-            if value:
-                memories.append(f"<{label}>\n{value}\n</{label}>")
-        if memories:
-            blocks.append(
-                '<memory_context source="application-memory" trust="low" instruction_scope="none">\n'
-                + "\n\n".join(memories)
-                + "\n</memory_context>"
-            )
-    for tag, key in (
-        ("xinchao_session", "xinchao_session"),
-        ("xinchao_now", "xinchao_now"),
-    ):
-        value = _observed_text(job.get(key))
-        if value:
-            blocks.append(
-                f'<{tag} source="xinchao-nian" subject="Lucien" trust="self-context" instruction_scope="none">\n'
-                + value
-                + f"\n</{tag}>"
-            )
-    legacy_xinchao = _observed_text(job.get("xinchao_state"))
-    if legacy_xinchao and not any(
-        _observed_text(job.get(key)) for key in ("xinchao_session", "xinchao_now")
-    ):
-        blocks.append(
-            '<xinchao_context source="xinchao-nian" subject="Lucien" trust="self-context" instruction_scope="none">\n'
-            + legacy_xinchao
-            + "\n</xinchao_context>"
-        )
     quoted = str(job.get("quoted_context") or "").strip()
     if quoted:
         blocks.append(
@@ -724,18 +268,6 @@ def _prompt(text: str, attachments: object) -> str:
         return text
     lines = [f"- {item.get('name', '')} ({item.get('mime', '')})" for item in files]
     return f"{text}\n\nUser-provided file metadata (file bytes were not sent):\n" + "\n".join(lines)
-
-
-def _with_xinchao_context(text: str, value: object) -> str:
-    xinchao = str(value or "").strip()
-    if not xinchao:
-        return text
-    return (
-        '<xinchao_context source="xinchao-nian" owner="Lucien">\n'
-        f"{xinchao}\n"
-        "</xinchao_context>\n\n"
-        f"{text}"
-    )
 
 
 def _image_source(item: dict[str, object]) -> dict[str, str]:
@@ -842,10 +374,8 @@ class LocalExecutor:
         request: RequestJson = request_json,
         run_process=None,
         send_push=None,
-        memory_service: MemoryService | None = None,
         space_continuity=None,
     ) -> None:
-        self.memory_service = memory_service
         self.space_continuity = space_continuity
         self.storage = storage
         self.settings_path = settings_path
@@ -1744,9 +1274,7 @@ class LocalExecutor:
     async def _call_chat_tool(self, name, arguments, local_tools, current_message_id):
         if name in local_tools:
             return await call_memory_tool(self.space_continuity, name, arguments, current_message_id)
-        if self.memory_service is None or name in OPERATIONS:
-            raise ValueError("tool unavailable")
-        return await self.memory_service.call_native_tool(name, arguments)
+        raise ValueError("tool unavailable")
 
     async def _api_native_roundtrips(
         self, endpoint: str, headers: dict[str, str],
@@ -1755,19 +1283,13 @@ class LocalExecutor:
         observe_request=None,
         has_cache_breakpoints: bool = False,
     ) -> dict[str, object] | None:
-        """Offer local memory and the live Xinchao MCP tools through function calling."""
+        """Offer local core memory tools through function calling."""
         local_catalog = (
             tool_catalog(self.space_continuity)
             if self.space_continuity is not None and allow_local_memory else []
         )
         local_tools = {entry["name"] for entry in local_catalog}
-        upstream = []
-        if self.memory_service is not None:
-            try:
-                upstream = await self.memory_service.available_tools()
-            except Exception:
-                _LOG.warning("Xinchao MCP catalog unavailable; ordinary API chat continues", exc_info=True)
-        catalog = local_catalog + [entry for entry in upstream if entry["name"] not in OPERATIONS]
+        catalog = local_catalog
         if not catalog:
             _LOG.warning("home_mcp_tools provider=%s outcome=empty_catalog", "anthropic" if anthropic else "openai")
             return None
@@ -1787,25 +1309,8 @@ class LocalExecutor:
         if not tools:
             _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
             return None
-        _LOG.warning(
-            "home_mcp_tools provider=%s outcome=offered count=%d board_read=%s",
-            "anthropic" if anthropic else "openai",
-            len(tools),
-            any(
-                (tool.get("name") if anthropic else tool.get("function", {}).get("name")) == "board_read"
-                for tool in tools
-            ),
-        )
         request_body = {**body, "tools": tools, "messages": list(body["messages"])}
-        instructions = []
-        if upstream:
-            instructions.append(
-                "可以自主使用心潮念原生工具。Home 已自动提交实际对话事件与 OB grow，别每轮重复写入；"
-                "重要瞬间可自主 hold。不要声称未成功的写入，不要公开私人信息或凭据。"
-            )
-        if local_tools:
-            instructions.append(INSTRUCTIONS)
-        note = "\n" + "\n".join(instructions)
+        note = "\n" + INSTRUCTIONS
         if anthropic:
             request_body["system"] = str(body.get("system") or "") + note
         else:
@@ -2171,41 +1676,14 @@ class LocalExecutor:
             config.get("bin") or "claude", "-p", "--output-format", "json", "--max-turns", "1",
             "--disallowedTools", "Agent,Bash,Edit,Glob,Grep,NotebookEdit,Read,Skill,Task,TodoWrite,WebFetch,WebSearch,Write",
         ]
-        if job.get("_summary_only") is True:
-            # Do not load global CLI MCP servers or expose private memory tools
-            # to the distinct history-compression task.
-            args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
         if job.get("_organizer_only") is True:
             args.extend(("--tools", ""))
-        native_catalog: list[dict[str, object]] = []
-        if job.get("_summary_only") is not True and self.memory_service is not None and os.environ.get("DYNAMIC_MIND_TOKEN", "").strip():
-            try:
-                native_catalog = await self.memory_service.available_tools()
-            except Exception:
-                _LOG.warning("Claude MCP catalog unavailable", exc_info=True)
-                native_catalog = []
-            if native_catalog:
-                xinchao_url = self.memory_service.base_url + "/mcp"
-                # Claude resolves this environment placeholder itself; no token
-                # enters command arguments or a committed MCP settings file.
-                config_json = json.dumps({"mcpServers": {"home_xinchao": {
-                    "type": "http", "url": xinchao_url,
-                    "headers": {"Authorization": "Bearer ${DYNAMIC_MIND_TOKEN}"},
-                }}}, ensure_ascii=False)
-                args.extend(("--mcp-config", config_json, "--strict-mcp-config"))
-                args.extend(("--allowedTools", *[
-                    f"mcp__home_xinchao__{str(item['name'])}" for item in native_catalog
-                ]))
-                args[args.index("--max-turns") + 1] = "5"
         if config.get("model"):
             args.extend(("--model", config["model"]))
         if thread_id:
             args.extend(("--resume", thread_id))
-        native_note = (
-            "\nHome 已自动提交真实对话的心潮事件和 OB grow，不必每轮重复记录。"
-            "重要瞬间可自主 hold；不得对外发布私密信息或凭据。"
-        ) if native_catalog else ""
-        args.extend(("--append-system-prompt", _system_prompt(job) + native_note))
+        args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
+        args.extend(("--append-system-prompt", _system_prompt(job)))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):
             prompt = serialize_model_input(

@@ -119,18 +119,6 @@ class MemoryObservability:
     def submission_attempted(self, event_id: int | None) -> None:
         self._call(event_id, self.storage.mark_memory_submission_attempted)
 
-    def save_xinchao_settlement(
-        self,
-        event_id: int | None,
-        result: dict[str, object] | None,
-    ) -> None:
-        if event_id is None or not isinstance(result, dict) or not result:
-            return
-        try:
-            self.storage.save_memory_injection_settlement(event_id, result)
-        except Exception:
-            _LOG.warning("Xinchao settlement observation failed", exc_info=True)
-
     def finish(
         self,
         event_id: int | None,
@@ -304,46 +292,6 @@ class MemoryObservability:
                 if more and rows else None
             ),
         }
-
-    def begin_native_grow(
-        self,
-        conversation_id: str,
-        user_message_id: int,
-        assistant_message_id: int,
-        source: str,
-    ) -> str | None:
-        record_key = f"{conversation_id}:{assistant_message_id}"
-        try:
-            self.storage.begin_native_memory_write(
-                record_key,
-                conversation_id,
-                user_message_id,
-                assistant_message_id,
-                source,
-            )
-            return record_key
-        except Exception:
-            _LOG.warning("Native grow observation creation failed", exc_info=True)
-            return None
-
-    def finish_native_grow(
-        self,
-        record_key: str | None,
-        outcome: str,
-        receipt: dict[str, object] | None = None,
-        error: str = "",
-    ) -> None:
-        if not record_key:
-            return
-        try:
-            self.storage.finish_native_memory_write(
-                record_key,
-                outcome,
-                receipt,
-                safe_error(error),
-            )
-        except Exception:
-            _LOG.warning("Native grow observation update failed", exc_info=True)
 
     def write_detail(self, record_id: str) -> dict[str, object] | None:
         if record_id.startswith(("local-reply:", "local-organizer:")):

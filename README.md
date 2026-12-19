@@ -69,7 +69,7 @@ FastAPI · 127.0.0.1:18788
   ├─ SQLite：消息、状态与本地数据
   ├─ 模型：Codex App Server / Claude CLI /
   │        OpenAI-compatible / Anthropic-compatible
-  └─ 记忆服务：Xinchao / Ombre Brain 等现有集成
+  └─ 记忆服务：小家 SQLite 长期记忆与 Breath 召回
 
 同机独立管理服务 · 127.0.0.1:18789
   └─ GitHub 版本管理、隔离预览、部署与回退

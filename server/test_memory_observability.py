@@ -8,7 +8,7 @@ from pathlib import Path
 
 from server.attachments import AttachmentStore
 from server.events import EventHub
-from server.integrations import MemoryService, ProviderError
+from server.integrations import ProviderError
 from server.memory_observability import MemoryObservability, safe_error
 from server.replies import ReplyCoordinator
 from server.storage import ChatStorage
@@ -356,75 +356,6 @@ class MemoryObservationStorageTest(unittest.TestCase):
         self.assertIsNone(second["next_cursor"])
 
 
-class ObservedMemory:
-    def __init__(self):
-        self.ob = "O" * 6_500
-
-    async def read_now(self):
-        return "NOW"
-
-    async def read_session_context_observed(self, session_id, refresh=False):
-        text = "SESSION"
-        return {
-            "text": text,
-            "item": {
-                "classification": "xinchao_context",
-                "source_type": "xinchao_context_session",
-                "source_id": session_id,
-                "title": "心潮念 xinchao_context(session_start)",
-                "retrieval_status": "succeeded",
-                "selection_status": "selected",
-                "original_text": text,
-                "injected_text": text,
-            },
-            "sections": [{
-                "classification": "xinchao_section",
-                "source_type": "xinchao_context_section",
-                "source_id": "recent_continuity",
-                "title": "心潮念 section · recent_continuity",
-                "retrieval_status": "succeeded",
-                "selection_status": "selected",
-                "original_text": "OB 近期连续性",
-                "injected_text": "OB 近期连续性",
-            }],
-            "ombre_included": True,
-        }
-
-    async def read_now_for_turn_observed(self, session_id):
-        text = "NOW"
-        return {
-            "text": text,
-            "item": {
-                "classification": "xinchao_now",
-                "source_type": "xinchao_v1_now",
-                "source_id": session_id,
-                "title": "心潮念 /v1/now",
-                "retrieval_status": "succeeded",
-                "selection_status": "selected",
-                "original_text": text,
-                "injected_text": text,
-            },
-        }
-
-    async def read_home_observed(self):
-        return {"text": "HOME", "items": [long_term_item("HOME", source_type="home_file")]}
-
-    async def read_ob_observed(self):
-        return {"text": self.ob[:6_000], "items": [long_term_item(self.ob)]}
-
-    async def record(self, _event):
-        return {
-            "revision": 42,
-            "consciousness": "awake",
-            "duplicate": False,
-            "interaction": {
-                "type": "companionship",
-                "applied": True,
-                "reasonCode": "applied",
-                "affectedDrives": ["closeness"],
-            },
-            "settledHours": 0.25,
-        }
 
 
 class ObservedExecutor:
@@ -481,11 +412,9 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
             self.storage,
             AttachmentStore(root / "uploads", 1024),
             EventHub(heartbeat_seconds=60),
-            ObservedMemory(),
             self.executor,
             codex_reply,
             memory_observability=self.observability,
-            legacy_memory=True,
         )
 
     def tearDown(self):
@@ -498,7 +427,6 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.wait_idle(conversation_id)
 
     async def test_native_default_does_not_inject_legacy_external_context(self):
-        self.coordinator.legacy_memory = False
         await self.send("native")
         event = self.storage.list_memory_injections(None, 10)[0]
         detail = self.observability.injection_detail(event["id"])
@@ -506,32 +434,21 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(i["classification"].startswith("xinchao") for i in detail["items"]))
         self.assertIsNone(detail["xinchao_settlement"])
 
-    async def test_reply_records_xinchao_context_route_and_successful_return(self):
+    async def test_reply_records_native_context_route_and_successful_return(self):
         await self.send("main")
         event = self.storage.list_memory_injections(None, 10)[0]
         detail = self.observability.injection_detail(event["id"])
         self.assertEqual(detail["provider_status"], "succeeded")
         self.assertEqual(detail["request_status"], "attempted")
-        self.assertEqual(detail["memory_delivery_mode"], "xinchao_native")
+        self.assertEqual(detail["memory_delivery_mode"], "native_local")
         self.assertEqual(detail["retrieval_status"], "not_requested")
         self.assertEqual(detail["prepared_memory_count"], 0)
-        self.assertIsNone(detail["actual_injected_count"])
+        self.assertEqual(detail["actual_injected_count"], 0)
         self.assertEqual(detail["model"], "gpt")
         self.assertIsNotNone(detail["assistant_message_id"])
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "long_term_memory"]), 0)
-        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_context"]), 1)
-        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_now"]), 1)
-        self.assertEqual(len([i for i in detail["items"] if i["classification"] == "xinchao_section"]), 1)
         self.assertEqual(len([i for i in detail["items"] if i["classification"] == "context_capsule"]), 1)
-        continuity = next(i for i in detail["items"] if i["classification"] == "xinchao_section")
-        self.assertEqual(continuity["source_id"], "recent_continuity")
-        self.assertEqual(continuity["injection_status"], "provider_returned")
-        self.assertEqual(detail["xinchao_settlement"]["revision"], 42)
-        self.assertEqual(detail["xinchao_settlement"]["interaction"]["type"], "companionship")
-        self.assertIsNotNone(detail["xinchao_settled_at"])
-        for item in detail["items"]:
-            if item["classification"] in {"xinchao_context", "xinchao_now", "context_capsule"}:
-                self.assertEqual(item["injection_status"], "provider_returned")
+        self.assertIsNone(detail["xinchao_settlement"])
 
     async def test_failed_provider_keeps_submission_attempt_and_unknown_delivery(self):
         self.executor.fail = True
@@ -543,46 +460,13 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(detail["actual_injected_count"])
         self.assertIsNotNone(detail["assistant_message_id"])
 
-    async def test_claude_resume_reuses_session_context_and_sends_fresh_now(self):
-        await self.send("claude", "claude_code_cli")
-        await self.send("claude", "claude_code_cli")
-        events = self.storage.list_memory_injections(None, 10)
-        self.assertEqual(len(events), 2)
-        latest = self.observability.injection_detail(events[0]["id"])
-        first = self.observability.injection_detail(events[1]["id"])
-        self.assertEqual(first["memory_delivery_mode"], "xinchao_native")
-        self.assertIsNone(first["actual_injected_count"])
-        self.assertEqual(latest["memory_delivery_mode"], "xinchao_native")
-        self.assertIsNone(latest["delivery_note"])
-        self.assertEqual(latest["retrieval_status"], "not_requested")
-        self.assertIsNone(latest["actual_injected_count"])
-
-        first_session = next(
-            item for item in first["items"]
-            if item["classification"] == "xinchao_context"
-        )
-        latest_session = next(
-            item for item in latest["items"]
-            if item["classification"] == "xinchao_context"
-        )
-        latest_now = next(
-            item for item in latest["items"]
-            if item["classification"] == "xinchao_now"
-        )
-        self.assertEqual(first_session["selection_status"], "selected")
-        self.assertEqual(first_session["injection_status"], "provider_returned")
-        self.assertEqual(latest_session["selection_status"], "not_selected")
-        self.assertEqual(latest_session["injection_status"], "not_selected")
-        self.assertEqual(latest_now["selection_status"], "selected")
-        self.assertEqual(latest_now["injection_status"], "provider_returned")
-        self.assertNotEqual(first["assistant_message_id"], latest["assistant_message_id"])
 
     async def test_cancelled_request_keeps_attempted_but_delivery_unconfirmed(self):
         started = asyncio.Event()
         release = asyncio.Event()
 
         async def blocked(_conversation_id, _message_id, external, _attachments):
-            external["_context_prepared_observer"]([])
+            external["_context_prepared_observer"]([{"classification": "context_capsule", "source_type": "sqlite_context_capsule", "retrieval_status": "succeeded", "selection_status": "selected", "original_text": "capsule", "injected_text": "capsule"}])
             external["_submission_observer"]()
             started.set()
             await release.wait()
@@ -631,21 +515,6 @@ class MemoryObservationReplyTest(unittest.IsolatedAsyncioTestCase):
         )
 
 
-class MemoryServiceSnapshotTest(unittest.IsolatedAsyncioTestCase):
-    async def test_ob_breath_contract_returns_full_and_actual_6000_character_versions(self):
-        original = "B" * 6_500
-
-        async def request(*_args, **_kwargs):
-            return {"result": {"content": [{"type": "text", "text": original}]}}
-
-        service = MemoryService("http://test", "token", [], request=request)
-        observed = await service.read_ob_observed()
-
-        self.assertEqual(observed["text"], original[:6_000])
-        self.assertEqual(observed["items"][0]["original_text"], original)
-        self.assertEqual(observed["items"][0]["injected_text"], original[:6_000])
-        self.assertTrue(observed["items"][0]["was_truncated"])
-        self.assertIsNone(observed["items"][0]["source_id"])
 
 
 if __name__ == "__main__":

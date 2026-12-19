@@ -1248,56 +1248,6 @@ class ChatStorage:
             ).fetchone()
         return dict(row) if row else None
 
-    def begin_native_memory_write(
-        self,
-        record_key: str,
-        conversation_id: str,
-        user_message_id: int,
-        assistant_message_id: int,
-        source: str,
-    ) -> None:
-        self.initialize()
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        with self._database() as db:
-            db.execute(
-                """
-                INSERT OR IGNORE INTO native_memory_writes
-                  (record_key, conversation_id, user_message_id, assistant_message_id,
-                   source, status, outcome, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, 'running', 'running', ?, ?)
-                """,
-                (
-                    record_key, conversation_id, user_message_id,
-                    assistant_message_id, source, now, now,
-                ),
-            )
-
-    def finish_native_memory_write(
-        self,
-        record_key: str,
-        outcome: str,
-        receipt: dict[str, object] | None = None,
-        error: str = "",
-    ) -> None:
-        self.initialize()
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        with self._database() as db:
-            db.execute(
-                """
-                UPDATE native_memory_writes
-                SET status = 'completed', outcome = ?, receipt_json = ?,
-                    last_error = ?, updated_at = ?
-                WHERE record_key = ?
-                """,
-                (
-                    outcome,
-                    json.dumps(receipt, ensure_ascii=False) if receipt else None,
-                    error or None,
-                    now,
-                    record_key,
-                ),
-            )
-
     def get_native_memory_write(self, record_key: str) -> dict[str, object] | None:
         self.initialize()
         with self._database() as db:
@@ -1511,24 +1461,6 @@ class ChatStorage:
                 WHERE id = ?
                 """,
                 (now, now, event_id),
-            )
-
-    def save_memory_injection_settlement(
-        self,
-        event_id: int,
-        result: dict[str, object],
-    ) -> None:
-        self.initialize()
-        now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        payload = json.dumps(result, ensure_ascii=False, separators=(",", ":"))
-        with self._database() as db:
-            db.execute(
-                """
-                UPDATE memory_injection_events
-                SET xinchao_settlement_json = ?, xinchao_settled_at = ?, updated_at = ?
-                WHERE id = ?
-                """,
-                (payload, now, now, event_id),
             )
 
     def finish_memory_injection(
@@ -1869,33 +1801,6 @@ class ChatStorage:
                 ("custom_instructions", text),
             )
         return text
-
-    def get_xinchao_bridge_conversation_id(self, default: str) -> str:
-        self.initialize()
-        with self._database() as db:
-            row = db.execute(
-                "SELECT value FROM app_preferences WHERE key = 'xinchao_bridge_conversation_id'"
-            ).fetchone()
-            if row and db.execute(
-                "SELECT 1 FROM conversations WHERE id = ?", (row["value"],)
-            ).fetchone():
-                return str(row["value"])
-        return default
-
-    def set_xinchao_bridge_conversation_id(self, conversation_id: str) -> str:
-        self.initialize()
-        with self._database() as db:
-            if db.execute(
-                "SELECT 1 FROM conversations WHERE id = ?", (conversation_id,)
-            ).fetchone() is None:
-                raise LookupError("conversation not found")
-            db.execute(
-                "INSERT INTO app_preferences (key, value) "
-                "VALUES ('xinchao_bridge_conversation_id', ?) "
-                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                (conversation_id,),
-            )
-        return conversation_id
 
     def get_reply_detail_logging(self) -> bool:
         self.initialize()
@@ -2388,92 +2293,6 @@ class ChatStorage:
             )
             row = db.execute("SELECT * FROM messages WHERE id = ?", (cursor.lastrowid,)).fetchone()
         return dict(row)
-
-    def reserve_xinchao_bridge_delivery(
-        self,
-        delivery_id: str,
-        reason: str,
-        conversation_id: str,
-        agent_id: str,
-        text: str,
-        sender_id: str,
-        presentation: dict[str, object] | None = None,
-    ) -> tuple[dict[str, object], bool, str]:
-        """Atomically persist one upstream bridge delivery and its inbound turn."""
-        self.initialize()
-        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        with self._database() as db:
-            existing = db.execute(
-                """
-                SELECT delivery_id, reason, conversation_id, message_id, status
-                FROM xinchao_bridge_deliveries
-                WHERE delivery_id = ?
-                """,
-                (delivery_id,),
-            ).fetchone()
-            if existing is not None:
-                message = db.execute(
-                    "SELECT * FROM messages WHERE id = ?",
-                    (int(existing["message_id"]),),
-                ).fetchone()
-                if message is None:
-                    raise RuntimeError("bridge delivery message is missing")
-                return dict(message), True, str(existing["status"])
-
-            cursor = db.execute(
-                """
-                INSERT INTO messages
-                  (conversation_id, sender_id, agent_id, role, text, attachments,
-                   reply_to_message_id, reply_status, turn_context, presentation, created_at)
-                VALUES (?, ?, ?, 'user', ?, '[]', NULL, 'succeeded', '', ?, ?)
-                """,
-                (
-                    conversation_id,
-                    sender_id,
-                    agent_id,
-                    text,
-                    json.dumps(presentation or {}, ensure_ascii=False),
-                    created_at,
-                ),
-            )
-            message_id = int(cursor.lastrowid)
-            db.execute(
-                """
-                INSERT INTO xinchao_bridge_deliveries
-                  (delivery_id, reason, conversation_id, message_id, status, created_at)
-                VALUES (?, ?, ?, ?, 'stored', ?)
-                """,
-                (delivery_id, reason, conversation_id, message_id, created_at),
-            )
-            message = db.execute(
-                "SELECT * FROM messages WHERE id = ?",
-                (message_id,),
-            ).fetchone()
-        if message is None:
-            raise RuntimeError("bridge delivery message was not persisted")
-        return dict(message), False, "stored"
-
-    def accept_xinchao_bridge_delivery(self, delivery_id: str) -> None:
-        self.initialize()
-        accepted_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        with self._database() as db:
-            db.execute(
-                """
-                UPDATE xinchao_bridge_deliveries
-                SET status = 'accepted', accepted_at = COALESCE(accepted_at, ?)
-                WHERE delivery_id = ?
-                """,
-                (accepted_at, delivery_id),
-            )
-
-    def xinchao_bridge_delivery(self, delivery_id: str) -> dict[str, object] | None:
-        self.initialize()
-        with self._database() as db:
-            row = db.execute(
-                "SELECT * FROM xinchao_bridge_deliveries WHERE delivery_id = ?",
-                (delivery_id,),
-            ).fetchone()
-        return dict(row) if row else None
 
     def update_reply(
         self,

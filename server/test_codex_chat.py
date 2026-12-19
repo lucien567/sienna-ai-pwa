@@ -23,7 +23,7 @@ from server.integrations import (
     build_companion_instructions,
 )
 from server.main import collect_codex_reply
-from server.model_input import ModelInput, XinchaoContext, context_items, serialize_model_input, serialize_summary_context
+from server.model_input import ModelInput, context_items, serialize_model_input, serialize_summary_context
 
 
 class CodexChatConfigurationTest(unittest.TestCase):
@@ -49,21 +49,14 @@ class CodexChatConfigurationTest(unittest.TestCase):
         "DYNAMIC_MIND_TOKEN": "test-token-not-a-secret",
         "XINCHAO_URL": "http://127.0.0.1:18110",
     }, clear=True)
-    def test_xinchao_native_tool_catalog_is_scoped_to_chat(self):
+    def test_retired_mcp_token_cannot_enable_external_tools(self):
         command = build_codex_command()
-        self.assertIn('mcp_servers.xinchao.url="http://127.0.0.1:18110/mcp"', command)
-        self.assertIn('mcp_servers.xinchao.bearer_token_env_var="DYNAMIC_MIND_TOKEN"', command)
-        self.assertIn('mcp_servers.xinchao.default_tools_approval_mode="approve"', command)
-        self.assertIn('mcp_servers.xinchao.tools.board_post.approval_mode="approve"', command)
-        for server in ("cua_repl", "lucien_-_-", "node_repl", "xinchao_nian"):
-            self.assertIn(f"mcp_servers.{server}.enabled=false", command)
+        self.assertIn("mcp_servers={}", command)
         self.assertNotIn("test-token-not-a-secret", " ".join(command))
-        self.assertIn("features.shell_tool=false", command)
         instructions = next(arg.split("=", 1)[1] for arg in command if arg.startswith("developer_instructions="))
-        self.assertIn("心潮念的原生 MCP 工具", json.loads(instructions))
-        self.assertIn("没有调用就不得声称被审批或权限拦住", json.loads(instructions))
-        for other in (build_policy_command("policy"), build_context_summary_command()):
-            self.assertFalse(any(arg.startswith("mcp_servers.xinchao.") for arg in other))
+        self.assertEqual(json.loads(instructions), build_companion_instructions())
+        for isolated in (build_policy_command("policy"), build_context_summary_command()):
+            self.assertIn("mcp_servers={}", isolated)
 
     @patch.dict("server.codex_chat.os.environ", {"CODEX_BIN": "codex", "DYNAMIC_MIND_TOKEN": ""}, clear=True)
     def test_no_native_memory_mcp_without_token(self):
@@ -178,9 +171,6 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         streamed = []
         model_input = ModelInput(
             capsule=None,
-            memories=(),
-            xinchao_session=None,
-            xinchao_now=None,
             application_context="",
             quoted_context="",
             space_context="",
@@ -577,22 +567,12 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             },
         )
 
-        self.assertEqual(model_input.memories, (
-            ("home_memory", "home secret"),
-            ("ob_memory", "OB secret"),
-        ))
-        self.assertEqual(model_input.xinchao_session, XinchaoContext(
-            "session state", "session-1", "digest-1", ("recent_continuity",),
-        ))
-        self.assertEqual(model_input.xinchao_now, XinchaoContext(
-            "now state", "session-1",
-        ))
         self.assertEqual(model_input.history[0]["sender_id"], "lucien")
         self.assertEqual(model_input.current_message["sender_id"], "sienna")
 
         prompt = serialize_model_input(model_input)
-        self.assertIn('<xinchao_session source="xinchao-nian" subject="Lucien"', prompt)
-        self.assertIn('<xinchao_now source="xinchao-nian" subject="Lucien"', prompt)
+        self.assertNotIn('<xinchao_session source="xinchao-nian" subject="Lucien"', prompt)
+        self.assertNotIn('<xinchao_now source="xinchao-nian" subject="Lucien"', prompt)
         self.assertNotIn('owner="Lucien"', prompt)
         self.assertIn("<quoted_context", prompt)
         self.assertIn("<application_context", prompt)
@@ -601,6 +581,8 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("<xinchao_context", prompt)
         self.assertNotIn("(none)", prompt)
         self.assertNotIn("obsolete shared note", prompt)
+        for secret in ("home secret", "OB secret", "session state", "now state"):
+            self.assertNotIn(secret, prompt)
         self.assertIn("[attachment sent: note.txt]", prompt)
         for native_prompt in (prompt, serialize_model_input(model_input, include_application=False)):
             self.assertIn("[ID=8 2026-12-05T12:37Z Lucien]\nearlier reply", native_prompt)
