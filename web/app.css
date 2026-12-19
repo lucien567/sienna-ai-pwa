@@ -3547,7 +3547,7 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #messages .chat-markdown :is(strong,h1,h2,h3,h4,h5,h6) { font-weight:650; }
 #messages .chat-markdown p:not(:last-child) { margin-block-end:.9em; }
 #messages .chat-markdown mark {
-  color:inherit; background:#f6df9b; border-radius:.2em; padding-inline:.12em;
+  color:inherit; background:#F8E8D9; border-radius:.2em; padding-inline:.12em;
 }
 #messages .chat-markdown u { text-underline-offset:.16em; }
 #messages .chat-markdown .chat-md-color-red { color:#a23f48; }
