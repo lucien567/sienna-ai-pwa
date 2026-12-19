@@ -434,6 +434,18 @@ class ActionService:
             last=db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
             if last and (at-dt(last[0])).total_seconds()<c["decision_interval"]*60: return None
             pending = db.execute("SELECT * FROM action_intents WHERE status='pending' ORDER BY id").fetchall()
+            latest_user = db.execute(
+                "SELECT conversation_id,created_at FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1"
+            ).fetchone()
+            recent_chat = latest_user and (
+                at - dt(latest_user["created_at"]) < timedelta(minutes=c["decision_interval"])
+                or self.busy(latest_user["conversation_id"])
+            )
+            # Leave ordinary drive intents visible to chat, with their original
+            # timing. Independent wakes must not absorb a held drive intent.
+            pending = [row for row in pending if not (
+                ordinary_drive_intent(row, c) and (recent_chat or self.busy(row["conversation_id"]))
+            )]
             available = available_actions(db, c, at)
             absorbed = set()
             for row in pending:
@@ -700,6 +712,17 @@ def coalesce_state_hooks(db, row, pending, absorbed, at):
     db.executemany("UPDATE action_intents SET status='coalesced',updated_at=?,result=? WHERE id=?",
                    [(stamp(at), f"合并到意图 #{row['id']}", other["id"]) for other in group])
     return dict(row, trigger=trigger_json, earliest_at=earliest_at, expires_at=expires_at)
+
+
+def ordinary_drive_intent(row, settings):
+    trigger = json.loads(row["trigger"])
+    if (row["action"] != "auto" or trigger.get("type") != "state"
+            or trigger.get("hook_id") != "drive" or trigger.get("scheduled_by_model")
+            or trigger.get("merged_intents") or any(key != "drive" for key in trigger.get("hook_ids", []))):
+        return False
+    return any(hook["id"] == "drive" and hook["type"] == "state"
+               and hook.get("drive") == "*" and hook["action"] == "auto"
+               for hook in settings["hooks"])
 
 
 def autonomous(row, settings):

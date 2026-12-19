@@ -790,7 +790,10 @@ test("the regulator and action editor save their own parameters and preserve the
   const dreamRequests = [];
   const follow = { model_provider: "follow", profile_id: "", model: "" };
   const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 },
-    "inner-actions": { enabled: true, daily_limit: 24, hooks: [{ id: "first", enabled: true }], ...follow } };
+    "inner-actions": { enabled: true, proactive_enabled: false, other_actions_enabled: true,
+      enabled_actions: ["write"], decision_interval: 15, action_cooldown: 30, daily_limit: 24,
+      silence_enabled: true, silence_minutes: 120, allow_night: false, timezone: "Asia/Shanghai",
+      night_start: 0, night_end: 6, conversation_id: "", hooks: [{ id: "first", enabled: true }], ...follow } };
   let actionSettings = { ...defaults["inner-actions"] };
   const context = vm.createContext({
     document: {
@@ -899,34 +902,45 @@ test("the regulator and action editor save their own parameters and preserve the
   assert.equal(day.open, true);
   assert.ok(day.querySelectorAll("button").some(button => button.textContent === "取消意图"));
   await click("详细设置", actionRoot);
-  const picker = actionRoot.querySelectorAll("select")[0];
+  const advanced = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "advanced");
+  assert.equal(advanced.open, false);
+  assert.equal(advanced.children[0].textContent, "高级自定义");
+  assert.ok(advanced.querySelectorAll("button").some(node => node.textContent === "新增 Hook"));
+  for (const kind of ["actions", "limits", "schedule", "night"]) {
+    const group = actionRoot.querySelectorAll("details").find(node => node.dataset.group === kind);
+    assert.ok(group, kind);
+    assert.equal(group.open, true);
+  }
+  advanced.open = true;
+  const picker = advanced.querySelectorAll("select")[0];
   assert.equal(picker.value, "follow");
   assert.equal(picker.followLabel, "跟随聊天模型");
   const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
   picker.value = JSON.stringify(selection);
   picker.handlers.change();
   const toggles = actionRoot.querySelectorAll("input").filter(input => input.type === "checkbox");
-  assert.equal(toggles.length, 2);
+  assert.equal(toggles.length, 6);
   const total = toggles.find(input => input["aria-label"] === "自主行动总开关");
   total.checked = false;
   await total.handlers.change();
   assert.equal(actionSettings.enabled, false);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
-  const dailyLimit = actionRoot.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  const limits = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "limits");
+  const dailyLimit = limits.querySelectorAll("input").find(input => input.inputMode === "decimal" && input.value === "24");
   const writeCount = writes.length;
   dailyLimit.value = "";
   dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
   assert.equal(writes.length, writeCount);
   assert.ok(actionRoot.querySelectorAll("p").some(node => /请输入有效数字/.test(node.textContent)));
-  assert.equal(actionRoot.querySelectorAll("input").find(input => input.inputMode === "decimal"), dailyLimit);
+  assert.ok(actionRoot.querySelectorAll("input").includes(dailyLimit));
   assert.equal(dailyLimit.value, "");
   dailyLimit.value = "12";
   dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
-  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: {
-    daily_limit: 12, hooks: defaults["inner-actions"].hooks, ...selection,
-  } });
+  const expected = { ...defaults["inner-actions"], daily_limit: 12, ...selection };
+  delete expected.enabled;
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: expected });
   assert.equal(actionSettings.enabled, false);
   assert.equal(total.checked, false);
   await click("恢复默认", actionRoot);
