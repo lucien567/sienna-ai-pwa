@@ -806,10 +806,18 @@ test("the regulator and action editor save their own parameters and preserve the
         return { ok: true, json: async () => ({ status: "succeeded" }) };
       }
       const section = url.split("/").at(-1);
+      if (url.endsWith("/actions/status")) {
+        return { ok: true, json: async () => ({ status: actionSettings.enabled ? "waiting" : "disabled" }) };
+      }
       if (section === "actions" || section.startsWith("actions?")) {
         return { ok: true, json: async () => ({
           quota: { used: 2, limit: actionSettings.daily_limit, resets_at: "明天" },
-          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" }],
+          runtime: { status: "cooldown", cooldown_total_seconds: 1800,
+            cooldowns: [{ action: "write", available_at: new Date(Date.now()+600000).toISOString() }] },
+          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" },
+            { id: 2, status: "failed", action: "write", created_at: "2026-12-01T00:00:00Z",
+              failure: { reason: "billing", error: "CodexAppServerError", model: "actual-model",
+                provider: "codex", stage: "model_call", retries: 2, outcome: { status: "failed" } } }],
         }) };
       }
       if (section === "inner-actions") {
@@ -898,6 +906,10 @@ test("the regulator and action editor save their own parameters and preserve the
   assert.equal(feedbackValue.value, "0.9");
 
   await mind.actions();
+  assert.ok(actionRoot.querySelectorAll("span").some(node => node.textContent === "冷却中"));
+  assert.ok(actionRoot.querySelectorAll("progress").some(node => node.max === 1800));
+  assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent === "额度或计费异常"));
+  assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent.includes("服务端未返回")));
   const day = actionRoot.querySelectorAll("details").find(node => node.className === "mind-action-day");
   assert.equal(day.open, true);
   assert.ok(day.querySelectorAll("button").some(button => button.textContent === "取消意图"));

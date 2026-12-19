@@ -1280,6 +1280,10 @@ def get_inner_actions(before_intents: int | None = None, before_decisions: int |
                       before_notes: int | None = None, before_receipts: int | None = None):
     return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
 
+@app.get("/relay/app/memory-center/actions/status")
+def get_inner_action_status():
+    return action_service.status()
+
 @app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
 def cancel_inner_intent(intent_id: int):
     if not action_service.cancel(intent_id):

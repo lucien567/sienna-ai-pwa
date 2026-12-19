@@ -98,7 +98,7 @@ export function createMindUI({
     return typeof p.result==="string"?p.result:JSON.stringify(p);}
  let actionFilter="all", actionSeq=0;
  const actionKinds={pending:"pending",running:"pending",deferred:"pending",succeeded:"success",failed:"failed"};
- const actionStates={pending:"待决策",running:"执行中",deferred:"暂缓",scheduled:"已安排唤醒",cancelled_intent:"已取消安排",succeeded:"已完成",failed:"失败",execute:"选择执行",skipped:"未行动",cancelled:"已取消",expired:"已过期",empty:"未找到",coalesced:"已合并",unrecorded:"旧记录"};
+ const actionStates={pending:"待决策",running:"执行中",deferred:"暂缓",scheduled:"已安排唤醒",cancelled_intent:"已取消安排",succeeded:"已完成",failed:"失败",temporary_failure:"暂缓重试",execute:"选择执行",skipped:"未行动",cancelled:"已取消",expired:"已过期",empty:"未找到",coalesced:"已合并",unrecorded:"旧记录"};
  const actionKind=status=>actionKinds[status]||"neutral";
  const actionStatus=(x,type)=>type==="notes"||type==="receipts"?"succeeded":type==="decisions"?(x.execution?.status||x.status):x.status;
  function actionEntry(title,body,meta,status,fill){
@@ -117,6 +117,57 @@ export function createMindUI({
   const error=type==="intents"?x.result:x.error;if(!error)return "";
   return JSON.stringify([error,...(type==="intents"?[x.action,x.reason,x.trigger?.hook_id,x.conversation_id]:[x.provider_id,x.connection_name||x.provider_host,x.model])]);
  }
+ function failureCategory(reason){
+  const value=String(reason||"").toLowerCase();
+  if(/billing|quota|balance|credit|http 402/.test(value))return "额度或计费异常";
+  if(/authentication|invalid_api_key|http 401/.test(value))return "身份验证异常";
+  if(/permission|http 403/.test(value))return "权限异常";
+  if(/timeout|timed out/.test(value))return "调用超时";
+  if(/connection|http 429|http 5|network/.test(value))return "连接或服务异常";
+  if(/json|invalid_response|empty_response|incomplete_response/.test(value))return "模型返回异常";
+  return "行动判断或执行失败";
+ }
+ function appendFailure(content,f){
+  if(!f)return;
+  content.append(el("p","mind-action-error",failureCategory(f.reason)));
+  const rows=[
+   ["模型及渠道",[f.model,f.provider,f.connection].filter(Boolean).join(" · ")||"未记录"],
+   ["失败阶段",({model_call:"模型调用",decision:"解析或校验决策",execution:"行动执行"})[f.stage]||"未记录"],
+   ["自动重试",f.retries==null?"未记录":f.retries+" 次"],
+   ["Token 用量",f.usage?JSON.stringify(f.usage):"服务端未返回"],
+   ["错误详情",[f.error,f.reason!==f.error?f.reason:null].filter(Boolean).join(" · ")||"未记录"],
+   ["兜底结果",f.outcome?.status==="failed"&&!f.outcome?.result?"本次失败，未执行行动":
+    [actionStates[f.outcome?.status]||label(f.outcome?.status),f.outcome?.result].filter(Boolean).join(" · ")]
+  ];
+  for(const [title,value] of rows)content.append(el("p","mind-action-meta",title+" · "+value));
+ }
+ function runtimeCard(runtime,root){
+  root.replaceChildren();
+  const state=runtime?.status, header=el("div","mind-runtime-heading");
+  const icon=el("span",state==="running"?"mind-runtime-spinner":"mind-runtime-clock");
+  icon.setAttribute("aria-hidden","true");
+  header.append(icon,el("strong","","下一次计划判断"),el("span","mind-action-meta",({waiting:"等待中",running:"判断中",cooldown:"冷却中",paused:"暂停中",disabled:"已关闭"})[state]||"状态未知"));
+  root.append(header);
+  const now=Date.now(), seconds=until=>Math.max(0,Math.ceil((Date.parse(until)-now)/1000));
+  const duration=n=>Math.floor(n/60)+" 分 "+String(n%60).padStart(2,"0")+" 秒";
+  const cooling=(runtime?.cooldowns||[]).filter(c=>seconds(c.available_at)>0);
+  const next=runtime?.next_at;
+  root.append(el("div","mind-runtime-count",state==="running"?"正在判断…":
+   next&&seconds(next)>0?duration(seconds(next)):
+   state==="cooldown"&&cooling.length?duration(Math.min(...cooling.map(c=>seconds(c.available_at)))):runtime?.due?"等待后台调度":"等待触发条件"));
+  if(runtime?.due)root.append(el("p","mind-action-meta","已达到最早判断时间，等待后台调度"));
+  if(next)root.append(el("p","mind-action-meta","最早计划判断 · "+formatTime(next)));
+  if(runtime?.reason)root.append(el("p","mind-action-meta",(next||runtime.due?"预计触发原因 · ":"")+runtime.reason));
+  if(runtime?.scheduled)root.append(el("p","mind-action-meta","意图 #"+runtime.scheduled.id+" · 计划唤醒 "+formatTime(runtime.scheduled.earliest_at)));
+  for(const item of cooling){
+   const left=seconds(item.available_at);
+   root.append(el("p","mind-action-meta",label(item.action)+"冷却 · "+(state==="cooldown"&&!next&&cooling.length===1?"":duration(left)+" · ")+"预计 "+formatTime(item.available_at)+" 解除"));
+   if(runtime.cooldown_total_seconds>0){
+    const bar=el("progress","mind-runtime-progress");bar.max=runtime.cooldown_total_seconds;bar.value=Math.max(0,bar.max-left);bar.setAttribute("aria-label",label(item.action)+"冷却进度");root.append(bar);
+   }
+  }
+  root.append(el("p","mind-action-meta","计划时间仅为模型判断机会，是否行动由届时判断决定。"));
+ }
  async function actions(){
   const root=document.querySelector("#mindActions"),requestId=++actionSeq;
   root.replaceChildren(el("p","mind-caption","正在读取行动…"));
@@ -128,6 +179,14 @@ export function createMindUI({
   if (data.status === "rejected") loadError = "读取失败：" + data.reason.message;
   if (prefs.status === "fulfilled") config = prefs.value.settings;
   else configError = prefs.reason.message;
+  const runtime=el("section","mind-runtime");
+  let lastRefresh=Date.now(), refreshing=false;
+  async function refreshRuntime(){
+   if(refreshing)return;refreshing=true;lastRefresh=Date.now();
+   try{records.runtime=await center("actions/status");}catch{records.runtime=null;}
+   finally{refreshing=false;if(requestId===actionSeq)runtimeCard(records.runtime,runtime);}
+  }
+  runtimeCard(records.runtime,runtime);
   const controls=el("section","mind-action-control"),status=el("p","mind-action-meta"),toggle=el("input");
   toggle.type="checkbox";toggle.className="pill-switch";toggle.setAttribute("role","switch");toggle.setAttribute("aria-label","自主行动总开关");
   const quota=el("p","mind-action-quota"),notice=el("p","mind-action-meta");notice.setAttribute("role","status");
@@ -144,7 +203,7 @@ export function createMindUI({
    const wanted=toggle.checked;busy=true;configError="正在保存…";updateControls();
    try{config=(await settings("inner-actions","PUT",{enabled:wanted})).settings;configError="已保存";}
    catch(error){configError="保存未确认："+error.message;try{config=(await settings("inner-actions")).settings;}catch{config=null;}}
-   finally{busy=false;updateControls();}
+   finally{busy=false;updateControls();await refreshRuntime();}
   });
   updateControls();
   const filters=el("div","mind-action-filters"),list=el("div","mind-action-list"),expanded=new Map();
@@ -155,7 +214,7 @@ export function createMindUI({
   categories.append(...categoryButtons);
   filters.append(...filterButtons);
   const journal = el("section", "mind-action-journal");
-  journal.append(categories, filters, list);
+  journal.append(runtime, categories, filters, list);
   const editor = el("section", "mind-settings-editor");
   let editing = false;
   function showTab(tab) {
@@ -170,26 +229,38 @@ export function createMindUI({
      try {
       const params = new URLSearchParams(sections.map(([key]) => ["before_" + key, "0"]));
       records.quota = (await center("actions?" + params)).quota;
-      if (requestId === actionSeq) updateControls();
+      if (requestId === actionSeq) {updateControls();await refreshRuntime();}
      } catch { /* Keep the last reported quota when the refresh fails. */ }
     },
    });
   }
   const nav = settingsTabs("行动与意图", [["records", "运行记录"], ["settings", "详细设置"]], actionTab, showTab);
   root.replaceChildren(controls, nav, journal, editor);
+  if(runtime.isConnected){
+   const timer=setInterval(()=>{
+    if(requestId!==actionSeq||!runtime.isConnected){clearInterval(timer);return;}
+    if(!journal.hidden && runtime.getClientRects().length){
+     runtimeCard(records.runtime,runtime);
+     const deadlines=[records.runtime?.next_at,...(records.runtime?.cooldowns||[]).map(c=>c.available_at)];
+     if(Date.now()-lastRefresh>=15000||deadlines.some(t=>Date.parse(t)>lastRefresh&&Date.parse(t)<=Date.now()))refreshRuntime();
+    }
+   },1000);
+  }
   function makeEntry(x,type){
-   if(type==="intents")return actionEntry("#"+x.id+" · "+label(x.action),[x.reason,x.topic,x.result].filter(Boolean).join("\n"),formatTime(x.created_at),x.status,content=>{
+   if(type==="intents")return actionEntry("#"+x.id+" · "+label(x.action),[x.reason,x.topic,x.failure?null:x.result].filter(Boolean).join("\n"),[x.failure?failureCategory(x.failure.reason):null,formatTime(x.created_at)].filter(Boolean).join(" · "),x.status,content=>{
+    appendFailure(content,x.failure);
     if(x.earliest_at)content.append(el("p","mind-caption","计划唤醒 "+formatTime(x.earliest_at)));
     if(x.expires_at)content.append(el("p","mind-caption","到期 "+formatTime(x.expires_at)));
     if(x.status==="pending")content.append(button("取消意图",async e=>{e.currentTarget.disabled=true;try{await center("actions/"+x.id+"/cancel","POST");actions();}catch(error){e.currentTarget.disabled=false;content.append(el("p","mind-caption",error.message));}}));
    });
-   if(type==="decisions")return actionEntry("意图 #"+x.intent_id+" · "+(actionStates[x.status]||label(x.status)),[x.reason,x.error].filter(Boolean).join("\n"),[formatTime(x.occurred_at),x.provider_id,x.connection_name||x.provider_host,x.model].filter(Boolean).join(" · "),actionStatus(x,type),content=>{
+   if(type==="decisions")return actionEntry("意图 #"+x.intent_id+" · "+(actionStates[x.status]||label(x.status)),[x.reason,x.failure?null:x.error].filter(Boolean).join("\n"),[x.failure?failureCategory(x.failure.reason):null,formatTime(x.occurred_at),x.provider_id,x.connection_name||x.provider_host,x.model].filter(Boolean).join(" · "),actionStatus(x,type),content=>{
+    appendFailure(content,x.failure);
     if(x.execution)content.append(el("p","mind-caption","执行结果 · "+label(x.execution.status)+" · "+(x.execution.result||"")));
     if(x.target_intent_id && x.target_intent_id!==x.intent_id)content.append(el("p","mind-caption","操作意图 #"+x.target_intent_id));
     if(x.deferred_until)content.append(el("p","mind-caption","最早再次判断 "+formatTime(x.deferred_until)));
     if(x.codex_reconnect_notices)content.append(el("p","mind-caption","Codex 重连通知："+x.codex_reconnect_notices));
-    if(x.usage)content.append(el("pre","memory-text",JSON.stringify(x.usage,null,2)));else content.append(el("p","mind-caption","Token 用量：未知"));
-    if(x.response_excerpt)content.append(el("pre","memory-text",x.response_excerpt));
+    if(!x.failure && x.usage)content.append(el("pre","memory-text",JSON.stringify(x.usage,null,2)));else if(!x.failure)content.append(el("p","mind-caption","Token 用量：服务端未返回"));
+    if(x.response_excerpt && !x.failure)content.append(el("pre","memory-text",x.response_excerpt));
    });
    const entry=actionEntry(type==="notes"?"随记":label(x.action),type==="notes"?x.body:receiptText(x),formatTime(x.created_at),"succeeded");
    return entry;

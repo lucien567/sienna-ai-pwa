@@ -58,6 +58,51 @@ class InnerActionTests(unittest.TestCase):
         self.assertEqual(records["receipts"], [])
         self.assertEqual(generate.await_count, 2)
 
+    def test_runtime_status_uses_persisted_wake_and_cooldown(self):
+        generate = AsyncMock()
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "action_cooldown": 30})
+        at = datetime(2026, 12, 1, 12, tzinfo=timezone.utc)
+        with self.storage._database() as db:
+            done = enqueue(db, source="done", conversation_id="main", action="write", reason="done",
+                           earliest_at=stamp(at), expires_at=stamp(at+timedelta(hours=1)), at=at)
+            db.execute("UPDATE action_intents SET status='succeeded' WHERE id=?", (done,))
+            enqueue(db, source="scheduled", conversation_id="main", action="write", reason="计划",
+                    trigger={"scheduled_by_model": True}, earliest_at=stamp(at+timedelta(minutes=10)),
+                    expires_at=stamp(at+timedelta(hours=1)), at=at)
+        with patch("server.inner_actions.now", return_value=at+timedelta(minutes=5)):
+            status = service.status()
+        self.assertEqual(status["status"], "cooldown")
+        self.assertEqual(status["next_at"], stamp(at+timedelta(minutes=30)))
+        self.assertEqual(status["scheduled"]["earliest_at"], stamp(at+timedelta(minutes=10)))
+        self.assertEqual(status["cooldowns"][0]["remaining_seconds"], 1500)
+        with patch("server.inner_actions.now", return_value=at+timedelta(minutes=30)):
+            status = service.status()
+        self.assertEqual(status["status"], "waiting")
+        self.assertTrue(status["due"])
+        self.assertEqual(status["cooldowns"], [])
+        generate.assert_not_called()
+
+    def test_failure_details_reuse_existing_attempt_record(self):
+        from server.model_calls import ModelAttempt, call_scope
+        from server.inner_actions import failure_details
+        route = {"provider_id": "codex", "model": "actual-model", "connection_name": "Codex"}
+        with call_scope("hook", related_id=7, storage=self.storage):
+            with self.assertRaises(RuntimeError):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+                    attempt.reconnect()
+                    raise RuntimeError("insufficient quota")
+        with self.storage._database() as db:
+            failure = failure_details(db, {"id": 7, "status": "failed", "error": "CodexAppServerError"})
+        self.assertEqual(failure["reason"], "billing")
+        self.assertEqual(failure["model"], "actual-model")
+        self.assertEqual(failure["connection"], "Codex")
+        self.assertEqual(failure["retries"], 1)
+        self.assertIsNone(failure["usage"])
+        self.assertEqual(failure["stage"], "model_call")
+        self.assertEqual(failure["outcome"]["status"], "failed")
+
     def test_failed_decision_keeps_call_details_without_requeueing(self):
         raw = '```json\n{"decision":' + "broken " * 100
         usage = {"prompt_tokens": 13, "completion_tokens": 2, "total_tokens": 15}

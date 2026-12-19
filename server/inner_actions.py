@@ -8,7 +8,8 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from server.model_calls import background_state_from_db, call_scope
+from server.model_calls import background_state_from_db, call_scope, error_details
+from server.memory_observability import safe_error
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
@@ -269,8 +270,98 @@ class ActionService:
             receipts = [dict(r, payload=json.loads(r["payload"])) for r in page(
                 "receipts", "SELECT * FROM action_receipts", before_receipts)]
             notes = [dict(r) for r in page("notes", "SELECT * FROM inner_notes", before_notes)]
+            for decision in decisions:
+                if decision["status"] in {"failed", "temporary_failure"} or (decision.get("execution") or {}).get("status") == "failed":
+                    decision["failure"] = failure_details(db, decision)
+            for intent in intents:
+                if intent["status"] == "failed":
+                    row = db.execute("""SELECT d.id, x.details FROM action_decisions d
+                        JOIN action_decision_details x ON x.decision_id=d.id
+                        WHERE d.intent_id=? ORDER BY d.id DESC LIMIT 1""", (intent["id"],)).fetchone()
+                    if row:
+                        decision = dict(json.loads(row["details"]), id=row["id"])
+                        intent["failure"] = failure_details(db, decision)
             return {"intents": intents, "decisions": decisions, "quota": decision_quota(db, config(db), now()),
+                    "runtime": self.runtime_status(db, config(db), now()),
                     "receipts": receipts, "notes": notes, "next_cursors": cursors}
+
+    def runtime_status(self, db, c, at):
+        capabilities, global_status = action_statuses(db, c, at)
+        authorized = authorized_actions(c)
+        pending = db.execute("""SELECT * FROM action_intents WHERE status='pending'
+            AND expires_at>? ORDER BY earliest_at,id""", (stamp(at),)).fetchall()
+        resumed = background_state_from_db(db)["resumed_at"]
+        pending = [row for row in pending if not (resumed and dt(row["created_at"]) <= dt(resumed)
+                                                  and dt(row["earliest_at"]) <= dt(resumed))]
+        scheduled = next((intent_detail(row) for row in pending
+                          if json.loads(row["trigger"]).get("scheduled_by_model")), None)
+        cooling = [{"action": action, **capabilities[action]}
+                   for action in authorized if capabilities[action]["status"] == "COOLDOWN"]
+        result = {"status": "waiting", "next_at": None, "reason": None,
+                  "scheduled": scheduled, "cooldowns": cooling,
+                  "cooldown_total_seconds": c["action_cooldown"] * 60}
+        if not c["enabled"]:
+            result.update(status="disabled", reason="自主行动已关闭")
+        elif db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone():
+            result.update(status="running", reason="正在进行模型判断或结算")
+        elif not global_status["background_model_calls_enabled"]:
+            result.update(status="paused", reason="后台模型调用已暂停")
+        elif not authorized:
+            result.update(status="disabled", reason="未启用行动权限")
+        elif not global_status["daily_quota"]["remaining"]:
+            result.update(status="paused", reason="今日判断额度已用完")
+        elif global_status["quiet_hours"]["active"]:
+            result.update(status="paused", reason="当前处于静默时段")
+        else:
+            if cooling and len(cooling) == len(authorized):
+                result.update(status="cooldown", reason="已授权的行动正在冷却")
+            last = db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
+            interval_at = dt(last[0]) + timedelta(minutes=c["decision_interval"]) if last else at
+            latest_user = db.execute("""SELECT conversation_id,created_at FROM messages
+                WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1""").fetchone()
+            candidates = []
+            route_blocked = False
+            for row in pending:
+                trigger = json.loads(row["trigger"])
+                if trigger.get("type") == "after_silence":
+                    latest = db.execute("""SELECT max(id) FROM messages WHERE role='user'
+                        AND sender_id='sienna' AND conversation_id=?""", (row["conversation_id"],)).fetchone()[0]
+                    if latest != trigger.get("user_message_id"):
+                        continue
+                if not has_intent_origin(db, trigger):
+                    continue
+                if self.route_paused and self.route_paused(row["conversation_id"], c):
+                    route_blocked = True
+                    continue
+                if self.busy(row["conversation_id"]) or (ordinary_drive_intent(row, c) and
+                        latest_user and self.busy(latest_user["conversation_id"])):
+                    continue
+                actions = authorized if autonomous(row, c) else [row["action"]]
+                ready = [dt(capabilities[a]["available_at"]) if capabilities[a]["status"] == "COOLDOWN" else at
+                         for a in actions if a in authorized]
+                if not ready:
+                    continue
+                earliest = max(dt(row["earliest_at"]), interval_at, min(ready))
+                if ordinary_drive_intent(row, c) and latest_user:
+                    earliest = max(earliest, dt(latest_user["created_at"]) + timedelta(minutes=c["decision_interval"]))
+                earliest = max(at, earliest)
+                if night_blocked(c, earliest.astimezone(ZoneInfo(c["timezone"]))):
+                    earliest = wake_expiry(earliest, c) - timedelta(
+                        minutes=max(60, c["decision_interval"] * 2, c["action_cooldown"] + 5))
+                if earliest < dt(row["expires_at"]):
+                    candidates.append((earliest, row["reason"]))
+            if candidates:
+                earliest, reason = min(candidates)
+                result.update(next_at=stamp(earliest) if earliest > at else None, reason=reason, due=earliest <= at)
+            elif route_blocked:
+                result.update(status="paused", reason="待处理意图的模型连接已暂停")
+        return result
+
+    def status(self):
+        self.storage.initialize()
+        with self.storage._database() as db:
+            schema(db)
+            return self.runtime_status(db, config(db), now())
 
     def cancel(self,i):
         with self.storage._database() as db:
@@ -618,7 +709,8 @@ class ActionService:
                 error = details.get("error") or type(exc).__name__
                 if answer is not None and isinstance(exc, ValueError):
                     error += f": {str(exc)[:240]}"
-                details.update(status="failed", error=error)
+                details.update(status="failed", error=error, error_reason=error_details(exc)[0],
+                               failure_stage="decision" if answer is not None else "model_call")
                 if isinstance(answer, str) and answer.strip():
                     details["response_excerpt"] = answer[:400]
                 LOG.warning("Action decision %s failed: %s", item["decision_id"], type(exc).__name__)
@@ -634,7 +726,7 @@ class ActionService:
             except Exception as exc:
                 error = type(exc).__name__
                 LOG.warning("Action settlement %s failed: %s", item["id"], error)
-                details.update(status="failed", error=error)
+                details.update(status="failed", error=error, failure_stage="execution")
                 if decision == "execute":
                     details["execution"] = {"action": action, "status": "failed", "result": error, "at": stamp(now())}
                 temporary_write_failure = decision == "execute" and transient_execution_failure(exc, action)
@@ -733,6 +825,32 @@ def autonomous(row, settings):
         hook["id"] == trigger.get("hook_id") and hook["action"] == "auto"
         for hook in settings["hooks"]
     )
+
+
+def failure_details(db, decision):
+    attempts = db.execute("""SELECT provider_id, model_id, connection_name, status, error_reason,
+        transport_retries, input_tokens, output_tokens, total_tokens, raw_usage
+        FROM model_call_attempts WHERE source='hook' AND related_id=? ORDER BY id""",
+        (str(decision["id"]),)).fetchall()
+    attempt = attempts[-1] if attempts else {}
+    raw_error = decision.get("error", "")
+    error_type = re.match(r"^[A-Za-z_][A-Za-z0-9_]*", raw_error)
+    error = error_type[0] if error_type else safe_error(raw_error)
+    reason = (attempt["error_reason"] if attempt else None) or decision.get("error_reason") or error
+    stage = decision.get("failure_stage") or ("execution" if decision.get("execution") else
+            "decision" if (attempt and attempt["status"] == "succeeded") or (not attempt and decision.get("response_excerpt"))
+            else "model_call" if attempt or decision.get("provider_id") else None)
+    usage = ({key: attempt[key] for key in ("input_tokens", "output_tokens", "total_tokens") if attempt[key] is not None}
+             if attempt and attempt["raw_usage"] is not None else decision.get("usage"))
+    return {
+        "reason": reason, "error": error,
+        "provider": (attempt["provider_id"] if attempt else None) or decision.get("provider_id"),
+        "model": (attempt["model_id"] if attempt else None) or decision.get("model"),
+        "connection": (attempt["connection_name"] if attempt else None) or decision.get("connection_name"),
+        "stage": stage, "retries": sum(a["transport_retries"] for a in attempts) if attempts else None,
+        "usage": usage or None,
+        "outcome": decision.get("execution") or {"status": decision.get("status"), "result": decision.get("reason")},
+    }
 
 
 def authorized_actions(settings):

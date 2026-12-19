@@ -3703,3 +3703,16 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #modelSheet .manage-models { min-height:42px; }
 
 #breathIndexNotice:empty { display:none; }
+
+#memoryView .mind-runtime { display:grid; gap:4px; padding:10px 12px; margin:6px 0 10px; background:var(--home-surface); border-radius:12px; }
+#memoryView .mind-runtime-heading { display:flex; align-items:center; gap:7px; font-size:.85rem; color:var(--home-ink); }
+#memoryView .mind-runtime-heading strong { flex:1; }
+#memoryView .mind-runtime-clock, #memoryView .mind-runtime-spinner { width:14px; height:14px; border:1.5px solid var(--home-muted); border-radius:50%; position:relative; flex:none; }
+#memoryView .mind-runtime-clock::after { content:""; position:absolute; left:50%; top:2px; width:4px; height:5px; border-left:1px solid currentColor; border-bottom:1px solid currentColor; }
+#memoryView .mind-runtime-spinner { border-right-color:transparent; animation:mind-runtime-spin .9s linear infinite; }
+@keyframes mind-runtime-spin { to { transform:rotate(360deg); } }
+#memoryView .mind-runtime-count { font-size:1.15rem; font-weight:600; color:var(--home-ink); font-variant-numeric:tabular-nums; }
+#memoryView .mind-runtime-progress { width:100%; height:4px; border:0; border-radius:9px; overflow:hidden; accent-color:#91a69c; }
+#memoryView .mind-runtime-progress::-webkit-progress-bar { background:var(--mind-line); }
+#memoryView .mind-runtime-progress::-webkit-progress-value { background:#91a69c; border-radius:9px; }
+#memoryView .mind-action-error { color:#a46d60; font-size:.83rem; font-weight:600; margin:4px 0; }
