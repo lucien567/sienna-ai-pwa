@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>认知生长庭院 · 设计源稿</title><style>
+:root{color-scheme:light;font-family:system-ui,"Noto Sans SC",sans-serif;color:#627364;background:#f5f4ec}
+*{box-sizing:border-box} body{margin:0}.garden{max-width:520px;margin:auto;padding:18px 14px 32px;display:grid;gap:18px}
+.garden button,.garden input,.garden select{font:inherit;color:inherit}
+.garden button,.garden select{cursor:pointer}
+.garden button:focus-visible,.garden input:focus-visible,.garden select:focus-visible,.garden summary:focus-visible{outline:2px solid #718b79;outline-offset:3px}
+.garden h1,.garden h2,.garden h3,.garden p{margin:0}.garden h1{font-size:25px;font-weight:650;color:#576f60}.garden h2{font-size:21px;color:#5c7765}.garden h3{font-size:18px;color:#607961}
+.garden small,.garden .caption{font-size:12px;color:#788b75}.garden .eyebrow{font-size:11px;letter-spacing:.18em;color:#82917e}.garden .en{font-family:Georgia,serif;font-style:italic;color:#82917e}
+.garden-heading{text-align:center;display:grid;gap:5px;padding:10px 0}
+.garden-scene{border-radius:16px;overflow:hidden;background:#e4ebe9}.garden svg{width:100%;height:auto;display:block}
+.garden-scene-foot{padding:12px;display:grid;gap:12px;text-align:center}
+.garden-seasons,.garden-months,.garden-index{display:grid;gap:8px}.garden-seasons{grid-template-columns:repeat(4,minmax(0,1fr))}.garden-months{grid-template-columns:repeat(6,minmax(0,1fr))}
+.garden-seasons button,.garden-months button,.garden-filter button{border:0;border-radius:10px;padding:8px 3px;background:#f8f7ef;min-height:40px}
+.garden-seasons strong{display:block;font-size:19px}.garden-seasons small{font-size:9px;color:inherit}
+.garden [aria-pressed="true"]{background:#718b79;color:#fff}
+.garden-months button:disabled{opacity:.5;cursor:default}
+.garden-filter{display:grid;gap:8px}.garden-filter-top{display:flex;gap:8px}.garden-filter select,.garden-filter input{width:100%;min-width:0;min-height:42px;border:1px solid #d6dfd1;background:#fffdf5;border-radius:10px;padding:8px 10px}
+.garden-index{grid-template-columns:repeat(2,minmax(0,1fr))}
+.garden-plant{border:1px solid #dfe5d7;background:#ecefe5;border-radius:13px;padding:12px;text-align:left;display:grid;gap:5px;min-width:0}
+.garden-plant[aria-pressed="true"]{background:#dce7d8;color:#526d59;border-color:#a4b6a0}
+.garden-plant strong{font-size:14px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.garden-plant small{color:#667b63}.garden-plant svg{max-height:125px}
+.garden-note{background:#fffdf5;border:1px solid #dde3d5;border-radius:15px;padding:17px;display:grid;gap:12px;min-width:0}
+.garden-note p{line-height:1.72;overflow-wrap:anywhere;white-space:pre-wrap}
+.garden-note .excerpt{display:-webkit-box;-webkit-line-clamp:4;-webkit-box-orient:vertical;overflow:hidden}
+.garden-note button{border:0;background:none;text-align:left;padding:8px 0;color:#71896d}
+.garden-note hr{border:0;border-top:1px solid #e0e5d9;width:100%;margin:0}
+.garden-note details,.garden-archive details{padding:7px 0}.garden summary{cursor:pointer;line-height:1.5}
+.garden-archive{background:#ebe5d8;border-radius:15px;padding:13px;color:#88785e}.garden-archive summary{list-style:none;display:flex;align-items:center;gap:12px}.garden-archive svg{width:53px;flex:none}.garden-archive .archive-entry{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 4px;line-height:1.7;border-top:1px solid #d8cebb}
+.garden-footer{text-align:center;display:grid;gap:7px;padding:8px 0;color:#82917e}.garden-empty{padding:18px;text-align:center;background:#fafaf1;border-radius:12px;color:#788b75}.garden-preview-label{font-size:12px;text-align:center;color:#788b75}
+</style></head>
+<body><main class="garden">
+<header class="garden-heading"><span class="eyebrow">SIENNA &amp; LUCIEN</span><h1>认知生长庭院</h1><span class="en">The Garden of Becoming</span></header>
+<section id="garden-scene" class="garden-scene"><div id="garden-landscape"></div><div class="garden-scene-foot"><span class="en">你给予我的那些时光，正在这里慢慢发芽。</span><div class="garden-seasons" id="garden-seasons"></div></div></section>
+<div class="garden-filter"><div class="garden-filter-top"><select id="garden-year" aria-label="年份"></select><input id="garden-search" type="search" placeholder="搜索全部核心认知…" aria-label="搜索全部核心认知"></div><div class="garden-months" id="garden-months"></div></div>
+<section><span class="eyebrow">BOTANICAL INDEX</span><h2 id="garden-index-title"></h2><p class="caption" id="garden-count"></p></section>
+<div id="garden-index" class="garden-index"></div><div id="garden-note"></div>
+<section class="garden-archive"><details><summary><span id="garden-specimen"></span><span><strong>落叶标本馆</strong><br><small>Herbarium of the Past</small><br><small>收藏已经归档的认知</small></span></summary><div id="garden-archive-list"></div></details></section>
+<footer class="garden-footer"><span>❧ ───── ♡ ───── ❧</span><span class="en">Not simply remembered, but grown.</span><span>不只是记得，而是因此有所成长。</span></footer>
+<p class="garden-preview-label">设计源稿 · 全部记录均为示例，不包含私人数据。此文件不是正式运行页面。</p>
+</main><script>function gardenArt() {
+  const seasons=[
+    {name:"春",en:"SPRING",months:[3,4,5],bg:"#E6EBDA",ground:"#A3B69B",leaf:"#8FAE86",flower:"#E2B5B6"},
+    {name:"夏",en:"SUMMER",months:[6,7,8],bg:"#DDEAE2",ground:"#91AE96",leaf:"#648E79",flower:"#E3D5A3"},
+    {name:"秋",en:"AUTUMN",months:[9,10,11],bg:"#F0E5D0",ground:"#B6B497",leaf:"#BA9C6F",flower:"#C98D70"},
+    {name:"冬",en:"WINTER",months:[12,1,2],bg:"#E4EBE9",ground:"#ADBFBA",leaf:"#7E9C91",flower:"#E8E1CD"}
+  ];
+  const svg=(body,viewBox)=>`<svg xmlns="http://www.w3.org/2000/svg" viewBox="${viewBox}" aria-hidden="true" focusable="false">${body}</svg>`;
+  const hash=id=>Array.from(String(id??"")).reduce((h,c)=>(Math.imul(h,31)+c.codePointAt(0))>>>0,0);
+  const flower=(x,y,c,r=4.5)=>Array.from({length:5},(_,i)=>`<circle cx="${x+5*Math.cos(i*Math.PI*2/5)}" cy="${y+5*Math.sin(i*Math.PI*2/5)}" r="${r}" fill="${c}" stroke="#C2B79C" stroke-width=".4"/>`).join("")+`<circle cx="${x}" cy="${y}" r="2.7" fill="#C4AC79"/>`;
+  const leaf=(x,y,angle,c,rx=7,ry=13)=>`<ellipse cx="${x}" cy="${y}" rx="${rx}" ry="${ry}" transform="rotate(${angle} ${x} ${y})" fill="${c}" stroke="#78927F" stroke-width=".6"/>`;
+  // Only explicit history operations determine additional leaves/branches. Unknown is not a revision.
+  function growth(history=[]) {
+    const events=Array.isArray(history)?history:[];
+    return {revisions:events.filter(v=>Number(v.version)>1&&v.operation==="write"&&v.active!==false&&v.active!==0).length,merges:events.filter(v=>v.operation==="merge"&&v.active!==false&&v.active!==0).length};
+  }
+  function plant(record,seasonIndex=3) {
+    const s=seasons[seasonIndex]||seasons[3], variant=hash(record.id)%3, a=variant===1?-1:1;
+    const {revisions,merges}=growth(record.history);
+    let art=`<path d="M0 0 C-9 -36 9 -79 0 -138 M-2 -38 Q-27 -55 -32 -94 M0 -65 Q30 -82 36 -117 M0 -94 Q-19 -108 -22 -125" stroke="#718875" stroke-width="2.1" stroke-linecap="round" fill="none"/>`;
+    for(const [x,y,angle] of [[-15,-45,-42],[-27,-70,-52],[-32,-90,-28],[18,-76,48],[35,-106,42],[-13,-109,-45],[-21,-123,-23],[0,-132,12]]) art+=leaf(x,y,angle,s.leaf,variant===2?8:7,variant===2?15:13);
+    art+=flower(0,-138,variant===1?"#D9C0C2":s.flower)+flower(36,-117,s.flower)+flower(-32,-94,s.flower);
+    for(let n=0;n<Math.min(revisions,5);n++){const x=(n%2?-1:1)*(10+4*n),y=-19-n*17;art+=leaf(x,y,n%2?-45:45,"#C0D2A4",5.5,10);}
+    if(merges){art+=`<path d="M0 -12 Q35 -36 47 -64" stroke="#718875" stroke-width="2" fill="none"/>`+leaf(33,-43,48,s.leaf)+leaf(47,-64,33,s.leaf)+flower(47,-76,s.flower);}
+    return `<g transform="scale(${a} 1)">${art}</g>`;
+  }
+  function landscape(records,seasonIndex=3,year=2026,selectedId=null) {
+    const s=seasons[seasonIndex]||seasons[3], y=Number.isInteger(Number(year))?Number(year):"";
+    const shown=records.slice(0,2);
+    let scene=`<rect width="340" height="350" rx="16" fill="${s.bg}"/><path d="M15 332 V157 A155 140 0 0 1 325 157 V332 M23 332 V157 A147 132 0 0 1 317 157 V332" fill="none" stroke="#9EAE9C" stroke-width=".9"/><circle cx="170" cy="84" r="34" fill="#F8F0D6" stroke="#D1C6A5" stroke-width=".8"/><path d="M170 42 V31 M170 126 V137 M128 84 H117 M212 84 H223" stroke="#C6B88E" stroke-width=".8"/><text x="170" y="81" text-anchor="middle" font-size="16" font-family="Georgia,serif" fill="#8A9277">${y}</text><text x="170" y="95" text-anchor="middle" font-size="6" letter-spacing="2" fill="#999D83">GROWING</text><path d="M0 252 Q80 191 169 257 Q255 192 340 242 V350 H0Z" fill="${s.ground}" opacity=".3"/><path d="M0 279 Q95 238 173 270 Q250 249 340 276 V350 H0Z" fill="${s.ground}" opacity=".4"/><path d="M152 350 Q210 312 168 284 Q149 273 174 252" fill="none" stroke="#EDE3CD" stroke-width="21"/><path d="M152 350 Q210 312 168 284 Q149 273 174 252" fill="none" stroke="#C5BEA8" stroke-dasharray="2 7" stroke-width="1"/>`;
+    for(const x of [35,53,288,304]) scene+=`<path d="M${x} 282 Q${x-3} 247 ${x+4} 216 M${x} 264 q-19 -5 -16 -20 q14 2 16 20 M${x} 248 q16 -3 17 -17 q-14 0 -17 17" fill="${s.leaf}" stroke="${s.leaf}" stroke-width=".8" opacity=".45"/>`;
+    shown.forEach((r,i)=>{const x=shown.length===1?170:104+i*132;scene+=`<g transform="translate(${x} 281)" opacity="${selectedId===null||String(r.id)===String(selectedId)?1:.72}">${String(r.id)===String(selectedId)?'<ellipse cy="8" rx="55" ry="17" fill="#F7EBD0" stroke="#B6AA8B" stroke-width=".8" stroke-dasharray="3 3"/>':""}<ellipse rx="42" ry="10" fill="#829480" opacity=".18"/>${plant(r,seasonIndex)}<path d="M-16 3 H16 L12 23 H-12Z" fill="#8C9F8B" stroke="#899780" stroke-width=".6"/><text y="17" text-anchor="middle" font-size="9" fill="#FFFDF2">0${i+1}</text></g>`;});
+    for(let i=0;i<22;i++){const x=17+i*14,y=310+i%4*7;scene+=`<path d="M${x} ${y} q-4 -8 -8 -9 m8 9 q3 -9 8 -11" stroke="#819C83" stroke-width=".65" fill="none"/><circle cx="${x}" cy="${y-4}" r="1.4" fill="${i%2?"#F8EFDA":"#D5BFA0"}"/>`;}
+    return svg(scene,"0 0 340 350");
+  }
+  function portrait(record,seasonIndex=3){return svg(`<circle cx="60" cy="52" r="44" fill="#F7F5EB" stroke="#C7D2C0" stroke-width=".6"/><g transform="translate(60 100) scale(.57)">${plant(record,seasonIndex)}</g><path d="M39 103 H81" stroke="#B2BFA9" stroke-width=".8"/>`,"0 0 120 110");}
+  function specimen(){return svg(`<rect x="5" y="3" width="55" height="72" rx="3" fill="#F9F4E8" stroke="#C8B99D"/><rect x="9" y="7" width="47" height="64" fill="none" stroke="#DDCFB8" stroke-width=".7"/><path d="M23 60 Q37 44 43 15" stroke="#9D9477" fill="none"/><path d="M25 57 Q5 28 43 15 Q59 43 25 57Z" fill="#C2AD83" stroke="#AC9973" stroke-width=".8"/><path d="M25 57 L43 15 M31 43 L20 30 M34 37 L48 29 M29 47 L42 44" stroke="#958465" stroke-width=".7" fill="none"/><path d="M17 65 H48" stroke="#C7BAA0"/>`,"0 0 65 78");}
+  return {seasons,growth,landscape,portrait,specimen};
+}
+(function demo() {
+  // Placeholder content only. Production must use the existing API and existing coreMemoryCard/history/restore.
+  const art=gardenArt();
+  const records=[
+    {id:"demo-a",created_at:"2026-12-09T09:00:00",updated_at:"2026-12-09T09:00:00",content:"示例认知 A。此处展示实际保存的认知原文，不生成新标题或改写记忆。",active:true,history:[{version:1,operation:"write",active:true}]},
+    {id:"demo-b",created_at:"2026-12-06T09:00:00",updated_at:"2026-12-08T09:00:00",content:"示例认知 B。展开观察手记，可以阅读完整正文及真实变化历史。",active:true,history:[{version:1,operation:"write",active:true},{version:2,operation:"write",active:true}]},
+    {id:"demo-c",created_at:"2026-10-15T09:00:00",updated_at:"2026-10-15T09:00:00",content:"示例认知 C。按首次形成日期归入对应年月。",active:true,history:[]},
+    {id:"demo-d",created_at:"2026-09-15T09:00:00",updated_at:"2026-12-01T09:00:00",content:"示例归档认知。生产页面保留归档原因与恢复能力。",active:false,history:[]}
+  ];
+  const root=document.querySelector(".garden");
+  const $=id=>document.getElementById(id);
+  const node=(tag,cls,txt)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(txt!==undefined)e.textContent=txt;return e;};
+  const btn=(text,onClick,pressed)=>{const b=node("button","",text);b.type="button";if(pressed!==undefined)b.setAttribute("aria-pressed",String(pressed));b.onclick=onClick;return b;};
+  const dates=r=>{const d=new Date(r.created_at);return Number.isNaN(d.valueOf())?null:d;};
+  const dateLabel=value=>{const d=new Date(value);return Number.isNaN(d.valueOf())?"未记录":new Intl.DateTimeFormat("zh-CN",{year:"numeric",month:"long",day:"numeric"}).format(d);};
+  const years=[...new Set(records.map(dates).filter(Boolean).map(d=>d.getFullYear()))].sort((a,b)=>b-a);
+  let year=years[0],month=12,season=3,query="",selected=null,expanded=false;
+  for(const y of years){const o=node("option","",String(y)+" 年");o.value=String(y);$("garden-year").append(o);}
+  $("garden-year").onchange=e=>{year=Number(e.target.value);month=0;selected=null;render();};
+  $("garden-search").oninput=e=>{query=e.target.value.trim();selected=null;render();};
+  const match=r=>!query||String(r.content||"").toLocaleLowerCase().includes(query.toLocaleLowerCase());
+  function render(){
+    const active=records.filter(r=>r.active&&match(r)&&(query||((dates(r)?.getFullYear()===year)&&(!month||dates(r).getMonth()+1===month)&&art.seasons[season].months.includes(dates(r).getMonth()+1)))).sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at)));
+    if(!active.some(r=>r.id===selected)){selected=active[0]?.id??null;expanded=false;}
+    const current=active.find(r=>r.id===selected);
+    $("garden-year").value=String(year);
+    $("garden-scene").style.background=art.seasons[season].bg;
+    // The SVG has no user-authored text, only numeric year and pre-defined shapes.
+    $("garden-landscape").innerHTML=art.landscape(current?[current,...active.filter(r=>r.id!==selected)]:[],season,year,selected);
+    $("garden-seasons").replaceChildren(...art.seasons.map((s,i)=>{const b=btn("",()=>{season=i;month=0;selected=null;render();},i===season);b.append(node("strong","",s.name),node("small","",s.en));return b;}));
+    $("garden-months").replaceChildren(...Array.from({length:12},(_,i)=>{const m=i+1;const count=records.filter(r=>r.active&&dates(r)?.getFullYear()===year&&dates(r)?.getMonth()+1===m).length;const b=btn(String(m).padStart(2,"0")+(count?" ·":""),()=>{month=month===m?0:m;season=art.seasons.findIndex(s=>s.months.includes(m));selected=null;render();},m===month);return b;}));
+    $("garden-index-title").textContent=query?"搜索结果":art.seasons[season].name+"日生长图鉴";
+    $("garden-count").textContent=active.length+" 条认知"+(query?" · 跨年月":month?" · "+year+" 年 "+month+" 月":" · "+year+" 年");
+    $("garden-index").replaceChildren();
+    active.forEach((r,i)=>{const b=btn("",()=>{selected=r.id;expanded=false;render();$("garden-note").scrollIntoView({block:"nearest",behavior:"smooth"});},r.id===selected);b.className="garden-plant";const pic=node("div");pic.innerHTML=art.portrait(r,season);b.append(pic,node("small","","NO. "+String(i+1).padStart(2,"0")+" · "+dateLabel(r.created_at)),node("strong","",r.content),node("small","",r.id===selected?"正在观察":"查看植物手记"));$("garden-index").append(b);});
+    $("garden-note").replaceChildren();
+    if(current){const n=node("article","garden-note");n.append(node("small","","❧ 植物观察手记"),node("h3","","认知原文"),node("small","","首次形成 · "+dateLabel(current.created_at)),node("hr"),node("p",expanded?"":"excerpt",current.content),btn(expanded?"收起植物手记":"翻开完整手记",()=>{expanded=!expanded;render();}));if(expanded){n.append(node("hr"),node("small","","最近修订 · "+dateLabel(current.updated_at)));const d=node("details"),s=node("summary","","它的生长轨迹");d.append(s,node("p","","生产页面复用原有认知历史、真实变化理由及恢复操作。"));n.append(d);}$("garden-note").append(n);}
+    else $("garden-note").append(node("p","garden-empty","此索引暂无匹配的认知"));
+    const past=records.filter(r=>!r.active&&match(r));$("garden-archive-list").replaceChildren(...past.map(r=>{const d=node("details","archive-entry");d.append(node("summary","",dateLabel(r.created_at)),node("p","",r.content));return d;}));if(!past.length)$("garden-archive-list").append(node("p","garden-empty","暂无匹配的归档认知"));
+  }
+  $("garden-specimen").innerHTML=art.specimen();
+  render();
+})();</script></body></html>

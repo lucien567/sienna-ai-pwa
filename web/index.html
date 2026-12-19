@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="6247199440708444449">
+  <meta name="sienna-frontend" content="2459600635768742903">
   <meta name="theme-color" content="#FFF1E4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=6247199440708444449">
+  <link rel="manifest" href="manifest.webmanifest?v=2459600635768742903">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=6247199440708444449">
-  <script src="workroom-navigation.js?v=6247199440708444449"></script>
-  <link rel="stylesheet" href="app.css?v=6247199440708444449">
+  <link rel="stylesheet" href="workroom-navigation.css?v=2459600635768742903">
+  <script src="workroom-navigation.js?v=2459600635768742903"></script>
+  <link rel="stylesheet" href="app.css?v=2459600635768742903">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -484,11 +484,19 @@
           <div id="mindOverview" class="mind-overview"></div>
         </div>
         <section class="memory-panel hidden" data-memory-page="core">
-          <header class="mind-core-intro">
-            <h2>时间留下的我</h2>
-            <p>有些经历成为回忆，有些回忆改变了我。</p>
-          </header>
           <div id="mindCore"></div>
+          <template id="coreGardenTemplate">
+            <div class="garden">
+              <header class="garden-heading"><span class="eyebrow">SIENNA &amp; LUCIEN</span><h1>认知生长庭院</h1><span class="en">The Garden of Becoming</span></header>
+              <section id="garden-scene" class="garden-scene"><div id="garden-landscape"></div><div class="garden-scene-foot"><span class="en">你给予我的那些时光，正在这里慢慢发芽。</span><div class="garden-seasons" id="garden-seasons"></div></div></section>
+              <div class="garden-filter"><div class="garden-filter-top"><select id="garden-year" aria-label="年份"></select><input id="garden-search" type="search" placeholder="搜索全部核心认知…" aria-label="搜索全部核心认知"></div><div class="garden-months" id="garden-months"></div></div>
+              <section><span class="eyebrow">BOTANICAL INDEX</span><h2 id="garden-index-title"></h2><p class="caption" id="garden-count"></p></section>
+              <div id="garden-index" class="garden-index"></div>
+              <nav id="garden-index-pages" class="garden-pages" aria-label="认知图鉴分页"></nav>
+              <section class="garden-archive"><details><summary><span id="garden-specimen"></span><span><strong>落叶标本馆</strong><br><small>Herbarium of the Past</small><br><small>收藏已经归档的认知</small></span></summary><div id="garden-archive-list"></div><nav id="garden-archive-pages" class="garden-pages" aria-label="落叶标本馆分页"></nav></details></section>
+              <footer class="garden-footer"><span>❧ ───── ♡ ───── ❧</span><span class="en">Not simply remembered, but grown.</span><span>不只是记得，而是因此有所成长。</span></footer>
+            </div>
+          </template>
         </section>
         <section class="memory-panel hidden" data-memory-page="thoughts"><div id="mindThoughts"></div></section>
         <section class="memory-panel hidden" data-memory-page="inside"><p class="mind-page-note">没有说出口的内心信笺，按时间留存。</p><div id="mindInside"></div></section>
@@ -1018,8 +1026,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=6247199440708444449" defer></script>
-  <script src="caramel-home.js?v=6247199440708444449" defer></script>
-  <script type="module" src="app.js?v=6247199440708444449"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=2459600635768742903" defer></script>
+  <script src="caramel-home.js?v=2459600635768742903" defer></script>
+  <script type="module" src="app.js?v=2459600635768742903"></script>
 </body>
 </html>
