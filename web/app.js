@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "6296817621241647131";
-import { createSummaryUi } from "./summary-ui.js?v=6296817621241647131";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=6296817621241647131";
-import { renderMarkdown } from "./markdown.js?v=6296817621241647131";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=6296817621241647131";
-import { createReadingRoom } from "./reading.js?v=6296817621241647131";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6296817621241647131";
-import { createVoiceSettings } from "./voice-settings.js?v=6296817621241647131";
-import { installSelectSheet } from "./select-sheet.js?v=6296817621241647131";
+const FRONTEND_BUILD = "1426148843640426734";
+import { createSummaryUi } from "./summary-ui.js?v=1426148843640426734";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1426148843640426734";
+import { renderMarkdown } from "./markdown.js?v=1426148843640426734";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=1426148843640426734";
+import { createReadingRoom } from "./reading.js?v=1426148843640426734";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1426148843640426734";
+import { createVoiceSettings } from "./voice-settings.js?v=1426148843640426734";
+import { installSelectSheet } from "./select-sheet.js?v=1426148843640426734";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=6296817621241647131";
+import { createMindUI } from "./mind-ui.js?v=1426148843640426734";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -6072,9 +6072,10 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const previous = messageCache.get(message.id);
   const isHuman = message.from === "human";
   const isBridge = message.from === "bridge";
+  const isAutonomous = message.meta?.presentation?.source_type === "autonomous_action";
   // Cached rows may carry an inferred source for the legacy message actions.
   const replyTo = previous?.message === message ? previous.replyTo : message.meta?.reply_to_message_id;
-  const sourceMessage = isHuman || isBridge
+  const sourceMessage = isHuman || isBridge || isAutonomous
     ? null
     : messageCache.get(message.meta?.reply_to_message_id || previous?.message?.meta?.reply_to_message_id)?.message
       || lastHumanMessage;
@@ -6083,7 +6084,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   }
   messageCache.set(message.id, { message, replyTo });
   // Turn the streamed preview into the saved message without replacing its DOM node.
-  const preview = message.from === "ai" ? document.querySelector("#liveReplyPreview") : null;
+  const preview = message.from === "ai" && !isAutonomous ? document.querySelector("#liveReplyPreview") : null;
   const livePreview = preview?.dataset.sourceMessageId === String(replyTo) && message.meta?.reply_status !== "retrying"
     ? preview : null;
   if (livePreview) cancelLiveReplyPaint();
@@ -6201,7 +6202,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai") hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous) hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);
@@ -6214,7 +6215,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else {
     requestAnimationFrame(updateScrollButton);
   }
-  if (message.from !== "human") {
+  if (message.from !== "human" && !isAutonomous) {
     status.textContent = message.meta?.reply_status === "retrying"
       ? "正在处理"
       : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";

@@ -66,7 +66,7 @@ function fixture() {
     emit(name, data) { (name === "message" ? this.onmessage : this.events[name])({ data: JSON.stringify(data) }); }
   }
   const context = vm.createContext({
-    showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
+    summaryUi: { refreshProgress() {} }, showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
     messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
@@ -222,4 +222,21 @@ test("sequence gaps discard the preview and cancel delayed paints", () => {
   ui.delta(4, "跳号");
   assert.equal(ui.timers.size, 0);
   assert.ok(!ui.messages.children.some(child => child.id === "liveReplyPreview"));
+});
+
+test("autonomous messages keep their own source and do not settle an active user reply", () => {
+  const ui = fixture();
+  ui.context.render({
+    id: sourceMessageId, from: "human", text: "一段聊天", meta: { conversation_id: "main" },
+  });
+  ui.delta(1, "局部回复");
+  ui.context.render({
+    id: replyMessageId, from: "ai", kind: "reply", text: "主动消息",
+    meta: { conversation_id: "main", reply_status: "succeeded", reply_to_message_id: null,
+      presentation: { source_type: "autonomous_action" } },
+  });
+  const cached = ui.context.messageCache.get(replyMessageId);
+  assert.equal(cached.message.meta.reply_to_message_id, null);
+  assert.equal(cached.replyTo, null);
+  assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
 });

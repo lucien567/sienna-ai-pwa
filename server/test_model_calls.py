@@ -62,6 +62,21 @@ class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
                 attempt.submitted()
                 attempt.response()
 
+    async def test_hook_switch_disables_provider_submission_after_claim(self):
+        from server.inner_actions import ActionService
+
+        service = ActionService(self.storage, None)
+        route = {"provider_id": "openai_compatible", "model": "fixture"}
+        service.save_settings({"other_actions_enabled": False, "proactive_enabled": False})
+        with call_scope("hook", automatic=True):
+            with self.assertRaisesRegex(RuntimeError, "自主行动已关闭"):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+        with call_scope("chat"):
+            with ModelAttempt(self.storage, route) as attempt:
+                attempt.submitted()
+                attempt.response()
+
     async def test_deadline_records_timeout_without_fabricating_usage(self):
         with self.assertRaises(TimeoutError):
             with call_scope("chat", task_id="x"):

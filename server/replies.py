@@ -21,7 +21,7 @@ from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.memory_observability import safe_error
 from server.model_input import ModelInput, context_items as model_input_context_items
-from server.model_calls import call_scope
+from server.model_calls import BackgroundCallBlocked, background_state, call_scope, utc_stamp
 from server.provider_usage import USAGE_FIELDS, accumulate_usage
 from server.storage import ChatStorage
 from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
@@ -167,6 +167,11 @@ class ReplyCoordinator:
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending or conversation_id in self._auto_pending
 
+    def _check_reading_background(self, eligible_at: str) -> None:
+        state = background_state(self.storage)
+        if not state["enabled"] or (state["resumed_at"] and state["resumed_at"] > eligible_at):
+            raise BackgroundCallBlocked("后台模型调用已关闭或任务已过期")
+
     async def submit(
         self,
         conversation_id: str,
@@ -181,6 +186,10 @@ class ReplyCoordinator:
         sender_id = sender_id.strip() or "sienna"
         requested_agent_id = requested_agent_id.strip() or "codex"
         requested_provider_id = requested_provider_id.strip()
+        reading_turn = conversation_id.startswith("reading-")
+        co_reading_turn = reading_turn and sender_id == "co-reading"
+        independent_co_reading = co_reading_turn and not _reading_event_text(turn_context)
+        automatic_eligible_at = utc_stamp() if independent_co_reading else None
         if (
             len(conversation_id) > 100
             or len(sender_id) > 100
@@ -219,6 +228,11 @@ class ReplyCoordinator:
         if not text:
             raise ReplyError(400, "text is required")
 
+        if independent_co_reading:
+            try:
+                self._check_reading_background(automatic_eligible_at)
+            except BackgroundCallBlocked as error:
+                raise ReplyError(409, str(error)) from error
         self.storage.bind_conversation(conversation_id, agent_id, provider_id)
         bound = self.storage.get_conversation(conversation_id)
         if bound and (bound["agent_id"] != agent_id or bound["provider_id"] != provider_id):
@@ -234,9 +248,6 @@ class ReplyCoordinator:
             public_attachments,
             turn_context=turn_context,
         )
-        reading_turn = conversation_id.startswith("reading-")
-        co_reading_turn = reading_turn and sender_id == "co-reading"
-        independent_co_reading = co_reading_turn and not _reading_event_text(turn_context)
         message = public_message(row)
         self.events.publish_message(conversation_id, message)
         if reading_turn and sender_id == "sienna":
@@ -244,6 +255,7 @@ class ReplyCoordinator:
         self._enqueue(
             conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
             independent_auto=independent_co_reading,
+            automatic_eligible_at=automatic_eligible_at,
             turn_context=turn_context,
             memory_eligible=True,
         )
@@ -393,6 +405,8 @@ class ReplyCoordinator:
         if assistant is None or assistant["role"] != "assistant":
             raise ReplyError(404, "assistant message not found")
         conversation_id = str(assistant["conversation_id"])
+        if public_message(assistant)["meta"].get("presentation", {}).get("source_type") == "autonomous_action":
+            raise ReplyError(409, "主动消息没有可重新生成的用户原话")
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
         status = str(assistant.get("reply_status") or "succeeded")
@@ -508,6 +522,7 @@ class ReplyCoordinator:
         reply_message_id: int | None = None,
         *,
         independent_auto: bool = False,
+        automatic_eligible_at: str | None = None,
         turn_context: str = "",
         memory_eligible: bool = True,
         bridge_turn: bool = False,
@@ -515,6 +530,8 @@ class ReplyCoordinator:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
         queued_at = time.monotonic()
+        if independent_auto and automatic_eligible_at is None:
+            automatic_eligible_at = utc_stamp()
         chat_settings_snapshot = (
             dict(self.executor.chat_settings(""))
             if provider_id == "codex" and hasattr(self.executor, "chat_settings")
@@ -538,6 +555,7 @@ class ReplyCoordinator:
                 reply_message_id,
                 chat_settings_snapshot=chat_settings_snapshot,
                 independent_auto=independent_auto,
+                automatic_eligible_at=automatic_eligible_at,
                 turn_context=turn_context,
                 memory_eligible=memory_eligible,
                 bridge_turn=bridge_turn,
@@ -565,6 +583,7 @@ class ReplyCoordinator:
         *,
         chat_settings_snapshot: dict[str, object] | None = None,
         independent_auto: bool = False,
+        automatic_eligible_at: str | None = None,
         turn_context: str = "",
         memory_eligible: bool = True,
         bridge_turn: bool = False,
@@ -572,6 +591,13 @@ class ReplyCoordinator:
         reply_started = time.monotonic()
         model_task = uuid4().hex
         model_source = "reading_auto" if independent_auto else "chat"
+
+        def model_scope():
+            if independent_auto:
+                self._check_reading_background(automatic_eligible_at)
+            return call_scope(model_source, conversation_id, message_id, task_id=model_task,
+                              automatic=independent_auto, eligible_at=automatic_eligible_at, storage=self.storage)
+
         phase_times: dict[str, float] = {}
         projection_diagnostics: dict[str, object] = {}
         chat_usage_calls: list[dict[str, object]] = []
@@ -673,6 +699,8 @@ class ReplyCoordinator:
 
         phase_times["reply_started"] = reply_started
         try:
+            if independent_auto:
+                self._check_reading_background(automatic_eligible_at)
             conversation = self.storage.get_conversation(conversation_id) or {}
             source_message = self.storage.message_by_id(message_id) or {}
             source_sender_id = str(source_message.get("sender_id") or "")
@@ -904,7 +932,7 @@ class ReplyCoordinator:
 
             projected_input: ModelInput | None = None
             if self.context_prompt is not None:
-                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                with model_scope():
                     projected_input = await self.context_prompt(conversation_id, message_id, external)
                 external["_projected_input"] = projected_input
 
@@ -913,7 +941,7 @@ class ReplyCoordinator:
             )
             phase_times["provider_started"] = time.monotonic()
             if provider_id == "codex":
-                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                with model_scope():
                     result = await self.codex_reply(conversation_id, message_id, external, vision_attachments)
                 reply_text = str(result.get("text") or "") if isinstance(result, dict) else str(result)
                 if isinstance(result, dict) and isinstance(result.get("capture"), dict):
@@ -943,7 +971,7 @@ class ReplyCoordinator:
                     context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
-                with call_scope(model_source, conversation_id, message_id, task_id=model_task, storage=self.storage):
+                with model_scope():
                     result = await self.executor.execute(
                         {
                             "conversation_id": conversation_id,
@@ -1021,9 +1049,10 @@ class ReplyCoordinator:
             if independent_auto:
                 # The draft was not streamed or published. Only publish after
                 # newer manual turns have finished and the draft was reconciled.
-                reply_text = await self._settle_auto_comment(
-                    conversation_id, message_id, reply_text,
-                )
+                with model_scope():
+                    reply_text = await self._settle_auto_comment(
+                        conversation_id, message_id, reply_text, automatic_eligible_at,
+                    )
             presentation: dict[str, object] = {}
             if self.present_reply:
                 try:
@@ -1228,6 +1257,18 @@ class ReplyCoordinator:
             except Exception:
                 _LOG.warning("Xinchao write failed", exc_info=True)
 
+        except BackgroundCallBlocked:
+            # A paused automatic comment is a silent completion, not a failed user reply.
+            if reply_message_id is None:
+                skipped = self.storage.save_message(
+                    conversation_id, "lucien", agent_id, "assistant", "[SKIP]", [],
+                    reply_to_message_id=message_id,
+                )
+            else:
+                skipped = self.storage.update_reply(reply_message_id, "[SKIP]", "succeeded", message_id)
+            if self.memory_observability:
+                self.memory_observability.finish(injection_event_id, "cancelled", route=route)
+            self.events.publish_message(conversation_id, public_message(skipped))
         except asyncio.CancelledError:
             diagnostic = save_diagnostic("cancelled", time.monotonic())
             _LOG.info(
@@ -1330,7 +1371,7 @@ class ReplyCoordinator:
         return prior, vision
 
     async def _settle_auto_comment(
-        self, conversation_id: str, source_message_id: int, draft: str,
+        self, conversation_id: str, source_message_id: int, draft: str, eligible_at: str,
     ) -> str:
         """Keep co-reading draft private while a newer real conversation completes.
 
@@ -1341,6 +1382,7 @@ class ReplyCoordinator:
         if not draft or draft == "[SKIP]":
             return "[SKIP]"
         for _attempt in range(2):
+            self._check_reading_background(eligible_at)
             latest = self._latest_manual.get(conversation_id, 0)
             if latest <= source_message_id:
                 return draft
@@ -1372,6 +1414,7 @@ class ReplyCoordinator:
                     dialogue.append({"role": "lucien", "text": str(row.get("text") or "")[-1000:]})
             if not dialogue or self.auto_reconcile is None:
                 return "[SKIP]"
+            self._check_reading_background(eligible_at)
             try:
                 revised = await asyncio.wait_for(
                     self.auto_reconcile(draft, dialogue[-10:]), timeout=35,
@@ -1381,6 +1424,7 @@ class ReplyCoordinator:
             except Exception:
                 _LOG.warning("Co-reading draft reconciliation unavailable", exc_info=True)
                 return "[SKIP]"
+            self._check_reading_background(eligible_at)
             if self._latest_manual.get(conversation_id, 0) == latest:
                 return str(revised).strip()[:3000] if revised and str(revised).strip() != "[SKIP]" else "[SKIP]"
         return "[SKIP]"

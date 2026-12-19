@@ -123,6 +123,14 @@ def _xinchao(value: object) -> XinchaoContext | None:
 
 def _typed_message(item: dict[str, object]) -> dict[str, object]:
     value = dict(item)
+    presentation = value.get("presentation")
+    if isinstance(presentation, str):
+        try:
+            presentation = json.loads(presentation)
+        except ValueError:
+            presentation = None
+    if isinstance(presentation, dict) and presentation.get("source_type") == "autonomous_action":
+        value["source_type"] = "autonomous_action"
     reason = str(value.get("bridge_reason") or "").strip()
     if reason:
         value["source_type"] = "xinchao_bridge"
@@ -151,6 +159,8 @@ def _dialogue_capsule(capsule, conversation_id):
 def build_model_input(
     projection: ProjectionResult,
     external_inputs: dict[str, object],
+    *,
+    background: bool = False,
 ) -> ModelInput:
     memories = tuple(
         (name, value)
@@ -174,8 +184,8 @@ def build_model_input(
         ).strip(),
         quoted_context=str(external_inputs.get("quoted_context") or "").strip(),
         space_context=str(external_inputs.get("space_context") or "").strip(),
-        history=tail[:-1],
-        current_message=tail[-1] if tail else None,
+        history=tail if background else tail[:-1],
+        current_message=tail[-1] if tail and not background else None,
         native_memory_items=tuple(external_inputs.get("native_memory_items") or ()),
         api_application_context=external_inputs.get("api_application_context"),
         turn_data=str(external_inputs.get("turn_data") or ""),
@@ -315,7 +325,9 @@ def _current_message(item: dict[str, object]) -> str:
             + serialize_message(item, compact=True) + "\n</current_message>")
 
 
-def serialize_model_input(value: ModelInput, *, include_application: bool = True) -> str:
+def serialize_model_input(
+    value: ModelInput, *, include_application: bool = True, include_turn_data: bool = False,
+) -> str:
     blocks = reference_blocks(value)
     application = serialize_application_context(value)
     if include_application and application:
@@ -326,6 +338,8 @@ def serialize_model_input(value: ModelInput, *, include_application: bool = True
             + serialize_messages(value.history, compact=True)
             + "\n</conversation_history>"
         )
+    if include_turn_data and (data := serialize_turn_data(value.turn_data)):
+        blocks.append(data)
     if value.current_message is not None:
         blocks.append(_current_message(value.current_message))
     return "\n\n".join(blocks)

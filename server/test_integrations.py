@@ -1137,7 +1137,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         first, second = requests
         self.assertEqual((first["model"], second["model"]), ("hook-model", "mock"))
         self.assertEqual(first["messages"][0], second["messages"][0])
-        self.assertIn("内部行动判断", first["messages"][0]["content"])
+        self.assertIn("自主行动判断", first["messages"][0]["content"])
         for body, event in ((first, "event True"), (second, "event False")):
             self.assertNotIn("tools", body)
             self.assertNotIn(event, body["messages"][0]["content"])
@@ -1169,6 +1169,77 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(override, hook[1])
         self.assertNotIn(override, organizer[1])
         self.assertEqual(observed["codex_reconnect_notices"], 2)
+
+    async def test_hook_reuses_saved_context_without_additional_model_requests(self):
+        from server import main
+        from server.memory_recall import MemoryRecall
+        from server.reading import ReadingLibrary
+
+        requests = []
+
+        async def request(_url, *, body, **kwargs):
+            requests.append(body)
+            return {"choices": [{"message": {"content": '{"decision":"none"}'}}]}
+
+        async def extra_model(*args):
+            self.fail("background context must not invoke another model")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "relay.db")
+            storage.bind_conversation("audit", "codex", "openai_compatible")
+            user = storage.save_message("audit", "sienna", "codex", "user", "旧对话原文", [])
+            old_reply = storage.save_message("audit", "lucien", "codex", "assistant", "旧回答", [],
+                                             reply_to_message_id=user["id"])
+            storage.save_context_state("audit", {
+                "version": 2, "covered_through_message_id": old_reply["id"],
+                "rotations_since_rebuild": 0, "updated_at": old_reply["created_at"],
+                "capsule": {"text": "先前共同讨论的摘要"},
+            })
+            recent = storage.save_message("audit", "sienna", "codex", "user", "青铜灯塔", [])
+            reply = storage.save_message("audit", "lucien", "codex", "assistant", "记得那座青铜灯塔。", [],
+                                         reply_to_message_id=recent["id"])
+            autonomous = storage.save_message("audit", "lucien", "codex", "assistant", "突然想起旧港口。", [],
+                                                presentation={"source_type": "autonomous_action"})
+            storage.write_core_memory("我们珍视彼此", "共同约定", [user["id"]])
+            storage.create_memory("青铜灯塔旁边的旧港口")
+            storage.set_memory_recall_settings({
+                "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+                "reranker": {"provider": "openai_compatible", "profile_id": "fixture", "model": "rank"},
+            })
+            executor = LocalExecutor(storage, root / "providers.json", {
+                "openai_compatible": {"base_url": "https://mock.test/v1", "model": "mock", "api_key": "test"},
+            }, request=request)
+            reading = ReadingLibrary(storage.path)
+            continuity = SpaceContinuity(storage, reading, memory_recall=MemoryRecall(
+                storage, model=extra_model, index_key=lambda _: "configured",
+            ))
+            with patch.object(main, "local_executor", executor), patch.object(main, "storage", storage), \
+                    patch.object(main, "reading_library", reading), patch.object(main, "space_continuity", continuity), \
+                    patch.object(main, "_summarize_for_conversation", extra_model):
+                result = await main._generate_action_decision("old prompt", "audit", {
+                    "model_provider": "follow", "model": "", "profile_id": "",
+                    "observe": lambda _: None, "hook_turn_data": {
+                        "automatic": True, "topic": "青铜灯塔", "reason": "定时",
+                        "messages": [{"text": reply["text"]}], "capabilities": {"write": "note"},
+                    },
+                })
+            self.assertEqual(json.loads(result), {"decision": "none"})
+            self.assertEqual(len(storage.history("audit", 0, 20)), 5)
+        body, = requests
+        system = body["messages"][0]["content"]
+        context = "\n".join(item["content"] for item in body["messages"][1:])
+        self.assertIn("自主行动判断", system)
+        self.assertIn("先前共同讨论的摘要", context)
+        self.assertIn("我们珍视彼此", context)
+        self.assertIn("青铜灯塔旁边的旧港口", context)
+        self.assertEqual(context.count(reply["text"]), 1)
+        proactive = next(item for item in body["messages"] if autonomous["text"] in item["content"])
+        self.assertEqual(proactive["role"], "assistant")
+        self.assertIn("source_type=autonomous_action", proactive["content"])
+        self.assertNotIn("旧对话原文", context)
+        self.assertIn("定时", context)
+        self.assertNotIn("tools", body)
 
     def test_api_reading_context_uses_only_the_fixed_template_as_rules(self):
         from server.main import _reading_context

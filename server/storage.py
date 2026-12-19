@@ -11,7 +11,7 @@ import json
 import logging
 import sqlite3
 import threading
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, time as datetime_time, timedelta, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from itertools import islice
@@ -2242,10 +2242,14 @@ class ChatStorage:
         reply_status: str = "succeeded",
         turn_context: str = "",
         presentation: dict[str, object] | None = None,
+        *,
+        db: sqlite3.Connection | None = None,
+        created_at: str | None = None,
     ) -> dict[str, object]:
-        self.initialize()
-        created_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
-        with self._database() as db:
+        if db is None:
+            self.initialize()
+        created_at = created_at or datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        with (self._database() if db is None else nullcontext(db)) as db:
             cursor = db.execute(
                 """
                 INSERT INTO messages
@@ -3055,19 +3059,20 @@ class ChatStorage:
     def load_projection_inputs(
         self,
         conversation_id: str,
-        through_message_id: int,
+        through_message_id: int | None,
         *, include_following: bool = False,
     ) -> tuple[list[dict[str, object]], dict[str, object] | None]:
         self.initialize()
         with self._database() as db:
-            current = db.execute(
-                "SELECT role FROM messages WHERE conversation_id = ? AND id = ?",
-                (conversation_id, through_message_id),
-            ).fetchone()
-            if current is None:
-                raise LookupError("current message not found in conversation")
-            if current["role"] != "user":
-                raise ValueError("current message must be user-authored")
+            if through_message_id is not None:
+                current = db.execute(
+                    "SELECT role FROM messages WHERE conversation_id = ? AND id = ?",
+                    (conversation_id, through_message_id),
+                ).fetchone()
+                if current is None:
+                    raise LookupError("current message not found in conversation")
+                if current["role"] != "user":
+                    raise ValueError("current message must be user-authored")
             rows = db.execute(
                 """
                 SELECT messages.*,
@@ -3084,7 +3089,7 @@ class ChatStorage:
                 WHERE messages.conversation_id = ? AND (? OR messages.id <= ?)
                 ORDER BY messages.id ASC
                 """,
-                (through_message_id, conversation_id, int(include_following), through_message_id),
+                (through_message_id, conversation_id, int(include_following or through_message_id is None), through_message_id),
             ).fetchall()
             state_row = db.execute(
                 "SELECT context_state FROM conversations WHERE id = ?",

@@ -288,6 +288,24 @@ def fallback_context(
     )
 
 
+def background_context(
+    messages: list[dict[str, object]], stored_state: dict[str, object] | None,
+    *, settings: dict[str, object] | None = None,
+) -> ProjectionResult:
+    """Reuse a valid capsule and the configured recent dialogue window without compression."""
+    projection = fallback_context(messages, validated_summary_state(messages, stored_state))
+    budget = int(normalize_summary_settings(settings)["recent_tokens"])
+    if _messages_tokens(projection.tail) <= budget:
+        return projection
+    length = _tail_length(conversation_units(projection.tail), budget)
+    if length >= len(projection.tail):
+        return projection
+    return ProjectionResult(
+        projection.capsule, projection.tail[-length:], None, "fallback",
+        "not_needed", "本轮未加载较早的未摘要原文；可见原文为当前会话的近期部分。",
+    )
+
+
 async def generate_summary(
     request: SummaryRequest,
     summarize: Callable[[SummaryRequest], Awaitable[str]],

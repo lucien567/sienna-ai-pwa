@@ -321,7 +321,7 @@ class InnerActionTests(unittest.TestCase):
         deferred, = [row for row in reopened.list()["intents"] if row["status"] == "pending"]
         self.assertEqual(deferred["earliest_at"], stamp(at + timedelta(minutes=90)))
 
-    def test_deferral_waits_for_quota_and_expires_when_model_delay_is_too_long(self):
+    def test_deferral_waits_for_quota_and_extends_to_model_requested_wake(self):
         generate = AsyncMock(side_effect=[
             json.dumps({"decision": "defer", "defer_minutes": 5}),
             json.dumps({"decision": "defer", "defer_minutes": 45}),
@@ -336,7 +336,7 @@ class InnerActionTests(unittest.TestCase):
             enqueue(db, source="deferred", conversation_id="main", action="write", reason="测试",
                     earliest_at=stamp(at), expires_at=stamp(expires), at=at)
         for time, calls, expected in (
-            (at, 1, "pending"), (midnight - timedelta(minutes=1), 1, "pending"), (midnight, 2, "expired"),
+            (at, 1, "pending"), (midnight - timedelta(minutes=1), 1, "pending"), (midnight, 2, "pending"),
         ):
             with patch("server.inner_actions.now", return_value=time):
                 asyncio.run(service.tick())
@@ -360,9 +360,9 @@ class InnerActionTests(unittest.TestCase):
         for minutes in (0, 1, 2):
             with patch("server.inner_actions.now", return_value=at + timedelta(minutes=minutes)):
                 asyncio.run(service.tick())
-        self.assertEqual([call.args[2]["hook_turn_data"]["trigger"]["type"] for call in generate.call_args_list],
-                         ["time", "after_silence"])
-        self.assertEqual([row["status"] for row in service.list()["intents"]], ["skipped", "skipped"])
+        generate.assert_awaited_once()
+        self.assertEqual(generate.call_args.args[2]["hook_turn_data"]["trigger"]["hook_ids"], ["scheduled", "quiet"])
+        self.assertEqual({row["status"] for row in service.list()["intents"]}, {"skipped", "coalesced"})
         self.assertEqual(service.list()["receipts"], [])
 
     def test_hook_model_selection_is_persisted_and_used_for_the_decision(self):
@@ -424,3 +424,220 @@ class InnerActionTests(unittest.TestCase):
         row, = service.list()["intents"]
         self.assertEqual(row["status"], "cancelled")
         self.assertEqual(service.list()["receipts"], [])
+
+    def test_all_action_capabilities_disabled_prevents_background_judgment(self):
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "other_actions_enabled": False,
+                               "proactive_enabled": False})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        asyncio.run(service.tick())
+        generate.assert_not_awaited()
+
+    def test_chat_schedules_reschedules_and_cancels_without_extra_model_calls(self):
+        from server.inner_actions import chat_action_context, settle_chat_intent
+
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "proactive_enabled": True, "daily_limit": 0})
+        self.storage.bind_conversation("main", "codex", "codex")
+        at = datetime.now(timezone.utc)
+
+        def chat_decision(obj, when):
+            user = self.storage.save_message("main", "sienna", "codex", "user", "聊天原话", [])
+            reply = self.storage.save_message("main", "lucien", "codex", "assistant", "回复", [],
+                                              reply_to_message_id=user["id"])
+            with patch("server.inner_actions.now", return_value=when):
+                offered = chat_action_context(self.storage, "main")
+                settle_chat_intent(self.storage, reply, "<intent>" + json.dumps(obj) + "</intent>", offered)
+
+        wake = at + timedelta(days=2)
+        chat_decision({"decision": "schedule", "action": "auto", "reason": "继续思考",
+                       "wake_at": stamp(wake)}, at)
+        intent, = service.list()["intents"]
+        self.assertEqual(intent["earliest_at"], stamp(wake))
+        self.assertGreater(datetime.fromisoformat(intent["expires_at"]), wake)
+        new_wake = wake + timedelta(hours=3)
+        chat_decision({"decision": "schedule", "intent_id": intent["id"], "wake_at": stamp(new_wake),
+                       "reason": "修改安排"}, at + timedelta(minutes=1))
+        self.assertEqual(service.list()["intents"][0]["earliest_at"], stamp(new_wake))
+        chat_decision({"decision": "cancel", "intent_id": intent["id"]}, at + timedelta(minutes=2))
+        self.assertEqual(service.list()["intents"][0]["status"], "cancelled")
+        generate.assert_not_awaited()
+
+    def test_same_due_arrangements_share_one_judgment_and_daily_quota(self):
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "daily_limit": 1})
+        at = datetime.now(timezone.utc)
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            for source in ("first", "second"):
+                enqueue(db, source=source, conversation_id="main", action="auto", reason=source,
+                        trigger={"type": "scheduled", "autonomous": True},
+                        earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+            asyncio.run(service.tick())
+        generate.assert_awaited_once()
+        payload = generate.call_args.args[2]["hook_turn_data"]
+        self.assertEqual({item["reason"] for item in payload["due_intents"]}, {"first", "second"})
+        self.assertEqual(len(service.list()["decisions"]), 1)
+        self.assertEqual({row["status"] for row in service.list()["intents"]}, {"skipped", "coalesced"})
+
+    def test_defer_one_merged_wake_while_unrelated_chat_is_busy(self):
+        at = datetime.now(timezone.utc)
+        generate = AsyncMock()
+        service = ActionService(self.storage, generate, busy=lambda conversation: conversation == "busy")
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False})
+        self.storage.save_message("busy", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            for source in ("first", "second"):
+                target = enqueue(db, source=source, conversation_id="main", action="auto", reason=source,
+                                 trigger={"type": "scheduled", "autonomous": True}, earliest_at=stamp(at),
+                                 expires_at=stamp(at + timedelta(hours=1)), at=at)
+        generate.side_effect = [json.dumps({"decision": "defer", "intent_id": target, "defer_minutes": 180}),
+                                '{"decision":"none"}']
+        for minutes, calls in ((0, 1), (179, 1), (180, 2)):
+            with patch("server.inner_actions.now", return_value=at + timedelta(minutes=minutes)):
+                asyncio.run(service.tick())
+            self.assertEqual(generate.await_count, calls)
+        payload = generate.call_args.args[2]["hook_turn_data"]
+        self.assertEqual([item["id"] for item in payload["due_intents"]], [target])
+
+    def test_proactive_message_persisted_and_published_once(self):
+        generate = AsyncMock(return_value='{"decision":"execute","action":"send_message","body":"想到你了"}')
+        publish = AsyncMock()
+        service = ActionService(self.storage, generate, publish=publish)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "proactive_enabled": True, "other_actions_enabled": False})
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            enqueue(db, source="send", conversation_id="main", action="auto", reason="测试",
+                    trigger={"type": "scheduled", "autonomous": True},
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+            asyncio.run(service.tick())
+        generate.assert_awaited_once()
+        publish.assert_awaited_once()
+        messages = self.storage.history("main", 0, 10)
+        self.assertEqual([(row["role"], row["text"]) for row in messages],
+                         [("user", "原话"), ("assistant", "想到你了")])
+        self.assertIsNone(messages[-1]["reply_to_message_id"])
+        self.assertEqual(service.list()["receipts"][0]["message_id"], messages[-1]["id"])
+        self.assertEqual(publish.call_args.args[0]["id"], messages[-1]["id"])
+
+    def test_silence_fallback_once_per_interaction(self):
+        generate = AsyncMock(return_value='{"decision":"none"}')
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_minutes": 120})
+        at = datetime.now(timezone.utc)
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            db.execute("UPDATE messages SET created_at=?", (stamp(at),))
+        for minutes, calls in ((119, 0), (120, 1), (240, 1)):
+            with patch("server.inner_actions.now", return_value=at + timedelta(minutes=minutes)):
+                asyncio.run(service.tick())
+            self.assertEqual(generate.await_count, calls)
+        self.assertEqual(len(service.list()["intents"]), 1)
+
+    def test_hook_can_create_future_schedule_and_use_shared_quota_on_wake(self):
+        at = datetime(2026, 12, 7, 1, tzinfo=timezone.utc)
+        wake = at + timedelta(days=2)
+        generate = AsyncMock(side_effect=[
+            json.dumps({"decision": "schedule", "wake_at": stamp(wake), "reason": "未来安排"}),
+            '{"decision":"none"}',
+        ])
+        service = ActionService(self.storage, generate)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "daily_limit": 1})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        with self.storage._database() as db:
+            enqueue(db, source="seed", conversation_id="main", action="auto", reason="触发",
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        for when, count in ((at, 1), (at + timedelta(hours=1), 1),
+                            (wake - timedelta(minutes=1), 1), (wake, 2)):
+            with patch("server.inner_actions.now", return_value=when):
+                asyncio.run(service.tick())
+                self.assertEqual(generate.await_count, count)
+        records = service.list()
+        self.assertEqual(len(records["decisions"]), 2)
+        self.assertEqual({row["status"] for row in records["intents"]}, {"skipped"})
+        self.assertEqual(generate.call_args.args[2]["hook_turn_data"]["reason"], "未来安排")
+
+    def test_switch_changed_during_proactive_decision_prevents_persistence(self):
+        publish = AsyncMock()
+
+        async def answer(*args):
+            service.save_settings({"proactive_enabled": False})
+            return '{"decision":"execute","action":"send_message","body":"不应投递"}'
+
+        service = ActionService(self.storage, answer, publish=publish)
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "proactive_enabled": True})
+        self.storage.bind_conversation("main", "codex", "codex")
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        at = datetime.now(timezone.utc)
+        with self.storage._database() as db:
+            enqueue(db, source="send", conversation_id="main", action="auto", reason="测试",
+                    earliest_at=stamp(at), expires_at=stamp(at + timedelta(hours=1)), at=at)
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+        self.assertEqual(len(self.storage.history("main", 0, 10)), 1)
+        self.assertEqual(service.list()["quota"]["used"], 1)
+        self.assertEqual(service.list()["intents"][0]["status"], "cancelled")
+        publish.assert_not_awaited()
+
+    def test_scheduled_wake_remains_pending_until_night_restriction_ends(self):
+        from server.inner_actions import create_scheduled_intent
+
+        service = ActionService(self.storage, AsyncMock(return_value='{"decision":"none"}'))
+        service.save_settings({"hooks": [], "silence_enabled": False})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        at = datetime(2026, 12, 7, 14, tzinfo=timezone.utc)
+        wake = at + timedelta(hours=4)  # 02:00 in Asia/Shanghai
+        with self.storage._database() as db:
+            create_scheduled_intent(db, source="night", conversation_id="main", action="auto",
+                                    reason="夜间安排", at=at, settings=service.settings(), delay=wake)
+        with patch("server.inner_actions.now", return_value=wake):
+            asyncio.run(service.tick())
+        service.generate.assert_not_awaited()
+        with patch("server.inner_actions.now", return_value=wake + timedelta(hours=4)):
+            asyncio.run(service.tick())
+        service.generate.assert_awaited_once()
+        self.assertEqual(service.list()["intents"][0]["status"], "skipped")
+
+    def test_hook_modifies_and_cancels_a_listed_future_arrangement(self):
+        service = ActionService(self.storage, AsyncMock())
+        service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
+                               "decision_interval": 1})
+        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        at = datetime.now(timezone.utc)
+        future = at + timedelta(days=1)
+        with self.storage._database() as db:
+            target = enqueue(db, source="future", conversation_id="main", action="auto", reason="安排",
+                             trigger={"type": "scheduled", "autonomous": True},
+                             earliest_at=stamp(future), expires_at=stamp(future + timedelta(hours=1)), at=at)
+            for minute in (0, 2):
+                due = at + timedelta(minutes=minute)
+                enqueue(db, source=f"due:{minute}", conversation_id="main", action="auto", reason="触发",
+                        earliest_at=stamp(due), expires_at=stamp(due + timedelta(hours=1)), at=at)
+        new_wake = future + timedelta(hours=2)
+        service.generate.side_effect = [
+            json.dumps({"decision": "schedule", "intent_id": target, "wake_at": stamp(new_wake)}),
+            json.dumps({"decision": "cancel", "intent_id": target}),
+        ]
+        with patch("server.inner_actions.now", return_value=at):
+            asyncio.run(service.tick())
+        scheduled = next(row for row in service.list()["intents"] if row["id"] == target)
+        self.assertEqual(scheduled["earliest_at"], stamp(new_wake))
+        with patch("server.inner_actions.now", return_value=at + timedelta(minutes=2)):
+            asyncio.run(service.tick())
+        cancelled = next(row for row in service.list()["intents"] if row["id"] == target)
+        self.assertEqual(cancelled["status"], "cancelled")
+        self.assertEqual(service.generate.await_count, 2)

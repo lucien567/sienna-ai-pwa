@@ -19,7 +19,7 @@ from server.codex_app_server import (
 from server.context_projection import (
     ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
 )
-from server.model_calls import ModelAttempt, current_call
+from server.model_calls import BackgroundCallBlocked, ModelAttempt, current_call
 from server.provider_usage import normalize_codex_usage
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
@@ -92,6 +92,8 @@ def build_codex_command(
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if current_call.get() and current_call.get().automatic:
+        overrides.append("features.unbounded_connection_retries=false")
     overrides.extend(memory_tools)
     _LOG.warning("codex_mcp_board_post configured=%s", bool(memory_tools))
     return build_codex_app_server_command(executable, None, overrides)
@@ -145,6 +147,8 @@ def build_context_summary_command() -> list[str]:
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if current_call.get() and current_call.get().automatic:
+        overrides.append("features.unbounded_connection_retries=false")
     return build_codex_app_server_command(executable, None, overrides)
 
 
@@ -222,6 +226,7 @@ def _codex_events(
                     elif event.kind == "request_submitted":
                         attempt.accepted()
                     elif event.kind == "reconnect_started":
+                        attempt.check_background()
                         attempt.reconnect()
                     elif event.kind == "usage":
                         attempt.observe_usage(event.turn_usage or event.usage)
@@ -491,7 +496,7 @@ async def stream_chat_events(
                 yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
             elif event.kind == "completed":
                 yield {"type": "done", "ok": True, "text": event.text}
-    except CodexTurnTimeout:
+    except (CodexTurnTimeout, BackgroundCallBlocked):
         raise
     except Exception as error:
         resolution = resolve_stream_failure(collected, error, "Lucien 回复失败")

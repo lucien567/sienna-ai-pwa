@@ -267,6 +267,11 @@ class ModelAttempt:
                 state = background_state_from_db(db)
                 if not state["enabled"]:
                     raise BackgroundCallBlocked("后台模型调用已关闭")
+                if self.scope.source == "hook":
+                    from server.inner_actions import authorized_actions, config
+                    settings = config(db)
+                    if not settings["enabled"] or not authorized_actions(settings):
+                        raise BackgroundCallBlocked("自主行动已关闭")
                 if state["resumed_at"] and self.scope.eligible_at and state["resumed_at"] > self.scope.eligible_at:
                     raise BackgroundCallBlocked("后台已重新开启，跳过此前领取的任务")
                 if db.execute("SELECT 1 FROM model_call_pauses WHERE provider_id=? AND connection_id=? AND destination_fingerprint=?",
