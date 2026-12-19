@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "7593198221053796580";
-import { createSummaryUi } from "./summary-ui.js?v=7593198221053796580";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7593198221053796580";
-import { renderMarkdown } from "./markdown.js?v=7593198221053796580";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=7593198221053796580";
-import { createReadingRoom } from "./reading.js?v=7593198221053796580";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7593198221053796580";
-import { createVoiceSettings } from "./voice-settings.js?v=7593198221053796580";
-import { installSelectSheet } from "./select-sheet.js?v=7593198221053796580";
+const FRONTEND_BUILD = "17440189563295746187";
+import { createSummaryUi } from "./summary-ui.js?v=17440189563295746187";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17440189563295746187";
+import { renderMarkdown } from "./markdown.js?v=17440189563295746187";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=17440189563295746187";
+import { createReadingRoom } from "./reading.js?v=17440189563295746187";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17440189563295746187";
+import { createVoiceSettings } from "./voice-settings.js?v=17440189563295746187";
+import { installSelectSheet } from "./select-sheet.js?v=17440189563295746187";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=7593198221053796580";
+import { createMindUI } from "./mind-ui.js?v=17440189563295746187";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1927,6 +1927,15 @@ async function loadMemoryIndex() {
     const message = [result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
     if (status.textContent !== message) status.textContent = message;
     renderMemoryIndexCard("memoryIndex", result, "条", result.status, labels[result.status]);
+    if (result.segments) {
+      const {total, indexed, pending, old_available} = result.segments;
+      document.querySelector("#longMemoryIndexCounts").textContent = `长记忆分段 ${indexed} / ${total} 条`;
+      document.querySelector("#longMemoryIndexPercent").textContent = `${total ? Math.floor(indexed * 100 / total) : 0}%`;
+      const progress = document.querySelector("#longMemoryIndexProgress");
+      progress.max = Math.max(total, 1);
+      progress.value = indexed;
+      document.querySelector("#longMemoryIndexPending").textContent = `待补建 ${pending} 条` + (pending ? ` · 旧索引可用 ${old_available} 条` : "");
+    }
     if (result.history) renderMemoryIndexCard("historyIndex", result.history, "段", result.status, labels[result.status]);
     retry.disabled = !["failed", "pending", "paused", "waiting_retry"].includes(result.status);
     rebuild.disabled = result.status === "unconfigured";
@@ -2035,11 +2044,22 @@ async function loadMemoryIndexListing(kind, page = 1) {
       const breath = kind === "breath";
       const space = breath ? item.source_space : item.conversation_id.startsWith("reading-") ? "reading" : "chat";
       const sourceId = breath ? item.source_message_id : item.reply_ids.join("、");
-      root.append(indexRecord(root, breath ? item.title || `记忆 #${item.id}` : `分段 #${item.id}`, item.content, [
+      const segments = item.segments || [];
+      const record = indexRecord(root, breath ? item.title || `记忆 #${item.id}` : `分段 #${item.id}`, item.content, [
         states[item.status], item.dimensions && `${item.dimensions} 维`, indexSource(space, item.source_conversation_id || item.conversation_id),
         item.annotation_id ? `批注 ${item.annotation_id}` : sourceId && `消息 ${sourceId}`,
         item.archived && "已归档",
-      ]));
+        segments.length && `片段 ${segments.filter(part => part.status === "indexed").length} / ${segments.length}`,
+      ]);
+      if (segments.length) {
+        const parts = memoryElement("div", "memory-index-segment-section");
+        for (const part of segments) {
+          parts.append(memoryElement("small", "memory-index-facts", `片段 ${part.part} · ${states[part.status]} · ${part.start + 1}–${part.end} 字符`),
+            memoryElement("p", "memory-index-text", part.content));
+        }
+        record.append(parts);
+      }
+      root.append(record);
     });
     if (result.pages > 1) {
       const previous = indexButton("上一页", () => loadMemoryIndexListing(kind, result.page - 1));
@@ -2098,6 +2118,13 @@ recallTestForm?.addEventListener("submit", async event => {
     notice.textContent = [
       `召回 ${items.length} 条`, `最终选中 ${selected} 条`, result.error, result.history_error,
     ].filter(Boolean).join(" · ");
+    if (result.semantic) {
+      const info = result.semantic;
+      root.append(memoryElement("p", "muted", [
+        `绝对阈值 ${info.absolute_threshold.toFixed(3)}`, `有效相似度中位数 ${info.median_similarity?.toFixed(3) ?? "—"}`,
+        `实际语义门槛 ${info.effective_threshold.toFixed(3)}`, `相对门槛过滤 ${info.relative_filtered} 条`,
+      ].join(" · ")));
+    }
     function section(title, rows, isHistory) {
       root.append(memoryElement("h3", "", title));
       if (!rows.length) root.append(memoryElement("p", "muted", "暂无召回结果"));
@@ -2108,12 +2135,21 @@ recallTestForm?.addEventListener("submit", async event => {
         const historyTypes = {message: "消息", annotation: "批注", annotation_reply: "批注回复", passage: "读过的原文"};
         const reference = isHistory ? `${historyTypes[item.source_type]} ${item.source_id}`
           : item.source_message_ids.length && `消息 ${item.source_message_ids.join("、")}`;
-        root.append(indexRecord(root, name, item.content || item.text, [
+        const record = indexRecord(root, name, item.content || item.text, [
           item.selected_rank ? `选中 #${item.selected_rank}` : "未选中",
           indexSource(item.source_space || item.space, source), reference,
           `向量相似度 ${item.vector_similarity?.toFixed(3) ?? "—"}`,
           isHistory ? "" : `重排分数 ${item.rerank_score?.toFixed(3) ?? "—"}`,
-        ]));
+          item.segment && `命中片段 ${item.segment.part} / ${item.segment.total}`,
+        ]);
+        if (item.segment) {
+          const match = item.segment;
+          record.append(memoryElement("small", "memory-index-facts", `片段 ${match.start + 1}–${match.end} 字符 · 相似度 ${match.similarity?.toFixed(3) ?? "—"}`),
+            memoryElement("p", "memory-index-text", match.content));
+          if (match.matched_parts?.length > 1) record.append(memoryElement("small", "memory-index-facts",
+            `达标片段 ${match.matched_parts.map(part => `#${part.part} (${part.similarity.toFixed(3)})`).join("、")}`));
+        }
+        root.append(record);
       }
     }
     section("Breath 记忆", breath, false);
@@ -3138,9 +3174,18 @@ const memoryRecallForm = document.querySelector("#memoryRecallForm");
 const recallModelFields = ["embedding", "reranker"];
 const recallNumberFields = ["min_relevance", "token_budget", "timeout_ms"];
 
+function syncRelativeRecallMargin() {
+  const fields = memoryRecallForm.elements;
+  document.querySelector("#relativeRecallMargin").classList.toggle("hidden", !fields.relative_enabled.checked);
+  fields.relative_margin.disabled = !fields.relative_enabled.checked;
+}
+memoryRecallForm?.elements.relative_enabled?.addEventListener("change", syncRelativeRecallMargin);
+
 document.querySelector("#resetRecallSimilarity")?.addEventListener("click", () => {
   const field = memoryRecallForm.elements.min_relevance;
   field.value = field.defaultValue;
+  const margin = memoryRecallForm.elements.relative_margin;
+  margin.value = margin.defaultValue;
   document.querySelector("#memoryRecallStatus").textContent = "已恢复默认阈值，请保存设置";
 });
 
@@ -3157,6 +3202,9 @@ async function loadMemoryRecallSettings() {
     const fields = memoryRecallForm.elements;
     fields.enabled.checked = saved.enabled;
     fields.scope.value = saved.scope;
+    fields.relative_enabled.checked = saved.relative_enabled !== false;
+    fields.relative_margin.value = saved.relative_margin ?? .05;
+    syncRelativeRecallMargin();
     recallNumberFields.forEach(key => { fields[key].value = saved[key]; });
     for (const key of recallModelFields) {
       renderRecallModelSelect(fields[key], key, saved[key], connections);
@@ -3188,7 +3236,8 @@ memoryRecallForm?.addEventListener("submit", async event => {
   const fields = memoryRecallForm.elements;
   const fieldset = memoryRecallForm.querySelector("fieldset");
   const status = document.querySelector("#memoryRecallStatus");
-  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value };
+  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value, relative_enabled: fields.relative_enabled.checked };
+  settings.relative_margin = Number.isFinite(fields.relative_margin.valueAsNumber) ? fields.relative_margin.valueAsNumber : memoryRecallSettingsData.relative_margin ?? .05;
   for (const key of recallNumberFields) settings[key] = fields[key].valueAsNumber;
   for (const key of recallModelFields) {
     settings[key] = fields[key].value ? JSON.parse(fields[key].value) : null;

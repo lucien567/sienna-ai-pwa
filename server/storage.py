@@ -19,6 +19,7 @@ from itertools import islice
 from pathlib import Path
 from typing import Iterator
 from server import history_search, model_calls
+from server.memory_segments import LONG_MEMORY_LIMIT, is_long_memory, memory_segments, segment_key, segment_text
 from server.memory_types import TYPE_FIELDS, validate_memory_metadata, memory_layer
 from server.drives import config_from_db, apply_feels, active_moods
 from server.dreams import decay_dreams
@@ -231,6 +232,7 @@ class ChatStorage:
         if not include_archived:
             condition += (" AND " if condition else "WHERE ") + "m.archived=0"
         with self._database() as db:
+            db.execute("BEGIN")
             rows = db.execute(
                 f"""
                 SELECT m.*, v.vector, (
@@ -241,7 +243,17 @@ class ChatStorage:
                 """,
                 (index_key, *args),
             ).fetchall()
-            return [dict(row) for row in rows]
+            result = [dict(row, segments=[]) for row in rows]
+            if index_key:
+                by_id = {row["id"]: row for row in result}
+                for part in db.execute(f"""
+                    SELECT s.* FROM memory_segment_vectors s JOIN long_term_memories m
+                    ON m.id=s.memory_id AND m.updated_at=s.memory_version
+                    {condition + (' AND ' if condition else 'WHERE ')}s.index_key=?
+                    ORDER BY s.memory_id,s.part
+                """, (*args, segment_key(index_key))):
+                    by_id[part["memory_id"]]["segments"].append(dict(part))
+            return result
 
     def set_memory_management(self, memory_id, *, pinned=None, archived=None):
         self.initialize()
@@ -290,16 +302,30 @@ class ChatStorage:
                 ON CONFLICT(key) DO UPDATE SET value=excluded.value
             """, (str(generation),))
             db.execute("DELETE FROM memory_vectors")
+            db.execute("DELETE FROM memory_segment_vectors")
             db.execute("DELETE FROM history_vectors")
 
     def memory_index_counts(self, index_key: str | None) -> dict:
         self.initialize()
         with self._database() as db:
             row = db.execute("""
-                SELECT (SELECT count(*) FROM long_term_memories) AS total,
-                       (SELECT count(*) FROM memory_vectors WHERE index_key=?) AS indexed
-            """, (index_key,)).fetchone()
-        return {**dict(row), "pending": row["total"] - row["indexed"]}
+                WITH parts AS (
+                    SELECT s.memory_id,count(*) AS indexed,max(s.part_count) AS total
+                    FROM memory_segment_vectors s JOIN long_term_memories m
+                    ON m.id=s.memory_id AND m.updated_at=s.memory_version
+                    WHERE s.index_key=? GROUP BY s.memory_id
+                )
+                SELECT count(*) AS total,
+                    coalesce(sum(v.memory_id IS NOT NULL OR coalesce(p.indexed=p.total,0)),0) AS indexed,
+                    coalesce(sum(length(m.content)>? AND m.memory_type IN ('memory','feel','dream','knowledge')),0) AS long_total,
+                    coalesce(sum(length(m.content)>? AND m.memory_type IN ('memory','feel','dream','knowledge') AND coalesce(p.indexed=p.total,0)),0) AS long_indexed,
+                    coalesce(sum(length(m.content)>? AND m.memory_type IN ('memory','feel','dream','knowledge') AND NOT coalesce(p.indexed=p.total,0) AND v.memory_id IS NOT NULL),0) AS old_available
+                FROM long_term_memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.index_key=?
+                LEFT JOIN parts p ON p.memory_id=m.id
+            """, (segment_key(index_key), LONG_MEMORY_LIMIT, LONG_MEMORY_LIMIT, LONG_MEMORY_LIMIT, index_key)).fetchone()
+        return {"total": row["total"], "indexed": row["indexed"], "pending": row["total"] - row["indexed"],
+                "segments": {"total": row["long_total"], "indexed": row["long_indexed"],
+                             "pending": row["long_total"] - row["long_indexed"], "old_available": row["old_available"]}}
 
     @staticmethod
     def _index_listing(db, sql, params, page, *, order="id DESC"):
@@ -314,16 +340,36 @@ class ChatStorage:
     def memory_index_listing(self, index_key, configured, query, status, page):
         self.initialize()
         with self._database() as db:
-            return self._index_listing(db, """
+            result = self._index_listing(db, """
+                WITH parts AS (
+                    SELECT s.memory_id,count(*) AS indexed,max(s.part_count) AS total
+                    FROM memory_segment_vectors s JOIN long_term_memories m
+                    ON m.id=s.memory_id AND m.updated_at=s.memory_version
+                    WHERE s.index_key=? GROUP BY s.memory_id
+                )
                 SELECT * FROM (
                     SELECT m.id,m.title,m.content,m.memory_type,m.source_space,m.source_conversation_id,
-                           m.source_message_id,m.occurred_at,m.archived,
-                           CASE WHEN v.index_key=? THEN 'indexed' WHEN v.index_key IS NOT NULL THEN 'stale'
+                           m.source_message_id,m.occurred_at,m.archived,m.updated_at,
+                           CASE WHEN v.index_key=? OR p.indexed=p.total THEN 'indexed' WHEN v.index_key IS NOT NULL THEN 'stale'
                                 ELSE ? END AS status, json_array_length(v.vector) AS dimensions
                     FROM long_term_memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id
+                    LEFT JOIN parts p ON p.memory_id=m.id
                     WHERE ?='' OR instr(lower(m.content),lower(?))>0 OR instr(lower(COALESCE(m.title,'')),lower(?))>0
                 ) WHERE ?='' OR status=?
-            """, (index_key, "pending" if configured else "unconfigured", query, query, query, status, status), page)
+            """, (segment_key(index_key), index_key, "pending" if configured else "unconfigured", query, query, query, status, status), page)
+            for item in result["items"]:
+                parts = memory_segments(item["content"]) if is_long_memory(item) else []
+                if not parts:
+                    continue
+                stored = {row["part"]: row for row in db.execute(
+                    "SELECT part,index_key,memory_version,start_offset,end_offset FROM memory_segment_vectors WHERE memory_id=?", (item["id"],))}
+                item["segments"] = []
+                for part, (start, end) in enumerate(parts):
+                    found = stored.get(part)
+                    valid = found and found["index_key"] == segment_key(index_key) and found["memory_version"] == item["updated_at"] and (found["start_offset"], found["end_offset"]) == (start, end)
+                    item["segments"].append({"part": part + 1, "start": start, "end": end,
+                        "content": item["content"][start:end], "status": "indexed" if valid else "stale" if found else "pending" if configured else "unconfigured"})
+            return result
 
     def refresh_history_segments(self, limit: int = 4) -> None:
         self.initialize()
@@ -612,6 +658,7 @@ class ChatStorage:
             (content, now, memory_id),
         ).fetchone()
         db.execute("DELETE FROM memory_vectors WHERE memory_id=?", (memory_id,))
+        db.execute("DELETE FROM memory_segment_vectors WHERE memory_id=?", (memory_id,))
         return dict(row)
 
     def update_memory(self, memory_id: int, content: str, *, expected_updated_at: str | None = None) -> dict | None:
@@ -727,6 +774,21 @@ class ChatStorage:
                       index_key TEXT NOT NULL,
                       vector TEXT NOT NULL
                     );
+                    CREATE TABLE IF NOT EXISTS memory_segment_vectors (
+                      memory_id INTEGER NOT NULL REFERENCES long_term_memories(id) ON DELETE CASCADE,
+                      part INTEGER NOT NULL,
+                      part_count INTEGER NOT NULL,
+                      start_offset INTEGER NOT NULL,
+                      end_offset INTEGER NOT NULL,
+                      memory_version TEXT NOT NULL,
+                      index_key TEXT NOT NULL,
+                      vector TEXT NOT NULL,
+                      PRIMARY KEY(memory_id, part)
+                    );
+                    CREATE TRIGGER IF NOT EXISTS memory_segment_metadata_version
+                      AFTER UPDATE OF updated_at ON long_term_memories WHEN old.content=new.content
+                      BEGIN UPDATE memory_segment_vectors SET memory_version=new.updated_at
+                        WHERE memory_id=new.id AND memory_version=old.updated_at; END;
                     CREATE TABLE IF NOT EXISTS messages (
                       id INTEGER PRIMARY KEY AUTOINCREMENT,
                       conversation_id TEXT NOT NULL,
@@ -2964,11 +3026,52 @@ class ChatStorage:
                 """
                 SELECT m.id, m.content, m.updated_at FROM long_term_memories m
                 LEFT JOIN memory_vectors v ON v.memory_id=m.id AND v.index_key=?
-                WHERE v.memory_id IS NULL ORDER BY m.updated_at DESC, m.id DESC LIMIT ?
+                WHERE v.memory_id IS NULL AND (length(m.content)<=? OR m.memory_type NOT IN ('memory','feel','dream','knowledge')) ORDER BY m.updated_at DESC, m.id DESC LIMIT ?
                 """,
-                (index_key, limit),
+                (index_key, LONG_MEMORY_LIMIT, limit),
             ).fetchall()
             return [dict(row) for row in rows]
+
+    def pending_memory_segments(self, index_key: str, limit: int) -> list[dict]:
+        if limit <= 0:
+            return []
+        self.initialize()
+        batch = []
+        with self._database() as db:
+            for row in db.execute("""
+                SELECT m.id,m.content,m.updated_at FROM long_term_memories m
+                WHERE length(m.content)>? AND m.memory_type IN ('memory','feel','dream','knowledge') AND NOT EXISTS (
+                    SELECT 1 FROM memory_segment_vectors s WHERE s.memory_id=m.id AND s.index_key=?
+                    AND s.memory_version=m.updated_at GROUP BY s.memory_id HAVING count(*)=max(s.part_count)
+                ) ORDER BY m.updated_at DESC,m.id DESC
+            """, (LONG_MEMORY_LIMIT, segment_key(index_key))):
+                indexed = {part[0] for part in db.execute("""
+                    SELECT part FROM memory_segment_vectors WHERE memory_id=? AND memory_version=? AND index_key=?
+                """, (row["id"], row["updated_at"], segment_key(index_key)))}
+                parts = memory_segments(row["content"])
+                for part, (start, end) in enumerate(parts):
+                    if part in indexed:
+                        continue
+                    batch.append({"id": row["id"], "updated_at": row["updated_at"], "original": row["content"],
+                                  "part": part, "part_count": len(parts), "start": start, "end": end,
+                                  "content": segment_text(row["content"], start, end)})
+                    if len(batch) == limit:
+                        return batch
+        return batch
+
+    def save_memory_segment_vectors(self, index_key, entries, generation):
+        self.initialize()
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if generation != self._memory_index_generation(db):
+                return
+            db.executemany("""
+                INSERT INTO memory_segment_vectors(memory_id,part,part_count,start_offset,end_offset,memory_version,index_key,vector)
+                SELECT id,?,?,?,?,updated_at,?,? FROM long_term_memories WHERE id=? AND updated_at=? AND content=?
+                ON CONFLICT(memory_id,part) DO UPDATE SET part_count=excluded.part_count,start_offset=excluded.start_offset,
+                    end_offset=excluded.end_offset,memory_version=excluded.memory_version,index_key=excluded.index_key,vector=excluded.vector
+            """, [(row["part"], row["part_count"], row["start"], row["end"], segment_key(index_key), json.dumps(vector),
+                    row["id"], row["updated_at"], row["original"]) for row,vector in entries])
 
     def recent_memory_exchanges(self, space: str, limit: int = 30) -> list[dict]:
         """Return genuine settled chat and co-reading exchanges from the source messages."""

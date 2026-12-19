@@ -300,6 +300,8 @@ class MemoryRecallSettings(BaseModel):
     scope: Literal["global", "space", "conversation"] = DEFAULT_RECALL_SETTINGS["scope"]
     candidate_count: int = Field(default=DEFAULT_RECALL_SETTINGS["candidate_count"], ge=1, le=50)
     min_relevance: float = Field(default=DEFAULT_RECALL_SETTINGS["min_relevance"], ge=.1, le=1)
+    relative_enabled: bool = DEFAULT_RECALL_SETTINGS["relative_enabled"]
+    relative_margin: float = Field(default=DEFAULT_RECALL_SETTINGS["relative_margin"], ge=0, le=1)
     token_budget: int = Field(default=DEFAULT_RECALL_SETTINGS["token_budget"], ge=96, le=2400)
     timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=5000)
     cooldown_seconds: int = Field(default=DEFAULT_RECALL_SETTINGS["cooldown_seconds"], ge=0, le=1800)

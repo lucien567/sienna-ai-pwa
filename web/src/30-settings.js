@@ -468,9 +468,18 @@ const memoryRecallForm = document.querySelector("#memoryRecallForm");
 const recallModelFields = ["embedding", "reranker"];
 const recallNumberFields = ["min_relevance", "token_budget", "timeout_ms"];
 
+function syncRelativeRecallMargin() {
+  const fields = memoryRecallForm.elements;
+  document.querySelector("#relativeRecallMargin").classList.toggle("hidden", !fields.relative_enabled.checked);
+  fields.relative_margin.disabled = !fields.relative_enabled.checked;
+}
+memoryRecallForm?.elements.relative_enabled?.addEventListener("change", syncRelativeRecallMargin);
+
 document.querySelector("#resetRecallSimilarity")?.addEventListener("click", () => {
   const field = memoryRecallForm.elements.min_relevance;
   field.value = field.defaultValue;
+  const margin = memoryRecallForm.elements.relative_margin;
+  margin.value = margin.defaultValue;
   document.querySelector("#memoryRecallStatus").textContent = "已恢复默认阈值，请保存设置";
 });
 
@@ -487,6 +496,9 @@ async function loadMemoryRecallSettings() {
     const fields = memoryRecallForm.elements;
     fields.enabled.checked = saved.enabled;
     fields.scope.value = saved.scope;
+    fields.relative_enabled.checked = saved.relative_enabled !== false;
+    fields.relative_margin.value = saved.relative_margin ?? .05;
+    syncRelativeRecallMargin();
     recallNumberFields.forEach(key => { fields[key].value = saved[key]; });
     for (const key of recallModelFields) {
       renderRecallModelSelect(fields[key], key, saved[key], connections);
@@ -518,7 +530,8 @@ memoryRecallForm?.addEventListener("submit", async event => {
   const fields = memoryRecallForm.elements;
   const fieldset = memoryRecallForm.querySelector("fieldset");
   const status = document.querySelector("#memoryRecallStatus");
-  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value };
+  const settings = { enabled: fields.enabled.checked, scope: fields.scope.value, relative_enabled: fields.relative_enabled.checked };
+  settings.relative_margin = Number.isFinite(fields.relative_margin.valueAsNumber) ? fields.relative_margin.valueAsNumber : memoryRecallSettingsData.relative_margin ?? .05;
   for (const key of recallNumberFields) settings[key] = fields[key].valueAsNumber;
   for (const key of recallModelFields) {
     settings[key] = fields[key].value ? JSON.parse(fields[key].value) : null;

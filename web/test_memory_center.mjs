@@ -1072,3 +1072,54 @@ test("run detail ignores original_text when nothing was injected", () => {
   assert.ok(!labels.includes("念头记录协议"));
   assert.ok(!ui.textBlocks.some(block => block.text === original));
 });
+
+test("relative threshold uses the existing settings form and segment progress stays on Breath", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = settings.slice(settings.indexOf('const memoryRecallForm ='), settings.indexOf('function renderModelConnectionOverview'));
+  const handlers = {}, nodes = new Map(), requests = [];
+  function number(value) {
+    return { value, defaultValue: value, get valueAsNumber() { return Number(this.value); } };
+  }
+  function select() { return { value: "", options: [], replaceChildren(...options) { this.options = options; } }; }
+  const fields = { enabled: { checked: true }, scope: { value: "global" }, min_relevance: number("0.75"),
+    relative_enabled: { checked: true, addEventListener(name, fn) { handlers[name] = fn; } }, relative_margin: number("0.05"),
+    token_budget: number("1600"), timeout_ms: number("1200"), embedding: select(), reranker: select() };
+  const fieldset = {};
+  const form = { elements: fields, querySelector: () => fieldset, addEventListener(name, fn) { handlers[name] = fn; } };
+  nodes.set("#memoryRecallForm", form);
+  const context = vm.createContext({
+    API: "/relay", memoryRecallSettingsData: {}, Option: function(text,value) { Object.assign(this,{text,value}); },
+    document: { querySelector(selector) {
+      if (!nodes.has(selector)) nodes.set(selector, { addEventListener(name, fn) { handlers[selector+name] = fn; },
+        classList: { toggle(_name, hidden) { nodes.get(selector).hidden = hidden; } } });
+      return nodes.get(selector);
+    } },
+    async fetch(_url, request) {
+      if (request?.body) requests.push(JSON.parse(request.body));
+      return { ok: true, json: async () => ({memory_recall: {enabled:true,scope:"global",min_relevance:.82,relative_enabled:true,relative_margin:.08,token_budget:1600,timeout_ms:1200}, connections: []}) };
+    },
+  });
+  vm.runInContext(code, context);
+  await context.loadMemoryRecallSettings();
+  assert.equal(fields.relative_margin.value, .08);
+  fields.relative_enabled.checked = false;
+  handlers.change();
+  assert.equal(nodes.get("#relativeRecallMargin").hidden, true);
+  assert.equal(fields.relative_margin.disabled, true);
+  handlers["#resetRecallSimilarityclick"]();
+  await handlers.submit({preventDefault() {}});
+  assert.equal(requests[0].relative_enabled, false);
+  assert.equal(requests[0].relative_margin, .05);
+  assert.equal(requests[0].min_relevance, .75);
+
+  const indexCode = source.slice(source.indexOf("function renderMemoryIndexCard"), source.indexOf("async function queueMemoryIndex"));
+  Object.assign(context, { memoryIndexRequest:0, stopMemoryIndexPolling() {}, currentView: () => "home",
+    memoryCenterRequest: async () => ({total:5,indexed:5,pending:0,status:"pending",segments:{total:2,indexed:1,pending:1,old_available:1},history:{total:3,indexed:3,pending:0}}) });
+  vm.runInContext(indexCode, context);
+  await context.loadMemoryIndex();
+  assert.equal(nodes.get("#memoryIndexCounts").textContent, "已索引 5 / 5 条");
+  assert.equal(nodes.get("#longMemoryIndexCounts").textContent, "长记忆分段 1 / 2 条");
+  assert.match(nodes.get("#longMemoryIndexPending").textContent, /旧索引可用 1 条/);
+  assert.equal(nodes.get("#historyIndexCounts").textContent, "已索引 3 / 3 段");
+  assert.equal(nodes.get("#retryMemoryIndex").disabled, false);
+});

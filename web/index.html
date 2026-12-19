@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="7593198221053796580">
+  <meta name="sienna-frontend" content="17440189563295746187">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=7593198221053796580">
+  <link rel="manifest" href="manifest.webmanifest?v=17440189563295746187">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=7593198221053796580">
-  <script src="workroom-navigation.js?v=7593198221053796580"></script>
-  <link rel="stylesheet" href="app.css?v=7593198221053796580">
+  <link rel="stylesheet" href="workroom-navigation.css?v=17440189563295746187">
+  <script src="workroom-navigation.js?v=17440189563295746187"></script>
+  <link rel="stylesheet" href="app.css?v=17440189563295746187">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -621,6 +621,11 @@
                 <label>向量相似度阈值
                   <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" value="0.75" required>
                 </label>
+                <div class="memory-relative-filter">
+                  <label class="pill-switch-row"><span>相对领先筛选</span><input type="checkbox" name="relative_enabled" class="pill-switch" role="switch" checked></label>
+                  <label id="relativeRecallMargin">领先幅度<input name="relative_margin" type="number" min="0" max="1" step="0.01" value="0.05" required></label>
+                  <p class="muted">当记忆普遍相似时，自动提高语义筛选门槛，减少误召回。</p>
+                </div>
                 <button class="secondary-button" type="button" id="resetRecallSimilarity">恢复默认阈值</button>
                 <label>重排模型（可选） <select name="reranker"></select></label>
                 <p class="muted">每轮最多注入 5 条相关记忆。配置向量模型后，它会与字面检索并行。</p>
@@ -642,6 +647,11 @@
               <span class="memory-index-card-counts"><span id="memoryIndexCounts"></span><strong id="memoryIndexPercent"></strong></span>
               <progress id="memoryIndexProgress" max="1" value="0" aria-label="Breath 长期记忆索引进度"></progress>
               <span id="memoryIndexPending" class="memory-index-card-pending"></span>
+              <span class="memory-index-segment-section">
+                <span class="memory-index-card-counts"><span id="longMemoryIndexCounts">长记忆分段索引</span><strong id="longMemoryIndexPercent"></strong></span>
+                <progress id="longMemoryIndexProgress" max="1" value="0" aria-label="长记忆分段索引进度"></progress>
+                <span id="longMemoryIndexPending" class="memory-index-card-pending"></span>
+              </span>
             </button>
             <button class="memory-index-card memory-index-history" data-memory-target="index-history" type="button">
               <span class="memory-index-card-head"><strong>历史原话</strong><span aria-hidden="true">›</span></span>
@@ -658,9 +668,11 @@
             <summary>索引维护</summary>
             <p class="muted">选用云端向量模型时，重试和重建会调用所选服务，可能产生费用。</p>
             <div class="memory-panel-actions">
-              <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试缺失索引</button>
-              <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>重建索引</button>
+              <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>补建待处理索引</button>
             </div>
+            <details><summary>高级维护</summary>
+              <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>全量重建索引</button>
+            </details>
           </details>
         </section>
         <section class="memory-panel hidden" data-memory-page="index-breath">
@@ -1036,8 +1048,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=7593198221053796580" defer></script>
-  <script src="caramel-home.js?v=7593198221053796580" defer></script>
-  <script type="module" src="app.js?v=7593198221053796580"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=17440189563295746187" defer></script>
+  <script src="caramel-home.js?v=17440189563295746187" defer></script>
+  <script type="module" src="app.js?v=17440189563295746187"></script>
 </body>
 </html>

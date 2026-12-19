@@ -1,5 +1,6 @@
 import asyncio
 import json
+from math import sqrt
 import tempfile
 import threading
 import unittest
@@ -24,7 +25,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.storage = ChatStorage(Path(directory.name) / "home.db")
         self.continuity = SpaceContinuity(self.storage, None)
-        self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True}
+        self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True, "relative_enabled": False}
         self.storage.set_memory_recall_settings(self.options)
 
     async def asyncTearDown(self):
@@ -339,6 +340,114 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         result = await MemoryRecall(self.storage).recall("main", "琥珀灯塔的手记", [])
         self.assertEqual([row["source_id"] for row in result if row["selection_status"] == "selected"],
                          [str(fact["id"])])
+
+    async def test_relative_threshold_uses_all_valid_scores_and_preserves_lexical_matches(self):
+        texts = ["远方潮汐", "北岸灯塔的旧照片", "翠绿山谷", "红瓦街道", "陶瓷摆件"]
+        scores = [.95, .82, .8, .79, .3]
+        records = [self.continuity.create_memory(text) for text in texts]
+        self.storage.save_memory_vectors("fixture", [(row["id"], row["updated_at"], row["content"], [score, sqrt(1-score**2)])
+                                                       for row, score in zip(records, scores)], 0)
+        invalid = self.continuity.create_memory("不匹配维度的向量")
+        self.storage.save_memory_vectors("fixture", [(invalid["id"], invalid["updated_at"], invalid["content"], [1, 0, 0])], 0)
+        calls = []
+
+        async def model(_route, task, payload, _timeout):
+            calls.append((task, payload["input"]))
+            return {"data": [{"index": 0, "embedding": [1, 0]}]}
+
+        options = {**self.options, "embedding": {"model": "embed"}, "relative_enabled": True, "relative_margin": .05}
+        self.storage.set_memory_recall_settings(options)
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        result = await recall.test_recall("main", "北岸灯塔")
+        self.assertEqual(result["semantic"]["median_similarity"], .8)
+        self.assertAlmostEqual(result["semantic"]["effective_threshold"], .85)
+        self.assertEqual(result["semantic"]["relative_filtered"], 3)
+        self.assertEqual({row["id"] for row in result["items"]}, {records[0]["id"], records[1]["id"]})
+        self.storage.set_memory_recall_settings({**options, "relative_enabled": False})
+        old = await recall.test_recall("main", "北岸灯塔")
+        self.assertEqual(old["semantic"]["effective_threshold"], .75)
+        self.assertEqual({row["id"] for row in old["items"]}, {row["id"] for row in records[:4]})
+        self.assertEqual(calls, [("embeddings", ["北岸灯塔"])] * 2)
+
+    async def test_long_memory_incremental_segments_keep_old_vector_and_aggregate_by_memory(self):
+        from server.memory_segments import memory_segments
+
+        content = "# 第一节\n" + "海浪拍打石岸，白色的泡沫在沙滩上散开。" * 15 + "\n\n# 第二节\n" + "树林深处有一条小路，鸟鸣回荡在枝叶之间。" * 16 + "\n\n# 第三节\n" + "青铜罗盘藏在木箱里，指针缓缓转动。" * 35
+        long = self.storage.create_memory(content, metadata={"memory_type": "dream", "title": "远行"})
+        short = [self.continuity.create_memory(text) for text in ("街道风景", "白色云朵")]
+        entries = [(row["id"], row["updated_at"], row["content"], [score, sqrt(1-score**2)])
+                   for row, score in zip([long, *short], [.95, .8, .79])]
+        self.storage.save_memory_vectors("fixture", entries, 0)
+        options = {**self.options, "embedding": {"model": "embed"}, "relative_enabled": True, "relative_margin": .05}
+        self.storage.set_memory_recall_settings(options)
+        batches = []
+
+        async def model(_route, _task, payload, _timeout):
+            batches.append(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0] if text == "方位" or "青铜罗盘" in text else [0, 1]}
+                             for i, text in enumerate(payload["input"])]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        initial = await recall.index_status()
+        self.assertEqual(initial["indexed"], 3)
+        self.assertEqual(initial["segments"], {"total": 1, "indexed": 0, "pending": 1, "old_available": 1})
+        self.assertEqual(initial["status"], "pending")
+        parts = memory_segments(content)
+        self.assertGreater(len(parts), 2)
+        self.assertTrue(all(end-start <= 400 for start,end in parts))
+        first = self.storage.pending_memory_segments("fixture", 1)[0]
+        self.storage.save_memory_segment_vectors("fixture", [(first, [0, 1])], 0)
+        old = await recall.test_recall("main", "方位")
+        self.assertEqual(old["items"][0]["id"], long["id"])
+        self.assertIsNone(old["items"][0]["segment"])
+        self.assertEqual((await recall.index_status())["segments"]["old_available"], 1)
+        batches.clear()
+        self.assertEqual(await recall.refresh_index(), len(parts)-1)
+        self.assertEqual(len(batches), 1)
+        self.assertNotIn(first["content"], batches[0])
+        self.assertFalse(any(row["content"] in batches[0] for row in short))
+        self.assertEqual(await recall.refresh_index(), 0)
+        done = await recall.index_status()
+        self.assertEqual(done["segments"], {"total": 1, "indexed": 1, "pending": 0, "old_available": 0})
+        result = await recall.test_recall("main", "方位")
+        self.assertAlmostEqual(result["semantic"]["median_similarity"], .8)
+        self.assertEqual(result["semantic"]["relative_filtered"], 2)
+        selected, = result["items"]
+        self.assertEqual(selected["id"], long["id"])
+        self.assertIn("青铜罗盘", selected["segment"]["content"])
+        self.assertGreater(len(selected["segment"]["matched_parts"]), 1)
+        recalled = await recall.recall("main", "方位", [])
+        item, = [row for row in recalled if row["selection_status"] == "selected"]
+        injected = json.loads(item["injected_text"])
+        self.assertEqual(injected["memory_id"], long["id"])
+        self.assertTrue(injected["fictional"])
+        self.assertIn("青铜罗盘", injected["content"])
+        self.assertNotIn("海浪拍打", injected["content"])
+        self.assertEqual(item["original_text"], content)
+        self.assertEqual(self.storage.read_memory(long["id"])["content"], content)
+        listing = await recall.index_listing("breath", 1)
+        long_item = next(row for row in listing["items"] if row["id"] == long["id"])
+        self.assertEqual(len(long_item["segments"]), len(parts))
+        self.assertTrue(all(part["status"] == "indexed" for part in long_item["segments"]))
+        with self.storage._database() as db:
+            db.execute("UPDATE long_term_memories SET pinned=1, updated_at=? WHERE id=?", ("2026-12-19T00:00:00Z", long["id"]))
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 1)
+        self.storage.set_memory_management(long["id"], archived=True)
+        self.assertFalse(any(row["id"] == long["id"] for row in (await recall.test_recall("main", "方位"))["items"]))
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 1)
+        self.storage.set_memory_management(long["id"], archived=False)
+        self.continuity.update_memory(long["id"], content + "附记。")
+        self.storage.save_memory_segment_vectors("fixture", [(first, [0, 1])], 0)
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 0)
+        pending = self.storage.pending_memory_segments("fixture", 1)[0]
+        self.assertEqual(pending["part"], 0)
+        self.storage.reset_memory_index()
+        self.storage.save_memory_segment_vectors("fixture", [(pending, [1, 0])], 0)
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM memory_segment_vectors").fetchone()[0], 0)
+        self.assertEqual(self.storage.pending_memory_segments("fixture:1", 1)[0]["part"], 0)
+        self.continuity.delete_memory(long["id"])
+        self.assertEqual((await recall.index_status())["segments"]["total"], 0)
 
     async def test_vector_cache_tracks_edits_and_deletion(self):
         first = self.continuity.create_memory("海边信标")

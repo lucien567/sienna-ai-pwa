@@ -3655,3 +3655,8 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .model-purpose-pills { background:transparent; border:0; padding:0; }
 .model-purpose-pills button { min-height:38px; flex:1; border:1px solid var(--home-line); border-radius:999px; }
 .model-settings .model-purpose-pills button[aria-pressed="true"] { border-color:var(--home-accent); box-shadow:none; }
+
+#memoryView .memory-relative-filter { display:grid; gap:6px; padding:9px 11px; border-radius:12px; background:var(--home-sand-pale,#f4ebdf); }
+#memoryView .memory-relative-filter p { margin:0; font-size:.78rem; }
+.memory-index-segment-section { display:grid; gap:5px; border-top:1px solid var(--home-line); padding-top:8px; margin-top:3px; }
+.memory-index-segment-section progress { width:100%; }

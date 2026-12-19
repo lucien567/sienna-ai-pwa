@@ -164,6 +164,7 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
     async def test_shared_index_batches_dialogue_and_reuses_query_vectors(self):
         self.storage.set_memory_recall_settings({
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+            "relative_enabled": False,
         })
         memory = self.continuity.create_memory("青铜航标的来历")
         replies = []
@@ -206,6 +207,11 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("石榴答案", result.space_context)
         self.assertTrue(any(item.get("source_id") == str(memory["id"]) for item in result.native_memory_items))
         self.assertEqual((await recall.index_status())["history"]["indexed"], 3)
+        self.storage.set_memory_recall_settings({**self.storage.get_memory_recall_settings(), "relative_enabled": True})
+        result = await prepare()
+        self.assertIn("石榴答案", result.space_context)
+        self.assertFalse(any(item.get("source_id") == str(memory["id"]) for item in result.native_memory_items))
+        self.assertEqual(requests[-1], ["想看以前的航线"])
 
         self.storage.update_reply(replies[0]["id"], "已改写的原话", "succeeded")
         self.assertEqual(await recall.refresh_index(), 1)

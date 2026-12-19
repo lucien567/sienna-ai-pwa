@@ -9,11 +9,13 @@ from html import escape
 from http.client import IncompleteRead
 import json
 from math import isfinite, sqrt
+from statistics import median
 from time import monotonic
 import re
 from uuid import uuid4
 from urllib.error import HTTPError, URLError
 from server.memory_tags import near_duplicate
+from server.memory_segments import is_long_memory, memory_segments, segment_text
 
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope, error_details, model_timeout
 from server.context_projection import estimate_text_tokens
@@ -63,6 +65,8 @@ DEFAULT_RECALL_SETTINGS = {
     "scope": "global",
     "candidate_count": 5,
     "min_relevance": 0.75,
+    "relative_enabled": True,
+    "relative_margin": 0.05,
     "token_budget": 1600,
     "timeout_ms": 1200,
     "cooldown_seconds": 1800,
@@ -136,7 +140,7 @@ def _memory_item(row: dict, text: str) -> str:
 
 
 def _fit(row: dict, budget: int) -> str:
-    text = row["content"]
+    text = row.get("recall_content", row["content"])
     if estimate_text_tokens(_memory_item(row, text)) <= budget:
         return text
     low, high = 0, len(text) - 1
@@ -267,7 +271,7 @@ class MemoryRecall:
 
     async def _vectors(self, route, key, generation, rows, request, query, deadline, *, persist=True):
         cached = {}
-        missing = [row for row in rows if not row["vector"]][:RECALL_POOL_PER_ROUTE]
+        missing = [row for row in rows if not row["vector"] and not is_long_memory(row)][:RECALL_POOL_PER_ROUTE]
         queries = [request, query] if request != query else [request]
         payload = {"input": [*queries, *(_model_text(row["content"]) for row in missing)]}
         raw = await self._by(deadline, self.model, route, "embeddings", payload,
@@ -312,8 +316,8 @@ class MemoryRecall:
                 error = await asyncio.to_thread(self.index_pause_reason, route) or error
             enabled = (await asyncio.to_thread(background_state, self.storage))["enabled"]
             status = ("running" if key and self._index_running == key else "waiting_retry" if retry_at else "failed" if error
-                      else "paused" if not enabled and not self._manual_index_task and (counts["pending"] or history["pending"] or history["preparing"])
-                      else "pending" if counts["pending"] or history["pending"] or history["preparing"]
+                      else "paused" if not enabled and not self._manual_index_task and (counts["pending"] or counts["segments"]["pending"] or history["pending"] or history["preparing"])
+                      else "pending" if counts["pending"] or counts["segments"]["pending"] or history["pending"] or history["preparing"]
                       else "ready")
         return {**counts, "history": history, "status": status, "error": error,
                 "model": route.get("model") if route else None,
@@ -376,13 +380,14 @@ class MemoryRecall:
                     asyncio.to_thread(self.storage.pending_memory_vectors, key, (size + 1) // 2),
                     asyncio.to_thread(self.storage.pending_history_vectors, key, max(1, size // 2)),
                 )
-                if size == 1 and pending and history:
+                segments = await asyncio.to_thread(self.storage.pending_memory_segments, key, max(0, (size + 1) // 2 - len(pending)))
+                if size == 1 and (pending or segments) and history:
                     if run.prefer_history:
-                        pending = []
+                        pending = segments = []
                     else:
                         history = []
                     run.prefer_history = not run.prefer_history
-                batch = pending + history
+                batch = pending + segments + history
                 size = len(batch)
                 if batch:
                     async with asyncio.timeout(22) as timer:
@@ -398,10 +403,13 @@ class MemoryRecall:
                             (row["id"], row["updated_at"], row["content"], vectors[index])
                             for index, row in enumerate(pending)
                         ], generation)
+                    if segments:
+                        await asyncio.to_thread(self.storage.save_memory_segment_vectors, key,
+                            [(row, vectors[len(pending) + index]) for index, row in enumerate(segments)], generation)
                     if history:
                         await asyncio.to_thread(
                             self.storage.save_history_vectors, key,
-                            [(row, vectors[len(pending) + index]) for index, row in enumerate(history)], generation,
+                            [(row, vectors[len(pending) + len(segments) + index]) for index, row in enumerate(history)], generation,
                         )
                     run.last_success_at = datetime.now(timezone.utc).isoformat()
                     run.task_id = uuid4().hex
@@ -487,6 +495,11 @@ class MemoryRecall:
         embedding = None if local_only else options["embedding"]
         vector_minimum = options["min_relevance"]
         preview_similarities = {}
+        matched_segments = {}
+        segment_scores = {}
+        semantic_diagnostics = {"absolute_threshold": vector_minimum, "median_similarity": None,
+                                "effective_threshold": vector_minimum, "relative_filtered": 0,
+                                "relative_enabled": options["relative_enabled"]}
         search_history = history_message_id is not None or history_as_of is not None
 
         def keyword_scores(rows):
@@ -524,17 +537,61 @@ class MemoryRecall:
                     embedding, key, generation, rows, request or query, query, search_deadline,
                     persist=preview is None,
                 )
-                matches = {}
+                scores = {}
                 for row in rows:
-                    vector = vectors.get(row["id"]) or (json.loads(row["vector"]) if row["vector"] else None)
-                    if vector:
-                        current_similarity = _cosine(request_vector, vector)
-                        contextual_similarity = _cosine(query_vector, vector)
-                        similarity = max(current_similarity, .9 * contextual_similarity + .1 * current_similarity)
-                        if preview is not None:
-                            preview_similarities[row["id"]] = similarity
-                        if similarity >= vector_minimum:
-                            matches[row["id"]] = similarity
+                    parts = row.get("segments", []) if is_long_memory(row) else []
+                    try:
+                        whole = vectors.get(row["id"]) or (json.loads(row["vector"]) if row["vector"] else None)
+                    except (ValueError, TypeError):
+                        whole = None
+                    # Keep the whole-memory index in use until this memory's new
+                    # segments are complete. New long memories can use available parts.
+                    if parts and len(parts) != parts[0]["part_count"] and whole:
+                        if (not isinstance(whole, list) or len(whole) != len(request_vector) or not any(whole)
+                                or any(not isinstance(value, (int, float)) or not isfinite(value) for value in whole)):
+                            whole = None
+                    use_parts = parts and (not whole or len(parts) == parts[0]["part_count"])
+                    candidates = [(part, part["vector"]) for part in parts] if use_parts else [(None, whole)]
+                    best = None
+                    for part, vector in candidates:
+                        try:
+                            if part is not None:
+                                vector = json.loads(vector)
+                            if not isinstance(vector, list) or len(vector) != len(request_vector) or not any(vector):
+                                continue
+                            current = sum(a * b for a,b in zip(request_vector, vector))
+                            contextual = sum(a * b for a,b in zip(query_vector, vector))
+                        except (TypeError, ValueError):
+                            continue
+                        if not isfinite(current) or not isfinite(contextual):
+                            continue
+                        current = max(0., min(1., current))
+                        contextual = max(0., min(1., contextual))
+                        similarity = max(current, .9 * contextual + .1 * current)
+                        if preview is not None and part is not None:
+                            segment_scores.setdefault(row["id"], []).append({"part": part["part"] + 1,
+                                "start": part["start_offset"], "end": part["end_offset"], "similarity": similarity})
+                        if best is None or similarity > best[0]:
+                            best = similarity, part
+                    if best is None:
+                        continue
+                    similarity, part = best
+                    scores[row["id"]] = similarity
+                    if part is not None:
+                        text = segment_text(row["content"], part["start_offset"], part["end_offset"])
+                        matched_segments[row["id"]] = {"part": part["part"] + 1, "total": part["part_count"],
+                            "start": part["start_offset"], "end": part["end_offset"], "content": text,
+                            "similarity": similarity}
+                middle = median(scores.values()) if scores else None
+                threshold = max(vector_minimum, middle + options["relative_margin"]) if middle is not None and options["relative_enabled"] else vector_minimum
+                semantic_diagnostics.update(median_similarity=middle, effective_threshold=threshold,
+                    relative_filtered=sum(vector_minimum <= score < threshold for score in scores.values()))
+                preview_similarities.update(scores)
+                matches = {memory_id: score for memory_id, score in scores.items() if score >= threshold}
+                if preview is not None:
+                    for memory_id, part in matched_segments.items():
+                        part["matched_parts"] = sorted((item for item in segment_scores[memory_id] if item["similarity"] >= threshold),
+                                                       key=lambda item: (-item["similarity"], item["part"]))
                 if search_history and history_matches is not None:
                     try:
                         history_matches.update(await self._by(
@@ -611,6 +668,24 @@ class MemoryRecall:
             loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
         )
 
+        for row in candidates:
+            if not is_long_memory(row):
+                continue
+            match = matched_segments.get(row["id"]) if row["id"] in semantic else None
+            if match is None:
+                # Lexical recall remains available even before fragment indexing.
+                parts = memory_segments(row["content"])
+                if parts and terms:
+                    rank = lambda bounds: (sum(term in row["content"][bounds[0]:bounds[1]].casefold() for term in current_terms),
+                                           sum(term in row["content"][bounds[0]:bounds[1]].casefold() for term in context_terms))
+                    start, end = max(parts, key=rank)
+                    if any(rank((start, end))):
+                        match = {"part": parts.index((start, end)) + 1, "total": len(parts), "start": start, "end": end,
+                                 "content": segment_text(row["content"], start, end), "similarity": None}
+            if match is not None:
+                row["recall_content"] = ("…\n" if match["start"] else "") + match["content"] + ("\n…" if match["end"] < len(row["content"]) else "")
+                row["recall_segment"] = match
+
         recalled = candidates
         rerank_scores = {}
         if reranker and candidates:
@@ -618,7 +693,7 @@ class MemoryRecall:
                 raw = await self._by(
                     model_deadline, self.model, reranker, "rerank",
                     {"query": "\n".join(filter(None, [request, *recent])),
-                     "documents": [_model_text(row["content"], 2000) for row in candidates],
+                     "documents": [_model_text(row.get("recall_content", row["content"]), 2000) for row in candidates],
                      "top_n": len(candidates)},
                     max(.01, model_deadline - loop.time()),
                 )
@@ -683,11 +758,12 @@ class MemoryRecall:
         if preview is not None:
             selection = {int(item["source_id"]): rank for rank, item in enumerate(
                 (item for item in items if item["selection_status"] == "selected"), start=1)}
-            preview.update(scope=options["scope"], items=[{
+            preview.update(scope=options["scope"], semantic=semantic_diagnostics, items=[{
                 "id": row["id"], "content": row["content"], "title": row["title"],
                 "source_space": row["source_space"], "source_conversation_id": row["source_conversation_id"],
                 "source_message_ids": row["source_message_ids"], "occurred_at": row["occurred_at"],
                 "vector_similarity": preview_similarities.get(row["id"]),
+                "segment": row.get("recall_segment") or matched_segments.get(row["id"]),
                 "rerank_score": rerank_scores.get(row["id"]), "selected_rank": selection.get(row["id"]),
             } for row in recalled])
         if errors:
