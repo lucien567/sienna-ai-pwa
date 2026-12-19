@@ -317,14 +317,14 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("free-text summary", prompt)
         self.assertIn("Lucien's first-person perspective", prompt)
         self.assertIn("never invent Lucien's", prompt)
-        self.assertIn("approximately 2000", prompt)
+        self.assertIn("approximately 3000", prompt)
         self.assertIn("Shared house rules", prompt)
         self.assertIn("Do not routinely attach message IDs", prompt)
         self.assertIn("not a report or evidence index", prompt)
         self.assertNotIn("12 items", prompt)
         self.assertNotIn("must be omitted", prompts[1])
 
-    async def test_append_prompt_uses_request_budget_and_retained_summary(self):
+    async def test_summary_prompt_uses_independent_safety_budget(self):
         prompts = []
 
         async def generate(prompt):
@@ -336,13 +336,12 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             messages=[{"id": 1, "conversation_id": "main", "role": "user",
                        "sender_id": "sienna", "text": "新对话"}],
             proposed_covered_through_message_id=1,
-            rebuild=False, target_tokens=700, append_only=True, length_budget=900,
+            rebuild=False, target_tokens=700, length_budget=900,
         )
         result = await summarize_context(request, generate=generate)
         self.assertEqual(result, "新增内容")
         self.assertIn("approximately 700 estimated tokens", prompts[0])
-        self.assertIn("within approximately 900 estimated tokens", prompts[0])
-        self.assertIn("already retained verbatim", prompts[0])
+        self.assertIn("safety limit is 900 estimated tokens", prompts[0])
         self.assertIn("旧摘要", prompts[0])
         self.assertIn("新对话", prompts[0])
 
@@ -388,8 +387,8 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
             await summarize_context(request)
 
         self.assertIn("人工修改：先不做实时语音摘要", prompts[0])
-        self.assertIn("explicitly supersedes it", prompts[0])
-        self.assertIn("later user", prompts[0])
+        self.assertIn("supersedes it", prompts[0])
+        self.assertIn("newer user", prompts[0])
         self.assertIn("Raw conversation evidence:", prompts[0])
 
     def test_bridge_metadata_survives_until_provider_serialization(self):

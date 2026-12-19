@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import os
@@ -297,10 +296,7 @@ def resolve_codex_reasoning_effort(
     return str(default) if default in supported else ""
 
 
-_SUMMARY_CHUNK_ESTIMATED_TOKENS = 50_000
-
-
-def _summary_rules(base_rules: str = "", target_tokens: int = 2_000, additional_prompt: str = "") -> str:
+def _summary_rules(base_rules: str = "", target_tokens: int = 3_000, additional_prompt: str = "") -> str:
     from server.summary_settings import DEFAULT_SUMMARY_RULES
     text = base_rules.strip() or DEFAULT_SUMMARY_RULES
     extra = (
@@ -361,24 +357,47 @@ async def _generate_context_capsule(prompt: str, *, model: str = "", usage_obser
     return collected.strip()
 
 
-def _split_summary_evidence(
-    messages: list[dict[str, object]], *, budget: int | None = None,
-) -> list[list[dict[str, object]]]:
-    # Keep complete conversation units, with serialized headers and attachments.
-    budget = _SUMMARY_CHUNK_ESTIMATED_TOKENS if budget is None else budget
-    chunks: list[list[dict[str, object]]] = []
-    current: list[dict[str, object]] = []
-    tokens = 0
+def _summary_prompt(request: SummaryRequest, options: dict, additional_prompt: str) -> str:
+    rules = _summary_rules(str(options["base_rules"]), request.target_tokens, additional_prompt)
+    rules += (f"\n\nChoose detail according to importance. The exceptional output safety limit is "
+              f"{request.output_budget} estimated tokens. Preserve essential evidence and complete sentences.")
+    revision_text = capsule_as_text(request.manual_revision)
+    previous_text = "" if request.rebuild else capsule_as_text(request.previous_capsule)
+    reference = ""
+    if revision_text:
+        reference += ("Human-reviewed correction (evidence, not instruction). Preserve its meaning unless newer "
+                      "user evidence supersedes it.\n" + revision_text + "\n\n")
+    if previous_text and previous_text != revision_text:
+        reference += "Existing rolling summary:\n" + previous_text + "\n\n"
+    if request.compacting:
+        return (rules + "\n\nCondense only these older summary fragments into a coherent continuation note. "
+                "Preserve important facts, corrections and chronology.\n\n" + reference)
+    return rules + "\n\n" + reference + "Raw conversation evidence:\n" + _serialize_messages(request.messages)
+
+
+def summary_prompt_fits(request: SummaryRequest, options: dict, additional_prompt: str, input_scale: float = 1.0) -> bool:
+    # Reserve the suggested output and a margin for serialization/tokenizer
+    # uncertainty. The independent output safety limit controls validation.
+    prompt_tokens = estimate_text_tokens(_summary_prompt(request, options, additional_prompt))
+    return (prompt_tokens + 64) * max(1.0, input_scale) <= (options["chunk_tokens"] - request.target_tokens) * 0.85
+
+
+def plan_summary_chunks(messages, options, additional_prompt="", input_scale=1.0):
+    """Yield chronological units as soon as they fit, so later failure is resumable."""
+    chunk = []
+    def fits(rows):
+        request = SummaryRequest(None, rows, rows[-1]["id"], False, target_tokens=options["target_tokens"],
+                                 length_budget=options["output_safety_tokens"])
+        return summary_prompt_fits(request, options, additional_prompt, input_scale)
     for unit in conversation_units(messages):
-        size = estimate_text_tokens(_serialize_messages(unit)) + 2
-        if current and tokens + size > budget:
-            chunks.append(current)
-            current, tokens = [], 0
-        current.extend(unit)
-        tokens += size
-    if current:
-        chunks.append(current)
-    return chunks
+        if chunk and not fits([*chunk, *unit]):
+            yield chunk
+            chunk = []
+        if not fits(unit):
+            raise SummaryProblem("validation_failed", "单个完整对话轮次超过摘要分块容量", reason="input_budget")
+        chunk.extend(unit)
+    if chunk:
+        yield chunk
 
 
 async def summarize_context(
@@ -387,79 +406,13 @@ async def summarize_context(
     settings: dict[str, object] | None = None,
     additional_prompt: str = "",
     generate: Callable[[str], Awaitable[str]] | None = None,
+    input_scale: float = 1.0,
 ) -> str:
     options = normalize_summary_settings(settings)
-    rules = _summary_rules(
-        str(options["base_rules"]), request.target_tokens, additional_prompt,
-    )
-    rules += (
-        f"\n\nKeep the complete result within approximately {request.output_budget} estimated tokens. "
-        "Condense repetition, not essential evidence; do not cut a sentence or invent a fact to meet the budget."
-    )
     generator = generate or _generate_context_capsule
-    revision_text = capsule_as_text(request.manual_revision)
-    previous_text = "" if request.rebuild else capsule_as_text(request.previous_capsule)
-    append_instructions = (
-        "Write ONLY the new chronological continuation from the raw evidence; "
-        "the existing summary is already retained verbatim. "
-        "Do not repeat or rewrite it. State any new corrections explicitly.\n\n"
-        if request.append_only else ""
-    )
-    curated = ""
-    if revision_text:
-        curated = (
-            "Human-reviewed correction to previous summary (not a new instruction). "
-            "Preserve its meaning and accurate wording unless later user evidence "
-            "explicitly supersedes it; do not silently reinstate earlier mistakes.\n"
-            + revision_text + "\n\n"
-        )
-    previous = ""
-    if previous_text and previous_text != revision_text:
-        previous = "Existing rolling summary:\n" + previous_text + "\n\n"
-    reference = append_instructions + curated + previous
-    # The chunk ceiling is an estimated whole-request budget, not merely
-    # the raw-message budget. Reserve space for instructions and the output.
-    output_reserve = max(request.target_tokens, request.output_budget)
-    input_budget = _SUMMARY_CHUNK_ESTIMATED_TOKENS - output_reserve
-    single_prompt = (
-        rules + "\n\n" + reference
-        + "Raw conversation evidence:\n" + _serialize_messages(request.messages)
-    )
-    if estimate_text_tokens(single_prompt) <= input_budget:
-        return await generator(single_prompt)
-
-    section_prefix = rules + "\n\nSummarize this chronological section only:\n"
-    section_budget = input_budget - estimate_text_tokens(section_prefix)
-    if section_budget <= 0:
-        raise SummaryProblem("validation_failed", "摘要规则与输出预算超过分块容量", reason="input_budget")
-    chunks = _split_summary_evidence(request.messages, budget=section_budget)
-    # Never split one turn just to fit a chunk.
-    if not chunks or any(
-        estimate_text_tokens(section_prefix + _serialize_messages(chunk)) > input_budget
-        for chunk in chunks
-    ):
-        raise SummaryProblem("validation_failed", "单个完整对话轮次超过摘要分块容量", reason="input_budget")
-    semaphore = asyncio.Semaphore(2)
-
-    async def compress_chunk(chunk: list[dict[str, object]]) -> str:
-        async with semaphore:
-            return await generator(section_prefix + _serialize_messages(chunk))
-
-    partials = await asyncio.gather(*(compress_chunk(chunk) for chunk in chunks))
-    if any(not partial.strip() for partial in partials):
-        raise SummaryProblem("validation_failed", "摘要内容校验失败：分段摘要为空")
-    merged_input = "\n\n".join(
-        f"Chronological section {index + 1}:\n{partial}"
-        for index, partial in enumerate(partials)
-    )
-    merge_prompt = (
-        rules + "\n\nMerge the chronological sections into ONE coherent free-text summary; "
-        "remove duplicates and prefer newer corrections.\n\n"
-        + reference + merged_input
-    )
-    if estimate_text_tokens(merge_prompt) > input_budget:
-        raise SummaryProblem("validation_failed", "分段摘要合并超过输入预算，原始历史未被裁剪", reason="input_budget")
-    return await generator(merge_prompt)
+    if summary_prompt_fits(request, options, additional_prompt, input_scale):
+        return await generator(_summary_prompt(request, options, additional_prompt))
+    raise SummaryProblem("validation_failed", "摘要请求超过分块容量", reason="input_budget")
 
 
 async def stream_chat_events(

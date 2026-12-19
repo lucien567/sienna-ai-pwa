@@ -1234,11 +1234,11 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             model_input = await prepare_chat_prompt(body)
             prompt = serialize_model_input(model_input)
 
-        self.assertEqual(len(summary_requests), 1)
+        self.assertGreater(len(summary_requests), 1)
         summary_input = json.dumps(
             {
                 "capsule": summary_requests[0].previous_capsule,
-                "messages": summary_requests[0].messages,
+                "messages": [row for request in summary_requests for row in request.messages],
             },
             ensure_ascii=False,
         )
@@ -1251,7 +1251,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("weather secret", prompt)
         self.assertEqual(prompt.count(str(messages[-1]["text"])), 1)
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
-        self.assertEqual(saved_state["covered_through_message_id"], summary_requests[0].proposed_covered_through_message_id)
+        self.assertEqual(saved_state["covered_through_message_id"], summary_requests[-1].proposed_covered_through_message_id)
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
 
     async def test_memory_library_filters_and_manages_without_touching_sources(self):
@@ -1452,7 +1452,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="一段摘要")):
             result = await compress_conversation_summary("main")
         self.assertTrue(result["changed"])
-        self.assertEqual(result["text"], "一段摘要")
+        self.assertEqual(result["text"], "\n\n".join(["一段摘要"] * 3))
         self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
         edited = await edit_conversation_summary(
             "main", SummaryContentEdit(updated_at=result["updated_at"], text="人工修订"),
@@ -1522,7 +1522,9 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(diagnostics[0]["summary_status"], "save_failed")
         self.assertEqual(diagnostics[0]["projection_mode"], "fallback")
-        self.assertIn("raw-1-", serialize_model_input(model_input))
+        self.assertNotIn("raw-1-", serialize_model_input(model_input))
+        self.assertTrue(diagnostics[0]["history_notice"])
+        self.assertEqual(len(self.storage.history("main", 0, 100)), 25)
         self.assertFalse(self.storage.get_conversation("main")["context_state"])
         from server.main import get_conversation_summary
 
@@ -1552,15 +1554,15 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(request.rebuild)
             self.assertIsNone(request.previous_capsule)
             self.assertIsNone(request.manual_revision)
-            self.assertEqual(request.proposed_covered_through_message_id, covered_id)
+            self.assertLessEqual(request.proposed_covered_through_message_id, covered_id)
             self.assertTrue(request.messages)
-            self.assertEqual(request.messages[0]["id"], messages[0]["id"])
+            self.assertGreaterEqual(request.messages[0]["id"], messages[0]["id"])
             self.assertTrue(all(row["id"] <= covered_id for row in request.messages))
             return "我和 Sienna 讨论后确认了新的摘要规则。"
 
         with patch("server.main._summarize_for_conversation", new=fake_regeneration):
             preview = await regenerate_conversation_summary_preview("main")
-        self.assertEqual(len(observed), 1)
+        self.assertEqual([row["id"] for request in observed for row in request.messages], list(range(messages[0]["id"], covered_id+1)))
         self.assertEqual(preview["updated_at"], existing["updated_at"])
         self.assertIn("我和 Sienna", preview["text"])
         self.assertEqual(self.storage.get_conversation("main")["context_state"], original_state)
@@ -1577,13 +1579,46 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             )
         self.assertEqual(outdated.exception.status_code, 409)
 
+    async def test_regeneration_preview_reuses_saved_segments_after_failure(self):
+        from server.main import compress_conversation_summary, regenerate_conversation_summary_preview, edit_conversation_summary, SummaryContentEdit
+        self.save_long_history()
+        with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="原摘要")):
+            existing = await compress_conversation_summary("main")
+        original = self.storage.get_conversation("main")["context_state"]
+        first_calls = []
+        async def fail_second(request, *_args):
+            first_calls.append(request)
+            if len(first_calls) > 1:
+                raise TimeoutError("late")
+            return "第一段预览"
+        with patch("server.main._summarize_for_conversation", new=fail_second):
+            with self.assertRaises(HTTPException) as failed:
+                await regenerate_conversation_summary_preview("main")
+        self.assertEqual(failed.exception.status_code, 502)
+        self.assertEqual(self.storage.get_conversation("main")["context_state"], original)
+        staged = self.storage.load_summary_preview("main", original)
+        self.assertEqual(len(staged["state"]["segments"]), 1)
+        resumed_ids = []
+        async def resume(request, *_args):
+            resumed_ids.extend(row["id"] for row in request.messages)
+            return "后续预览"
+        with patch("server.main._summarize_for_conversation", new=resume):
+            preview = await regenerate_conversation_summary_preview("main")
+        self.assertEqual(resumed_ids[0], first_calls[0].proposed_covered_through_message_id + 1)
+        self.assertEqual(resumed_ids[-1], existing["covered_through_message_id"])
+        self.assertEqual(self.storage.get_conversation("main")["context_state"], original)
+        await edit_conversation_summary("main", SummaryContentEdit(updated_at=preview["updated_at"], text=preview["text"]))
+        stored = json.loads(self.storage.get_conversation("main")["context_state"])
+        self.assertGreater(len(stored["segments"]), 1)
+        self.assertEqual(stored["segments"][0]["capsule"], {"text": "第一段预览"})
+
     async def test_saved_long_summary_can_be_edited_without_growing(self):
         from server.main import SummaryContentEdit, edit_conversation_summary
 
         self.storage.bind_conversation("main", "codex", "codex")
         first = self.storage.save_message("main", "sienna", "codex", "user", "原文", [])
         self.storage.save_message("main", "sienna", "codex", "user", "当前消息", [])
-        long_text = "界" * 13_000
+        long_text = "界" * 26_000
         self.storage.save_context_state("main", {
             "version": 2, "capsule": {"text": long_text},
             "covered_through_message_id": first["id"], "rotations_since_rebuild": 0,
@@ -1627,7 +1662,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         with patch("server.main._summarize_for_conversation", new=AsyncMock(return_value="原摘要")):
             await compress_conversation_summary("main")
         original = self.storage.get_conversation("main")["context_state"]
-        summarize = AsyncMock(side_effect=["凭空引用【消息#999999】", "界" * 6_603])
+        summarize = AsyncMock(side_effect=["凭空引用【消息#999999】", "界" * 12_003])
         with patch("server.main._summarize_for_conversation", new=summarize):
             with self.assertRaises(HTTPException) as invalid:
                 await regenerate_conversation_summary_preview("main")
@@ -1721,7 +1756,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
                 ],
                 "bridge": "",
             },
-            "covered_through_message_id": messages[4]["id"],
+            "covered_through_message_id": messages[3]["id"],
             "rotations_since_rebuild": 1,
             "updated_at": "2026-09-30T10:00:00Z",
         }
@@ -1741,11 +1776,12 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
 
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         raw_ids = [int(item["id"]) for item in model_input.history]
-        self.assertEqual(saved_state, existing_state)
+        self.assertEqual(saved_state["segments"][0]["capsule"], existing_state["capsule"])
+        self.assertEqual(saved_state["covered_through_message_id"], existing_state["covered_through_message_id"])
         self.assertTrue(raw_ids)
-        self.assertTrue(all(message_id > messages[4]["id"] for message_id in raw_ids))
+        self.assertTrue(all(message_id > messages[3]["id"] for message_id in raw_ids))
         self.assertEqual(prompt.count(str(messages[-1]["text"])), 1)
-        for covered in messages[:5]:
+        for covered in messages[:4]:
             self.assertNotIn(str(covered["text"]), prompt)
 
 

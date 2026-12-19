@@ -530,7 +530,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ? (message.meta?.presentation?.inside || []).map(letter => mind.insideCard(letter, { chat: true }))
     : [];
   const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
-  content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
+  const historyNotice = message.meta?.presentation?.history_notice ? document.createElement("div") : null;
+  if (historyNotice) {
+    historyNotice.className = "message-usage-line";
+    historyNotice.textContent = message.meta.presentation.history_notice;
+  }
+  content.replaceChildren(...inside, ...bubbles, ...(historyNotice ? [historyNotice] : []), ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

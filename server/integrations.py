@@ -1954,6 +1954,21 @@ class LocalExecutor:
                         if not complete:
                             raise ProviderError("梦境模型未正常结束")
                     attempt.response()
+                    if (summary_request and self.storage is not None and not request_body.get("tools")
+                            and (not model or model == config["model"])):
+                        # This isolated request has only the summary prompt and
+                        # its fixed system instruction. Never learn from chat,
+                        # tools, memories or CLI sessions with hidden context.
+                        from server.context_projection import estimate_text_tokens
+                        parts = [item.get("content") for item in request_body["messages"]]
+                        if anthropic:
+                            parts.append(request_body.get("system"))
+                        if all(isinstance(part, str) for part in parts):
+                            estimated = sum(estimate_text_tokens(part) for part in parts) + 8 * len(parts)
+                            try:
+                                self.storage.record_summary_input_sample(config["_attempt_route"], estimated, usage)
+                            except Exception:
+                                _LOG.warning("Could not record summary input estimate", exc_info=True)
                     completed_request = request_body
                     return response
                 finally:
