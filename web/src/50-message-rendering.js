@@ -434,7 +434,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
-    renderMarkdown(bubble, segment.text);
+    if (isBridge) renderMarkdown(bubble, segment.text);
+    else renderChatMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {

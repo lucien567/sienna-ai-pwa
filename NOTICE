@@ -21,3 +21,10 @@ Source files: src/engines/provider-runtime/requestShared/messages.ts,
 providerRuntimeUsage.ts, and providerRuntimeContextStability.test.ts (the latter
 two under src/engines/provider-runtime/). The Python adaptation uses Home's
 message model and provider counters. See LICENSE.
+
+The chat Markdown renderer bundles Markdown-it, Highlight.js, and
+markdown-it-task-lists. Their versions and licenses, including bundled
+dependencies, are in web/vendor/chat-markdown/LICENSES.txt.
+Chat layout takes design references from NextChat and GitHub Markdown CSS:
+https://github.com/ChatGPTNextWeb/NextChat
+https://github.com/sindresorhus/github-markdown-css

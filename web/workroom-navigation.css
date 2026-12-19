@@ -20,7 +20,7 @@ html[data-workroom-motion]::view-transition-new(root) {
 }
 html[data-workroom-motion]::view-transition,
 html[data-workroom-arrival] #startup {
-  background: #f9f0e6;
+  background: #FAF8F4;
 }
 html[data-workroom-motion]::view-transition-old(root),
 html[data-workroom-motion]::view-transition-new(root) {
