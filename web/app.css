@@ -3473,8 +3473,6 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
   #homeView .sl-musicbox[data-playing=true] .sl-crank{animation:sl-box-turn 2s linear infinite}
   @keyframes sl-box-sway{0%,100%{transform:rotate(-6deg)}50%{transform:rotate(6deg)}}@keyframes sl-box-turn{to{transform:rotate(360deg)}}
   @media(prefers-reduced-motion:reduce){#homeView .sl-musicbox *{animation:none!important}}
-@media(max-height:480px) and (orientation:landscape) {
-  #homeView .sl-musicbox { grid-row:1/4; width:min(30vw,48dvh); }
 
 /* Core garden styles from design/mind/garden-preview.html. */
 .garden{background:#f5f4ec;color:#627364;font-family:system-ui,"Noto Sans SC",sans-serif;max-width:520px;margin:auto;padding:18px 14px 32px;display:grid;gap:18px}
@@ -3507,6 +3505,13 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .garden-archive{background:#ebe5d8;border-radius:15px;padding:13px;color:#88785e}.garden-archive summary{list-style:none;display:flex;align-items:center;gap:12px}.garden-archive svg{width:53px;flex:none}.garden-archive .archive-entry{white-space:pre-wrap;overflow-wrap:anywhere;padding:12px 4px;line-height:1.7;border-top:1px solid #d8cebb}
 .garden-footer{text-align:center;display:grid;gap:7px;padding:8px 0;color:#82917e}.garden-empty{padding:18px;text-align:center;background:#fafaf1;border-radius:12px;color:#788b75}
 
+.garden-pages { display:flex; justify-content:center; align-items:center; gap:12px; }
+.garden-pages:empty { display:none; }
+.garden-pages button { min-height:40px; padding:6px 12px; border-radius:10px; background:#f8f7ef; }
+
+@media(max-height:480px) and (orientation:landscape) {
+  #homeView .sl-musicbox { grid-row:1/4; width:min(30vw,48dvh); }
+}
 
 .mind-library-month { display:grid; gap:11px; }
 .mind-library-month > h3 { margin:8px 0 0; font-size:.9rem; }
@@ -3522,10 +3527,6 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 #messages .markdown-table-wrap { width:100%; overscroll-behavior-inline:contain; }
 #messages .markdown-code-block { overscroll-behavior-inline:contain; }
-
-.garden-pages { display:flex; justify-content:center; align-items:center; gap:12px; }
-.garden-pages:empty { display:none; }
-.garden-pages button { min-height:40px; padding:6px 12px; border-radius:10px; background:#f8f7ef; }
 
 #mindArchiveTabs {
   transition:opacity .2s ease, transform .2s ease, visibility .2s;
@@ -3637,4 +3638,5 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 }
 #messages .chat-markdown :is(.hljs-title,.hljs-attr,.hljs-built_in) {
   color:color-mix(in srgb,var(--home-ink) 35%,#335d87);
+}
 }
