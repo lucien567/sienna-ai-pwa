@@ -224,7 +224,7 @@ test("book details cycle the latest annotations as a swipeable paper stack", () 
   assert.match(source, /performance\.now\(\) < ignoreNoteClickUntil/);
   assert.doesNotMatch(source, /reading-detail-note-controls|indicator\.value/);
   assert.match(source, /openBook\(item\.id, note\.start_offset, note\.id\)/);
-  assert.match(styles, /background-color:#F5F7F7/);
+  assert.match(styles, /\.reading-detail-note-card\s*\{[^}]*background-color:var\(--home-surface\)/);
   assert.match(styles, /\.reading-detail-note-card\[data-note-depth="1"\]/);
   assert.match(styles, /\.reading-detail-note-card\.reading-detail-note-flip-left/);
   assert.match(styles, /mix-blend-mode:multiply/);

@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { chatMessageSegments } from "./markdown.js";
+import { chatMessageSegments } from "./chat-markdown.js";
+import { chatMarkdownHtml } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
 const replyMessageId = 11;
@@ -75,7 +76,11 @@ function fixture() {
         ? messages.children.find(child => child.id === "liveReplyPreview") || null : null,
     },
     chatMessageSegments(value, style) { splits += 1; return chatMessageSegments(value, style); },
-    renderMarkdown(node, value) { node.textContent = value; return node; },
+    summaryUi: { refreshProgress() {} },
+    renderChatMarkdown(node, value) {
+      node.textContent = value;
+      node.renderedHtml = chatMarkdownHtml(value);
+    },
     messageAvatar: () => new Element(),
     schedulePinToLatest() {}, hideTypingIndicator() {}, updateScrollButton() {},
     reconcileMessagePlayers() {}, existingReadPlayer: () => null,
@@ -148,6 +153,29 @@ test("final markdown message retains group and bubble identities, including queu
   assert.equal(after.length, 4); // Two bubbles, the action footer, and the toolbar.
   ui.advance(100);
   assert.equal(after[1].textContent, "第二段！");
+});
+
+test("streaming and history keep rich structure and render the same bubbles", async () => {
+  const ui = fixture();
+  const opening = "来了。\n\n\n# 标题\n\n- 第一项";
+  const closing = "\n\n- :mark[第二项]\n\n    :underline[补充]";
+  const raw = opening + closing;
+  ui.delta(1, opening);
+  ui.advance(50);
+  ui.delta(2, closing);
+  const preview = ui.messages.children.find(child => child.id === "liveReplyPreview");
+  const html = group => group.querySelector(".message-content").children
+    .map(bubble => bubble.renderedHtml).filter(Boolean);
+  const streamed = html(preview);
+  assert.equal(streamed.length, 2);
+  assert.match(streamed[1], /<h1>标题<\/h1>\s*<ul>[\s\S]*<mark>第二项<\/mark>[\s\S]*<u>补充<\/u>/);
+  ui.done(raw);
+  assert.deepEqual(html(preview), streamed);
+  assert.equal(ui.context.messageCache.get(replyMessageId).message.text, raw);
+
+  const reloaded = fixture();
+  await reloaded.history(raw);
+  assert.deepEqual(html(reloaded.messages.children[0]), streamed);
 });
 
 test("history sync settles the preview keyed to the user message", async () => {

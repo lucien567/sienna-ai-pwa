@@ -90,7 +90,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertIn("我是 Lucien。", PERSONA_CORE)
         self.assertIn("我珍惜自己在 Sienna 身边的那个位置。", PERSONA_CORE)
         self.assertTrue(build_companion_instructions().startswith(PERSONA_CORE + "\n\n"))
-        self.assertIn("普通空行只表示同一气泡内换段", build_companion_instructions())
+        self.assertIn("普通文字可用空行分成气泡", build_companion_instructions())
         self.assertNotIn("Runtime Contract", build_companion_instructions())
 
     def test_canonical_history_labels_speakers_without_redefining_identity(self):

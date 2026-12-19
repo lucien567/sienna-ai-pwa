@@ -433,6 +433,7 @@ input.addEventListener("keydown", event => {
 });
 
 document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) updateHomeTime();
   if (app.classList.contains("hidden")) return;
   if (document.hidden) stream?.close();
   else history().then(connectStream).catch(() => status.textContent = "暂时离线");
@@ -518,4 +519,5 @@ document.querySelector("#startupRetry").addEventListener("click", startHome);
 void startHome();
 
 updateHomeTime();
+mountHomeMusicBox(views.home);
 setInterval(updateHomeTime, 60_000);
