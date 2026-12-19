@@ -9,9 +9,9 @@ from pathlib import Path
 from unittest.mock import patch
 from urllib.error import URLError
 
-from server.context_projection import estimate_text_tokens
+from server.context_projection import estimate_text_tokens, summary_segment, summary_state
 from server.memory_observability import MemoryObservability
-from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall
+from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, deduplicate_recall_candidates
 from server.model_input import context_items, serialize_reference_context
 from server.reading import ReadingLibrary
 from server.space_context import SpaceContinuity
@@ -145,6 +145,48 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         selected, = [item for item in projection.native_memory_items if item["selection_status"] == "selected"]
         self.assertEqual(selected["source_id"], str(record["id"]))
         self.assertEqual(json.loads(selected["injected_text"])["source_message_ids"], [recent["id"], cross["id"]])
+
+    async def test_joint_dedup_uses_loaded_summary_and_recent_messages(self):
+        self.storage.bind_conversation("main", "lucien", "codex")
+        old = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章曾经放在窗边。", [])
+        answer = self.storage.save_message("main", "lucien", "codex", "assistant", "青铜印章保存得很好。", [],
+                                           reply_to_message_id=old["id"])
+        self.storage.save_context_state("main", summary_state([
+            summary_segment(old["id"], answer["id"], {"text": old["text"]}),
+        ]))
+        recent = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章今天移到了书桌。", [])
+        fresh = self.storage.save_message("main", "lucien", "codex", "assistant", "青铜印章的纹样是莲花。", [],
+                                          reply_to_message_id=recent["id"])
+        duplicate_ids = [self.storage.create_memory(row["text"], source_message_id=row["id"])["id"]
+                         for row in (old, recent, fresh)]
+        independent = self.storage.create_memory(fresh["text"] + "我因此想起故乡。", source_message_id=fresh["id"])
+        feeling = self.storage.create_memory(recent["text"], source_message_id=recent["id"],
+                                             metadata={"memory_type": "feel", "mood": "calm", "intensity": .5})
+        omitted = self.storage.create_memory(answer["text"], source_message_id=answer["id"])
+        current = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章", [])
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path), memory_recall=MemoryRecall(self.storage))
+        projection = await continuity.prepare_context(
+            "main", current["id"], {}, normalize_messages=lambda _c, _id, rows: rows, summarize=None,
+        )
+        selected = {int(item["source_id"]): json.loads(item["injected_text"])["content"]
+                    for item in projection.native_memory_items if item["selection_status"] == "selected"}
+        self.assertEqual(selected, {row["id"]: row["content"] for row in (independent, feeling, omitted)})
+        for memory_id in duplicate_ids:
+            self.assertIsNotNone(self.continuity.read_memory(memory_id))
+
+    def test_joint_dedup_preserves_independent_source_type_and_details(self):
+        def candidate(id, content, sources, **metadata):
+            return {"id": id, "content": content, "source_message_ids": sources,
+                    "kind": "experience", "memory_type": "memory", **metadata}
+
+        base = "青铜印章的纹样是一朵莲花，边缘还刻有日期，印章一直放在北岸灯塔旁的木盒里。"
+        rows = [candidate(1, base, [1]), candidate(2, base, [1]),
+                candidate(3, base + "我由此理解了那次约定。", [1]),
+                candidate(4, base, [2]), candidate(5, base.replace("莲花", "梅花"), [1]),
+                candidate(6, base, [1], memory_type="feel")]
+        self.assertEqual([row["id"] for row in deduplicate_recall_candidates(rows)], [3, 4, 5, 6])
+        self.assertEqual([row["id"] for row in deduplicate_recall_candidates([rows[0]], summary_text=base,
+                                                                           summary_ids=[2])], [1])
 
     async def test_autonomous_reading_recall_uses_excerpt_and_recent_dialogue(self):
         conversation = "reading-autonomous"

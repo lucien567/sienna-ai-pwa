@@ -50,6 +50,7 @@ class ProjectionResult:
     summary_detail: str = ""
     history_notice: str = ""
     covered_through_message_id: int | None = None
+    loaded_summary_range: tuple[int, int] | None = None
 
 
 class SummaryProblem(Exception):
@@ -384,7 +385,8 @@ def fallback_context(
         notice = "本轮历史超过摘要或原文容量预算，较早的部分历史未加载；原始聊天及已保存摘要仍保留。"
         detail = "\n".join(filter(None, (detail, notice)))
     return ProjectionResult(joined_capsule(selected), tail, state_to_persist, "fallback", status, detail,
-                            notice, covered or None)
+                            notice, covered or None,
+                            (selected[0]["start_message_id"], selected[-1]["end_message_id"]) if selected else None)
 
 
 def background_context(
@@ -396,14 +398,16 @@ def background_context(
     covered = state["covered_through_message_id"] if state else 0
     tail = [row for row in messages if row["id"] > covered]
     capsule = state["capsule"] if state else None
+    loaded_range = (messages[0]["id"], covered) if capsule and messages else None
     budget = int(normalize_summary_settings(settings)["recent_tokens"])
     if _messages_tokens(tail) <= budget:
-        return ProjectionResult(capsule, tail, None, "fallback")
+        return ProjectionResult(capsule, tail, None, "fallback", loaded_summary_range=loaded_range)
     length = _tail_length(conversation_units(tail), budget)
     if length >= len(tail):
-        return ProjectionResult(capsule, tail, None, "fallback")
+        return ProjectionResult(capsule, tail, None, "fallback", loaded_summary_range=loaded_range)
     return ProjectionResult(capsule, tail[-length:], None, "fallback", "not_needed",
-                            "本轮未加载较早的未摘要原文；可见原文为当前会话的近期部分。")
+                            "本轮未加载较早的未摘要原文；可见原文为当前会话的近期部分。",
+                            loaded_summary_range=loaded_range)
 
 
 async def generate_summary(
@@ -539,14 +543,14 @@ async def project_context(
         if not enabled:
             result = fallback_context(messages, current_state, "disabled", settings=options, state_to_persist=saved_state)
             return ProjectionResult(result.capsule, result.tail, saved_state, "fallback" if result.history_notice else "plain",
-                                    "disabled", result.summary_detail, result.history_notice, result.covered_through_message_id)
+                                    "disabled", result.summary_detail, result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
         if not repair_needed and estimate_text_tokens(capsule_as_text(joined_capsule(segments))) > capacity:
             await compact(pending)
         if not (force or pending or summary_working_tokens(uncovered) >= options["trigger_tokens"]):
             result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
             return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
                                     "generated" if saved_state else "not_needed", result.summary_detail,
-                                    result.history_notice, result.covered_through_message_id)
+                                    result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
         tail = messages[-_tail_length(units, options["recent_tokens"]):]
         if repair_needed:
             segments = safe_segments
@@ -571,4 +575,4 @@ async def project_context(
     result = fallback_context(messages, current_state, settings=options, state_to_persist=saved_state)
     return ProjectionResult(result.capsule, result.tail, saved_state, "incremental" if saved_state else "plain",
                             "generated" if saved_state else "not_needed", result.summary_detail,
-                            result.history_notice, result.covered_through_message_id)
+                            result.history_notice, result.covered_through_message_id, result.loaded_summary_range)
