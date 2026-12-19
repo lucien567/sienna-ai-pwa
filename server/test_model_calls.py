@@ -259,6 +259,25 @@ class ModelCallsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["id"] for row in organizer._batch("c", completed_after=resumed)[0]], [fresh])
         self.assertEqual([row["id"] for row in organizer._batch("c")[0]], [old, fresh])
 
+    async def test_isolated_summary_usage_calibrates_model_without_charging_cache_twice(self):
+        from unittest.mock import AsyncMock
+        from server.integrations import LocalExecutor
+
+        send = AsyncMock(return_value={"choices": [{"message": {"content": "摘要"}}], "model": "model-a",
+            "usage": {"prompt_tokens": 2000, "completion_tokens": 100, "total_tokens": 2100,
+                      "prompt_tokens_details": {"cached_tokens": 200, "cache_creation_tokens": 1500}}})
+        executor = LocalExecutor(self.storage, self.storage.path.with_suffix(".json"), {
+            "openai_compatible": {"model": "model-a", "base_url": "https://example.invalid", "api_key": "fake"},
+        }, request=send)
+        route = executor.resolve_route("openai_compatible").public()
+        with call_scope("summary_auto", "c"):
+            for _ in range(3):
+                await executor.execute({"provider_id": "openai_compatible", "text": "界" * 1500, "_summary_only": True})
+        self.assertEqual(send.await_count, 3)
+        self.assertGreater(self.storage.summary_input_scale(route), 1.2)
+        self.assertLess(self.storage.summary_input_scale(route), 1.4)
+        self.assertEqual(self.storage.summary_input_scale(dict(route, model="other")), 1.0)
+
     async def test_failed_stream_keeps_reported_usage_and_the_actual_model(self):
         from io import BytesIO
         from unittest.mock import patch

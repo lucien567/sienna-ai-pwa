@@ -222,8 +222,9 @@ class ChatStorageTest(unittest.TestCase):
         self.storage.save_message("main", "lucien", "codex", "assistant", "旧回答", [], target["id"])
         self.storage.save_conversation_state("main", "thread-before-truncate", "codex", "codex")
         self.storage.save_context_state("main", {
-            "version": 1, "capsule": {"items": [], "bridge": "旧摘要"},
+            "version": 2, "capsule": {"text": "旧摘要"},
             "covered_through_message_id": target["id"],
+            "rotations_since_rebuild": 1, "updated_at": "2026-12-01T00:00:00Z",
         })
 
         self.storage.bind_conversation("other", "codex", "codex")
@@ -240,6 +241,26 @@ class ChatStorageTest(unittest.TestCase):
         self.assertEqual(conversation["codex_thread_id"], "")
         self.assertEqual(conversation["memory_loaded"], 0)
         self.assertIsNone(conversation["context_state"])
+
+    def test_history_truncation_preserves_only_unaffected_summary_segments(self):
+        from server.context_projection import summary_segment, summary_state, validated_summary_state
+        self.storage.bind_conversation("main", "codex", "codex")
+        rows = [self.storage.save_message("main", "sienna" if i % 2 == 0 else "lucien", "codex",
+                                          "user" if i % 2 == 0 else "assistant", str(i), []) for i in range(7)]
+        segments = [summary_segment(rows[i]["id"], rows[i+1]["id"], {"text": str(i)}) for i in (0,2,4)]
+        state = summary_state(segments)
+        self.assertTrue(self.storage.save_context_state_if_unchanged("main", "", state))
+        raw = self.storage.get_conversation("main")["context_state"]
+        self.assertNotIn("capsule", json.loads(raw))  # joined text is derived on read
+        self.storage.truncate_conversation_from("main", rows[-1]["id"], 0)
+        self.assertEqual(self.storage.get_conversation("main")["context_state"], raw)
+        self.storage.truncate_conversation_from("main", rows[2]["id"], 3)
+        retained = json.loads(self.storage.get_conversation("main")["context_state"])
+        self.assertEqual(retained["segments"], segments[:1])
+        replacement = self.storage.save_message("main", "sienna", "codex", "user", "replacement", [])
+        messages, stored = self.storage.load_projection_inputs("main", replacement["id"])
+        self.assertIsNotNone(validated_summary_state(messages, stored))
+        self.assertFalse(self.storage.save_context_state_if_unchanged("main", raw, state))
 
     def test_truncate_conversation_history_rejects_stale_confirmation(self):
         self.storage.bind_conversation("main", "codex", "codex")

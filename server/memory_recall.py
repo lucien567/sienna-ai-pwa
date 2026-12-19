@@ -194,9 +194,58 @@ def _reciprocal_ranks(scores: dict[int, float], tie_breakers: dict[int, tuple]) 
     return ranks
 
 
-def _same_hour_duplicate(left, right):
-    a, b = _date(left.get("created_at")), _date(right.get("created_at"))
-    return bool(a and b and abs((a-b).total_seconds()) < 3600 and near_duplicate(left["content"], right["content"]))
+def _content_units(text: str) -> tuple[str, ...]:
+    # Compare complete sentences/lines without altering the injected text.
+    return tuple(" ".join(part.split()) for part in re.split(r"(?<=[。！？!?])|\n+", text) if part.strip())
+
+
+def fully_repeated_text(text: str, reference: str) -> bool:
+    units, evidence = _content_units(text), _content_units(reference)
+    return bool(units) and any(evidence[i:i + len(units)] == units
+                               for i in range(len(evidence) - len(units) + 1))
+
+
+def _repeated_in_context(row, history: dict[int, str], summary: str, summary_ids: set[int]) -> bool:
+    # Feelings, dreams, knowledge and state records can add information even
+    # when their source wording is familiar.
+    if row.get("memory_type", "memory") != "memory" or row.get("kind") == "state":
+        return False
+    sources = set(row.get("source_message_ids") or ())
+    if not sources or not sources <= (history.keys() | summary_ids):
+        return False
+    evidence = "\n".join(history[source] for source in sorted(sources & history.keys()))
+    if sources & summary_ids:
+        evidence = "\n".join(filter(None, (summary, evidence)))
+    return fully_repeated_text(row["content"], evidence)
+
+
+def _repeated_memory(row, other) -> bool:
+    if any(row.get(key) != other.get(key) for key in ("memory_type", "kind", "mood", "intensity", "title")):
+        return False
+    sources = set(row.get("source_message_ids") or ())
+    other_sources = set(other.get("source_message_ids") or ())
+    if _content_units(row["content"]) == _content_units(other["content"]):
+        return sources <= other_sources
+    return (bool(sources) and sources <= other_sources
+            and near_duplicate(row["content"], other["content"])
+            and fully_repeated_text(row["content"], other["content"]))
+
+
+def deduplicate_recall_candidates(rows, *, loaded_history=None, summary_text="", summary_ids=()):
+    """Leave uncertain or independently valuable records in their existing rank order."""
+    history = loaded_history or {}
+    summary_ids = set(summary_ids)
+    candidates = []
+    for row in rows:
+        if _repeated_in_context(row, history, summary_text, summary_ids):
+            continue
+        if any(_repeated_memory(row, other) for other in candidates):
+            continue
+        # If a later candidate includes a previously seen record in full,
+        # prefer the complete record without discarding its extra information.
+        candidates = [other for other in candidates if not _repeated_memory(other, row)]
+        candidates.append(row)
+    return candidates
 
 
 
@@ -405,7 +454,8 @@ class MemoryRecall:
 
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
                      history_message_id=None, history_matches=None, history_excluded=(), preview=None,
-                     history_as_of=None, local_only=False) -> list[dict]:
+                     history_as_of=None, local_only=False, loaded_history=None,
+                     summary_text="", summary_ids=()) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
@@ -555,14 +605,11 @@ class MemoryRecall:
             relevance = max(lexical.get(memory_id, 0), semantic.get(memory_id, 0))
             ranking[memory_id] = fused * (.8 + .2 * relevance) * adjustments[memory_id]
 
-        candidates = []
-        for row in sorted(
-            (row for row in rows if row["id"] in ranking),
-            key=lambda row: (-ranking[row["id"]], row["content"], row["id"]),
-        ):
-            if any(other["content"] == row["content"] or _same_hour_duplicate(row, other) for other in candidates):
-                continue
-            candidates.append(row)
+        candidates = deduplicate_recall_candidates(
+            sorted((row for row in rows if row["id"] in ranking),
+                   key=lambda row: (-ranking[row["id"]], row["content"], row["id"])),
+            loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
+        )
 
         recalled = candidates
         rerank_scores = {}

@@ -3511,6 +3511,7 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 
 @media(max-height:480px) and (orientation:landscape) {
   #homeView .sl-musicbox { grid-row:1/4; width:min(30vw,48dvh); }
+}
 
 .mind-library-month { display:grid; gap:11px; }
 .mind-library-month > h3 { margin:8px 0 0; font-size:.9rem; }

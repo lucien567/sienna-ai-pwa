@@ -47,9 +47,12 @@ DEFAULT_SUMMARY_RULES = _CONTINUITY_SUMMARY_RULES + (
 
 DEFAULT_SUMMARY_SETTINGS = {
     "enabled": True,
-    "trigger_tokens": 40_000,
+    "trigger_tokens": 25_000,
     "recent_tokens": 12_000,
-    "target_tokens": 2_000,
+    "target_tokens": 3_000,
+    "capacity_tokens": 25_000,
+    "chunk_tokens": 25_000,
+    "output_safety_tokens": 12_000,
     "base_rules": DEFAULT_SUMMARY_RULES,
     "model_provider": "follow",
     "model": "",
@@ -73,14 +76,13 @@ def normalize_summary_settings(raw: object) -> dict[str, object]:
         ("trigger_tokens", 10_000, 200_000),
         ("recent_tokens", 1_000, 100_000),
         ("target_tokens", 500, 8_000),
+        ("capacity_tokens", 1_000, 200_000),
+        ("chunk_tokens", 5_000, 200_000),
+        ("output_safety_tokens", 1_000, 40_000),
     ):
         value = raw.get(key)
         if type(value) is int and lower <= value <= upper:
             result[key] = value
-    if result["trigger_tokens"] <= result["recent_tokens"] + result["target_tokens"]:
-        result["trigger_tokens"] = max(
-            40_000, int(result["recent_tokens"]) + int(result["target_tokens"]) + 1_000,
-        )
     rules = raw.get("base_rules")
     if isinstance(rules, str) and 1 <= len(rules.strip()) <= 8_000:
         # Only migrate exact former defaults; never overwrite customized prompts.

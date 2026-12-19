@@ -1232,6 +1232,7 @@ class LocalExecutor:
                 "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
                 "stream_enabled": self.chat.get("claude_stream_enabled") is True if provider == "claude_code_cli" else config.get("stream_enabled") is True,
+                **({"prefix_cache_enabled": config.get("prefix_cache_enabled", True)} if provider == "anthropic_compatible" else {}),
                 "memory_configured": False,
                 "active_profile_id": str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else "",
                 "profiles": [
@@ -1247,6 +1248,7 @@ class LocalExecutor:
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
+                        **({"prefix_cache_enabled": item.get("prefix_cache_enabled", True)} if provider == "anthropic_compatible" else {}),
                     }
                     for item in profiles if isinstance(item, dict)
                 ],
@@ -1264,6 +1266,8 @@ class LocalExecutor:
             "profile_id", "source_profile_id", "base_url", "api_key", "connection_name",
             "model", "display_name", "purpose", "model_kind", "vision_enabled", "stream_enabled",
         }
+        if provider == "anthropic_compatible":
+            allowed.add("prefix_cache_enabled")
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -1324,7 +1328,13 @@ class LocalExecutor:
         connection_id = str(selected.get("connection_id") or selected.get("id") or profile_id)
         updated["connection_id"] = connection_id
         connection_fields = ("base_url", "api_key", "connection_name")
-        if source_id and any(updated[field] != selected.get(field, "") for field in connection_fields):
+        if provider == "anthropic_compatible":
+            prefix_cache_enabled = settings.get("prefix_cache_enabled", previous.get("prefix_cache_enabled", True))
+            if not isinstance(prefix_cache_enabled, bool):
+                raise ProviderError("prefix_cache_enabled must be true or false")
+            updated["prefix_cache_enabled"] = prefix_cache_enabled
+            connection_fields += ("prefix_cache_enabled",)
+        if source_id and any(updated[field] != selected.get(field, True if field == "prefix_cache_enabled" else "") for field in connection_fields):
             raise ProviderError("添加模型时请沿用现有连接；可在连接设置中修改凭据与名称")
         saved = self.saved.get(provider, {})
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
@@ -1672,6 +1682,7 @@ class LocalExecutor:
         body: dict[str, object], anthropic: bool,
         on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
         observe_request=None,
+        has_cache_breakpoints: bool = False,
     ) -> dict[str, object] | None:
         """Offer local memory and the live Xinchao MCP tools through function calling."""
         local_catalog = (
@@ -1750,8 +1761,9 @@ class LocalExecutor:
                     )
                 response = await (observe_request(request_body, request) if observe_request else request())
             except HTTPError as error:
-                # Not every OpenAI-compatible endpoint implements function calling.
-                if step == 0 and error.code in {400, 422}:
+                # Keep the existing tool fallback for unmarked requests. A
+                # rejected cache request must not cause another model request.
+                if step == 0 and error.code in {400, 422} and not has_cache_breakpoints:
                     _LOG.warning(
                         "home_mcp_tools provider=%s outcome=provider_rejected status=%s",
                         "anthropic" if anthropic else "openai", error.code,
@@ -1846,6 +1858,7 @@ class LocalExecutor:
         )
         model_input = job.get("model_input")
         system = _system_prompt(job, for_api=True)
+        has_cache_breakpoints = False
         if isinstance(model_input, ModelInput):
             core = serialize_core_memory(model_input)
             core_messages = [{"role": "user", "content": core}] if core else []
@@ -1873,6 +1886,19 @@ class LocalExecutor:
                 })
             segments = {"core_memory": core_messages, "summary": summary_messages, "history": history,
                         "turn_context": turn_messages, "current_message": current_messages}
+            if anthropic and config.get("prefix_cache_enabled", True):
+                # Keep each stable message as a single text block, even when
+                # its breakpoint moves forward on the next conversation turn.
+                # Claude can then look back to earlier cached block boundaries.
+                for message in (*core_messages, *summary_messages, *history):
+                    message["content"] = [{"type": "text", "text": message["content"]}]
+                for part in (summary_messages, history):
+                    if part:
+                        part[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+                        has_cache_breakpoints = True
+                if not has_cache_breakpoints and core_messages:
+                    core_messages[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+                    has_cache_breakpoints = True
             messages = [*core_messages, *summary_messages, *history, *turn_messages, *current_messages]
         else:
             history = [
@@ -1954,6 +1980,21 @@ class LocalExecutor:
                         if not complete:
                             raise ProviderError("梦境模型未正常结束")
                     attempt.response()
+                    if (summary_request and self.storage is not None and not request_body.get("tools")
+                            and (not model or model == config["model"])):
+                        # This isolated request has only the summary prompt and
+                        # its fixed system instruction. Never learn from chat,
+                        # tools, memories or CLI sessions with hidden context.
+                        from server.context_projection import estimate_text_tokens
+                        parts = [item.get("content") for item in request_body["messages"]]
+                        if anthropic:
+                            parts.append(request_body.get("system"))
+                        if all(isinstance(part, str) for part in parts):
+                            estimated = sum(estimate_text_tokens(part) for part in parts) + 8 * len(parts)
+                            try:
+                                self.storage.record_summary_input_sample(config["_attempt_route"], estimated, usage)
+                            except Exception:
+                                _LOG.warning("Could not record summary input estimate", exc_info=True)
                     completed_request = request_body
                     return response
                 finally:
@@ -1980,6 +2021,7 @@ class LocalExecutor:
                 allow_local_memory=job.get("_allow_local_memory", True),
                 current_message_id=job.get("current_message_id"),
                 observe_request=observe_request,
+                has_cache_breakpoints=has_cache_breakpoints,
             )
         except HTTPError as error:
             raise _http_error(error, provider) from error

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "17154976023437311038";
-import { createSummaryUi } from "./summary-ui.js?v=17154976023437311038";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17154976023437311038";
-import { renderMarkdown } from "./markdown.js?v=17154976023437311038";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=17154976023437311038";
-import { createReadingRoom } from "./reading.js?v=17154976023437311038";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17154976023437311038";
-import { createVoiceSettings } from "./voice-settings.js?v=17154976023437311038";
-import { installSelectSheet } from "./select-sheet.js?v=17154976023437311038";
+const FRONTEND_BUILD = "4410562950929955210";
+import { createSummaryUi } from "./summary-ui.js?v=4410562950929955210";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4410562950929955210";
+import { renderMarkdown } from "./markdown.js?v=4410562950929955210";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=4410562950929955210";
+import { createReadingRoom } from "./reading.js?v=4410562950929955210";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4410562950929955210";
+import { createVoiceSettings } from "./voice-settings.js?v=4410562950929955210";
+import { installSelectSheet } from "./select-sheet.js?v=4410562950929955210";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17154976023437311038";
+import { createMindUI } from "./mind-ui.js?v=4410562950929955210";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -3467,6 +3467,8 @@ function selectSharedModelConnection(value) {
   baseUrl.readOnly = Boolean(shared);
   document.querySelector("#apiConnectionName").value = shared?.profile.connection_name || "";
   document.querySelector("#apiConnectionFields").classList.toggle("hidden", Boolean(shared));
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  document.querySelector("#apiPrefixCacheEnabled").checked = shared?.profile.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(shared));
   document.querySelector("#modelConnectionInfo").textContent = shared ? modelConnectionLabel(shared.config, shared.profile) : "";
   document.querySelector("#saveSettings").textContent = shared ? "保存新模型" : "保存连接和模型";
@@ -3497,6 +3499,8 @@ function showProfileFields() {
   apiKey.disabled = false;
   document.querySelector("#apiConnectionFields").open = !profile;
   document.querySelector("#apiConnectionFields").classList.remove("hidden");
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  document.querySelector("#apiPrefixCacheEnabled").checked = profile?.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(profile) || !isExternalProvider(settingsProvider.value));
   document.querySelector("#modelEditTitle").textContent = profile ? `编辑模型 · ${profile.display_name || profile.model}`
     : isExternalProvider(settingsProvider.value) ? "新建 API 连接" : "本机接入设置";
@@ -4761,6 +4765,9 @@ async function saveModelSettings(connectionOnly = false) {
         base_url: document.querySelector("#baseUrl").value,
         api_key: apiKey.value,
       });
+      if (settingsProvider.value === "anthropic_compatible") {
+        body.prefix_cache_enabled = document.querySelector("#apiPrefixCacheEnabled").checked;
+      }
     }
     if (!connectionOnly) {
       Object.assign(body, {
@@ -6197,7 +6204,12 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ? (message.meta?.presentation?.inside || []).map(letter => mind.insideCard(letter, { chat: true }))
     : [];
   const actionFooter = message.from === "ai" && message.kind === "reply" && (message.meta?.reply_status || "succeeded") === "succeeded" ? [mind.actionFooter(message)] : [];
-  content.replaceChildren(...inside, ...bubbles, ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
+  const historyNotice = message.meta?.presentation?.history_notice ? document.createElement("div") : null;
+  if (historyNotice) {
+    historyNotice.className = "message-usage-line";
+    historyNotice.textContent = message.meta.presentation.history_notice;
+  }
+  content.replaceChildren(...inside, ...bubbles, ...(historyNotice ? [historyNotice] : []), ...presentation, ...(extraBubble ? [extraBubble] : []), ...actionFooter, ...(usageLine ? [usageLine] : []), tools);
   if (!livePreview) {
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);

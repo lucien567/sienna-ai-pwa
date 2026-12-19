@@ -1,4 +1,4 @@
-// Summary presentation only; the existing summary APIs and persistence remain unchanged.
+// Conversation summary settings and presentation.
 import { renderMarkdown } from "./markdown.js?v=5";
 export function createSummaryUi({ api, entryButton, dialog, getConversationId, getReadingConversationId, chatEntry, ring, notify = () => {} }) {
   const el = id => dialog.querySelector("#" + id);
@@ -142,6 +142,9 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     el("summaryTriggerTokens").value = settings.trigger_tokens;
     el("summaryRecentTokens").value = settings.recent_tokens;
     el("summaryTargetTokens").value = settings.target_tokens;
+    el("summaryCapacityTokens").value = settings.capacity_tokens;
+    el("summaryChunkTokens").value = settings.chunk_tokens;
+    el("summarySafetyTokens").value = settings.output_safety_tokens;
     el("summaryBaseRules").value = settings.base_rules;
   }
   async function loadGlobal() {
@@ -381,12 +384,11 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       trigger_tokens: Number(el("summaryTriggerTokens").value),
       recent_tokens: Number(el("summaryRecentTokens").value),
       target_tokens: Number(el("summaryTargetTokens").value),
+      capacity_tokens: Number(el("summaryCapacityTokens").value),
+      chunk_tokens: Number(el("summaryChunkTokens").value),
+      output_safety_tokens: Number(el("summarySafetyTokens").value),
       base_rules: el("summaryBaseRules").value.trim(),
     };
-    if (next.trigger_tokens <= next.recent_tokens + next.target_tokens) {
-      globalNotice.textContent = "触发阈值要大于最近原文与摘要目标长度之和。";
-      return;
-    }
     el("summaryGlobalSave").disabled = true;
     globalNotice.textContent = "正在保存…";
     try {

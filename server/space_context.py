@@ -12,10 +12,11 @@ import sqlite3
 from time import monotonic
 
 from server.context_projection import (
-    SummaryRequest, background_context, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
+    SummaryProblem, SummaryRequest, background_context, encode_summary_state, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
 )
 from server.model_input import ModelInput, build_model_input, serialize_model_input
-from server.memory_recall import recall_diagnostic, recall_settings
+from server.memory_recall import fully_repeated_text, recall_diagnostic, recall_settings
+from server.memory_tags import near_duplicate
 from server import history_search
 
 from server.reading import _search_terms, _term_score
@@ -330,6 +331,7 @@ class SpaceContinuity:
         summarize: Callable[[SummaryRequest, str, dict[str, object]], Awaitable[str]],
         persist_state: bool = True,
         background: bool = False,
+        summary_input_scale: float = 1.0,
         diagnostics_observer: Callable[[dict[str, object]], None] | None = None,
     ) -> ModelInput:
         """Project the local conversation and attach separately selected cross-space evidence."""
@@ -351,25 +353,35 @@ class SpaceContinuity:
             projection = background_context(messages, state, settings=self.storage.get_summary_settings())
         else:
             settings = self.storage.get_summary_settings()
+            if not persist_state:
+                # A speculative reply cannot commit a summary; reuse existing
+                # evidence instead of generating paid results that would be discarded.
+                settings["enabled"] = False
+            settings["_input_scale"] = summary_input_scale
+            extra = str((previous or self.storage.get_conversation(conversation_id) or {}).get("summary_additional_prompt") or "")
+
+            def checkpoint(next_state):
+                nonlocal expected_raw
+                try:
+                    saved = self.storage.save_context_state_if_unchanged(conversation_id, expected_raw, next_state)
+                except (sqlite3.Error, OSError) as error:
+                    raise SummaryProblem("save_failed", "摘要保存失败：无法写入数据库") from error
+                if not saved:
+                    raise SummaryProblem("save_conflict", "摘要保存失败：会话摘要或历史已被其他操作更新")
+                expected_raw = encode_summary_state(next_state)
+
             projection = await project_context(
                 messages, state, lambda request: summarize(request, conversation_id, settings), settings=settings,
+                checkpoint=checkpoint if persist_state else None, additional_prompt=extra, input_scale=summary_input_scale,
             )
+            if projection.summary_status == "save_conflict":
+                messages, state = self.storage.load_projection_inputs(conversation_id, current_message_id)
+                messages = normalize_messages(conversation_id, current_message_id, messages)
+                projection = fallback_context(messages, validated_summary_state(messages, state), "save_failed",
+                                              projection.summary_detail, settings=settings)
         summary_status = projection.summary_status
-        if persist_state and projection.state_to_persist is not None:
-            try:
-                saved = self.storage.save_context_state_if_unchanged(
-                    conversation_id, expected_raw, projection.state_to_persist,
-                )
-                detail = "" if saved else "摘要保存失败：会话摘要已被其他操作更新"
-            except (sqlite3.Error, OSError) as error:
-                saved = False
-                detail = "摘要保存失败：无法写入数据库"
-                _LOG.warning("Automatic summary save failed: %s", type(error).__name__)
-            summary_status = "saved" if saved else "save_failed"
-            if not saved:
-                projection = fallback_context(
-                    messages, validated_summary_state(messages, state), summary_status, detail,
-                )
+        if persist_state and summary_status == "generated":
+            summary_status = "saved"
 
         cross_space = str(external.get("space_context") or "")
         current = messages[-1] if messages else {}
@@ -394,6 +406,12 @@ class SpaceContinuity:
                 _LOG.warning("continuity_settings_failed error=%s", type(error).__name__)
         find_history = automatic_recall and current_message_id is not None and bool(query or reading_query) and not cross_space
         excluded_ids = {row["id"] for row in projection.tail}
+        loaded_history = {row["id"]: self.visible_text(row) for row in projection.tail}
+        summary_text = capsule_as_text(projection.capsule)
+        summary_ids = set()
+        if projection.loaded_summary_range:
+            start_id, end_id = projection.loaded_summary_range
+            summary_ids = {row["id"] for row in messages if start_id <= row["id"] <= end_id}
         semantic = {}
         started = monotonic()
 
@@ -426,6 +444,7 @@ class SpaceContinuity:
                     conversation_id, memory_query, recent,
                     history_message_id=current_message_id if find_history else None,
                     history_matches=semantic, history_excluded=excluded_ids,
+                    loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
                     **({"local_only": True} if background else {}),
                 )
             except Exception as error:
@@ -439,6 +458,7 @@ class SpaceContinuity:
                     asyncio.to_thread(
                         self.context, conversation_id, current_message_id, query, reading_query=reading_query,
                         semantic=semantic, exchanges=exchanges, excluded_ids=excluded_ids,
+                        summary_text=summary_text, summary_ids=summary_ids,
                     ), timeout=self.recall_timeout,
                 )
             except Exception as error:
@@ -466,8 +486,10 @@ class SpaceContinuity:
         if api_application is None:
             api_application = application
         turn_data = str(external.get("turn_data") or "")
-        if background and projection.summary_detail:
-            turn_data = "\n\n".join(filter(None, (turn_data, projection.summary_detail)))
+        if projection.history_notice:
+            application = "\n\n".join(filter(None, (application, projection.history_notice)))
+        if projection.history_notice or (background and projection.summary_detail):
+            turn_data = "\n\n".join(filter(None, (turn_data, projection.history_notice or projection.summary_detail)))
         previous = next((row for row in reversed(messages[:-1]) if row.get("sender_id") == "sienna"), None)
         if previous and not background:
             try:
@@ -507,9 +529,9 @@ class SpaceContinuity:
                 "summary_status": summary_status,
                 "summary_detail": projection.summary_detail,
                 "summary_estimated_tokens": estimate_text_tokens(capsule_as_text(model_input.capsule)),
-                "summary_covered_messages": len(messages) - len(projection.tail),
-                "summary_covered_through_id": messages[-len(projection.tail) - 1]["id"]
-                if len(projection.tail) < len(messages) else None,
+                "summary_covered_messages": sum(row["id"] <= (projection.covered_through_message_id or 0) for row in messages),
+                "summary_covered_through_id": projection.covered_through_message_id,
+                "history_notice": projection.history_notice,
                 "uncovered_messages": len(projection.tail),
                 "input_chars": len(serialized),
                 "estimated_input_tokens": estimate_text_tokens(serialized),
@@ -518,7 +540,7 @@ class SpaceContinuity:
 
     def context(self, conversation_id: str, current_message_id: int | None, query: str, *,
                 reading_query: str = "", semantic=None, exchanges=None, excluded_ids=(),
-                preview_at=None, preview=None) -> str:
+                preview_at=None, preview=None, summary_text="", summary_ids=()) -> str:
         current = ({"conversation_id": conversation_id, "created_at": preview_at, "text": query} if preview_at
                    else self.storage.message_by_id(current_message_id))
         if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
@@ -584,6 +606,8 @@ class SpaceContinuity:
             except Exception as error:
                 _LOG.warning("history_vector_sources_failed error=%s", type(error).__name__)
         ranked = []
+        summary_ids = set(summary_ids)
+        summary_paragraphs = summary_text.split("\n\n")
         vector_scores = {}
         for reply in indexed.values():
             is_reading = reply["conversation_id"].startswith("reading-")
@@ -597,7 +621,15 @@ class SpaceContinuity:
                                          for item in sources), keywords)
             vector = semantic.get(reply["id"], 0)
             if score >= 2 or vector:
-                ranked.append((score / (score + 4) + vector + .05 * (requested_space == space), reply["id"], sources))
+                relevance = score / (score + 4) + vector + .05 * (requested_space == space)
+                repeated = sum(int(item["source_id"]) in summary_ids and (
+                    fully_repeated_text(item["text"], summary_text)
+                    or any(near_duplicate(item["text"], paragraph) for paragraph in summary_paragraphs)
+                ) for item in sources)
+                # Related quotes remain eligible; discount only the repeated
+                # portion of each exchange when relevance is comparable.
+                relevance *= 1 - .1 * repeated / len(sources)
+                ranked.append((relevance, reply["id"], sources))
                 if preview is not None:
                     vector_scores.update((str(source["source_id"]), semantic.get(reply["id"])) for source in sources)
 
