@@ -15,7 +15,8 @@ from server.context_projection import (
     SummaryProblem, SummaryRequest, background_context, encode_summary_state, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
 )
 from server.model_input import ModelInput, build_model_input, serialize_model_input
-from server.memory_recall import recall_diagnostic, recall_settings
+from server.memory_recall import fully_repeated_text, recall_diagnostic, recall_settings
+from server.memory_tags import near_duplicate
 from server import history_search
 
 from server.reading import _search_terms, _term_score
@@ -405,6 +406,12 @@ class SpaceContinuity:
                 _LOG.warning("continuity_settings_failed error=%s", type(error).__name__)
         find_history = automatic_recall and current_message_id is not None and bool(query or reading_query) and not cross_space
         excluded_ids = {row["id"] for row in projection.tail}
+        loaded_history = {row["id"]: self.visible_text(row) for row in projection.tail}
+        summary_text = capsule_as_text(projection.capsule)
+        summary_ids = set()
+        if projection.loaded_summary_range:
+            start_id, end_id = projection.loaded_summary_range
+            summary_ids = {row["id"] for row in messages if start_id <= row["id"] <= end_id}
         semantic = {}
         started = monotonic()
 
@@ -437,6 +444,7 @@ class SpaceContinuity:
                     conversation_id, memory_query, recent,
                     history_message_id=current_message_id if find_history else None,
                     history_matches=semantic, history_excluded=excluded_ids,
+                    loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
                     **({"local_only": True} if background else {}),
                 )
             except Exception as error:
@@ -450,6 +458,7 @@ class SpaceContinuity:
                     asyncio.to_thread(
                         self.context, conversation_id, current_message_id, query, reading_query=reading_query,
                         semantic=semantic, exchanges=exchanges, excluded_ids=excluded_ids,
+                        summary_text=summary_text, summary_ids=summary_ids,
                     ), timeout=self.recall_timeout,
                 )
             except Exception as error:
@@ -531,7 +540,7 @@ class SpaceContinuity:
 
     def context(self, conversation_id: str, current_message_id: int | None, query: str, *,
                 reading_query: str = "", semantic=None, exchanges=None, excluded_ids=(),
-                preview_at=None, preview=None) -> str:
+                preview_at=None, preview=None, summary_text="", summary_ids=()) -> str:
         current = ({"conversation_id": conversation_id, "created_at": preview_at, "text": query} if preview_at
                    else self.storage.message_by_id(current_message_id))
         if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
@@ -597,6 +606,8 @@ class SpaceContinuity:
             except Exception as error:
                 _LOG.warning("history_vector_sources_failed error=%s", type(error).__name__)
         ranked = []
+        summary_ids = set(summary_ids)
+        summary_paragraphs = summary_text.split("\n\n")
         vector_scores = {}
         for reply in indexed.values():
             is_reading = reply["conversation_id"].startswith("reading-")
@@ -610,7 +621,15 @@ class SpaceContinuity:
                                          for item in sources), keywords)
             vector = semantic.get(reply["id"], 0)
             if score >= 2 or vector:
-                ranked.append((score / (score + 4) + vector + .05 * (requested_space == space), reply["id"], sources))
+                relevance = score / (score + 4) + vector + .05 * (requested_space == space)
+                repeated = sum(int(item["source_id"]) in summary_ids and (
+                    fully_repeated_text(item["text"], summary_text)
+                    or any(near_duplicate(item["text"], paragraph) for paragraph in summary_paragraphs)
+                ) for item in sources)
+                # Related quotes remain eligible; discount only the repeated
+                # portion of each exchange when relevance is comparable.
+                relevance *= 1 - .1 * repeated / len(sources)
+                ranked.append((relevance, reply["id"], sources))
                 if preview is not None:
                     vector_scores.update((str(source["source_id"]), semantic.get(reply["id"])) for source in sources)
 

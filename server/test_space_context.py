@@ -134,6 +134,33 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         original = next(item for item in evidence["related_real_history"] if item["source_id"] == str(reply["id"]))
         self.assertIn("石榴是那天的约定", original["text"])
 
+    def test_summary_history_demotion_prefers_details_but_keeps_repeated_quotes_eligible(self):
+        replies = []
+        for text in ("青铜印章的边缘刻着日期。", "青铜印章的纹样是一朵莲花。", "青铜印章放在窗边。"):
+            user = self.storage.save_message("main", "sienna", "codex", "user", "青铜印章", [])
+            replies.append(self.storage.save_message("main", "lucien", "codex", "assistant", text, [],
+                                                     reply_to_message_id=user["id"], reply_status="succeeded"))
+        repeated = replies[-1]
+        summary = "青铜印章\n\n" + repeated["text"]
+        matches = {reply["id"]: .8 for reply in replies}
+        # Use an external room for the current turn so the previous local
+        # message exclusion does not hide the ranking comparison.
+        current = self.storage.save_message("new", "sienna", "codex", "user", "青铜印章", [])
+        with patch("server.space_context._term_score", return_value=4):
+            before = self.continuity.context("new", current["id"], current["text"], semantic=matches)
+            after = self.continuity.context("new", current["id"], current["text"], semantic=matches,
+                                            summary_text=summary, summary_ids=[repeated["id"], repeated["reply_to_message_id"]])
+            def ids(result):
+                return {int(item["source_id"]) for item in json.loads(result)["related_real_history"]}
+            self.assertIn(repeated["id"], ids(before))
+            self.assertNotIn(repeated["id"], ids(after))
+            self.assertIn(replies[0]["id"], ids(after))
+            matches[repeated["id"]] = 1.0
+            self.assertIn(repeated["id"], ids(self.continuity.context(
+                "new", current["id"], current["text"], semantic=matches,
+                summary_text=summary, summary_ids=[repeated["id"], repeated["reply_to_message_id"]],
+            )))
+
     async def test_shared_index_batches_dialogue_and_reuses_query_vectors(self):
         self.storage.set_memory_recall_settings({
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
