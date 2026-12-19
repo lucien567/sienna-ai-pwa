@@ -19,6 +19,7 @@ PARTS = (
     "50-message-rendering.js",
     "60-chat-history.js",
     "70-uploads-and-push.js",
+    "75-home-music-box.js",
     "80-events-and-startup.js",
 )
 ASSET_VERSION = re.compile(r'(\b[\w./-]+\.(?:js|mjs|css|webmanifest)\?v=)[\w.]+')
