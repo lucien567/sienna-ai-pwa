@@ -251,7 +251,7 @@ def list_codex_model_capabilities(catalog_path: Path | None = None) -> list[dict
         return []
     result = []
     for item in items:
-        if not isinstance(item, dict) or item.get("visibility") == "hide":
+        if not isinstance(item, dict):
             continue
         model = str(item.get("slug") or item.get("id") or "").strip()
         if not model:
@@ -265,6 +265,7 @@ def list_codex_model_capabilities(catalog_path: Path | None = None) -> list[dict
         result.append({
             "id": model,
             "display_name": str(item.get("display_name") or model).strip(),
+            "visibility": item.get("visibility"),
             "supported_reasoning_efforts": list(dict.fromkeys(efforts)),
             "default_reasoning_effort": default if default in efforts else "",
         })
@@ -272,7 +273,8 @@ def list_codex_model_capabilities(catalog_path: Path | None = None) -> list[dict
 
 
 def list_codex_models(catalog_path: Path | None = None) -> list[str]:
-    return [str(item["id"]) for item in list_codex_model_capabilities(catalog_path)]
+    return [str(item["id"]) for item in list_codex_model_capabilities(catalog_path)
+            if item["visibility"] != "hide"]
 
 
 def resolve_codex_reasoning_effort(
@@ -281,7 +283,7 @@ def resolve_codex_reasoning_effort(
     capabilities: list[dict[str, object]] | None = None,
 ) -> str:
     item = next(
-        (candidate for candidate in (capabilities or list_codex_model_capabilities())
+        (candidate for candidate in (list_codex_model_capabilities() if capabilities is None else capabilities)
          if candidate.get("id") == model),
         None,
     )

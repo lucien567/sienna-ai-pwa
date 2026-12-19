@@ -1,4 +1,24 @@
 import { createMindUI } from "./mind-ui.js?v=10";
+function recallDiagnosticFacts(info) {
+  const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
+  const time = value => Number.isFinite(value) ? `${value} ms` : "—";
+  const stages = {index_config:"向量配置",index_read:"读取索引",api:"向量请求",response_validation:"响应校验",memory_scoring:"记忆相似度",history_scoring:"历史相似度"};
+  const excluded = info.excluded || {};
+  return [
+    ["向量请求 / 索引读取", `${time(info.api_ms)} / ${time(info.index_read_ms)}`],
+    ["记忆 / 历史 / 排序计算", `${time(info.memory_scoring_ms)} / ${time(info.history_scoring_ms)} / ${time(info.ranking_ms)}`],
+    ["相似度（中位 / P90 / 最高）", [info.median_similarity,info.p90_similarity,info.max_similarity].map(score).join(" / ")],
+    ["绝对 / 相对 / 生效阈值", [info.absolute_threshold,info.relative_threshold,info.effective_threshold].map(score).join(" / ")],
+    ["历史原文阈值 / 向量候选", `${score(info.history_threshold)} / ${info.history_candidate_count ?? "—"}`],
+    ["有效向量 / 缺失或无效", `${info.scored_count ?? "—"} / ${info.missing_or_invalid_count ?? "—"}`],
+    ["绝对 / 相对阈值过滤", `${info.absolute_filtered ?? "—"} / ${info.relative_filtered ?? "—"}`],
+    ["词法合格 / 向量合格", `${info.lexical_eligible_count ?? "—"} / ${info.eligible_count ?? "—"}`],
+    ["向量池 / 去重后 / 重排后 / 最终入选", [info.pool_count,info.after_dedup_count,info.after_rerank_count,info.selected_count].map(value => value ?? "—").join(" / ")],
+    ["未入选（候选池 / 重复 / 重排 / 版本 / 数量或预算）", [excluded.route_pool,excluded.duplicate,excluded.rerank,excluded.version,excluded.capacity_or_budget].map(value => value ?? "—").join(" / ")],
+    ["失败阶段", (info.errors || []).map(error => `${stages[error.stage] || error.stage} · ${error.type}`).join("；")],
+  ];
+}
+
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -783,6 +803,15 @@ function renderMemoryInjectionDetail(record) {
   }
   addGroup("核心记忆",core,"本轮没有核心记忆快照。");
   addGroup("Breath 浮现",selected,recall?.retrieval_status==="empty"?"本轮没有相关记忆。":"未选入普通记忆或历史日志未记录。");
+  if(recall?.original_text){
+    try{
+      const info=JSON.parse(recall.original_text);
+      const diagnostics=memoryElement("details","mind-config-section");
+      diagnostics.append(memoryCardSummary("向量检索诊断",memoryLabel(recall.retrieval_status)),
+        memoryFacts([["总召回耗时",recall.retrieval_ms==null?"":`${recall.retrieval_ms} ms`],...recallDiagnosticFacts(info)]));
+      memoryDetailBody.append(diagnostics);
+    }catch{}
+  }
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
   addGroup("本轮消息、摘要与引用",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
@@ -1352,12 +1381,43 @@ async function loadMemoryIndex() {
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     });
     const lastSuccess = result.last_success_at && new Date(result.last_success_at).toLocaleString("zh-CN");
-    const message = [result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
+    const message = [!["failed", "waiting_retry"].includes(result.status) && result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
     if (status.textContent !== message) status.textContent = message;
     renderMemoryIndexCard("memoryIndex", result, "条", result.status, labels[result.status]);
+    if (result.segments) {
+      const {total, indexed, pending, old_available} = result.segments;
+      document.querySelector("#longMemoryIndexCounts").textContent = `长记忆分段索引 ${indexed} / ${total} 条记忆`;
+      document.querySelector("#longMemoryIndexPercent").textContent = `${total ? Math.floor(indexed * 100 / total) : 0}%`;
+      const progress = document.querySelector("#longMemoryIndexProgress");
+      progress.max = Math.max(total, 1);
+      progress.value = indexed;
+      document.querySelector("#memoryIndexPending").textContent = `待补建 ${result.pending + old_available} 条记忆`;
+      document.querySelector("#longMemoryIndexPending").textContent = `待补建 ${pending} 条` + (pending ? ` · 旧索引可用 ${old_available} 条` : "");
+    }
     if (result.history) renderMemoryIndexCard("historyIndex", result.history, "段", result.status, labels[result.status]);
-    retry.disabled = !["failed", "pending", "paused", "waiting_retry"].includes(result.status);
-    rebuild.disabled = result.status === "unconfigured";
+    const progress = result.progress;
+    const failed = ["failed", "waiting_retry"].includes(result.status);
+    const running = !failed && result.status !== "ready" && (result.status === "running" || result.manual_queued || progress?.active);
+    const complete = result.status === "ready" && progress?.total > 0;
+    retry.disabled = running || complete || result.status === "unconfigured" || (!failed && !result.maintenance_pending && !result.history?.preparing);
+    rebuild.disabled = running || result.status === "unconfigured";
+    retry.classList.toggle("index-task-running", running);
+    retry.textContent = running ? "正在补建…" : complete ? `✓ 全部补建完成 · ${progress.total}/${progress.total}` :
+      `${failed ? "重试补建" : "补建待处理索引"}（${result.maintenance_pending} 条）`;
+    const task = document.querySelector("#memoryIndexTask");
+    task.classList.toggle("hidden", !running && !failed);
+    if (running || failed) {
+      const completed = progress?.completed || 0;
+      const total = progress?.total ?? result.maintenance_pending;
+      document.querySelector("#memoryIndexTaskCount").textContent = `已完成 ${completed}/${total} 条`;
+      document.querySelector("#memoryIndexTaskPercent").textContent = `${total ? Math.floor(completed * 100 / total) : 0}%`;
+      const bar = document.querySelector("#memoryIndexTaskProgress");
+      bar.max = Math.max(total, 1);
+      bar.value = completed;
+      document.querySelector("#memoryIndexTaskHint").textContent = failed ? result.error || labels[result.status] : "已有索引仍可正常使用，无需重复点击";
+      document.querySelector("#memoryIndexMaintenance").open = true;
+    }
+    if (complete) document.querySelector("#memoryIndexMaintenance").open = true;
   } catch (error) {
     if (request !== memoryIndexRequest) return;
     status.textContent = error.message;
@@ -1373,7 +1433,10 @@ async function queueMemoryIndex(action) {
   stopMemoryIndexPolling();
   const request = memoryIndexRequest;
   const status = document.querySelector("#memoryIndexStatus");
-  document.querySelector("#retryMemoryIndex").disabled = true;
+  const retry = document.querySelector("#retryMemoryIndex");
+  retry.disabled = true;
+  retry.classList.add("index-task-running");
+  retry.textContent = "正在补建…";
   document.querySelector("#rebuildMemoryIndex").disabled = true;
   status.textContent = "正在提交索引任务…";
   try {
@@ -1382,6 +1445,9 @@ async function queueMemoryIndex(action) {
   } catch (error) {
     if (request !== memoryIndexRequest) return;
     status.textContent = error.message;
+    retry.classList.remove("index-task-running");
+    retry.textContent = "重试补建";
+    retry.disabled = false;
     memoryIndexTimer = setTimeout(loadMemoryIndex, 4000);
   }
 }
@@ -1392,6 +1458,13 @@ document.querySelector("#retryMemoryIndex")?.addEventListener("click", () => que
 document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("rebuild"));
 
 const breathIndexSearch = document.querySelector("#breathIndexSearch");
+let breathIndexFilter = "";
+document.querySelectorAll("[data-breath-filter]").forEach(button => button.addEventListener("click", () => {
+  breathIndexFilter = button.dataset.breathFilter;
+  breathIndexSearch.elements.query.value = "";
+  indexListingPages.delete("index-breath");
+  showMemoryPage("index-breath");
+}));
 const recallTestForm = document.querySelector("#memoryRecallTestForm");
 let historyIndexConversation = null;
 const indexListingPages = new Map();
@@ -1437,7 +1510,7 @@ async function loadMemoryIndexListing(kind, page = 1) {
   const key = memoryPageKey(kind === "breath" ? "index-breath" : "index-history", conversation);
   if (kind === "breath") {
     params.set("query", breathIndexSearch.elements.query.value.trim());
-    params.set("status", breathIndexSearch.elements.status.value);
+    params.set("memory_filter", breathIndexFilter);
   } else {
     document.querySelector("#historyIndexBack").classList.toggle("hidden", groupList);
     if (conversation) params.set("conversation_id", conversation.id);
@@ -1449,8 +1522,19 @@ async function loadMemoryIndexListing(kind, page = 1) {
     const result = await memoryCenterRequest(`index/${kind}?${params}`);
     if (request !== indexListingRequest || epoch !== memoryPageEpoch || currentView() !== "memory") return;
     indexListingPages.set(key, result.page);
+    if (kind === "breath") {
+      const filters = document.querySelector("#breathIndexFilters");
+      filters.replaceChildren(...[["", "全部", "all"], ["long", "长记忆", "long"], ["pending", "待补建", "pending"]].map(([value, label, count]) => {
+        const button = memoryElement("button", "reasoning-choice", `${label} ${result.counts[count]}`);
+        button.type = "button";
+        button.classList.toggle("selected", breathIndexFilter === value);
+        button.setAttribute("aria-pressed", String(breathIndexFilter === value));
+        button.addEventListener("click", () => { breathIndexFilter = value; loadMemoryIndexListing("breath"); });
+        return button;
+      }));
+    }
     const subject = kind === "breath" ? "条记忆" : groupList ? "个会话" : "个分段";
-    notice.textContent = [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
+    notice.textContent = kind === "breath" && !params.get("query") && result.total ? "" : [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
     const states = {indexed: "已索引", pending: "待索引", stale: "旧索引", unconfigured: "未配置向量"};
     result.items.forEach(item => {
       if (groupList) {
@@ -1463,11 +1547,36 @@ async function loadMemoryIndexListing(kind, page = 1) {
       const breath = kind === "breath";
       const space = breath ? item.source_space : item.conversation_id.startsWith("reading-") ? "reading" : "chat";
       const sourceId = breath ? item.source_message_id : item.reply_ids.join("、");
-      root.append(indexRecord(root, breath ? item.title || `记忆 #${item.id}` : `分段 #${item.id}`, item.content, [
+      const segments = item.segments || [];
+      const record = indexRecord(root, breath ? item.title || `记忆 #${item.id}` : `分段 #${item.id}`, item.content, [
         states[item.status], item.dimensions && `${item.dimensions} 维`, indexSource(space, item.source_conversation_id || item.conversation_id),
         item.annotation_id ? `批注 ${item.annotation_id}` : sourceId && `消息 ${sourceId}`,
         item.archived && "已归档",
-      ]));
+        segments.length && `片段 ${segments.filter(part => part.status === "indexed").length} / ${segments.length}`,
+      ]);
+      if (segments.length) {
+        const summary = record.querySelector("summary");
+        summary.classList.add("long-memory-summary");
+        summary.replaceChildren(memoryElement("strong", "", item.title || `记忆 #${item.id}`),
+          memoryElement("small", "memory-index-facts", `${rockTypeLabel(item)} · ${segments.length} 个片段`),
+          memoryElement("small", "memory-index-facts", `已完成 ${segments.filter(part => part.status === "indexed").length}/${segments.length} 个片段`));
+        const original = record.querySelector(".memory-index-text");
+        original.remove();
+        const parts = memoryElement("div", "memory-index-segment-section");
+        for (const part of segments) {
+          const row = memoryElement("div", "memory-index-part");
+          row.append(memoryElement("small", "memory-index-facts", `片段 ${part.part} · ${states[part.status]}`),
+            memoryElement("p", "memory-index-text", part.content));
+          parts.append(row);
+        }
+        const full = indexButton("查看完整原始记忆", () => {
+          original.classList.toggle("hidden");
+          full.textContent = original.classList.contains("hidden") ? "查看完整原始记忆" : "收起完整原始记忆";
+        });
+        original.classList.add("hidden");
+        record.append(parts, full, original);
+      }
+      root.append(record);
     });
     if (result.pages > 1) {
       const previous = indexButton("上一页", () => loadMemoryIndexListing(kind, result.page - 1));
@@ -1485,7 +1594,6 @@ breathIndexSearch?.addEventListener("submit", event => {
   event.preventDefault();
   loadMemoryIndexListing("breath");
 });
-breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
 document.querySelector("#historyIndexBack")?.addEventListener("click", backFromMemory);
 
 async function loadRecallTestConversations() {
@@ -1526,6 +1634,9 @@ recallTestForm?.addEventListener("submit", async event => {
     notice.textContent = [
       `召回 ${items.length} 条`, `最终选中 ${selected} 条`, result.error, result.history_error,
     ].filter(Boolean).join(" · ");
+    if (result.semantic) {
+      root.append(memoryFacts(recallDiagnosticFacts(result.semantic)));
+    }
     function section(title, rows, isHistory) {
       root.append(memoryElement("h3", "", title));
       if (!rows.length) root.append(memoryElement("p", "muted", "暂无召回结果"));
@@ -1536,12 +1647,21 @@ recallTestForm?.addEventListener("submit", async event => {
         const historyTypes = {message: "消息", annotation: "批注", annotation_reply: "批注回复", passage: "读过的原文"};
         const reference = isHistory ? `${historyTypes[item.source_type]} ${item.source_id}`
           : item.source_message_ids.length && `消息 ${item.source_message_ids.join("、")}`;
-        root.append(indexRecord(root, name, item.content || item.text, [
+        const record = indexRecord(root, name, item.content || item.text, [
           item.selected_rank ? `选中 #${item.selected_rank}` : "未选中",
           indexSource(item.source_space || item.space, source), reference,
           `向量相似度 ${item.vector_similarity?.toFixed(3) ?? "—"}`,
           isHistory ? "" : `重排分数 ${item.rerank_score?.toFixed(3) ?? "—"}`,
-        ]));
+          item.segment && `命中片段 ${item.segment.part} / ${item.segment.total}`,
+        ]);
+        if (item.segment) {
+          const match = item.segment;
+          record.append(memoryElement("small", "memory-index-facts", `片段 ${match.start + 1}–${match.end} 字符 · 相似度 ${match.similarity?.toFixed(3) ?? "—"}`),
+            memoryElement("p", "memory-index-text", match.content));
+          if (match.matched_parts?.length > 1) record.append(memoryElement("small", "memory-index-facts",
+            `达标片段 ${match.matched_parts.map(part => `#${part.part} (${part.similarity.toFixed(3)})`).join("、")}`));
+        }
+        root.append(record);
       }
     }
     section("Breath 记忆", breath, false);

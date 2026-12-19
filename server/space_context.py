@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from html import unescape
 import json
 import logging
 import re
@@ -15,7 +16,7 @@ from server.context_projection import (
     SummaryProblem, SummaryRequest, background_context, encode_summary_state, capsule_as_text, estimate_text_tokens, fallback_context, project_context, validated_summary_state,
 )
 from server.model_input import ModelInput, build_model_input, serialize_model_input
-from server.memory_recall import fully_repeated_text, recall_diagnostic, recall_settings
+from server.memory_recall import fully_repeated_text, partially_repeated_text, recall_diagnostic, recall_settings
 from server.memory_tags import near_duplicate
 from server import history_search
 
@@ -413,6 +414,16 @@ class SpaceContinuity:
             start_id, end_id = projection.loaded_summary_range
             summary_ids = {row["id"] for row in messages if start_id <= row["id"] <= end_id}
         semantic = {}
+        dedup_context = {}
+        related_history = {}
+        if cross_space:
+            try:
+                payload = json.loads(cross_space)
+                for item in [*payload.get("recent_continuation", []), *payload.get("related_real_history", [])]:
+                    if item.get("source_type") == "message" and str(item.get("source_id", "")).isdigit() and item.get("text"):
+                        related_history[int(item["source_id"])] = str(item["text"])
+            except (ValueError, TypeError, AttributeError):
+                pass
         started = monotonic()
 
         async def search_history():
@@ -432,10 +443,14 @@ class SpaceContinuity:
         async def recall_memories():
             if not automatic_recall or self.memory_recall is None:
                 return []
-            recent = [
-                self.visible_text(row) for row in messages[-7:-1]
-                if row.get("reply_status") not in {"pending", "failed", "cancelled"}
-            ]
+            recent_rows = [row for row in messages[:-1]
+                           if row.get("reply_status") not in {"pending", "failed", "cancelled"}]
+            recent = [self.visible_text(row) for row in messages[-7:-1]
+                      if row.get("reply_status") not in {"pending", "failed", "cancelled"}]
+            user_indices = [index for index, row in enumerate(recent_rows) if row["role"] == "user"][-2:]
+            assistant_indices = [index for index, row in enumerate(recent_rows) if row["role"] == "assistant"][-1:]
+            vector_recent = [self.visible_text(recent_rows[index])[-180:]
+                             for index in sorted(user_indices + assistant_indices)]
             memory_query = query
             if reading_query:
                 memory_query = "\n".join(filter(None, (reading_query[-400:], query[-200:])))
@@ -445,6 +460,7 @@ class SpaceContinuity:
                     history_message_id=current_message_id if find_history else None,
                     history_matches=semantic, history_excluded=excluded_ids,
                     loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
+                    vector_recent=vector_recent, related_history=related_history, dedup_context=dedup_context,
                     **({"local_only": True} if background else {}),
                 )
             except Exception as error:
@@ -459,6 +475,7 @@ class SpaceContinuity:
                         self.context, conversation_id, current_message_id, query, reading_query=reading_query,
                         semantic=semantic, exchanges=exchanges, excluded_ids=excluded_ids,
                         summary_text=summary_text, summary_ids=summary_ids,
+                        memory_items=recalled, keyword_corpus=dedup_context.get("corpus", ()),
                     ), timeout=self.recall_timeout,
                 )
             except Exception as error:
@@ -540,7 +557,8 @@ class SpaceContinuity:
 
     def context(self, conversation_id: str, current_message_id: int | None, query: str, *,
                 reading_query: str = "", semantic=None, exchanges=None, excluded_ids=(),
-                preview_at=None, preview=None, summary_text="", summary_ids=()) -> str:
+                preview_at=None, preview=None, summary_text="", summary_ids=(),
+                memory_items=(), keyword_corpus=()) -> str:
         current = ({"conversation_id": conversation_id, "created_at": preview_at, "text": query} if preview_at
                    else self.storage.message_by_id(current_message_id))
         if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
@@ -572,6 +590,17 @@ class SpaceContinuity:
         if reading and current_position and conversation_id in positions:
             positions[conversation_id] = min(positions[conversation_id], int(current_position[1]))
 
+        memory_evidence = []
+        for item in memory_items:
+            if item.get("classification") != "native_long_term_memory" or item.get("selection_status") != "selected":
+                continue
+            try:
+                payload = json.loads(unescape(item["injected_text"]))
+                if payload.get("memory_type") == "memory":
+                    memory_evidence.append((set(payload.get("source_message_ids") or ()), payload["content"]))
+            except (TypeError, ValueError, KeyError):
+                continue
+
         def sources_for(reply, keywords=None):
             request = reply["source_message"]
             room = reply["conversation_id"]
@@ -589,7 +618,10 @@ class SpaceContinuity:
                 self._message_source({**request, "recorded_space": assistant["space"]}, history_terms=keywords)
                 if request.get("sender_id") == "sienna" else None
             )
-            return [source for source in (user, assistant) if source and int(source["source_id"]) not in excluded]
+            return [source for source in (user, assistant)
+                    if source and int(source["source_id"]) not in excluded
+                    and not any(int(source["source_id"]) in ids and fully_repeated_text(source["text"], text)
+                                for ids, text in memory_evidence)]
 
         semantic = semantic or {}
         lexical = exchanges
@@ -626,9 +658,21 @@ class SpaceContinuity:
                     fully_repeated_text(item["text"], summary_text)
                     or any(near_duplicate(item["text"], paragraph) for paragraph in summary_paragraphs)
                 ) for item in sources)
-                # Related quotes remain eligible; discount only the repeated
-                # portion of each exchange when relevance is comparable.
-                relevance *= 1 - .1 * repeated / len(sources)
+                # Keep unique quotes eligible, and apply a single discount per exchange.
+                source_ids = {int(item["source_id"]) for item in sources}
+                linked_text = "\n".join(item["text"] for item in sources)
+                partial = any(int(item["source_id"]) in summary_ids and any(
+                    partially_repeated_text(item["text"], paragraph, keyword_corpus)
+                    for paragraph in summary_paragraphs
+                ) for item in sources)
+                partial = partial or any(
+                    source_ids & ids and (
+                        fully_repeated_text(linked_text, text)
+                        or partially_repeated_text(linked_text, text, keyword_corpus)
+                        or partially_repeated_text(text, linked_text, keyword_corpus)
+                    ) for ids, text in memory_evidence
+                )
+                relevance *= 1 - max(.1 * repeated / len(sources), .1 if partial else 0.)
                 ranked.append((relevance, reply["id"], sources))
                 if preview is not None:
                     vector_scores.update((str(source["source_id"]), semantic.get(reply["id"])) for source in sources)

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from math import sqrt
 import tempfile
 import threading
 import unittest
@@ -11,7 +12,8 @@ from urllib.error import URLError
 
 from server.context_projection import estimate_text_tokens, summary_segment, summary_state
 from server.memory_observability import MemoryObservability
-from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, deduplicate_recall_candidates
+from server.memory_recall import (DEFAULT_RECALL_SETTINGS, MemoryRecall, deduplicate_recall_candidates,
+                                  lexical_weights, overlapping_term_weight, partial_context_overlap, recall_settings)
 from server.model_input import context_items, serialize_reference_context
 from server.reading import ReadingLibrary
 from server.space_context import SpaceContinuity
@@ -24,7 +26,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.addCleanup(directory.cleanup)
         self.storage = ChatStorage(Path(directory.name) / "home.db")
         self.continuity = SpaceContinuity(self.storage, None)
-        self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True}
+        self.options = {**DEFAULT_RECALL_SETTINGS, "enabled": True, "relative_enabled": False}
         self.storage.set_memory_recall_settings(self.options)
 
     async def asyncTearDown(self):
@@ -35,7 +37,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         record = self.continuity.create_memory("北岸琥珀灯塔有一座蓝门")
         self.storage.set_memory_recall_settings({})
         self.storage.record_memory_surfaces(101, [record["id"]])
-        self.storage.save_message("main", "sienna", "codex", "user", "北岸琥珀灯塔", [])
+        self.storage.save_message("main", "sienna", "codex", "user", "北岸 琥珀 灯塔 蓝门", [])
         current = self.storage.save_message("main", "sienna", "codex", "user", "嗯", [])
         continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path),
                                      memory_recall=MemoryRecall(self.storage))
@@ -60,18 +62,71 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
     async def test_current_message_takes_precedence_over_recent_topic(self):
         current = self.continuity.create_memory("红瓦花房里放着陶盆")
         recent = self.continuity.create_memory("北岸灯塔有一扇蓝门")
-        result = await MemoryRecall(self.storage).recall("main", "红瓦花房", ["北岸灯塔"])
+        result = await MemoryRecall(self.storage).recall("main", "红瓦花房", ["北岸 灯塔 蓝门"])
         self.assertEqual(
             [int(item["source_id"]) for item in result if item["selection_status"] == "selected"],
             [current["id"], recent["id"]],
         )
+
+    async def test_fts_hit_alone_does_not_fill_recall_slots(self):
+        self.continuity.create_memory("北岸琥珀灯塔")
+        result = await MemoryRecall(self.storage).recall("main", "北岸琥珀花园", [])
+        self.assertEqual(result[0]["retrieval_status"], "empty")
+        self.assertEqual(len(result), 1)
+
+    def test_frequency_weights_and_context_overlap(self):
+        corpus = ["不是"] * 26 + ["我的"] * 15 + ["颜文"] * 5 + ["硬汉"] + ["其它"] * 53
+        words = ["不是", "我的", "颜文", "硬汉"]
+        self.assertEqual(lexical_weights(words, corpus), dict(zip(words, [.25, .60, .85, 1.])))
+        terms = ["都收", "收到", "到了", "硬汉"]
+        self.assertEqual(overlapping_term_weight(terms, set(terms), dict.fromkeys(terms, 1.)), 2.5)
+        content = "青铜印章的纹样是一朵莲花，边缘还刻有日期，印章一直放在北岸灯塔旁的木盒里。"
+        paraphrase = "青铜印章的纹样是莲花，边缘刻有日期，它放在北岸灯塔旁的木盒里。"
+        row = {"content": content, "source_message_ids": [1], "memory_type": "memory"}
+        corpus = [content, "其它不同的经历"]
+        self.assertTrue(partial_context_overlap(row, {1: paraphrase}, paraphrase, {1}, corpus))
+        self.assertFalse(partial_context_overlap(row, {2: paraphrase}, paraphrase, {2}, corpus))
+        self.assertFalse(partial_context_overlap({**row, "memory_type": "feel"}, {1: paraphrase}, paraphrase, {1}, corpus))
+
+    def test_history_threshold_preserves_existing_settings_independently(self):
+        self.storage.set_memory_recall_settings({})
+        self.assertEqual(recall_settings(self.storage)["min_relevance"], .65)
+        self.assertEqual(recall_settings(self.storage)["history_min_relevance"], .75)
+        self.storage.set_memory_recall_settings({"min_relevance": .82})
+        previous = recall_settings(self.storage)
+        self.assertEqual(previous["history_min_relevance"], .82)
+        self.storage.set_memory_recall_settings({**previous, "min_relevance": .65})
+        self.assertEqual(recall_settings(self.storage)["history_min_relevance"], .82)
+
+    async def test_chat_vector_query_is_compact_and_history_keeps_original_threshold(self):
+        for role, text in [("user", "旧用户"), ("assistant", "旧助手"),
+                           ("user", "甲" * 200), ("assistant", "之前助手"),
+                           ("user", "乙" * 200), ("assistant", "丙" * 200)]:
+            self.storage.save_message("main", "sienna" if role == "user" else "lucien", "codex", role, text, [])
+        current = self.storage.save_message("main", "sienna", "codex", "user", "当前问题", [])
+        self.storage.set_memory_recall_settings({**self.options, "embedding": {"model": "embed"}, "timeout_ms": 5000})
+        calls = []
+
+        async def model(_route, _task, payload, _timeout):
+            calls.append(payload["input"])
+            return {"data": [{"index": index, "embedding": [1, 0]} for index in range(len(payload["input"]))]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        continuity = SpaceContinuity(self.storage, ReadingLibrary(self.storage.path), memory_recall=recall)
+        with patch.object(recall, "_history_matches", return_value={}) as history:
+            await continuity.prepare_context("main", current["id"], {},
+                                             normalize_messages=lambda _c, _id, rows: rows, summarize=None)
+        self.assertEqual(calls, [["当前问题", "\n".join(["甲" * 180, "乙" * 180, "丙" * 180, "当前问题"])]])
+        self.assertEqual(history.call_args.args[5], .75)
 
     async def test_vector_search_runs_alongside_fts_and_ranks_with_literal_candidates(self):
         literal = [
             self.continuity.create_memory(f"北岸琥珀灯塔，第{i}号记录") for i in range(5)
         ]
         semantic = self.continuity.create_memory("远处那座海上航标")
-        dual = self.continuity.create_memory("眼前的琥珀灯熄灭了")
+        dual = self.continuity.create_memory("眼前的北岸琥珀灯塔熄灭了")
+        self.storage.save_memory_vectors("fixture", [(row["id"], row["updated_at"], row["content"], vector)
+            for row, vector in [(semantic, [1, 0]), (dual, [.8, .6]), *((item, [0, 1]) for item in literal)]], 0)
         self.storage.set_memory_recall_settings({
             **self.options, "timeout_ms": 3000,
             "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
@@ -89,7 +144,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         async def model(_route, task, payload, _timeout):
             self.assertEqual(task, "embeddings")
             self.assertTrue(await asyncio.to_thread(fts_started.wait, 1))
-            self.assertEqual(payload["input"][:2], ["北岸琥珀灯塔", "海边\n北岸琥珀灯塔"])
+            self.assertEqual(payload["input"], ["北岸琥珀灯塔", "海边\n北岸琥珀灯塔"])
             embedding_started.set()
             vectors = []
             for index, text in enumerate(payload["input"]):
@@ -106,6 +161,11 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
             "main", "北岸琥珀灯塔", ["海边"],
         )
         self.assertEqual(result[0]["last_error"], "")
+        diagnostics = json.loads(result[0]["original_text"])
+        self.assertEqual(diagnostics["scored_count"], 7)
+        self.assertEqual(diagnostics["eligible_count"], 2)
+        self.assertEqual(diagnostics["selected_count"], 2)
+        self.assertIn("api_ms", diagnostics)
         ids = [item["source_id"] for item in result if item["selection_status"] == "selected"]
         self.assertEqual(len(ids), 5)
         self.assertEqual(len(ids), len(set(ids)))
@@ -193,7 +253,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         excerpt = self.continuity.create_memory("北岸琥珀灯塔有一扇蓝门")
         dialogue = self.continuity.create_memory("红瓦花房曾经放着陶盆")
         prompt = self.continuity.create_memory("紫色气球口诀应该被忽略")
-        self.storage.save_message(conversation, "sienna", "codex", "user", "红瓦花房", [])
+        self.storage.save_message(conversation, "sienna", "codex", "user", "红瓦 花房 陶盆", [])
         current = self.storage.save_message(
             conversation, "co-reading", "codex", "user", "紫色气球口诀", [],
             turn_context="紫色气球口诀\n【已读原文开始】北岸琥珀灯塔【已读原文结束】",
@@ -340,6 +400,121 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["source_id"] for row in result if row["selection_status"] == "selected"],
                          [str(fact["id"])])
 
+    async def test_relative_threshold_uses_all_valid_scores_and_preserves_lexical_matches(self):
+        texts = ["远方潮汐", "北岸灯塔的旧照片", "翠绿山谷", "红瓦街道", "陶瓷摆件"]
+        scores = [.95, .82, .8, .79, .3]
+        records = [self.continuity.create_memory(text) for text in texts]
+        self.storage.save_memory_vectors("fixture", [(row["id"], row["updated_at"], row["content"], [score, sqrt(1-score**2)])
+                                                       for row, score in zip(records, scores)], 0)
+        invalid = self.continuity.create_memory("不匹配维度的向量")
+        self.storage.save_memory_vectors("fixture", [(invalid["id"], invalid["updated_at"], invalid["content"], [1, 0, 0])], 0)
+        calls = []
+
+        async def model(_route, task, payload, _timeout):
+            calls.append((task, payload["input"]))
+            return {"data": [{"index": 0, "embedding": [1, 0]}]}
+
+        options = {**self.options, "embedding": {"model": "embed"}, "relative_enabled": True, "relative_margin": .05}
+        self.storage.set_memory_recall_settings(options)
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        result = await recall.test_recall("main", "北岸灯塔")
+        self.assertEqual(result["semantic"]["median_similarity"], .8)
+        self.assertAlmostEqual(result["semantic"]["effective_threshold"], .85)
+        self.assertEqual(result["semantic"]["relative_filtered"], 3)
+        self.assertEqual({row["id"] for row in result["items"]}, {records[0]["id"], records[1]["id"]})
+        self.storage.set_memory_recall_settings({**options, "relative_enabled": False})
+        old = await recall.test_recall("main", "北岸灯塔")
+        self.assertEqual(old["semantic"]["effective_threshold"], .65)
+        self.assertEqual({row["id"] for row in old["items"]}, {row["id"] for row in records[:4]})
+        self.assertEqual(calls, [("embeddings", ["北岸灯塔"])] * 2)
+
+    async def test_long_memory_incremental_segments_keep_old_vector_and_aggregate_by_memory(self):
+        from server.memory_segments import memory_segments
+
+        content = "# 第一节\n" + "海浪拍打石岸，白色的泡沫在沙滩上散开。" * 15 + "\n\n# 第二节\n" + "树林深处有一条小路，鸟鸣回荡在枝叶之间。" * 16 + "\n\n# 第三节\n" + "青铜罗盘藏在木箱里，指针缓缓转动。" * 35
+        long = self.storage.create_memory(content, metadata={"memory_type": "dream", "title": "远行"})
+        short = [self.continuity.create_memory(text) for text in ("街道风景", "白色云朵")]
+        entries = [(row["id"], row["updated_at"], row["content"], [score, sqrt(1-score**2)])
+                   for row, score in zip([long, *short], [.95, .8, .79])]
+        self.storage.save_memory_vectors("fixture", entries, 0)
+        options = {**self.options, "embedding": {"model": "embed"}, "relative_enabled": True, "relative_margin": .05}
+        self.storage.set_memory_recall_settings(options)
+        batches = []
+
+        async def model(_route, _task, payload, _timeout):
+            batches.append(payload["input"])
+            return {"data": [{"index": i, "embedding": [1, 0] if text == "方位" or "青铜罗盘" in text else [0, 1]}
+                             for i, text in enumerate(payload["input"])]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        initial = await recall.index_status()
+        self.assertEqual(initial["indexed"], 3)
+        self.assertEqual(initial["segments"], {"total": 1, "indexed": 0, "pending": 1, "old_available": 1})
+        self.assertEqual(initial["status"], "pending")
+        pending = await recall.index_listing("breath", 1, memory_filter="pending")
+        self.assertEqual(pending["counts"], {"all": 3, "long": 1, "pending": 1})
+        self.assertEqual([row["id"] for row in pending["items"]], [long["id"]])
+        long_listing = await recall.index_listing("breath", 1, memory_filter="long")
+        self.assertEqual([row["id"] for row in long_listing["items"]], [long["id"]])
+        parts = memory_segments(content)
+        self.assertGreater(len(parts), 2)
+        self.assertTrue(all(end-start <= 400 for start,end in parts))
+        first = self.storage.pending_memory_segments("fixture", 1)[0]
+        self.storage.save_memory_segment_vectors("fixture", [(first, [0, 1])], 0)
+        old = await recall.test_recall("main", "方位")
+        self.assertEqual(old["items"][0]["id"], long["id"])
+        self.assertIsNone(old["items"][0]["segment"])
+        self.assertEqual((await recall.index_status())["segments"]["old_available"], 1)
+        batches.clear()
+        self.assertEqual(await recall.refresh_index(), len(parts)-1)
+        self.assertEqual(len(batches), 1)
+        self.assertNotIn(first["content"], batches[0])
+        self.assertFalse(any(row["content"] in batches[0] for row in short))
+        self.assertEqual(await recall.refresh_index(), 0)
+        done = await recall.index_status()
+        self.assertEqual(done["segments"], {"total": 1, "indexed": 1, "pending": 0, "old_available": 0})
+        self.assertEqual(done["progress"], {"completed": 1, "total": 1, "active": False})
+        self.assertEqual((await recall.index_listing("breath", 1, memory_filter="pending"))["total"], 0)
+        result = await recall.test_recall("main", "方位")
+        self.assertAlmostEqual(result["semantic"]["median_similarity"], .8)
+        self.assertEqual(result["semantic"]["relative_filtered"], 2)
+        selected, = result["items"]
+        self.assertEqual(selected["id"], long["id"])
+        self.assertIn("青铜罗盘", selected["segment"]["content"])
+        self.assertGreater(len(selected["segment"]["matched_parts"]), 1)
+        recalled = await recall.recall("main", "方位", [])
+        item, = [row for row in recalled if row["selection_status"] == "selected"]
+        injected = json.loads(item["injected_text"])
+        self.assertEqual(injected["memory_id"], long["id"])
+        self.assertTrue(injected["fictional"])
+        self.assertIn("青铜罗盘", injected["content"])
+        self.assertNotIn("海浪拍打", injected["content"])
+        self.assertEqual(item["original_text"], content)
+        self.assertEqual(self.storage.read_memory(long["id"])["content"], content)
+        listing = await recall.index_listing("breath", 1)
+        long_item = next(row for row in listing["items"] if row["id"] == long["id"])
+        self.assertEqual(len(long_item["segments"]), len(parts))
+        self.assertTrue(all(part["status"] == "indexed" for part in long_item["segments"]))
+        with self.storage._database() as db:
+            db.execute("UPDATE long_term_memories SET pinned=1, updated_at=? WHERE id=?", ("2026-12-19T00:00:00Z", long["id"]))
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 1)
+        self.storage.set_memory_management(long["id"], archived=True)
+        self.assertFalse(any(row["id"] == long["id"] for row in (await recall.test_recall("main", "方位"))["items"]))
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 1)
+        self.storage.set_memory_management(long["id"], archived=False)
+        self.continuity.update_memory(long["id"], content + "附记。")
+        self.storage.save_memory_segment_vectors("fixture", [(first, [0, 1])], 0)
+        self.assertEqual((await recall.index_status())["segments"]["indexed"], 0)
+        pending = self.storage.pending_memory_segments("fixture", 1)[0]
+        self.assertEqual(pending["part"], 0)
+        self.storage.reset_memory_index()
+        self.storage.save_memory_segment_vectors("fixture", [(pending, [1, 0])], 0)
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM memory_segment_vectors").fetchone()[0], 0)
+        self.assertEqual(self.storage.pending_memory_segments("fixture:1", 1)[0]["part"], 0)
+        self.continuity.delete_memory(long["id"])
+        self.assertEqual((await recall.index_status())["segments"]["total"], 0)
+
     async def test_vector_cache_tracks_edits_and_deletion(self):
         first = self.continuity.create_memory("海边信标")
         seen = []
@@ -357,16 +532,21 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         }
         self.storage.set_memory_recall_settings(options)
         recall = MemoryRecall(self.storage, model=model, index_key=lambda route: "fixture")
-        await recall.recall("main", "导航", [])
-        self.assertIn("海边信标", seen[0][1]["input"])
+        missing = await recall.recall("main", "导航", [])
+        self.assertEqual(seen[0][1]["input"], ["导航"])
+        self.assertEqual(missing[0]["retrieval_status"], "empty")
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertIn("海边信标", seen[-1][1]["input"])
         seen.clear()
         result = await recall.recall("reading-book", "导航", [])
         self.assertEqual(result[-1]["source_id"], str(first["id"]))
-        self.assertNotIn("海边信标", seen[0][1]["input"])
+        self.assertEqual(seen[0][1]["input"], ["导航"])
         self.continuity.update_memory(first["id"], "沿岸灯标")
         seen.clear()
         await recall.recall("main", "导航", [])
-        self.assertIn("沿岸灯标", seen[0][1]["input"])
+        self.assertEqual(seen[0][1]["input"], ["导航"])
+        self.assertEqual(await recall.refresh_index(), 1)
+        self.assertIn("沿岸灯标", seen[-1][1]["input"])
         self.assertTrue(self.continuity.delete_memory(first["id"]))
         seen.clear()
         await recall.recall("main", "导航", [])
@@ -435,6 +615,8 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertIsInstance(diagnostic["retrieval_ms"], int)
         self.assertEqual(diagnostic["retrieval_status"], "partial")
         self.assertEqual(diagnostic["error"], "向量失败：RuntimeError")
+        self.assertEqual(json.loads(diagnostic["original_text"])["errors"], [{"stage": "api", "type": "RuntimeError"}])
+        self.assertFalse(diagnostic["injected_text"])
         self.assertEqual(detail["actual_injected_count"], 1)
         recorded_memory, = (
             item for item in detail["items"]
@@ -531,6 +713,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         status = await recall.index_status()
         self.assertEqual((status["status"], status["indexed"], status["pending"]), ("waiting_retry", 12, 4))
         self.assertIn("IncompleteRead", status["error"])
+        self.assertEqual(status["progress"], {"completed": 12, "total": 16, "active": False})
         self.assertEqual(await recall.refresh_index(), 0)
         self.assertEqual(len(batches), 2)
         at = datetime.fromisoformat(status["retry_at"])
@@ -544,7 +727,9 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await recall.refresh_index(), 1)
         self.assertTrue(set(batches[0]).isdisjoint(set(text for batch in batches[1:] for text in batch)))
         self.assertEqual([len(batch) for batch in batches], [12, 4, 1, 1])
-        self.assertEqual((await recall.index_status())["indexed"], 13)
+        resumed = await recall.index_status()
+        self.assertEqual(resumed["indexed"], 13)
+        self.assertEqual(resumed["progress"], {"completed": 13, "total": 16, "active": True})
 
     async def test_index_lists_six_breath_items_and_groups_history_before_segments(self):
         self.storage.set_memory_recall_settings({**self.options, "embedding": {"model": "embed"}})
@@ -595,6 +780,8 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
         history = self.storage.pending_history_vectors("fixture", 12)
         self.storage.save_history_vectors("fixture", [(entry, [1, 0]) for entry in history], 0)
+        self.storage.save_memory_vectors("fixture", [(row["id"], row["updated_at"], row["content"], [1, 0])
+                                                      for row in (rank_one, rank_two)], 0)
         from server.main import RecallTestRequest, test_memory_recall
 
         def snapshot():

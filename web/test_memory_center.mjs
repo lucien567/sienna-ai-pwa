@@ -721,6 +721,56 @@ test("switching a model sends only the existing selection identity", async () =>
   ]);
 });
 
+test("configured hidden Codex models retain their catalog effort choices", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
+  const efforts = ["low", "medium", "high", "xhigh", "max", "ultra"];
+  const nodes = new Map();
+  class Element {
+    constructor() { this.children = []; this.dataset = {}; this.attributes = {}; this.events = {}; }
+    get childElementCount() { return this.children.length; }
+    append(...children) { this.children.push(...children); }
+    replaceChildren(...children) { this.children = children; }
+    setAttribute(key, value) { this.attributes[key] = value; }
+    getAttribute(key) { return this.attributes[key]; }
+    addEventListener(key, value) { this.events[key] = value; }
+    querySelector() { return new Element(); }
+  }
+  const context = {
+    codexModelCapabilities: [
+      {id: "visible", supported_reasoning_efforts: ["low", "high"], default_reasoning_effort: "low"},
+      {id: "hidden", visibility: "hide", supported_reasoning_efforts: efforts, default_reasoning_effort: "low"},
+      {id: "unconfigured", visibility: "hide", supported_reasoning_efforts: efforts, default_reasoning_effort: "low"},
+    ],
+    chatModelSettings: {resolved_model: "hidden", default_model: "visible", reasoning_efforts: {hidden: "max"}},
+    codexModels: ["visible"], providerId: "codex", settingsData: [], localCliHint: () => "",
+    modelProviderFilter: "", modelSheetSignature: "", ROUTES: [],
+    document: {
+      createElement: () => new Element(),
+      querySelector(selector) {
+        if (!nodes.has(selector)) nodes.set(selector, new Element());
+        return nodes.get(selector);
+      },
+    },
+  };
+  vm.runInNewContext(code("const REASONING_LABELS", "const SETTINGS_TITLES")
+    + code("function codexCapability", "function updateModelPill")
+    + code("function modelConnectionLabel", "function renderSummaryModelSettings")
+    + code("function isActiveChatModel", "async function switchChatProvider"), context);
+  context.renderModelSheet();
+  const buttons = nodes.get("#reasoningChoices").children;
+  assert.deepEqual(Array.from(buttons, button => button.textContent), ["低", "中", "高", "极高", "最高", "极致"]);
+  assert.equal(buttons[4].getAttribute("aria-pressed"), "true");
+  context.chatModelSettings = {...context.chatModelSettings, resolved_model: "visible"};
+  context.renderModelSheet();
+  assert.equal(nodes.get("#reasoningChoices").children.length, 2);
+  assert.deepEqual(Array.from(context.availableChatModels(), item => item.model), ["visible", "hidden"]);
+  assert.deepEqual(Array.from(context.availableChatModels(null), item => item.model), ["visible"]);
+  context.chatModelSettings = {...context.chatModelSettings, resolved_model: "hidden"};
+  context.renderModelSheet();
+  assert.equal(nodes.get("#reasoningChoices").children[4].getAttribute("aria-pressed"), "true");
+});
+
 test("chat and memory model controls offer only the corresponding types", () => {
   const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
   const code = (start, end) => settings.slice(settings.indexOf(start), settings.indexOf(end));
@@ -732,7 +782,7 @@ test("chat and memory model controls offer only the corresponding types", () => 
     ...profile, provider: "openai_compatible", profile_id: profile.id,
   }));
   const context = {
-    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined,
+    localCliHint: () => "", codexModels: ["codex-model"], codexCapability: () => undefined, chatModelSettings: {},
     settingsData: [{ provider_id: "openai_compatible", profiles }],
     ROUTES: [["openai_compatible", "OpenAI Compatible"]],
     Option: function (text, value) { Object.assign(this, { text, value }); },
@@ -790,7 +840,10 @@ test("the regulator and action editor save their own parameters and preserve the
   const dreamRequests = [];
   const follow = { model_provider: "follow", profile_id: "", model: "" };
   const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 },
-    "inner-actions": { enabled: true, daily_limit: 24, hooks: [{ id: "first", enabled: true }], ...follow } };
+    "inner-actions": { enabled: true, proactive_enabled: false, other_actions_enabled: true,
+      enabled_actions: ["write"], decision_interval: 15, action_cooldown: 30, daily_limit: 24,
+      silence_enabled: true, silence_minutes: 120, allow_night: false, timezone: "Asia/Shanghai",
+      night_start: 0, night_end: 6, conversation_id: "", hooks: [{ id: "first", enabled: true }], ...follow } };
   let actionSettings = { ...defaults["inner-actions"] };
   const context = vm.createContext({
     document: {
@@ -803,10 +856,18 @@ test("the regulator and action editor save their own parameters and preserve the
         return { ok: true, json: async () => ({ status: "succeeded" }) };
       }
       const section = url.split("/").at(-1);
+      if (url.endsWith("/actions/status")) {
+        return { ok: true, json: async () => ({ status: actionSettings.enabled ? "waiting" : "disabled" }) };
+      }
       if (section === "actions" || section.startsWith("actions?")) {
         return { ok: true, json: async () => ({
           quota: { used: 2, limit: actionSettings.daily_limit, resets_at: "明天" },
-          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" }],
+          runtime: { status: "cooldown", cooldown_total_seconds: 1800,
+            cooldowns: [{ action: "write", available_at: new Date(Date.now()+600000).toISOString() }] },
+          intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" },
+            { id: 2, status: "failed", action: "write", created_at: "2026-12-01T00:00:00Z",
+              failure: { reason: "billing", error: "CodexAppServerError", model: "actual-model",
+                provider: "codex", stage: "model_call", retries: 2, outcome: { status: "failed" } } }],
         }) };
       }
       if (section === "inner-actions") {
@@ -840,8 +901,8 @@ test("the regulator and action editor save their own parameters and preserve the
       renderTextModelSelect: (field, data, label) => { field.value = data.model_provider; field.followLabel = label; },
       textModelSelection: JSON.parse})`, context);
   await mind.settingsPage();
-  const initial = root.querySelectorAll("input").find(input => input.type === "number");
-  assert.equal(initial.value, 0.3);
+  const initial = root.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  assert.equal(initial.value, "0.3");
   assert.equal(initial.autocomplete, "off");
   const enabled = root.querySelectorAll("input").find(input => input.type === "checkbox");
   assert.equal(enabled.className, "pill-switch");
@@ -852,7 +913,7 @@ test("the regulator and action editor save their own parameters and preserve the
   await save.handlers.click({ currentTarget: save });
   assert.deepEqual(writes, [{ drives: { reflection: { enabled: true, initial: 0.6 } } }]);
   await mind.settingsPage();
-  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.6);
+  assert.equal(root.querySelectorAll("input").find(input => input.inputMode === "decimal").value, "0.6");
   const click = async (label, container = root) => {
     const button = container.querySelectorAll("button").find(button => button.textContent === label);
     assert.ok(button, label);
@@ -869,7 +930,7 @@ test("the regulator and action editor save their own parameters and preserve the
   };
   checkActions(false);
   await click("恢复默认");
-  assert.equal(root.querySelectorAll("input").find(input => input.type === "number").value, 0.3);
+  assert.equal(root.querySelectorAll("input").find(input => input.inputMode === "decimal").value, "0.3");
   for (const [label, section] of [["念头", "thoughts"], ["梦境", "dreams"]]) {
     await click(label);
     await new Promise(resolve => setImmediate(resolve));
@@ -891,31 +952,57 @@ test("the regulator and action editor save their own parameters and preserve the
   feedback.value = "read";
   feedback.handlers.change();
   const feedbackSection = root.querySelectorAll("details").find(node => node.dataset.group === "actions");
-  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.type === "number");
-  assert.equal(feedbackValue.value, 0.9);
+  const feedbackValue = feedbackSection.querySelectorAll("input").find(input => input.inputMode === "decimal");
+  assert.equal(feedbackValue.value, "0.9");
 
   await mind.actions();
+  assert.ok(actionRoot.querySelectorAll("span").some(node => node.textContent === "冷却中"));
+  assert.ok(actionRoot.querySelectorAll("progress").some(node => node.max === 1800));
+  assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent === "额度或计费异常"));
+  assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent.includes("服务端未返回")));
   const day = actionRoot.querySelectorAll("details").find(node => node.className === "mind-action-day");
   assert.equal(day.open, true);
   assert.ok(day.querySelectorAll("button").some(button => button.textContent === "取消意图"));
   await click("详细设置", actionRoot);
-  const picker = actionRoot.querySelectorAll("select")[0];
+  const advanced = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "advanced");
+  assert.equal(advanced.open, false);
+  assert.equal(advanced.children[0].textContent, "高级自定义");
+  assert.ok(advanced.querySelectorAll("button").some(node => node.textContent === "新增 Hook"));
+  for (const kind of ["actions", "limits", "schedule", "night"]) {
+    const group = actionRoot.querySelectorAll("details").find(node => node.dataset.group === kind);
+    assert.ok(group, kind);
+    assert.equal(group.open, true);
+  }
+  advanced.open = true;
+  const picker = advanced.querySelectorAll("select")[0];
   assert.equal(picker.value, "follow");
   assert.equal(picker.followLabel, "跟随聊天模型");
   const selection = { model_provider: "openai_compatible", profile_id: "hook", model: "" };
   picker.value = JSON.stringify(selection);
   picker.handlers.change();
   const toggles = actionRoot.querySelectorAll("input").filter(input => input.type === "checkbox");
-  assert.equal(toggles.length, 2);
+  assert.equal(toggles.length, 6);
   const total = toggles.find(input => input["aria-label"] === "自主行动总开关");
   total.checked = false;
   await total.handlers.change();
   assert.equal(actionSettings.enabled, false);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
+  const limits = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "limits");
+  const dailyLimit = limits.querySelectorAll("input").find(input => input.inputMode === "decimal" && input.value === "24");
+  const writeCount = writes.length;
+  dailyLimit.value = "";
+  dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
-  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: {
-    daily_limit: 24, hooks: defaults["inner-actions"].hooks, ...selection,
-  } });
+  assert.equal(writes.length, writeCount);
+  assert.ok(actionRoot.querySelectorAll("p").some(node => /请输入有效数字/.test(node.textContent)));
+  assert.ok(actionRoot.querySelectorAll("input").includes(dailyLimit));
+  assert.equal(dailyLimit.value, "");
+  dailyLimit.value = "12";
+  dailyLimit.handlers.input();
+  await click("保存配置", actionRoot);
+  const expected = { ...defaults["inner-actions"], daily_limit: 12, ...selection };
+  delete expected.enabled;
+  assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: expected });
   assert.equal(actionSettings.enabled, false);
   assert.equal(total.checked, false);
   await click("恢复默认", actionRoot);
@@ -932,13 +1019,15 @@ test("native detail uses core/Breath and separates post-reply evidence", () => {
   ui.context.renderMemoryInjectionDetail({
     memory_delivery_mode:"native_local",provider_status:"succeeded",request_status:"attempted",
     items:[{classification:"core_memory",selection_status:"selected",title:"核心记忆 #1",injected_text:"核心正文"},
-      {classification:"native_memory_recall",retrieval_status:"empty"},
+      {classification:"native_memory_recall",retrieval_status:"empty",original_text:JSON.stringify({absolute_threshold:.65,history_threshold:.75,median_similarity:.4,effective_threshold:.65,selected_count:0,api_ms:1500,errors:[]})},
       {classification:"conversation_history",title:"近期会话原话",selection_status:"selected",injected_text:"不展示的近期原话"}],
     post_reply:{inside:[],receipts:[]}
   });
   const labels=ui.elements.map(x=>x.textContent).filter(Boolean);
   assert.ok(labels.includes("核心记忆"));
   assert.ok(labels.includes("Breath 浮现"));
+  assert.ok(labels.includes("向量检索诊断"));
+  assert.ok(JSON.stringify(ui.elements).includes("0.650"));
   assert.ok(labels.includes("回复之后 · Inside 与 Action"));
   assert.ok(!labels.includes("心潮"));
   assert.ok(!labels.includes("近期会话原话"));
@@ -1046,4 +1135,55 @@ test("run detail ignores original_text when nothing was injected", () => {
   assert.ok(labels.includes("本轮没有识别到应用规则。"));
   assert.ok(!labels.includes("念头记录协议"));
   assert.ok(!ui.textBlocks.some(block => block.text === original));
+});
+
+test("relative threshold uses the existing settings form and segment progress stays on Breath", async () => {
+  const settings = readFileSync(new URL("./src/30-settings.js", import.meta.url), "utf8");
+  const code = settings.slice(settings.indexOf('const memoryRecallForm ='), settings.indexOf('function renderModelConnectionOverview'));
+  const handlers = {}, nodes = new Map(), requests = [];
+  function number(value) {
+    return { value, defaultValue: value, get valueAsNumber() { return Number(this.value); } };
+  }
+  function select() { return { value: "", options: [], replaceChildren(...options) { this.options = options; } }; }
+  const fields = { enabled: { checked: true }, scope: { value: "global" }, min_relevance: number("0.65"),
+    relative_enabled: { checked: true, addEventListener(name, fn) { handlers[name] = fn; } }, relative_margin: number("0.05"),
+    token_budget: number("1600"), timeout_ms: number("1200"), embedding: select(), reranker: select() };
+  const fieldset = {};
+  const form = { elements: fields, querySelector: () => fieldset, addEventListener(name, fn) { handlers[name] = fn; } };
+  nodes.set("#memoryRecallForm", form);
+  const context = vm.createContext({
+    API: "/relay", memoryRecallSettingsData: {}, Option: function(text,value) { Object.assign(this,{text,value}); },
+    document: { querySelector(selector) {
+      if (!nodes.has(selector)) nodes.set(selector, { addEventListener(name, fn) { handlers[selector+name] = fn; },
+        classList: { toggle(_name, hidden) { nodes.get(selector).hidden = hidden; } } });
+      return nodes.get(selector);
+    } },
+    async fetch(_url, request) {
+      if (request?.body) requests.push(JSON.parse(request.body));
+      return { ok: true, json: async () => ({memory_recall: {enabled:true,scope:"global",min_relevance:.82,relative_enabled:true,relative_margin:.08,token_budget:1600,timeout_ms:1200}, connections: []}) };
+    },
+  });
+  vm.runInContext(code, context);
+  await context.loadMemoryRecallSettings();
+  assert.equal(fields.relative_margin.value, .08);
+  fields.relative_enabled.checked = false;
+  handlers.change();
+  assert.equal(nodes.get("#relativeRecallMargin").hidden, true);
+  assert.equal(fields.relative_margin.disabled, true);
+  handlers["#resetRecallSimilarityclick"]();
+  await handlers.submit({preventDefault() {}});
+  assert.equal(requests[0].relative_enabled, false);
+  assert.equal(requests[0].relative_margin, .05);
+  assert.equal(requests[0].min_relevance, .65);
+
+  const indexCode = source.slice(source.indexOf("function renderMemoryIndexCard"), source.indexOf("async function queueMemoryIndex"));
+  Object.assign(context, { memoryIndexRequest:0, stopMemoryIndexPolling() {}, currentView: () => "home",
+    memoryCenterRequest: async () => ({total:5,indexed:5,pending:0,status:"pending",segments:{total:2,indexed:1,pending:1,old_available:1},history:{total:3,indexed:3,pending:0}}) });
+  vm.runInContext(indexCode, context);
+  await context.loadMemoryIndex();
+  assert.equal(nodes.get("#memoryIndexCounts").textContent, "已索引 5 / 5 条");
+  assert.equal(nodes.get("#longMemoryIndexCounts").textContent, "长记忆分段 1 / 2 条");
+  assert.match(nodes.get("#longMemoryIndexPending").textContent, /旧索引可用 1 条/);
+  assert.equal(nodes.get("#historyIndexCounts").textContent, "已索引 3 / 3 段");
+  assert.equal(nodes.get("#retryMemoryIndex").disabled, false);
 });

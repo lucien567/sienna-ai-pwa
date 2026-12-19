@@ -42,7 +42,6 @@ DEFAULTS = {
         "share": {"label":"分享", "satisfy":{"share":.70}, "inhibit":{}},
         "call": {"label":"实际通话", "satisfy":{"social":.70,"intimacy":.70,"possess":.45}, "inhibit":{}},
         "rest": {"label":"休息", "satisfy":{"solitude":.70}, "inhibit":{}},
-        "recall": {"label":"回顾记忆", "satisfy":{"duty":.90,"reflection":.90}, "inhibit":{}},
     },
     "cross": {},
     "thought_links": {k:{k:1} for k,_,_,_ in DRIVE_ROWS},
@@ -96,9 +95,9 @@ def validate_config(value):
         raise ValueError("未知状态配置")
     c=copy.deepcopy(DEFAULTS)
     c.update(copy.deepcopy({k:v for k,v in value.items() if k not in legacy}))
-    # Upgrade saved stage-8 configurations without replacing custom links.
-    if isinstance(c["actions"],dict) and "recall" not in c["actions"]:
-        c["actions"]["recall"]=copy.deepcopy(DEFAULTS["actions"]["recall"])
+    # Autonomous recall had no model-visible result consumer; keep its historical events only.
+    if isinstance(c["actions"],dict):
+        c["actions"].pop("recall",None)
     for key in ("drives","moods","actions"):
         if not isinstance(c[key],dict) or len(c[key])>100:
             raise ValueError("注册表无效")

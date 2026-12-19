@@ -1491,8 +1491,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             configured = reloaded.update_chat_settings({"stream_enabled": True}, "default-model")
             self.assertEqual(configured["model"], "chat-model")
             self.assertEqual(configured["reasoning_efforts"], {"chat-model": "high"})
-            reloaded.update_chat_settings({"model": "other-model"}, "default-model")
-            self.assertEqual(reloaded.chat_settings("default-model")["reasoning_efforts"], {"chat-model": "high"})
+            reloaded.update_chat_settings({"model": "other-model", "reasoning_effort": "ultra"}, "default-model")
+            switched_back = reloaded.update_chat_settings({"model": "chat-model"}, "default-model")
+            self.assertEqual(switched_back["reasoning_efforts"], {"chat-model": "high", "other-model": "ultra"})
+            self.assertEqual(switched_back["resolved_model"], "chat-model")
             cleared = reloaded.update_chat_settings({"model": ""}, "default-model")
 
         self.assertTrue(cleared["legacy_default"])
@@ -1732,6 +1734,76 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active["base_url"], "https://other.test/v1")
             self.assertEqual(active["api_key"], "second")
             self.assertEqual(active["model"], "two")
+
+    async def test_model_connection_protocol_change_preserves_selection_and_cache(self):
+        calls = []
+
+        async def request(url, **kwargs):
+            calls.append((url, kwargs["body"], kwargs["headers"]))
+            if url.endswith("/messages"):
+                return {"content": [{"type": "text", "text": "ok"}]}
+            return {"choices": [{"message": {"content": "ok"}}]}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = "openai_compatible"
+            executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "settings.json", {}, request=request)
+            await executor.update_settings(provider, {"profile_id": "", "base_url": "https://gateway.test/v1/chat/completions", "api_key": "key", "model": "one", "model_kind": "llm"})
+            first = executor.saved[provider]["profiles"][0]["id"]
+            await executor.update_settings(provider, {"source_profile_id": first, "model": "two", "model_kind": "llm"})
+            second = executor.saved[provider]["profiles"][-1]["id"]
+            await executor.use_profile(provider, first)
+            model_input = ModelInput(None, (), None, None, "", "", "", ({"role": "assistant", "text": "previous"},), {"role": "user", "text": "hi"})
+            job = {"provider_id": provider, "model_input": model_input, "text": "hi", "history": [], "attachments": []}
+            await executor.execute(job)
+            await executor.update_settings(provider, {"profile_id": first, "protocol": "anthropic_compatible", "prefix_cache_enabled": True})
+            self.assertEqual(executor.resolve_route(provider).provider_id, "anthropic_compatible")
+            self.assertEqual(executor.resolve_route(provider).profile_id, first)
+            self.assertEqual(executor._config(provider, second)["protocol"], "anthropic_compatible")
+            self.assertEqual(executor._config(provider, second)["api_key"], "key")
+            await executor.execute(job)
+            self.assertEqual(calls[0][0], "https://gateway.test/v1/chat/completions")
+            self.assertEqual(calls[1][0], "https://gateway.test/v1/messages")
+            self.assertIn("cache_control", json.dumps(calls[1][1]))
+            self.assertIn("x-api-key", calls[1][2])
+            await executor.update_settings(provider, {"profile_id": first, "protocol": provider})
+            await executor.execute(job)
+            self.assertEqual(calls[2][0], calls[0][0])
+            self.assertNotIn("cache_control", json.dumps(calls[2][1]))
+            self.assertNotIn("x-api-key", calls[2][2])
+
+    async def test_model_deletion_scopes_and_purpose_compatibility(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            provider = "openai_compatible"
+            connection = {"base_url": "https://gateway.test/v1", "api_key": "key", "connection_name": "Gateway"}
+            executor = LocalExecutor(ChatStorage(root / "relay.db"), root / "settings.json", {})
+            await executor.update_settings(provider, {**connection, "profile_id": "", "model": "legacy", "model_kind": "llm"})
+            first = executor.saved[provider]["profiles"][0]["id"]
+            for purpose in ("chat", "summary", "organizer"):
+                executor.validate_model_purpose(provider, first, purpose)
+            await executor.use_profile(provider, first)
+            await executor.update_settings(provider, {"source_profile_id": first, "model": "summary", "model_kind": "llm", "model_purposes": ["summary"]})
+            second = executor.saved[provider]["profiles"][-1]["id"]
+            executor.validate_model_purpose(provider, second, "summary")
+            with self.assertRaises(ProviderError):
+                await executor.use_profile(provider, second)
+            with self.assertRaises(ProviderError):
+                executor.validate_model_purpose(provider, second, "organizer")
+            await executor.delete_settings(provider, "model", first, [first])
+            self.assertEqual(executor.saved[provider]["active_profile_id"], first)
+            with self.assertRaises(ProviderError):
+                executor.resolve_route(provider)
+            await executor.delete_settings(provider, "connection", first, [second])
+            for owner in (provider, "anthropic_compatible"):
+                await executor.update_settings(owner, {**connection, "profile_id": "", "model": "other"})
+            targets = executor.deletion_targets(provider, "group", "name:Gateway")
+            self.assertEqual(len(targets), 2)
+            with self.assertRaises(ProviderError):
+                await executor.delete_settings(provider, "group", "name:Gateway", [])
+            await executor.delete_settings(provider, "group", "name:Gateway", [profile["id"] for _, profile in targets])
+            self.assertFalse(executor.saved[provider]["profiles"])
+            self.assertFalse(executor.saved["anthropic_compatible"]["profiles"])
 
     async def test_rejected_anthropic_cache_request_is_not_retried(self):
         requests = []

@@ -300,6 +300,8 @@ class MemoryRecallSettings(BaseModel):
     scope: Literal["global", "space", "conversation"] = DEFAULT_RECALL_SETTINGS["scope"]
     candidate_count: int = Field(default=DEFAULT_RECALL_SETTINGS["candidate_count"], ge=1, le=50)
     min_relevance: float = Field(default=DEFAULT_RECALL_SETTINGS["min_relevance"], ge=.1, le=1)
+    relative_enabled: bool = DEFAULT_RECALL_SETTINGS["relative_enabled"]
+    relative_margin: float = Field(default=DEFAULT_RECALL_SETTINGS["relative_margin"], ge=0, le=1)
     token_budget: int = Field(default=DEFAULT_RECALL_SETTINGS["token_budget"], ge=96, le=2400)
     timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=5000)
     cooldown_seconds: int = Field(default=DEFAULT_RECALL_SETTINGS["cooldown_seconds"], ge=0, le=1800)
@@ -381,6 +383,8 @@ class ProviderSettingsUpdate(BaseModel):
     display_name: str = Field(default="", max_length=120)
     purpose: str = Field(default="", max_length=200)
     model_kind: Literal["llm", "embedding", "reranker"] = "llm"
+    model_purposes: list[Literal["chat", "summary", "organizer"]] | None = None
+    protocol: Literal["openai_compatible", "anthropic_compatible"] | None = None
     vision_enabled: bool = False
     stream_enabled: bool = False
     prefix_cache_enabled: bool = True
@@ -1115,7 +1119,7 @@ async def _memory_model_connections() -> list[dict]:
     return connections
 
 
-def _validate_text_model_selection(settings: dict, previous: dict) -> None:
+def _validate_text_model_selection(settings: dict, previous: dict, purpose: str | None = None) -> None:
     route_fields = ("model_provider", "profile_id", "model")
     provider, profile_id, model = (settings[field] for field in route_fields)
     if provider not in {"anthropic_compatible", "openai_compatible"}:
@@ -1123,6 +1127,8 @@ def _validate_text_model_selection(settings: dict, previous: dict) -> None:
     try:
         if any(settings[field] != previous.get(field) for field in route_fields):
             local_executor.validate_model_kind(provider, profile_id, "llm")
+            if purpose:
+                local_executor.validate_model_purpose(provider, profile_id, purpose)
         local_executor.resolve_route(provider, profile_id, model)
     except ProviderError as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
@@ -1156,7 +1162,7 @@ async def get_memory_organizer_settings():
 @app.put("/relay/app/settings/memory-organizer")
 async def update_memory_organizer_settings(body: MemoryOrganizerSettings):
     settings = body.model_dump()
-    _validate_text_model_selection(settings, await asyncio.to_thread(organizer_settings, storage))
+    _validate_text_model_selection(settings, await asyncio.to_thread(organizer_settings, storage), "organizer")
     await asyncio.to_thread(storage.save_memory_organizer_settings, settings)
     memory_organizer.wake()
     return {"settings": settings}
@@ -1273,6 +1279,10 @@ def get_reply_actions(message_id: int):
 def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,
                       before_notes: int | None = None, before_receipts: int | None = None):
     return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
+
+@app.get("/relay/app/memory-center/actions/status")
+def get_inner_action_status():
+    return action_service.status()
 
 @app.post("/relay/app/memory-center/actions/{intent_id}/cancel")
 def cancel_inner_intent(intent_id: int):
@@ -1465,8 +1475,9 @@ async def memory_index_status():
 async def memory_index_breath(
     page: int = Query(default=1, ge=1), query: str = Query(default="", max_length=200),
     status: Literal["", "indexed", "pending", "stale", "unconfigured"] = "",
+    memory_filter: Literal["", "long", "pending"] = "",
 ):
-    return await memory_recall.index_listing("breath", page, query=query.strip(), status=status)
+    return await memory_recall.index_listing("breath", page, query=query.strip(), status=status, memory_filter=memory_filter)
 
 
 @app.get("/relay/app/memory-center/index/history")
@@ -1552,7 +1563,7 @@ async def update_summary_settings(body: SummarySettingsUpdate):
     if not body.base_rules.strip():
         raise HTTPException(status_code=422, detail="基础规则不能为空")
     settings = body.model_dump()
-    _validate_text_model_selection(settings, storage.get_summary_settings())
+    _validate_text_model_selection(settings, storage.get_summary_settings(), "summary")
     return {"summary": storage.set_summary_settings(settings)}
 
 
@@ -2100,6 +2111,51 @@ async def update_settings(provider: str, body: ProviderSettingsUpdate):
         )
     try:
         return {"claude": await local_executor.update_settings(provider, body.model_dump(exclude_unset=True))}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+class ProviderDeletion(BaseModel):
+    scope: Literal["model", "connection", "group"]
+    identifier: str = ""
+    confirmed_ids: list[str] = Field(default_factory=list)
+
+
+@app.get("/relay/app/settings/claude/{provider}/deletion")
+async def preview_provider_deletion(provider: str, scope: str, identifier: str = ""):
+    try:
+        targets = local_executor.deletion_targets(provider, scope, identifier)
+        recall = storage.get_memory_recall_settings()
+        routes = [("摘要", storage.get_summary_settings()),
+                  ("自动整理", organizer_settings(storage)),
+                  ("自主行动", action_service.settings()),
+                  ("梦境", dream_service.settings()),
+                  ("向量检索", recall.get("embedding") or {}),
+                  ("重排", recall.get("reranker") or {})]
+        items = []
+        for owner, profile in targets:
+            saved = local_executor.saved[owner]
+            active = saved.get("active_profile_id") == profile["id"]
+            uses = ["对话选用配置"] if active else []
+            for label, route in routes:
+                if route.get("model_provider", route.get("provider")) != owner:
+                    continue
+                selection = route.get("profile_id") or (saved.get("recall_profile_id", saved.get("active_profile_id")) if label in {"向量检索", "重排"} else saved.get("active_profile_id"))
+                if selection == profile["id"]:
+                    uses.append(label)
+            items.append({"id": profile["id"], "name": profile.get("display_name") or profile["model"],
+                          "connection_name": profile.get("connection_name") or profile["base_url"], "uses": uses})
+        return {"items": items}
+    except ProviderError as error:
+        return JSONResponse({"error": str(error)}, status_code=400)
+
+
+@app.delete("/relay/app/settings/claude/{provider}")
+async def delete_provider_settings(provider: str, body: ProviderDeletion):
+    if reply_coordinator.any_busy:
+        return JSONResponse({"error": "请等回复结束后再修改配置"}, status_code=409)
+    try:
+        return {"claude": await local_executor.delete_settings(provider, body.scope, body.identifier, body.confirmed_ids)}
     except ProviderError as error:
         return JSONResponse({"error": str(error)}, status_code=400)
 

@@ -982,6 +982,10 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             "id": "codex-a", "display_name": "Codex A",
             "supported_reasoning_efforts": ["low", "high"],
             "default_reasoning_effort": "low",
+        }, {
+            "id": "codex-hidden", "display_name": "Hidden model", "visibility": "hide",
+            "supported_reasoning_efforts": ["low", "medium", "high", "xhigh", "max", "ultra"],
+            "default_reasoning_effort": "low",
         }]
         with (
             patch("server.main.list_codex_models", return_value=["codex-a"]),
@@ -999,6 +1003,11 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             unsupported = await self.request("PUT", "/relay/app/settings/chat-model", {
                 "model": "codex-a", "reasoning_effort": "xhigh",
             }, headers)
+            hidden = await self.request("PUT", "/relay/app/settings/chat-model", {
+                "model": "codex-hidden", "reasoning_effort": "ultra",
+            }, headers)
+        self.assertEqual(hidden.status_code, 200)
+        self.assertEqual(hidden.json()["chat_model"]["reasoning_effort"], "ultra")
         self.assertEqual(chat_model.json()["chat_model"]["resolved_model"], "codex-a")
         self.assertEqual(chat_model.json()["chat_model"]["reasoning_effort"], "high")
         self.assertEqual(unsupported.status_code, 400)
@@ -1023,8 +1032,8 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(self.services.calls), before_invalid)
         await self.request("POST", "/relay/app/unsubscribe", {"endpoint": subscription["endpoint"]}, headers)
         await self.request("POST", "/relay/app/push_test", {}, headers)
-        self.assertEqual([name for name, _ in self.services.calls[:8]], [
-            "settings", "update_chat_settings", "update_settings", "list_models",
+        self.assertEqual([name for name, _ in self.services.calls[:9]], [
+            "settings", "update_chat_settings", "update_chat_settings", "update_settings", "list_models",
             "vapid_public_key", "subscribe", "unsubscribe", "test_push",
         ])
 
@@ -1382,7 +1391,7 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             await update_memory_organizer_settings(MemoryOrganizerSettings(
                 model_provider=provider, profile_id=profiles["organize"]))
             await update_memory_recall_settings(MemoryRecallSettings(
-                min_relevance=.92,
+                min_relevance=.92, relative_enabled=False, relative_margin=.08,
                 embedding={"provider": provider, "profile_id": profiles["vector"]},
                 reranker={"provider": provider, "profile_id": profiles["rank"]},
             ))
@@ -1395,6 +1404,8 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(disabled["memory_recall"]["reranker"])
             self.assertEqual(disabled["memory_recall"]["embedding"]["profile_id"], profiles["vector"])
             self.assertEqual(legacy_update["memory_recall"]["min_relevance"], .92)
+            self.assertFalse(legacy_update["memory_recall"]["relative_enabled"])
+            self.assertEqual(legacy_update["memory_recall"]["relative_margin"], .08)
             restored = await update_memory_recall_settings(MemoryRecallSettings(min_relevance=.75))
             self.assertEqual(restored["memory_recall"]["min_relevance"], .75)
         self.assertEqual(recall["memory_recall"]["min_relevance"], .92)
@@ -1403,6 +1414,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.get_summary_settings()["profile_id"], profiles["summary"])
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
+
+    async def test_model_deletion_preview_preserves_used_routes_and_history(self):
+        from server.integrations import LocalExecutor, ProviderError
+        from server.main import ProviderDeletion, delete_provider_settings, preview_provider_deletion
+
+        provider = "openai_compatible"
+        executor = LocalExecutor(self.storage, Path(self.temporary_directory.name) / "models.json", {})
+        await executor.update_settings(provider, {"profile_id": "", "base_url": "https://models.test/v1", "api_key": "key", "model": "chat"})
+        profile = executor.saved[provider]["profiles"][0]["id"]
+        await executor.use_profile(provider, profile)
+        self.storage.bind_conversation("main", "claude", provider)
+        message = self.storage.save_message("main", "sienna", "claude", "user", "history", [])
+        self.storage.set_summary_settings({"model_provider": provider, "profile_id": profile})
+        with (
+            patch("server.main.local_executor", executor),
+            patch("server.main.action_service.settings", return_value={}),
+            patch("server.main.dream_service.settings", return_value={}),
+        ):
+            preview = await preview_provider_deletion(provider, "model", profile)
+            self.assertIn("对话选用配置", preview["items"][0]["uses"])
+            self.assertIn("摘要", preview["items"][0]["uses"])
+            response = await delete_provider_settings(provider, ProviderDeletion(scope="model", identifier=profile, confirmed_ids=[profile]))
+            self.assertIn("claude", response)
+        self.assertEqual(self.storage.get_conversation("main")["provider_id"], provider)
+        self.assertEqual(self.storage.get_summary_settings()["profile_id"], profile)
+        self.assertEqual(self.storage.message_by_id(message["id"])["text"], "history")
+        with self.assertRaises(ProviderError):
+            executor.resolve_route(provider)
 
     async def test_codex_dream_uses_completed_snapshot_and_rejects_missing_snapshot(self):
         from server.codex_app_server import CodexAppServerEvent

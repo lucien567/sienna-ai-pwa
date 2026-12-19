@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="4410562950929955210">
+  <meta name="sienna-frontend" content="2475462473733604029">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=4410562950929955210">
+  <link rel="manifest" href="manifest.webmanifest?v=2475462473733604029">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=4410562950929955210">
-  <script src="workroom-navigation.js?v=4410562950929955210"></script>
-  <link rel="stylesheet" href="app.css?v=4410562950929955210">
+  <link rel="stylesheet" href="workroom-navigation.css?v=2475462473733604029">
+  <script src="workroom-navigation.js?v=2475462473733604029"></script>
+  <link rel="stylesheet" href="app.css?v=2475462473733604029">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -300,6 +300,7 @@
                 <label id="apiSharedConnectionRow" class="hidden">API 连接<select id="apiSharedConnection"></select></label>
                 <details id="apiConnectionFields" class="model-config-drawer">
                   <summary>API 连接设置</summary>
+                  <label id="apiConnectionProtocolRow" class="hidden">接入协议<select id="apiConnectionProtocol"><option value="openai_compatible">OpenAI Compatible</option><option value="anthropic_compatible">Anthropic Compatible</option></select></label>
                   <label>连接名称<input id="apiConnectionName" maxlength="120"></label>
                   <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
                   <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
@@ -309,11 +310,16 @@
                 <div id="modelConnectionInfo" class="muted"></div>
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
-                <label>模型用途<select id="apiModelKind">
-                  <option value="llm">对话、摘要和自动整理</option>
+                <label>模型类型<select id="apiModelKind">
+                  <option value="llm">语言模型</option>
                   <option value="embedding">向量检索</option>
                   <option value="reranker">重排</option>
                 </select></label>
+                <div id="apiTextPurposes" class="memory-tabs model-purpose-pills" aria-label="语言模型用途">
+                  <button type="button" data-model-purpose="chat" aria-pressed="true">对话</button>
+                  <button type="button" data-model-purpose="summary" aria-pressed="true">摘要</button>
+                  <button type="button" data-model-purpose="organizer" aria-pressed="true">自动整理</button>
+                </div>
                 <details class="model-config-drawer model-extra-settings"><summary>更多模型选项</summary>
                 <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
                 <label>用途备注<input id="apiModelPurpose" maxlength="200"></label>
@@ -612,9 +618,14 @@
                   </select>
                 </label>
                 <label>向量检索模型 <select name="embedding"></select></label>
-                <label>向量相似度阈值
-                  <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" value="0.75" required>
+                <label>长期记忆向量相似度阈值
+                  <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" value="0.65" required>
                 </label>
+                <div class="memory-relative-filter">
+                  <label class="pill-switch-row"><span>相对领先筛选</span><input type="checkbox" name="relative_enabled" class="pill-switch" role="switch" checked></label>
+                  <label id="relativeRecallMargin">领先幅度<input name="relative_margin" type="number" min="0" max="1" step="0.01" value="0.05" required></label>
+                  <p class="muted">当长期记忆普遍相似时，自动提高语义筛选门槛。历史原文使用独立的原有门槛。</p>
+                </div>
                 <button class="secondary-button" type="button" id="resetRecallSimilarity">恢复默认阈值</button>
                 <label>重排模型（可选） <select name="reranker"></select></label>
                 <p class="muted">每轮最多注入 5 条相关记忆。配置向量模型后，它会与字面检索并行。</p>
@@ -630,13 +641,18 @@
         <section class="memory-panel hidden" data-memory-page="index" aria-label="索引管理">
           <p id="memoryIndexStatus" class="muted" role="status"></p>
           <div class="memory-index-overview">
-            <button class="memory-index-card memory-index-breath" data-memory-target="index-breath" type="button">
-              <span class="memory-index-card-head"><strong>Breath 长期记忆</strong><span aria-hidden="true">›</span></span>
+            <div class="memory-index-card memory-index-breath">
+              <button class="memory-index-card-head index-stat-link" data-breath-filter="" type="button"><strong>Breath 长期记忆</strong><span aria-hidden="true">›</span></button>
               <span id="memoryIndexState" class="memory-index-card-state">读取中</span>
-              <span class="memory-index-card-counts"><span id="memoryIndexCounts"></span><strong id="memoryIndexPercent"></strong></span>
+              <button class="memory-index-card-counts index-stat-link" data-breath-filter="" type="button"><span id="memoryIndexCounts"></span><strong id="memoryIndexPercent"></strong></button>
               <progress id="memoryIndexProgress" max="1" value="0" aria-label="Breath 长期记忆索引进度"></progress>
-              <span id="memoryIndexPending" class="memory-index-card-pending"></span>
-            </button>
+              <button id="memoryIndexPending" class="memory-index-card-pending index-stat-link" data-breath-filter="pending" type="button"></button>
+              <div class="memory-index-segment-section">
+                <button class="memory-index-card-counts index-stat-link" data-breath-filter="long" type="button"><span id="longMemoryIndexCounts">长记忆分段索引</span><strong id="longMemoryIndexPercent"></strong></button>
+                <progress id="longMemoryIndexProgress" max="1" value="0" aria-label="长记忆分段索引进度"></progress>
+                <button id="longMemoryIndexPending" class="memory-index-card-pending index-stat-link" data-breath-filter="pending" type="button"></button>
+              </div>
+            </div>
             <button class="memory-index-card memory-index-history" data-memory-target="index-history" type="button">
               <span class="memory-index-card-head"><strong>历史原话</strong><span aria-hidden="true">›</span></span>
               <span id="historyIndexState" class="memory-index-card-state">读取中</span>
@@ -652,18 +668,22 @@
             <summary>索引维护</summary>
             <p class="muted">选用云端向量模型时，重试和重建会调用所选服务，可能产生费用。</p>
             <div class="memory-panel-actions">
-              <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>重试缺失索引</button>
-              <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>重建索引</button>
+              <button id="retryMemoryIndex" type="button" class="secondary-button" disabled>补建待处理索引</button>
             </div>
+            <div id="memoryIndexTask" class="hidden" role="status">
+              <div class="index-task-counts"><span id="memoryIndexTaskCount"></span><span id="memoryIndexTaskPercent"></span></div>
+              <progress id="memoryIndexTaskProgress" max="1" value="0" aria-label="补建进度"></progress>
+              <p id="memoryIndexTaskHint" class="muted"></p>
+            </div>
+            <details><summary>高级维护</summary>
+              <button id="rebuildMemoryIndex" type="button" class="secondary-button" disabled>全量重建索引</button>
+            </details>
           </details>
         </section>
         <section class="memory-panel hidden" data-memory-page="index-breath">
+          <div id="breathIndexFilters" class="index-filter-row" aria-label="记忆筛选"></div>
           <form id="breathIndexSearch" class="memory-index-controls" autocomplete="off">
             <label>搜索 Breath 记忆<input type="search" name="query" maxlength="200" placeholder="标题或正文"></label>
-            <label>索引状态<select name="status">
-              <option value="">全部状态</option><option value="indexed">已索引</option><option value="pending">待索引</option>
-              <option value="stale">旧索引</option><option value="unconfigured">未配置向量</option>
-            </select></label>
             <button class="secondary-button" type="submit">搜索</button>
           </form>
           <p id="breathIndexNotice" class="muted" role="status"></p>
@@ -902,7 +922,8 @@
     <div id="modelSheetHandle" data-cp="none" class="sheet-handle-zone"><span class="sheet-handle" aria-hidden="true"></span></div>
     <div class="model-sheet-head"><h2 id="modelSheetTitle">选择聊天模型</h2><button type="button" data-close="modelSheet" aria-label="关闭">×</button></div>
     <div class="model-sheet-scroll">
-      <label id="modelSearchWrap" class="model-search hidden"><span class="visually-hidden">搜索模型</span><input id="modelSearch" type="search" placeholder="搜索模型或 Provider" autocomplete="off"></label>
+      <label id="modelSearchWrap" class="model-search"><span class="visually-hidden">搜索模型或连接</span><input id="modelSearch" type="search" placeholder="搜索模型或连接" autocomplete="off"></label>
+      <div id="modelProviderFilters" class="index-filter-row" aria-label="连接筛选"></div>
       <div id="modelChoiceList" data-cp-group="off" class="model-choice-list" role="listbox" aria-label="聊天模型"></div>
       <section class="reasoning-section" aria-labelledby="reasoningTitle">
         <h3 id="reasoningTitle">思考强度</h3>
@@ -1030,8 +1051,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=4410562950929955210" defer></script>
-  <script src="caramel-home.js?v=4410562950929955210" defer></script>
-  <script type="module" src="app.js?v=4410562950929955210"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=2475462473733604029" defer></script>
+  <script src="caramel-home.js?v=2475462473733604029" defer></script>
+  <script type="module" src="app.js?v=2475462473733604029"></script>
 </body>
 </html>

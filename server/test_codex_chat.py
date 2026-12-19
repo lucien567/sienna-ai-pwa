@@ -132,7 +132,13 @@ class CodexChatConfigurationTest(unittest.TestCase):
                     "default_reasoning_level": "medium",
                     "supported_reasoning_levels": [{"effort": "low"}, {"effort": "medium"}],
                 },
-                {"slug": "gpt-hidden", "visibility": "hide"},
+                {
+                    "slug": "gpt-hidden", "visibility": "hide",
+                    "supported_reasoning_levels": [{"effort": level} for level in
+                                                   ("low", "medium", "high", "xhigh", "max", "ultra")],
+                    "default_reasoning_level": "low",
+                    "supports_reasoning_effort_updates": False,
+                },
                 {"id": "gpt-fallback"},
             ]}), encoding="utf-8")
             models = list_codex_models(catalog)
@@ -144,6 +150,7 @@ class CodexChatConfigurationTest(unittest.TestCase):
         self.assertEqual(capabilities[0], {
             "id": "gpt-visible",
             "display_name": "GPT Visible",
+            "visibility": "list",
             "supported_reasoning_efforts": ["low", "medium"],
             "default_reasoning_effort": "medium",
         })
@@ -155,6 +162,12 @@ class CodexChatConfigurationTest(unittest.TestCase):
             "gpt-visible", {"gpt-visible": "xhigh"}, capabilities,
         ), "medium")
         self.assertEqual(resolve_codex_reasoning_effort("unknown", {}, capabilities), "")
+        hidden = next(item for item in capabilities if item["id"] == "gpt-hidden")
+        self.assertEqual(hidden["visibility"], "hide")
+        self.assertEqual(hidden["supported_reasoning_efforts"], ["low", "medium", "high", "xhigh", "max", "ultra"])
+        self.assertEqual(resolve_codex_reasoning_effort("gpt-hidden", {}, capabilities), "low")
+        for effort in hidden["supported_reasoning_efforts"]:
+            self.assertEqual(resolve_codex_reasoning_effort("gpt-hidden", {"gpt-hidden": effort}, capabilities), effort)
         self.assertEqual(invalid, [])
 
 
@@ -185,18 +198,23 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
             yield {"type": "chunk", "content": "你好"}
             yield {"type": "done", "ok": True, "text": complete_reply}
 
+        with tempfile.TemporaryDirectory() as directory:
+            catalog = Path(directory) / "models.json"
+            catalog.write_text(json.dumps({"models": [{
+                "slug": "gpt-selected", "visibility": "hide", "default_reasoning_level": "low",
+                "supported_reasoning_levels": [{"effort": "low"}, {"effort": "ultra"}],
+                "supports_reasoning_effort_updates": False,
+            }]}), encoding="utf-8")
+            capabilities = list_codex_model_capabilities(catalog)
+
         with (
             patch("server.main.stream_chat_events", new=fake_stream),
             patch("server.main.prepare_image", return_value=(b"prepared-image", "image/jpeg")),
             patch("server.main.local_executor.chat_settings", return_value={
                 "model": "gpt-selected", "resolved_model": "gpt-selected",
-                "reasoning_efforts": {"gpt-selected": "high"},
+                "reasoning_efforts": {"gpt-selected": "ultra"},
             }),
-            patch("server.main.list_codex_model_capabilities", return_value=[{
-                "id": "gpt-selected", "display_name": "GPT Selected",
-                "supported_reasoning_efforts": ["low", "high"],
-                "default_reasoning_effort": "low",
-            }]),
+            patch("server.main.list_codex_model_capabilities", return_value=capabilities),
         ):
             reply = await collect_codex_reply("main", 7, {
                 "_projected_input": model_input,
@@ -212,7 +230,7 @@ class ChatCollectionTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(reply["route"]["model"], "gpt-selected")
         self.assertEqual(calls, [(
             serialize_model_input(model_input),
-            [b"prepared-image"], "gpt-selected", "high",
+            [b"prepared-image"], "gpt-selected", "ultra",
         )])
 
     async def test_stream_forwards_selected_model_to_codex_app_server(self):
