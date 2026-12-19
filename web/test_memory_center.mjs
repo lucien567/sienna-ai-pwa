@@ -1019,13 +1019,15 @@ test("native detail uses core/Breath and separates post-reply evidence", () => {
   ui.context.renderMemoryInjectionDetail({
     memory_delivery_mode:"native_local",provider_status:"succeeded",request_status:"attempted",
     items:[{classification:"core_memory",selection_status:"selected",title:"核心记忆 #1",injected_text:"核心正文"},
-      {classification:"native_memory_recall",retrieval_status:"empty"},
+      {classification:"native_memory_recall",retrieval_status:"empty",original_text:JSON.stringify({absolute_threshold:.65,history_threshold:.75,median_similarity:.4,effective_threshold:.65,selected_count:0,api_ms:1500,errors:[]})},
       {classification:"conversation_history",title:"近期会话原话",selection_status:"selected",injected_text:"不展示的近期原话"}],
     post_reply:{inside:[],receipts:[]}
   });
   const labels=ui.elements.map(x=>x.textContent).filter(Boolean);
   assert.ok(labels.includes("核心记忆"));
   assert.ok(labels.includes("Breath 浮现"));
+  assert.ok(labels.includes("向量检索诊断"));
+  assert.ok(JSON.stringify(ui.elements).includes("0.650"));
   assert.ok(labels.includes("回复之后 · Inside 与 Action"));
   assert.ok(!labels.includes("心潮"));
   assert.ok(!labels.includes("近期会话原话"));
@@ -1143,7 +1145,7 @@ test("relative threshold uses the existing settings form and segment progress st
     return { value, defaultValue: value, get valueAsNumber() { return Number(this.value); } };
   }
   function select() { return { value: "", options: [], replaceChildren(...options) { this.options = options; } }; }
-  const fields = { enabled: { checked: true }, scope: { value: "global" }, min_relevance: number("0.75"),
+  const fields = { enabled: { checked: true }, scope: { value: "global" }, min_relevance: number("0.65"),
     relative_enabled: { checked: true, addEventListener(name, fn) { handlers[name] = fn; } }, relative_margin: number("0.05"),
     token_budget: number("1600"), timeout_ms: number("1200"), embedding: select(), reranker: select() };
   const fieldset = {};
@@ -1172,7 +1174,7 @@ test("relative threshold uses the existing settings form and segment progress st
   await handlers.submit({preventDefault() {}});
   assert.equal(requests[0].relative_enabled, false);
   assert.equal(requests[0].relative_margin, .05);
-  assert.equal(requests[0].min_relevance, .75);
+  assert.equal(requests[0].min_relevance, .65);
 
   const indexCode = source.slice(source.indexOf("function renderMemoryIndexCard"), source.indexOf("async function queueMemoryIndex"));
   Object.assign(context, { memoryIndexRequest:0, stopMemoryIndexPolling() {}, currentView: () => "home",

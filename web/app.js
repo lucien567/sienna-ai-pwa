@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "9275866338978840475";
-import { createSummaryUi } from "./summary-ui.js?v=9275866338978840475";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9275866338978840475";
-import { renderMarkdown } from "./markdown.js?v=9275866338978840475";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=9275866338978840475";
-import { createReadingRoom } from "./reading.js?v=9275866338978840475";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9275866338978840475";
-import { createVoiceSettings } from "./voice-settings.js?v=9275866338978840475";
-import { installSelectSheet } from "./select-sheet.js?v=9275866338978840475";
+const FRONTEND_BUILD = "2475462473733604029";
+import { createSummaryUi } from "./summary-ui.js?v=2475462473733604029";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2475462473733604029";
+import { renderMarkdown } from "./markdown.js?v=2475462473733604029";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=2475462473733604029";
+import { createReadingRoom } from "./reading.js?v=2475462473733604029";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2475462473733604029";
+import { createVoiceSettings } from "./voice-settings.js?v=2475462473733604029";
+import { installSelectSheet } from "./select-sheet.js?v=2475462473733604029";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,27 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=9275866338978840475";
+import { createMindUI } from "./mind-ui.js?v=2475462473733604029";
+function recallDiagnosticFacts(info) {
+  const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
+  const time = value => Number.isFinite(value) ? `${value} ms` : "—";
+  const stages = {index_config:"向量配置",index_read:"读取索引",api:"向量请求",response_validation:"响应校验",memory_scoring:"记忆相似度",history_scoring:"历史相似度"};
+  const excluded = info.excluded || {};
+  return [
+    ["向量请求 / 索引读取", `${time(info.api_ms)} / ${time(info.index_read_ms)}`],
+    ["记忆 / 历史 / 排序计算", `${time(info.memory_scoring_ms)} / ${time(info.history_scoring_ms)} / ${time(info.ranking_ms)}`],
+    ["相似度（中位 / P90 / 最高）", [info.median_similarity,info.p90_similarity,info.max_similarity].map(score).join(" / ")],
+    ["绝对 / 相对 / 生效阈值", [info.absolute_threshold,info.relative_threshold,info.effective_threshold].map(score).join(" / ")],
+    ["历史原文阈值 / 向量候选", `${score(info.history_threshold)} / ${info.history_candidate_count ?? "—"}`],
+    ["有效向量 / 缺失或无效", `${info.scored_count ?? "—"} / ${info.missing_or_invalid_count ?? "—"}`],
+    ["绝对 / 相对阈值过滤", `${info.absolute_filtered ?? "—"} / ${info.relative_filtered ?? "—"}`],
+    ["词法合格 / 向量合格", `${info.lexical_eligible_count ?? "—"} / ${info.eligible_count ?? "—"}`],
+    ["向量池 / 去重后 / 重排后 / 最终入选", [info.pool_count,info.after_dedup_count,info.after_rerank_count,info.selected_count].map(value => value ?? "—").join(" / ")],
+    ["未入选（候选池 / 重复 / 重排 / 版本 / 数量或预算）", [excluded.route_pool,excluded.duplicate,excluded.rerank,excluded.version,excluded.capacity_or_budget].map(value => value ?? "—").join(" / ")],
+    ["失败阶段", (info.errors || []).map(error => `${stages[error.stage] || error.stage} · ${error.type}`).join("；")],
+  ];
+}
+
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1355,6 +1375,15 @@ function renderMemoryInjectionDetail(record) {
   }
   addGroup("核心记忆",core,"本轮没有核心记忆快照。");
   addGroup("Breath 浮现",selected,recall?.retrieval_status==="empty"?"本轮没有相关记忆。":"未选入普通记忆或历史日志未记录。");
+  if(recall?.original_text){
+    try{
+      const info=JSON.parse(recall.original_text);
+      const diagnostics=memoryElement("details","mind-config-section");
+      diagnostics.append(memoryCardSummary("向量检索诊断",memoryLabel(recall.retrieval_status)),
+        memoryFacts([["总召回耗时",recall.retrieval_ms==null?"":`${recall.retrieval_ms} ms`],...recallDiagnosticFacts(info)]));
+      memoryDetailBody.append(diagnostics);
+    }catch{}
+  }
   if(recall?.error)memoryDetailBody.append(memoryElement("p","mind-caption",recall.error));
   addGroup("本轮消息、摘要与引用",distinct.filter(x=>["space_context","context_capsule","current_message","quoted_context"].includes(x.classification)));
   const app=distinct.filter(x=>x.classification==="application_context");
@@ -2178,11 +2207,7 @@ recallTestForm?.addEventListener("submit", async event => {
       `召回 ${items.length} 条`, `最终选中 ${selected} 条`, result.error, result.history_error,
     ].filter(Boolean).join(" · ");
     if (result.semantic) {
-      const info = result.semantic;
-      root.append(memoryElement("p", "muted", [
-        `绝对阈值 ${info.absolute_threshold.toFixed(3)}`, `有效相似度中位数 ${info.median_similarity?.toFixed(3) ?? "—"}`,
-        `实际语义门槛 ${info.effective_threshold.toFixed(3)}`, `相对门槛过滤 ${info.relative_filtered} 条`,
-      ].join(" · ")));
+      root.append(memoryFacts(recallDiagnosticFacts(result.semantic)));
     }
     function section(title, rows, isHistory) {
       root.append(memoryElement("h3", "", title));

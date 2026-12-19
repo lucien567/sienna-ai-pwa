@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="9275866338978840475">
+  <meta name="sienna-frontend" content="2475462473733604029">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=9275866338978840475">
+  <link rel="manifest" href="manifest.webmanifest?v=2475462473733604029">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=9275866338978840475">
-  <script src="workroom-navigation.js?v=9275866338978840475"></script>
-  <link rel="stylesheet" href="app.css?v=9275866338978840475">
+  <link rel="stylesheet" href="workroom-navigation.css?v=2475462473733604029">
+  <script src="workroom-navigation.js?v=2475462473733604029"></script>
+  <link rel="stylesheet" href="app.css?v=2475462473733604029">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -618,13 +618,13 @@
                   </select>
                 </label>
                 <label>向量检索模型 <select name="embedding"></select></label>
-                <label>向量相似度阈值
-                  <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" value="0.75" required>
+                <label>长期记忆向量相似度阈值
+                  <input name="min_relevance" type="number" min="0.1" max="1" step="0.01" value="0.65" required>
                 </label>
                 <div class="memory-relative-filter">
                   <label class="pill-switch-row"><span>相对领先筛选</span><input type="checkbox" name="relative_enabled" class="pill-switch" role="switch" checked></label>
                   <label id="relativeRecallMargin">领先幅度<input name="relative_margin" type="number" min="0" max="1" step="0.01" value="0.05" required></label>
-                  <p class="muted">当记忆普遍相似时，自动提高语义筛选门槛，减少误召回。</p>
+                  <p class="muted">当长期记忆普遍相似时，自动提高语义筛选门槛。历史原文使用独立的原有门槛。</p>
                 </div>
                 <button class="secondary-button" type="button" id="resetRecallSimilarity">恢复默认阈值</button>
                 <label>重排模型（可选） <select name="reranker"></select></label>
@@ -1051,8 +1051,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=9275866338978840475" defer></script>
-  <script src="caramel-home.js?v=9275866338978840475" defer></script>
-  <script type="module" src="app.js?v=9275866338978840475"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=2475462473733604029" defer></script>
+  <script src="caramel-home.js?v=2475462473733604029" defer></script>
+  <script type="module" src="app.js?v=2475462473733604029"></script>
 </body>
 </html>

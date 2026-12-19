@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from html import escape
 from http.client import IncompleteRead
 import json
-from math import isfinite, sqrt
+from math import ceil, isfinite, log, sqrt
 from statistics import median
 from time import monotonic
 import re
@@ -66,7 +66,8 @@ DEFAULT_RECALL_SETTINGS = {
     "enabled": True,
     "scope": "global",
     "candidate_count": 5,
-    "min_relevance": 0.75,
+    "min_relevance": 0.65,
+    "history_min_relevance": 0.75,
     "relative_enabled": True,
     "relative_margin": 0.05,
     "token_budget": 1600,
@@ -79,7 +80,10 @@ DEFAULT_RECALL_SETTINGS = {
 
 def recall_settings(storage) -> dict:
     fixed = ("candidate_count", "cooldown_seconds")
-    return {**DEFAULT_RECALL_SETTINGS, **storage.get_memory_recall_settings(),
+    saved = storage.get_memory_recall_settings()
+    # Retain the threshold previously used by history even when Breath is adjusted.
+    history_minimum = saved.get("history_min_relevance", saved.get("min_relevance", .75))
+    return {**DEFAULT_RECALL_SETTINGS, **saved, "history_min_relevance": history_minimum,
             **{key: DEFAULT_RECALL_SETTINGS[key] for key in fixed}}
 
 
@@ -113,7 +117,7 @@ def _cosine(left: list[float], right: list[float]) -> float:
     return max(0.0, min(1.0, sum(a * b for a, b in zip(left, right))))
 
 
-def recall_diagnostic(status: str, elapsed: int, errors: list[str]) -> dict:
+def recall_diagnostic(status: str, elapsed: int, errors: list[str], semantic=None) -> dict:
     return {
         "classification": "native_memory_recall",
         "source_type": "sqlite_memory_recall",
@@ -122,6 +126,7 @@ def recall_diagnostic(status: str, elapsed: int, errors: list[str]) -> dict:
         "selection_status": "not_selected",
         "retrieval_ms": elapsed,
         "last_error": "；".join(errors),
+        **({"original_text": json.dumps(semantic, ensure_ascii=False, separators=(",", ":"))} if semantic is not None else {}),
     }
 
 
@@ -167,6 +172,59 @@ def breath_terms(text):
                 terms.append(term)
     return terms[:64]
 
+def lexical_weights(terms, corpus):
+    # Very small libraries cannot estimate common vocabulary reliably.
+    denominator = max(100, len(corpus))
+    weights = {}
+    for term in terms:
+        frequency = sum(term in text for text in corpus) / denominator
+        weights[term] = .25 if frequency >= .25 else .60 if frequency >= .10 else .85 if frequency >= .03 else 1.
+    return weights
+
+
+def overlapping_term_weight(terms, hits, weights):
+    total = group = 0.
+    previous = ""
+    for term in terms:
+        if term in hits:
+            if len(previous) == len(term) == 2 and previous[-1] == term[0]:
+                group += weights[term]
+            else:
+                total += min(1.5, group)
+                group = weights[term]
+            previous = term
+        else:
+            total += min(1.5, group)
+            group = 0.
+            previous = ""
+    return total + min(1.5, group)
+
+
+def partially_repeated_text(text, reference, corpus):
+    terms = set(breath_terms(text))
+    common = terms & set(breath_terms(reference))
+    if len(common) < 8:
+        return False
+    weights = {term: log((len(corpus) + 1) / (1 + sum(term in content for content in corpus)))
+               for term in terms}
+    total = sum(weights.values())
+    return bool(total and sum(weights[term] for term in common) / total >= .35)
+
+
+def partial_context_overlap(row, history, summary, summary_ids, corpus):
+    if row.get("memory_type", "memory") != "memory" or row.get("kind") == "state":
+        return False
+    sources = set(row.get("source_message_ids") or ())
+    if sources & history.keys():
+        evidence = "\n".join(history[source] for source in sorted(sources & history.keys()))
+        if partially_repeated_text(row["content"], evidence, corpus):
+            return True
+    return bool(sources & summary_ids and any(
+        partially_repeated_text(row["content"], paragraph, corpus)
+        for paragraph in summary.split("\n\n")
+    ))
+
+
 def _date(value):
     try:
         dt = datetime.fromisoformat(value)
@@ -184,7 +242,7 @@ def _rank_adjustment(row: dict, now: datetime, cooldown_seconds: int) -> float:
     if last and cooldown:
         elapsed = max(0.0, (now - last).total_seconds())
         remaining = max(0.0, 1 - elapsed / cooldown)
-    return 1 + .02 * importance + (.01 if row.get("pinned") else 0) - .04 * remaining
+    return 1 + .02 * importance + (.01 if row.get("pinned") else 0) - .10 * remaining
 
 
 def _reciprocal_ranks(scores: dict[int, float], tie_breakers: dict[int, tuple]) -> dict[int, float]:
@@ -271,22 +329,15 @@ class MemoryRecall:
         async with model_timeout(deadline=deadline):
             return await function(*args, **kwargs)
 
-    async def _vectors(self, route, key, generation, rows, request, query, deadline, *, persist=True):
-        cached = {}
-        missing = [row for row in rows if not row["vector"] and not is_long_memory(row)][:RECALL_POOL_PER_ROUTE]
+    async def _vectors(self, route, request, query, deadline, diagnostics):
         queries = [request, query] if request != query else [request]
-        payload = {"input": [*queries, *(_model_text(row["content"]) for row in missing)]}
-        raw = await self._by(deadline, self.model, route, "embeddings", payload,
-                             max(.01, deadline - asyncio.get_running_loop().time()))
-        vectors = _response_vectors(raw, len(payload["input"]))
-        entries = []
-        for index, row in enumerate(missing, start=len(queries)):
-            vector = vectors[index]
-            cached[row["id"]] = vector
-            entries.append((row["id"], row["updated_at"], row["content"], vector))
-        if entries and persist:
-            await self._by(deadline, asyncio.to_thread, self.storage.save_memory_vectors, key, entries, generation)
-        return vectors[0], vectors[len(queries) - 1], cached
+        started = monotonic()
+        try:
+            raw = await self._by(deadline, self.model, route, "embeddings", {"input": queries},
+                                 max(.01, deadline - asyncio.get_running_loop().time()))
+        finally:
+            diagnostics["api_ms"] = round((monotonic() - started) * 1000)
+        return raw, len(queries)
 
     def _index_identity(self, route) -> tuple[str, int]:
         generation = self.storage.memory_index_generation()
@@ -490,7 +541,7 @@ class MemoryRecall:
     async def recall(self, conversation_id: str, request: str, recent: list[str], *,
                      history_message_id=None, history_matches=None, history_excluded=(), preview=None,
                      history_as_of=None, local_only=False, loaded_history=None,
-                     summary_text="", summary_ids=()) -> list[dict]:
+                     summary_text="", summary_ids=(), vector_recent=None, related_history=None, dedup_context=None) -> list[dict]:
         started = monotonic()
         loop = asyncio.get_running_loop()
         try:
@@ -507,6 +558,8 @@ class MemoryRecall:
         recent = [line.strip()[-350:] for line in recent[-6:] if line.strip()]
         request = request.strip()[-600:]
         query = "\n".join([*recent, request]).strip()
+        vector_context = recent[-3:] if vector_recent is None else vector_recent
+        vector_query = "\n".join([*(line.strip()[-180:] for line in vector_context if line.strip()), request]).strip()
         if not query:
             return [recall_diagnostic("empty", round((monotonic() - started) * 1000), [])]
         current_terms = breath_terms(request)
@@ -524,26 +577,28 @@ class MemoryRecall:
         preview_similarities = {}
         matched_segments = {}
         segment_scores = {}
-        semantic_diagnostics = {"absolute_threshold": vector_minimum, "median_similarity": None,
+        semantic_diagnostics = {"configured": bool(embedding), "absolute_threshold": vector_minimum, "median_similarity": None,
                                 "effective_threshold": vector_minimum, "relative_filtered": 0,
-                                "relative_enabled": options["relative_enabled"]}
+                                "relative_enabled": options["relative_enabled"], "relative_margin": options["relative_margin"],
+                                "history_threshold": options["history_min_relevance"], "errors": [],
+                                "scored_count": 0, "selected_count": 0, "p90_similarity": None,
+                                "max_similarity": None}
         search_history = history_message_id is not None or history_as_of is not None
 
         def keyword_scores(rows):
+            corpus = [row["content"].casefold() for row in rows]
+            weights = lexical_weights(terms, corpus)
             matches = {}
-            for row in rows:
-                content = row["content"].casefold()
-                current_hits = sum(term in content for term in current_terms)
-                context_hits = sum(term in content for term in context_terms)
-                # Recent turns can supply the topic, with priority given to the current message.
+            for row, content in zip(rows, corpus):
+                current_hits = {term for term in current_terms if term in content}
+                context_hits = {term for term in context_terms if term in content}
                 score = max(
-                    .95 * min(1, current_hits / min(4, len(current_terms) or 1)),
-                    .80 * min(1, context_hits / min(4, len(context_terms) or 1)),
+                    .95 * min(1, sum(weights[term] for term in current_hits) / min(4, len(current_terms) or 1)),
+                    .80 * min(1, overlapping_term_weight(context_terms, context_hits, weights) / min(4, len(context_terms) or 1)),
                 )
                 if current_hits or context_hits:
-                    if current_hits and context_hits:
-                        score += .02
-                    matches[row["id"]] = (score, current_hits + context_hits)
+                    matches[row["id"]] = (score + (.02 if current_hits and context_hits else 0),
+                                          len(current_hits) + len(context_hits))
             return matches
 
         async def full_text_matches():
@@ -559,16 +614,23 @@ class MemoryRecall:
         async def semantic_matches(key, generation, rows):
             if not key or (not rows and not search_history):
                 return {}
+            stage = "api"
+            calculation_started = None
             try:
-                request_vector, query_vector, vectors = await self._vectors(
-                    embedding, key, generation, rows, request or query, query, search_deadline,
-                    persist=preview is None,
-                )
+                raw, query_count = await self._vectors(embedding, request or vector_query, vector_query,
+                                                       search_deadline, semantic_diagnostics)
+                stage = "response_validation"
+                calculation_started = monotonic()
+                vectors = _response_vectors(raw, query_count)
+                request_vector, query_vector = vectors[0], vectors[query_count - 1]
+                stage = "memory_scoring"
                 scores = {}
                 for row in rows:
+                    if loop.time() >= search_deadline:
+                        raise TimeoutError("memory scoring exceeded recall deadline")
                     parts = row.get("segments", []) if is_long_memory(row) else []
                     try:
-                        whole = vectors.get(row["id"]) or (json.loads(row["vector"]) if row["vector"] else None)
+                        whole = json.loads(row["vector"]) if row["vector"] else None
                     except (ValueError, TypeError):
                         whole = None
                     # Keep the whole-memory index in use until this memory's new
@@ -611,8 +673,15 @@ class MemoryRecall:
                             "similarity": similarity}
                 middle = median(scores.values()) if scores else None
                 threshold = max(vector_minimum, middle + options["relative_margin"]) if middle is not None and options["relative_enabled"] else vector_minimum
+                ordered = sorted(scores.values())
                 semantic_diagnostics.update(median_similarity=middle, effective_threshold=threshold,
-                    relative_filtered=sum(vector_minimum <= score < threshold for score in scores.values()))
+                    relative_threshold=middle + options["relative_margin"] if middle is not None and options["relative_enabled"] else None,
+                    p90_similarity=ordered[ceil(.9 * len(ordered)) - 1] if ordered else None,
+                    max_similarity=ordered[-1] if ordered else None, scored_count=len(ordered),
+                    missing_or_invalid_count=len(rows) - len(ordered),
+                    absolute_filtered=sum(score < vector_minimum for score in ordered),
+                    relative_filtered=sum(vector_minimum <= score < threshold for score in ordered),
+                    memory_scoring_ms=round((monotonic() - calculation_started) * 1000))
                 preview_similarities.update(scores)
                 matches = {memory_id: score for memory_id, score in scores.items() if score >= threshold}
                 if preview is not None:
@@ -620,16 +689,24 @@ class MemoryRecall:
                         part["matched_parts"] = sorted((item for item in segment_scores[memory_id] if item["similarity"] >= threshold),
                                                        key=lambda item: (-item["similarity"], item["part"]))
                 if search_history and history_matches is not None:
+                    history_started = monotonic()
                     try:
                         history_matches.update(await self._by(
                             search_deadline, asyncio.to_thread, self._history_matches,
                             key, generation, history_message_id, request_vector, query_vector,
-                            vector_minimum, history_excluded, history_as_of,
+                            options["history_min_relevance"], history_excluded, history_as_of,
                         ))
+                        semantic_diagnostics["history_candidate_count"] = len(history_matches)
                     except Exception as error:
                         errors.append("历史向量：" + type(error).__name__)
+                        semantic_diagnostics["errors"].append({"stage": "history_scoring", "type": type(error).__name__})
+                    finally:
+                        semantic_diagnostics["history_scoring_ms"] = round((monotonic() - history_started) * 1000)
                 return matches
             except Exception as error:
+                semantic_diagnostics["errors"].append({"stage": stage, "type": type(error).__name__})
+                if calculation_started is not None:
+                    semantic_diagnostics["memory_scoring_ms"] = round((monotonic() - calculation_started) * 1000)
                 errors.append("向量超时" if isinstance(error, TimeoutError) else "向量失败：" + type(error).__name__)
                 return {}
 
@@ -641,6 +718,8 @@ class MemoryRecall:
                     key, generation = await self._by(config_deadline, asyncio.to_thread, self._index_identity, embedding)
                 except Exception as error:
                     errors.append(f"向量配置：{type(error).__name__}")
+                    semantic_diagnostics["errors"].append({"stage": "index_config", "type": type(error).__name__})
+            index_started = monotonic()
             try:
                 rows = await self._by(search_deadline, asyncio.to_thread, self.storage.recall_memory_rows,
                                       conversation_id, options["scope"], key)
@@ -650,7 +729,10 @@ class MemoryRecall:
                 rows = [row for row in rows if not row["archived"]]
             except Exception as error:
                 errors.append("读取索引：" + type(error).__name__)
+                semantic_diagnostics["errors"].append({"stage": "index_read", "type": type(error).__name__})
                 return [], {}, {}
+            finally:
+                semantic_diagnostics["index_read_ms"] = round((monotonic() - index_started) * 1000)
 
             async def keywords():
                 try:
@@ -668,13 +750,20 @@ class MemoryRecall:
             memory_id = row["id"]
             keyword_score, hits = literal.get(memory_id, (0, 0))
             fts_hit = bool(full_text.get(memory_id))
-            score = max(keyword_score + (.02 if hits and fts_hit else 0), LEXICAL_MIN_RELEVANCE if fts_hit else 0)
+            score = keyword_score + (.02 if hits and fts_hit else 0)
             if score >= LEXICAL_MIN_RELEVANCE:
                 lexical[memory_id] = score
 
+        ranking_started = monotonic()
+        corpus = [row["content"].casefold() for row in rows]
+        if dedup_context is not None:
+            dedup_context["corpus"] = corpus
+        history_evidence = {**(loaded_history or {}), **(related_history or {})}
+        covered_summary = set(summary_ids)
         now = datetime.now(timezone.utc)
         adjustments = {
-            row["id"]: _rank_adjustment(row, now, options["cooldown_seconds"])
+            row["id"]: _rank_adjustment(row, now, options["cooldown_seconds"]) *
+            (.9 if partial_context_overlap(row, history_evidence, summary_text, covered_summary, corpus) else 1.)
             for row in rows if row["id"] in lexical or row["id"] in semantic
         }
         tie_breakers = {
@@ -692,7 +781,7 @@ class MemoryRecall:
         candidates = deduplicate_recall_candidates(
             sorted((row for row in rows if row["id"] in ranking),
                    key=lambda row: (-ranking[row["id"]], row["content"], row["id"])),
-            loaded_history=loaded_history, summary_text=summary_text, summary_ids=summary_ids,
+            loaded_history=history_evidence, summary_text=summary_text, summary_ids=covered_summary,
         )
 
         for row in candidates:
@@ -714,6 +803,10 @@ class MemoryRecall:
                 row["recall_segment"] = match
 
         recalled = candidates
+        dedup_ids = {row["id"] for row in candidates}
+        semantic_diagnostics.update(lexical_eligible_count=len(lexical), eligible_count=len(semantic),
+                                    pool_count=len(semantic_ranks), after_dedup_count=len(semantic.keys() & dedup_ids),
+                                    ranking_ms=round((monotonic() - ranking_started) * 1000))
         rerank_scores = {}
         if reranker and candidates:
             try:
@@ -748,6 +841,7 @@ class MemoryRecall:
             versions = {}
             errors.append("索引核对：" + type(error).__name__)
 
+        candidate_ids = {row["id"] for row in candidates}
         items = []
         budget = options["token_budget"] - 32  # enclosing reference block
         selected_count = 0
@@ -782,6 +876,19 @@ class MemoryRecall:
                 "injected_text": injected,
                 "was_truncated": bool(text and text != row["content"]),
             })
+        selected_ids = {int(item["source_id"]) for item in items if item["selection_status"] == "selected"}
+        eligible_ids = set(semantic)
+        ranked_ids = set(ranking)
+        version_ids = {row["id"] for row in candidates if versions.get(row["id"]) == row["updated_at"]}
+        semantic_diagnostics.update(selected_count=len(eligible_ids & selected_ids),
+                                    after_rerank_count=len(eligible_ids & candidate_ids),
+                                    excluded={
+                                        "route_pool": len(eligible_ids - ranked_ids),
+                                        "duplicate": len((eligible_ids & ranked_ids) - dedup_ids),
+                                        "rerank": len((eligible_ids & dedup_ids) - candidate_ids),
+                                        "version": len((eligible_ids & candidate_ids) - version_ids),
+                                        "capacity_or_budget": len((eligible_ids & version_ids) - selected_ids),
+                                    })
         if preview is not None:
             selection = {int(item["source_id"]): rank for rank, item in enumerate(
                 (item for item in items if item["selection_status"] == "selected"), start=1)}
@@ -797,4 +904,4 @@ class MemoryRecall:
             status = "partial" if items else "timeout" if any("超时" in error or error.endswith("TimeoutError") for error in errors) else "failed"
         else:
             status = "succeeded" if items else "empty"
-        return [recall_diagnostic(status, round((monotonic() - started) * 1000), errors), *items]
+        return [recall_diagnostic(status, round((monotonic() - started) * 1000), errors, semantic_diagnostics), *items]
