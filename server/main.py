@@ -383,6 +383,7 @@ class ProviderSettingsUpdate(BaseModel):
     model_kind: Literal["llm", "embedding", "reranker"] = "llm"
     vision_enabled: bool = False
     stream_enabled: bool = False
+    prefix_cache_enabled: bool = True
 
 
 class ProviderModelsRequest(BaseModel):

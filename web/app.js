@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "16783053833851320586";
-import { createSummaryUi } from "./summary-ui.js?v=16783053833851320586";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=16783053833851320586";
-import { renderMarkdown } from "./markdown.js?v=16783053833851320586";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=16783053833851320586";
-import { createReadingRoom } from "./reading.js?v=16783053833851320586";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=16783053833851320586";
-import { createVoiceSettings } from "./voice-settings.js?v=16783053833851320586";
-import { installSelectSheet } from "./select-sheet.js?v=16783053833851320586";
+const FRONTEND_BUILD = "11087137199916766877";
+import { createSummaryUi } from "./summary-ui.js?v=11087137199916766877";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=11087137199916766877";
+import { renderMarkdown } from "./markdown.js?v=11087137199916766877";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=11087137199916766877";
+import { createReadingRoom } from "./reading.js?v=11087137199916766877";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=11087137199916766877";
+import { createVoiceSettings } from "./voice-settings.js?v=11087137199916766877";
+import { installSelectSheet } from "./select-sheet.js?v=11087137199916766877";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=16783053833851320586";
+import { createMindUI } from "./mind-ui.js?v=11087137199916766877";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -3467,6 +3467,8 @@ function selectSharedModelConnection(value) {
   baseUrl.readOnly = Boolean(shared);
   document.querySelector("#apiConnectionName").value = shared?.profile.connection_name || "";
   document.querySelector("#apiConnectionFields").classList.toggle("hidden", Boolean(shared));
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  document.querySelector("#apiPrefixCacheEnabled").checked = shared?.profile.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(shared));
   document.querySelector("#modelConnectionInfo").textContent = shared ? modelConnectionLabel(shared.config, shared.profile) : "";
   document.querySelector("#saveSettings").textContent = shared ? "保存新模型" : "保存连接和模型";
@@ -3497,6 +3499,8 @@ function showProfileFields() {
   apiKey.disabled = false;
   document.querySelector("#apiConnectionFields").open = !profile;
   document.querySelector("#apiConnectionFields").classList.remove("hidden");
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  document.querySelector("#apiPrefixCacheEnabled").checked = profile?.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(profile) || !isExternalProvider(settingsProvider.value));
   document.querySelector("#modelEditTitle").textContent = profile ? `编辑模型 · ${profile.display_name || profile.model}`
     : isExternalProvider(settingsProvider.value) ? "新建 API 连接" : "本机接入设置";
@@ -4761,6 +4765,9 @@ async function saveModelSettings(connectionOnly = false) {
         base_url: document.querySelector("#baseUrl").value,
         api_key: apiKey.value,
       });
+      if (settingsProvider.value === "anthropic_compatible") {
+        body.prefix_cache_enabled = document.querySelector("#apiPrefixCacheEnabled").checked;
+      }
     }
     if (!connectionOnly) {
       Object.assign(body, {
