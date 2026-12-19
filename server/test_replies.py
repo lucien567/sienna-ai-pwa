@@ -670,6 +670,17 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         second = await self.coordinator.submit("rewrite", "sienna", "codex", "codex", "原来的第二问", [])
         await self.coordinator.wait_idle("rewrite")
 
+        covered_reply = self.storage.history("rewrite", 0, 20)[1]
+        capsule = {"text": "第一问及回复的人工修订摘要"}
+        summary = {
+            "version": 2, "capsule": capsule,
+            "covered_through_message_id": covered_reply["id"],
+            "rotations_since_rebuild": 2, "updated_at": "2026-12-01T00:00:00Z",
+            "manually_edited": True, "manual_revision": capsule,
+        }
+        self.storage.save_context_state("rewrite", summary)
+        original_summary = self.storage.get_conversation("rewrite")["context_state"]
+
         preview = self.coordinator.history_resend_preview("rewrite", second["id"])
         self.assertEqual(preview, {"later_message_count": 1, "text": "原来的第二问"})
 
@@ -681,6 +692,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         rows = self.storage.history("rewrite", 0, 20)
         self.assertEqual([row["text"] for row in rows], ["第一问", "CODEX:ok", "修改后的第二问", "CODEX:ok"])
         self.assertEqual(resent["text"], "修改后的第二问")
+        self.assertEqual(self.storage.get_conversation("rewrite")["context_state"], original_summary)
 
     async def test_history_resend_never_crosses_conversations(self):
         source = await self.coordinator.submit("one", "sienna", "codex", "codex", "只在 one", [])

@@ -2970,8 +2970,11 @@ class ChatStorage:
         expected_later_count: int,
     ) -> int:
         """Replace one user turn by removing it and its tail from this conversation only."""
+        from server.context_projection import validated_summary_state
+
         self.initialize()
         with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
             source = db.execute(
                 "SELECT 1 FROM messages WHERE conversation_id = ? AND id = ?",
                 (conversation_id, message_id),
@@ -2985,6 +2988,25 @@ class ChatStorage:
             later_count = int(row["count"])
             if later_count != expected_later_count:
                 raise ValueError("history changed after confirmation")
+            summary_raw = db.execute(
+                "SELECT context_state FROM conversations WHERE id = ?",
+                (conversation_id,),
+            ).fetchone()["context_state"]
+            preserved_summary = None
+            if summary_raw:
+                try:
+                    state = json.loads(summary_raw)
+                except (TypeError, ValueError):
+                    state = None
+                # Validate against the retained prefix and the first deleted
+                # message. Coverage at or beyond that message is invalid.
+                retained_prefix = db.execute(
+                    "SELECT id, conversation_id, sender_id FROM messages "
+                    "WHERE conversation_id = ? AND id <= ? ORDER BY id",
+                    (conversation_id, message_id),
+                ).fetchall()
+                if validated_summary_state([dict(row) for row in retained_prefix], state):
+                    preserved_summary = summary_raw
             db.execute(
                 "DELETE FROM messages WHERE conversation_id = ? AND id >= ?",
                 (conversation_id, message_id),
@@ -2992,10 +3014,10 @@ class ChatStorage:
             db.execute(
                 """
                 UPDATE conversations
-                SET codex_thread_id = '', memory_loaded = 0, context_state = NULL
+                SET codex_thread_id = '', memory_loaded = 0, context_state = ?
                 WHERE id = ?
                 """,
-                (conversation_id,),
+                (preserved_summary, conversation_id),
             )
         return later_count
 
