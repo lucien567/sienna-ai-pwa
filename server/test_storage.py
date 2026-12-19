@@ -222,8 +222,9 @@ class ChatStorageTest(unittest.TestCase):
         self.storage.save_message("main", "lucien", "codex", "assistant", "旧回答", [], target["id"])
         self.storage.save_conversation_state("main", "thread-before-truncate", "codex", "codex")
         self.storage.save_context_state("main", {
-            "version": 1, "capsule": {"items": [], "bridge": "旧摘要"},
+            "version": 2, "capsule": {"text": "旧摘要"},
             "covered_through_message_id": target["id"],
+            "rotations_since_rebuild": 1, "updated_at": "2026-12-01T00:00:00Z",
         })
 
         self.storage.bind_conversation("other", "codex", "codex")
