@@ -3,7 +3,7 @@
 .preview-toolbar { position: relative; display: flex; align-items: center; gap: 4px; min-height: 44px; flex: 0 0 auto; min-width: 0; }
 .preview-toolbar .preview-icon { flex: 0 0 44px; width: 44px; min-height: 44px; display: grid; place-items: center; padding: 0; border: 0; border-radius: 12px; background: transparent; color: #33312D; cursor: pointer; }
 .preview-icon svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
-.preview-toolbar .preview-icon:active { background: #F1E2DB; }
+.preview-toolbar .preview-icon:active { background: #F7E3DB; }
 #preview-status { flex: 1 1 0; min-width: 0; font-size: .82rem; text-align: center; color: #33312D; overflow-wrap: anywhere; }
 #preview-actions { flex: 0 0 44px; position: relative; }
 #preview-actions > summary { list-style: none; }
@@ -11,5 +11,5 @@
 #preview-actions:not([open]) > .preview-menu { display: none; }
 .preview-menu { position: absolute; z-index: 5; inset-inline-end: 0; top: calc(100% + 4px); width: min(178px, 85vw); background: #FDFBF8; border: 1px solid #EAE7E1; border-radius: 14px; padding: 6px; box-shadow: 0 8px 24px #33312D25; display: grid; gap: 4px; }
 .preview-menu button { width: 100%; min-height: 44px; text-align: start; background: transparent; border: 0; color: #33312D; }
-.preview-menu button.primary { background: #F1E2DB; }
+.preview-menu button.primary { background: #F7E3DB; }
 #app-preview { flex: 1 1 auto; display: block; width: 100%; min-height: 0; border: 1px solid #EAE7E1; border-radius: 12px; background: #FDFBF8; }
