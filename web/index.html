@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="4393133786167788792">
+  <meta name="sienna-frontend" content="1311796951401357138">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=4393133786167788792">
+  <link rel="manifest" href="manifest.webmanifest?v=1311796951401357138">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=4393133786167788792">
-  <script src="workroom-navigation.js?v=4393133786167788792"></script>
-  <link rel="stylesheet" href="app.css?v=4393133786167788792">
+  <link rel="stylesheet" href="workroom-navigation.css?v=1311796951401357138">
+  <script src="workroom-navigation.js?v=1311796951401357138"></script>
+  <link rel="stylesheet" href="app.css?v=1311796951401357138">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -118,10 +118,24 @@
       <div class="settings-content">
         <nav id="settingsCategories" data-cp-group="off" class="settings-categories" aria-label="设置分类">
           <button type="button" data-cp="tiny" data-settings-target="connections"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="6" width="18" height="12" rx="5"/><circle cx="9" cy="12" r="2"/><path d="M14 10h4M14 14h3"/></svg></span><span><strong>连接与服务</strong><small>对话模型、记忆检索、语音服务</small></span><span aria-hidden="true">›</span></button>
+          <button type="button" data-cp="tiny" data-settings-target="capabilities"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><path d="M14 17.5h7M17.5 14v7"/></svg></span><span><strong>能力中心</strong><small>能力、工具与 Skills</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="personalization"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 19h4l9.5-9.5a2.8 2.8 0 0 0-4-4L5 15v4Z"/><path d="m13 7 4 4"/></svg></span><span><strong>个性化</strong><small>聊天偏好、显示方式、双人头像</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="notifications"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M6 16.5h12l-1.5-2V10a4.5 4.5 0 0 0-9 0v4.5l-1.5 2Z"/><path d="M10 19h4"/></svg></span><span><strong>通知</strong><small>回复与锁屏提醒</small></span><span aria-hidden="true">›</span></button>
           <button type="button" data-cp="tiny" data-settings-target="advanced"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M5 7h14M5 17h14"/><circle cx="9" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></span><span><strong>诊断与高级设置</strong><small>回复诊断与维护工具</small></span><span aria-hidden="true">›</span></button>
         </nav>
+        <section class="settings-section capability-center hidden" data-settings-category="capabilities" id="capabilityCenter">
+          <div class="capability-tabs" role="group" aria-label="能力中心栏目">
+            <button type="button" data-capability-tab="capabilities" aria-pressed="true">能力</button>
+            <button type="button" data-capability-tab="tools" aria-pressed="false">工具</button>
+            <button type="button" data-capability-tab="skills" aria-pressed="false">Skills</button>
+          </div>
+          <div class="capability-controls">
+            <label><span class="visually-hidden">搜索能力</span><input id="capabilitySearch" type="search" placeholder="搜索名称或说明" autocomplete="off"></label>
+            <button id="capabilityRefresh" type="button" class="secondary-button">刷新</button>
+          </div>
+          <p id="capabilityStatus" class="muted capability-status" role="status"></p>
+          <div id="capabilityList" class="capability-list"></div>
+        </section>
         <section class="settings-section version-panel hidden" data-settings-category="updates" id="mobileUpdates">
           <div class="version-card version-overview">
             <div>
@@ -1051,8 +1065,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=4393133786167788792" defer></script>
-  <script src="caramel-home.js?v=4393133786167788792" defer></script>
-  <script type="module" src="app.js?v=4393133786167788792"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=1311796951401357138" defer></script>
+  <script src="caramel-home.js?v=1311796951401357138" defer></script>
+  <script type="module" src="app.js?v=1311796951401357138"></script>
 </body>
 </html>

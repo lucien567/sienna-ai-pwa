@@ -14,6 +14,7 @@ PARTS = (
     "10-navigation.js",
     "20-memory-center.js",
     "30-settings.js",
+    "34-capabilities.js",
     "35-usage-statistics.js",
     "40-conversations.js",
     "50-message-rendering.js",

@@ -322,7 +322,7 @@ async def stream_codex_app_server(
 
             if method == "item/tool/call" and "id" in message:
                 success = False
-                output = "此轮无法使用该工具。"
+                output = '{"status":"unavailable","message":"此轮无法使用该工具。"}'
                 if (
                     call_dynamic_tool is not None and dynamic_tools
                     and params.get("threadId") == thread_id and params.get("turnId") == turn_id
@@ -332,10 +332,9 @@ async def stream_codex_app_server(
                     try:
                         output = await call_dynamic_tool(params["tool"], params["arguments"])
                         success = True
-                    except (TypeError, ValueError):
-                        output = "记忆工具参数无效，或指定的原始消息不存在。"
-                    except Exception:
-                        output = "记忆工具执行失败。"
+                    except Exception as error:
+                        from server.capabilities import tool_error
+                        output = tool_error(error)
                 await _write_json(process.stdin, {"id": message["id"], "result": {
                     "success": success, "contentItems": [{"type": "inputText", "text": output}],
                 }})

@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
-from server.native_memory_tools import INSTRUCTIONS, call_memory_tool, tool_catalog
+from server.capabilities import CapabilityError, call_chat_tool, chat_tools, protocol_directory, tool_error, tool_instructions
 from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
@@ -1273,8 +1273,8 @@ class LocalExecutor:
 
     async def _call_chat_tool(self, name, arguments, local_tools, current_message_id):
         if name in local_tools:
-            return await call_memory_tool(self.space_continuity, name, arguments, current_message_id)
-        raise ValueError("tool unavailable")
+            return await call_chat_tool(self.space_continuity, name, arguments, current_message_id)
+        raise CapabilityError("unavailable", "本轮工具不可用")
 
     async def _api_native_roundtrips(
         self, endpoint: str, headers: dict[str, str],
@@ -1283,9 +1283,9 @@ class LocalExecutor:
         observe_request=None,
         has_cache_breakpoints: bool = False,
     ) -> dict[str, object] | None:
-        """Offer local core memory tools through function calling."""
+        """Offer the stable Home tool catalog through the existing function-call loop."""
         local_catalog = (
-            tool_catalog(self.space_continuity)
+            chat_tools(self.space_continuity)
             if self.space_continuity is not None and allow_local_memory else []
         )
         local_tools = {entry["name"] for entry in local_catalog}
@@ -1310,7 +1310,7 @@ class LocalExecutor:
             _LOG.warning("home_mcp_tools provider=%s outcome=no_valid_schemas", "anthropic" if anthropic else "openai")
             return None
         request_body = {**body, "tools": tools, "messages": list(body["messages"])}
-        note = "\n" + INSTRUCTIONS
+        note = "\n" + tool_instructions()
         if anthropic:
             request_body["system"] = str(body.get("system") or "") + note
         else:
@@ -1391,14 +1391,18 @@ class LocalExecutor:
                 for call in calls:
                     name = str(call.get("name") or "")
                     arguments = call.get("input")
-                    arguments = arguments if isinstance(arguments, dict) else {}
+                    failed = False
                     try:
+                        if not isinstance(arguments, dict):
+                            raise ValueError("invalid tool arguments")
                         answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
                     except Exception as error:
-                        answer = f"工具调用失败：{type(error).__name__}"
+                        answer = tool_error(error)
+                        failed = True
                     results.append({
                         "type": "tool_result", "tool_use_id": str(call.get("id") or ""),
                         "content": answer if name in local_tools else answer[:10000],
+                        **({"is_error": True} if failed else {}),
                     })
                 request_body["messages"].append({"role": "user", "content": results})
             else:
@@ -1416,7 +1420,7 @@ class LocalExecutor:
                             raise ValueError("invalid tool arguments")
                         answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
                     except Exception as error:
-                        answer = f"工具调用失败：{type(error).__name__}"
+                        answer = tool_error(error)
                     request_body["messages"].append({
                         "role": "tool", "tool_call_id": str(call.get("id") or ""),
                         "content": answer if name in local_tools else answer[:10000],
@@ -1683,7 +1687,10 @@ class LocalExecutor:
         if thread_id:
             args.extend(("--resume", thread_id))
         args.extend(("--mcp-config", '{"mcpServers":{}}', "--strict-mcp-config"))
-        args.extend(("--append-system-prompt", _system_prompt(job)))
+        system = _system_prompt(job)
+        if job.get("_summary_only") is not True and job.get("_allow_local_memory", True):
+            system += "\n\n" + protocol_directory()
+        args.extend(("--append-system-prompt", system))
         model_input = job.get("model_input")
         if isinstance(model_input, ModelInput):
             prompt = serialize_model_input(

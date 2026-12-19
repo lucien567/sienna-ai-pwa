@@ -25,7 +25,7 @@ from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 from server.processes import probe_local_cli
-from server.native_memory_tools import INSTRUCTIONS, call_memory_tool, tool_catalog
+from server.capabilities import call_chat_tool, chat_tools, tool_instructions
 
 
 _LOG = logging.getLogger(__name__)
@@ -44,7 +44,7 @@ def build_codex_command(
 
     instructions = build_companion_instructions(personalization)
     if native_memory:
-        instructions += "\n\n" + INSTRUCTIONS
+        instructions += "\n\n" + tool_instructions()
     overrides = [
         f"model_catalog_json={json.dumps(str(_MODEL_CATALOG), ensure_ascii=False)}",
         f"developer_instructions={json.dumps(instructions, ensure_ascii=False)}",
@@ -162,9 +162,9 @@ def _codex_events(
     native_tools = {}
     if space_continuity is not None:
         async def call(name, arguments):
-            return await call_memory_tool(space_continuity, name, arguments, current_message_id)
+            return await call_chat_tool(space_continuity, name, arguments, current_message_id)
 
-        native_tools = {"dynamic_tools": tool_catalog(space_continuity), "call_dynamic_tool": call}
+        native_tools = {"dynamic_tools": chat_tools(space_continuity), "call_dynamic_tool": call}
         if command is None:
             command = build_codex_command(personalization, native_memory=True)
     events = stream_codex_app_server(

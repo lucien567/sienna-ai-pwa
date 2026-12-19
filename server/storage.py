@@ -197,12 +197,12 @@ class ChatStorage:
             row = db.execute("SELECT * FROM long_term_memories WHERE id = ?", (memory_id,)).fetchone()
             return dict(row) if row else None
 
-    def search_memories(self, query: str, limit: int) -> list[dict]:
+    def search_memories(self, query: str, limit: int, *, include_archived: bool = True) -> list[dict]:
         self.initialize()
         with self._database() as db:
             rows = db.execute(
                 "SELECT * FROM long_term_memories WHERE instr(lower(content), lower(?)) > 0 "
-                "ORDER BY updated_at DESC, id DESC LIMIT ?", (query, limit),
+                "AND (? OR archived=0) ORDER BY updated_at DESC, id DESC LIMIT ?", (query, include_archived, limit),
             ).fetchall()
             return [dict(row) for row in rows]
 

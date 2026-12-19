@@ -27,6 +27,7 @@ const REASONING_LABELS = {
 };
 const SETTINGS_TITLES = {
   connections: "连接与服务",
+  capabilities: "能力中心",
   model: "模型管理",
   memory: "记忆与摘要",
   personalization: "个性化",
@@ -488,6 +489,7 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
+  if (category === "capabilities") loadCapabilityCenter();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();

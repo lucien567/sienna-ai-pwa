@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
@@ -1933,6 +1934,70 @@ async def get_usage_settings():
 @app.put("/relay/app/usage-settings")
 async def update_usage_settings(body: UsageDetailLoggingUpdate):
     return {"detail_logging": storage.set_reply_detail_logging(body.enabled)}
+
+
+class SkillNoteUpdate(BaseModel):
+    note: str = Field(max_length=4000)
+
+
+@app.get("/relay/app/capabilities")
+async def get_capability_center():
+    # Configuration and per-turn conditions are intentionally kept out of the
+    # stable capability directory sent to the model.
+    configured = await local_executor.available_providers()
+    codex, claude = await asyncio.gather(codex_cli_status(), local_executor.claude_cli_status())
+    channels = {
+        "codex": "ready" if codex == "ready" else "unavailable",
+        "claude_code_cli": "ready" if claude == "ready" else "unavailable",
+        "openai_compatible": "configured" if "openai_compatible" in configured else "unavailable",
+        "anthropic_compatible": "configured" if "anthropic_compatible" in configured else "unavailable",
+        "reading_mcp": "configured" if os.environ.get("READING_MCP_TOKEN") else "unavailable",
+        "workroom_codex": "conditional" if workroom is not None else "unavailable",
+        "application": "ready",
+    }
+    actions = action_service.settings()
+    organizer_enabled = organizer_settings(storage)["enabled"]
+    background_enabled = background_state(storage)["enabled"]
+    def automatic(enabled):
+        return "disabled" if not enabled else "conditional" if background_enabled else "paused"
+
+    tool_state = "conditional" if any(channels[name] != "unavailable" for name in TOOL_CHANNELS) else "unavailable"
+    states = {
+        "core_memory": tool_state, "memory_lookup": tool_state, "skill_reference": tool_state,
+        "chat_format": "conditional", "memory_tags": "conditional", "thoughts": "conditional",
+        "drives": "conditional", "inside": "conditional", "reading_actions": "conditional",
+        "actions": "conditional" if actions["enabled"] else "disabled",
+        "action_hooks": automatic(actions["enabled"] and (actions["other_actions_enabled"] or actions["proactive_enabled"])),
+        "breath": "conditional" if recall_settings(storage)["enabled"] else "disabled",
+        "summary": "conditional" if storage.get_summary_settings()["enabled"] else "manual",
+        "organizer": automatic(organizer_enabled) if organizer_enabled else "manual",
+        "dreams": automatic(dream_service.settings()["enabled"]),
+        "reading_auto": automatic(reading_library is not None),
+        "reading_mcp": channels["reading_mcp"],
+        "workroom": channels["workroom_codex"],
+    }
+    try:
+        voice = voice_service.settings()
+        states["voice"] = "conditional" if voice["enabled"] and voice["default_id"] and voice["daily_limit"] > 0 else "disabled"
+    except TTSError:
+        states["voice"] = "unavailable"
+    return {**center_catalog(space_continuity, states), "channels": channels}
+
+
+@app.get("/relay/app/capabilities/skills/{skill_id}")
+def get_capability_skill(skill_id: str):
+    try:
+        return read_skill(storage, skill_id)
+    except CapabilityError as error:
+        raise HTTPException(status_code=404, detail=str(error)) from error
+
+
+@app.put("/relay/app/capabilities/skills/{skill_id}")
+def update_capability_skill(skill_id: str, body: SkillNoteUpdate):
+    try:
+        return {"user_note": save_skill_note(storage, skill_id, body.note)}
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.get("/relay/app/settings")
