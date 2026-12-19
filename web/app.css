@@ -3640,3 +3640,18 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
   color:color-mix(in srgb,var(--home-ink) 35%,#335d87);
 }
 }
+
+/* Model controls retain selection and keyboard focus on touch screens. */
+:is(input[type="checkbox"], input[type="radio"], select, [aria-pressed], [role="option"], .pill-switch-row) {
+  -webkit-tap-highlight-color: transparent;
+}
+:is(input[type="checkbox"], input[type="radio"], select):focus { box-shadow:none; }
+:is(input[type="checkbox"], input[type="radio"], select):focus:not(:focus-visible) { outline:none; }
+.model-profile-row { display:flex; align-items:center; gap:8px; min-width:0; }
+.model-profile-row > .model-profile-card { flex:1; }
+.model-delete-button { flex:none; font-size:.75rem; padding:6px 9px; }
+.model-connection-group > .model-delete-button { margin:6px 0 0; }
+.model-purpose-pills { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0; }
+.model-purpose-pills { background:transparent; border:0; padding:0; }
+.model-purpose-pills button { min-height:38px; flex:1; border:1px solid var(--home-line); border-radius:999px; }
+.model-settings .model-purpose-pills button[aria-pressed="true"] { border-color:var(--home-accent); box-shadow:none; }

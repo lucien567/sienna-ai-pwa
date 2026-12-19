@@ -578,6 +578,20 @@ def build_companion_instructions(personalization: str = "") -> str:
 _PROVIDERS = ("claude_code_cli", "anthropic_compatible", "openai_compatible")
 _API_PROVIDERS = _PROVIDERS[1:]
 _MODEL_KINDS = {"llm": "对话", "embedding": "向量", "reranker": "重排"}
+_TEXT_PURPOSES = ("chat", "summary", "organizer")
+
+def _model_purposes(profile, provider, recall):
+    kind = _model_kind(profile, provider, recall)
+    return profile.get("model_purposes", list(_TEXT_PURPOSES)) if kind == "llm" else [kind]
+
+def _protocol(provider, config):
+    # The stored provider bucket remains the selection identity. Protocol is
+    # connection-wide so existing chat and dedicated routes keep their IDs.
+    return config.get("protocol", provider) if provider in _API_PROVIDERS else provider
+
+
+def _provider_group(profile):
+    return "name:" + profile["connection_name"] if profile.get("connection_name") else "url:" + profile.get("base_url", "")
 
 
 def _model_kind(profile: dict, provider: str, recall: dict) -> str:
@@ -924,6 +938,7 @@ class LocalExecutor:
         if provider == "claude_code_cli" and not selected_model:
             raise ProviderError("claude_code_cli model is required")
         self._validate_invoked_model(provider, config, selected_model, "llm")
+        provider = _protocol(provider, config)
         destination = str(config.get("base_url") or provider).rstrip("/")
         return RouteSnapshot(
             provider,
@@ -994,8 +1009,10 @@ class LocalExecutor:
         if provider not in _PROVIDERS:
             raise ProviderError("unsupported provider_id")
         profile = self._profile(provider, profile_id) if profile_id or use_active else {}
-        if profile_id and not profile:
-            raise ProviderError("saved configuration not found")
+        if not profile and (profile_id or (use_active and self.saved.get(provider, {}).get("active_profile_id"))):
+            if require or profile_id:
+                raise ProviderError("saved configuration not found")
+            return None
         config = {**self.configs.get(provider, {}), **profile}
         if provider == "claude_code_cli":
             return config
@@ -1009,6 +1026,11 @@ class LocalExecutor:
     def validate_model_kind(self, provider: str, profile_id: str, expected: str) -> None:
         config = self._config(provider, profile_id, require=True) or {}
         self._validate_invoked_model(provider, config, config.get("model", ""), expected)
+
+    def validate_model_purpose(self, provider, profile_id, purpose):
+        config = self._config(provider, profile_id, require=True)
+        if purpose not in _model_purposes(config, provider, {}):
+            raise ProviderError("请选择已启用该用途的模型")
 
     def _validate_invoked_model(
         self, provider: str, config: dict, model: str, expected: str, legacy_route: dict | None = None,
@@ -1069,7 +1091,7 @@ class LocalExecutor:
                 base += "/v2" if task == "rerank" else "/v1"
             endpoint = f"{base}/{task}"
         headers = {"Authorization": f"Bearer {config['api_key']}", "User-Agent": _PROVIDER_USER_AGENT}
-        if provider == "anthropic_compatible":
+        if _protocol(provider, config) == "anthropic_compatible":
             headers.update({"x-api-key": config["api_key"], "anthropic-version": "2023-06-01"})
         return endpoint, model, headers
 
@@ -1130,6 +1152,7 @@ class LocalExecutor:
 
     @staticmethod
     def _model_attempt_route(provider, model, profile_id, config):
+        provider = _protocol(provider, config)
         destination = str(config.get("base_url") or provider).rstrip("/")
         route = RouteSnapshot(provider, model, profile_id,
                               hashlib.sha256(f"{provider}\0{destination}".encode()).hexdigest()).public()
@@ -1173,6 +1196,8 @@ class LocalExecutor:
             if len(model) > 200 or "\r" in model or "\n" in model:
                 raise ProviderError("invalid model")
             self._validate_invoked_model(provider, config, model, "llm")
+            if provider in _API_PROVIDERS and not job.get("_summary_only") and "chat" not in _model_purposes(config, provider, {}):
+                raise ProviderError("请选择启用对话用途的模型")
         except ProviderError:
             with ModelAttempt(self.storage, RouteSnapshot(provider, str(job.get("model") or ""), profile_id).public()):
                 raise
@@ -1188,7 +1213,7 @@ class LocalExecutor:
             self.ensure_vision(provider, profile_id)
         if callable(job.get("_action_call_observer")):
             _job_callback(job, "_action_call_observer", {
-                "provider_id": provider, "model": model or None,
+                "provider_id": _protocol(provider, config), "model": model or None,
                 "provider_host": urlsplit(destination).hostname if provider in _API_PROVIDERS else None,
                 "connection_name": config.get("connection_name") or None,
             })
@@ -1202,8 +1227,9 @@ class LocalExecutor:
                     _job_callback(job, "_usage_observer", usage)
             else:
                 config.setdefault("stream_enabled", self.chat.get("claude_stream_enabled") is True)
-                result = await self._execute_api(job, config, provider)
+                result = await self._execute_api(job, config, _protocol(provider, config))
             resolved_model = str(result.pop("resolved_model", "") or model)
+            provider = _protocol(provider, config)
             route = RouteSnapshot(
                 provider,
                 resolved_model,
@@ -1226,13 +1252,14 @@ class LocalExecutor:
             result.append({
                 "provider_id": provider,
                 "base_url": config.get("base_url", ""),
+                "protocol": _protocol(provider, config),
                 "model": config.get("model", ""),
                 "model_kind": _model_kind(config, provider, recall),
                 "api_key_configured": bool(config.get("api_key")),
                 "vision_enabled": config.get("vision_enabled") is True,
                 "ready": self._config(provider) is not None,
                 "stream_enabled": self.chat.get("claude_stream_enabled") is True if provider == "claude_code_cli" else config.get("stream_enabled") is True,
-                **({"prefix_cache_enabled": config.get("prefix_cache_enabled", True)} if provider == "anthropic_compatible" else {}),
+                **({"prefix_cache_enabled": config.get("prefix_cache_enabled", True)} if _protocol(provider, config) == "anthropic_compatible" else {}),
                 "memory_configured": False,
                 "active_profile_id": str(saved.get("active_profile_id") or "") if isinstance(saved, dict) else "",
                 "profiles": [
@@ -1245,10 +1272,13 @@ class LocalExecutor:
                         "display_name": str(item.get("display_name") or ""),
                         "purpose": str(item.get("purpose") or ""),
                         "model_kind": _model_kind(item, provider, recall),
+                        "model_purposes": _model_purposes(item, provider, recall),
+                        "protocol": _protocol(provider, item),
+                        "provider_group": _provider_group(item),
                         "api_key_configured": bool(item.get("api_key")),
                         "vision_enabled": item.get("vision_enabled") is True,
                         "stream_enabled": item.get("stream_enabled") is True,
-                        **({"prefix_cache_enabled": item.get("prefix_cache_enabled", True)} if provider == "anthropic_compatible" else {}),
+                        **({"prefix_cache_enabled": item.get("prefix_cache_enabled", True)} if _protocol(provider, item) == "anthropic_compatible" or "prefix_cache_enabled" in item else {}),
                     }
                     for item in profiles if isinstance(item, dict)
                 ],
@@ -1264,10 +1294,9 @@ class LocalExecutor:
             raise ProviderError("unsupported provider_id")
         allowed = {
             "profile_id", "source_profile_id", "base_url", "api_key", "connection_name",
-            "model", "display_name", "purpose", "model_kind", "vision_enabled", "stream_enabled",
+            "model", "display_name", "purpose", "model_kind", "model_purposes", "vision_enabled", "stream_enabled",
+            "protocol", "prefix_cache_enabled",
         }
-        if provider == "anthropic_compatible":
-            allowed.add("prefix_cache_enabled")
         if set(settings) - allowed:
             raise ProviderError("unsupported setting")
         profile_id = str(settings.get("profile_id") or "")
@@ -1306,6 +1335,11 @@ class LocalExecutor:
             raise ProviderError("unsupported model_kind")
         if model_kind:
             updated["model_kind"] = model_kind
+        purposes = settings.get("model_purposes", model_previous.get("model_purposes"))
+        if purposes is not None:
+            if model_kind != "llm" or not isinstance(purposes, list) or not purposes or any(p not in _TEXT_PURPOSES for p in purposes):
+                raise ProviderError("unsupported model purposes")
+            updated["model_purposes"] = list(dict.fromkeys(purposes))
         vision_enabled = settings.get("vision_enabled", model_previous.get("vision_enabled", False))
         if not isinstance(vision_enabled, bool):
             raise ProviderError("vision_enabled must be true or false")
@@ -1327,14 +1361,18 @@ class LocalExecutor:
         updated["id"] = profile_id
         connection_id = str(selected.get("connection_id") or selected.get("id") or profile_id)
         updated["connection_id"] = connection_id
-        connection_fields = ("base_url", "api_key", "connection_name")
-        if provider == "anthropic_compatible":
+        protocol = settings.get("protocol", _protocol(provider, previous))
+        if protocol not in _API_PROVIDERS:
+            raise ProviderError("unsupported protocol")
+        updated["protocol"] = protocol
+        connection_fields = ("base_url", "api_key", "connection_name", "protocol")
+        if protocol == "anthropic_compatible" or "prefix_cache_enabled" in previous:
             prefix_cache_enabled = settings.get("prefix_cache_enabled", previous.get("prefix_cache_enabled", True))
             if not isinstance(prefix_cache_enabled, bool):
                 raise ProviderError("prefix_cache_enabled must be true or false")
             updated["prefix_cache_enabled"] = prefix_cache_enabled
             connection_fields += ("prefix_cache_enabled",)
-        if source_id and any(updated[field] != selected.get(field, True if field == "prefix_cache_enabled" else "") for field in connection_fields):
+        if source_id and any(updated[field] != selected.get(field, True if field == "prefix_cache_enabled" else provider if field == "protocol" else "") for field in connection_fields):
             raise ProviderError("添加模型时请沿用现有连接；可在连接设置中修改凭据与名称")
         saved = self.saved.get(provider, {})
         profiles = list(saved.get("profiles", [])) if isinstance(saved, dict) else []
@@ -1354,10 +1392,43 @@ class LocalExecutor:
         self._save_settings()
         return await self.settings()
 
+    def deletion_targets(self, provider, scope, identifier):
+        if provider not in _API_PROVIDERS or scope not in {"model", "connection", "group"}:
+            raise ProviderError("unsupported deletion scope")
+        targets = []
+        for owner in _API_PROVIDERS:
+            for profile in self.saved.get(owner, {}).get("profiles", []):
+                matches = (_provider_group(profile) == identifier if scope == "group" else
+                           owner == provider and (profile["id"] if scope == "model" else profile.get("connection_id") or profile["id"]) == identifier)
+                if matches:
+                    targets.append((owner, profile))
+        if not targets:
+            raise ProviderError("saved configuration not found")
+        return targets
+
+    async def delete_settings(self, provider, scope, identifier, confirmed_ids):
+        targets = self.deletion_targets(provider, scope, identifier)
+        if sorted(profile["id"] for _, profile in targets) != sorted(confirmed_ids):
+            raise ProviderError("删除范围已变化，请重新确认")
+        previous = self.saved.copy()
+        for owner in _API_PROVIDERS:
+            saved = self.saved.get(owner, {})
+            removed = {profile["id"] for key, profile in targets if key == owner}
+            if removed:
+                self.saved[owner] = {**saved, "profiles": [p for p in saved["profiles"] if p["id"] not in removed]}
+        try:
+            self._save_settings()
+        except OSError:
+            self.saved = previous
+            raise
+        return await self.settings()
+
     async def use_profile(self, provider: str, profile_id: str) -> list[dict[str, object]]:
         if provider not in _API_PROVIDERS or not profile_id:
             raise ProviderError("saved configuration not found")
         self.validate_model_kind(provider, profile_id, "llm")
+        if "chat" not in _model_purposes(self._profile(provider, profile_id), provider, {}):
+            raise ProviderError("请选择启用对话用途的模型")
         saved = self.saved[provider]
         if "recall_profile_id" not in saved:
             routes = self.storage.get_memory_recall_settings()
@@ -1408,7 +1479,7 @@ class LocalExecutor:
                 base = base.removesuffix(suffix)
         endpoint = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
         headers = {"Authorization": f"Bearer {api_key}", "User-Agent": _PROVIDER_USER_AGENT}
-        if provider == "anthropic_compatible":
+        if _protocol(provider, previous) == "anthropic_compatible":
             headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})
         try:
             request_options = {} if follow_redirects else {"follow_redirects": False}
@@ -1850,6 +1921,9 @@ class LocalExecutor:
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
         base = config["base_url"].rstrip("/")
         anthropic = provider == "anthropic_compatible"
+        incompatible_suffix = "/chat/completions" if anthropic else "/messages"
+        if base.endswith(incompatible_suffix):
+            base = base.removesuffix(incompatible_suffix)
         dream_only = job.get("_dream_only") is True
         endpoint = (
             base if base.endswith("/messages") else f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"

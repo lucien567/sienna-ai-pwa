@@ -3,17 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="10289609205055692260">
+  <meta name="sienna-frontend" content="1932874496607493455">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=10289609205055692260">
+  <link rel="manifest" href="manifest.webmanifest?v=1932874496607493455">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=10289609205055692260">
-  <script src="workroom-navigation.js?v=10289609205055692260"></script>
-  <link rel="stylesheet" href="app.css?v=10289609205055692260">
+  <link rel="stylesheet" href="workroom-navigation.css?v=1932874496607493455">
+  <script src="workroom-navigation.js?v=1932874496607493455"></script>
+  <link rel="stylesheet" href="app.css?v=1932874496607493455">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -300,6 +300,7 @@
                 <label id="apiSharedConnectionRow" class="hidden">API 连接<select id="apiSharedConnection"></select></label>
                 <details id="apiConnectionFields" class="model-config-drawer">
                   <summary>API 连接设置</summary>
+                  <label id="apiConnectionProtocolRow" class="hidden">接入协议<select id="apiConnectionProtocol"><option value="openai_compatible">OpenAI Compatible</option><option value="anthropic_compatible">Anthropic Compatible</option></select></label>
                   <label>连接名称<input id="apiConnectionName" maxlength="120"></label>
                   <label>Base URL<input id="baseUrl" type="url" maxlength="2048" placeholder="https://…/v1" autocomplete="off"></label>
                   <label>API Key<input id="apiKey" type="password" maxlength="8192" autocomplete="new-password" spellcheck="false"></label>
@@ -309,11 +310,16 @@
                 <div id="modelConnectionInfo" class="muted"></div>
                 <label>模型列表<select id="apiModel"><option value="">获取后选择模型</option></select></label>
                 <label>模型 ID<input id="apiModelId" maxlength="200" autocomplete="off" spellcheck="false" placeholder="从列表选择或手动输入"></label>
-                <label>模型用途<select id="apiModelKind">
-                  <option value="llm">对话、摘要和自动整理</option>
+                <label>模型类型<select id="apiModelKind">
+                  <option value="llm">语言模型</option>
                   <option value="embedding">向量检索</option>
                   <option value="reranker">重排</option>
                 </select></label>
+                <div id="apiTextPurposes" class="memory-tabs model-purpose-pills" aria-label="语言模型用途">
+                  <button type="button" data-model-purpose="chat" aria-pressed="true">对话</button>
+                  <button type="button" data-model-purpose="summary" aria-pressed="true">摘要</button>
+                  <button type="button" data-model-purpose="organizer" aria-pressed="true">自动整理</button>
+                </div>
                 <details class="model-config-drawer model-extra-settings"><summary>更多模型选项</summary>
                 <label>显示名称<input id="apiModelName" maxlength="120" placeholder="留空时显示模型 ID"></label>
                 <label>用途备注<input id="apiModelPurpose" maxlength="200"></label>
@@ -1030,8 +1036,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=10289609205055692260" defer></script>
-  <script src="caramel-home.js?v=10289609205055692260" defer></script>
-  <script type="module" src="app.js?v=10289609205055692260"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=1932874496607493455" defer></script>
+  <script src="caramel-home.js?v=1932874496607493455" defer></script>
+  <script type="module" src="app.js?v=1932874496607493455"></script>
 </body>
 </html>

@@ -135,7 +135,7 @@ function reasoningForModel(model) {
 
 function activeExternalProfile(provider) {
   const config = settingsData.find(item => item.provider_id === provider);
-  return config?.profiles?.find(item => item.id === config.active_profile_id) || config;
+  return config?.profiles?.find(item => item.id === config.active_profile_id) || (config?.active_profile_id ? {id: config.active_profile_id, display_name: "已删除，请重新选择"} : config);
 }
 
 function activeChatModel() {
@@ -172,18 +172,13 @@ function updateModelPill() {
 }
 
 function modelConnectionLabel(config, profile) {
-  const connectionId = item => item.connection_id || item.id;
-  const sameAddress = [...new Set(config.profiles
-    .filter(item => item.base_url === profile.base_url).map(connectionId))].sort();
-  const address = sameAddress.length > 1
-    ? `${profile.base_url} · 连接 ${sameAddress.indexOf(connectionId(profile)) + 1}`
-    : profile.base_url;
-  return [profile.connection_name, address].filter(Boolean).join(" · ");
+  if (profile.connection_name) return profile.connection_name;
+  try { return new URL(profile.base_url).host; } catch { return profile.base_url; }
 }
 
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
-function availableChatModels() {
+function availableChatModels(purpose = "chat") {
   const items = (localCliHint("codex") ? [] : codexModels).map(model => {
     const capability = codexCapability(model);
     return {
@@ -205,7 +200,7 @@ function availableChatModels() {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm")) continue;
+      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
@@ -226,14 +221,14 @@ function textModelSelection(value) {
     : JSON.parse(value);
 }
 
-function renderTextModelSelect(field, settings, followLabel, items = availableChatModels()) {
+function renderTextModelSelect(field, settings, followLabel, items = availableChatModels(null)) {
   const selection = item => JSON.stringify({
     model_provider: item.provider_id,
     model: item.profile_id ? "" : item.model || "",
     profile_id: item.profile_id || "",
   });
   field.replaceChildren(new Option(followLabel, "follow"), ...items.map(item =>
-    new Option([item.provider_label, item.display_name, item.connection_label].filter(Boolean).join(" · "), selection(item)),
+    new Option([item.display_name, item.connection_label || item.provider_label].filter(Boolean).join(" · "), selection(item)),
   ));
   const provider = settings.model_provider || "follow";
   if (provider === "follow") {
@@ -254,7 +249,7 @@ function renderTextModelSelect(field, settings, followLabel, items = availableCh
 
 function renderSummaryModelSettings() {
   const field = document.querySelector("#summaryModelSelect");
-  if (field) renderTextModelSelect(field, summarySettingsData, "跟随当前会话模型");
+  if (field) renderTextModelSelect(field, summarySettingsData, "跟随当前会话模型", availableChatModels("summary"));
 }
 
 document.querySelector("#saveSummaryModel").addEventListener("click", async () => {
@@ -315,7 +310,7 @@ function renderModelSheet(filter = "") {
     button.setAttribute("aria-selected", String(selected));
     button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
     button.querySelector("strong").textContent = item.display_name;
-    button.querySelector("small").textContent = [item.provider_label, item.connection_label].filter(Boolean).join(" · ");
+    button.querySelector("small").textContent = item.connection_label || item.provider_label;
     button.addEventListener("click", () => selectChatModel(item, button));
     return button;
   }));
@@ -549,7 +544,7 @@ function renderModelConnectionOverview() {
   const active = activeChatModel();
   const activeConfig = settingsData.find(item => item.provider_id === providerId);
   const activeProfile = activeConfig?.profiles?.find(profile => profile.id === activeConfig.active_profile_id);
-  const activeRoute = ROUTES.find(([id]) => id === providerId);
+  const activeRoute = ROUTES.find(([id]) => id === (activeProfile?.protocol || providerId));
   const activeName = providerId === "codex" ? "Codex 本地"
     : providerId === "claude_code_cli" ? "Claude Code CLI"
     : activeProfile ? modelConnectionLabel(activeConfig, activeProfile) : activeConfig?.base_url || "未配置";
@@ -569,7 +564,7 @@ function renderModelConnectionOverview() {
   const fields = modelManagerKind === "llm" ? [
     ["接入类型", activeRoute?.[1] || providerId],
     ["当前连接", activeName],
-    ["当前模型", localCliHint(providerId) || (active.model && active.display_name) || "默认模型"],
+    ["当前模型", localCliHint(providerId) || active.display_name || "默认模型"],
   ] : [
     ["当前模型", recallModel || (currentRecall ? "先前保存的配置" : "未启用")],
     ["当前连接", recallProfile ? modelConnectionLabel(recallConfig, recallProfile) :
@@ -594,12 +589,12 @@ function renderModelConnectionOverview() {
     if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
-        if(modelManagerMode==="use"&&(profile.model_kind||"llm")!==modelManagerKind)continue;
+        if (modelManagerMode === "use" && (profile.model_kind || "llm") !== modelManagerKind) continue;
         const connectionId = id + ":" + (profile.connection_id || profile.id);
-        connections.set(connectionId, label + " · " + modelConnectionLabel(saved, profile));
-        profiles.push({ provider: id, type: label, id: profile.id, connectionId,
+        connections.set(connectionId, modelConnectionLabel(saved, profile));
+        profiles.push({ provider: id, type: label, id: profile.id, connectionId, protocol: profile.protocol || id, connectionKey: profile.connection_id || profile.id, chatEnabled: (profile.model_purposes || ["chat"]).includes("chat"), baseUrl: profile.base_url, providerGroup: profile.provider_group || `url:${profile.base_url}`, providerName: modelConnectionLabel(saved, profile),
           name: profile.display_name || profile.model || "未命名模型",
-          sub: [MODEL_KIND_LABELS[profile.model_kind || "llm"], profile.display_name && profile.model, profile.purpose].filter(Boolean).join(" · "),
+          sub: [(profile.model_kind || "llm") === "llm" ? (profile.model_purposes || ["chat", "summary", "organizer"]).map(p => ({chat:"对话", summary:"摘要", organizer:"自动整理"})[p]).join(" · ") : MODEL_KIND_LABELS[profile.model_kind], profile.purpose].filter(Boolean).join(" · "),
           current: modelManagerKind === "llm" ? providerId === id && saved.active_profile_id === profile.id
             : currentRecall?.provider === id && recallProfile?.id === profile.id && (!currentRecall.model || currentRecall.model === profile.model) });
       }
@@ -622,6 +617,10 @@ function renderModelConnectionOverview() {
     button.className = "model-profile-card" + (selected ? " selected" : "");
     button.dataset.cp = "pudding";
     button.setAttribute("aria-pressed", String(selected));
+    if (modelManagerMode === "use" && modelManagerKind === "llm" && profile.id && !profile.chatEnabled) {
+      button.disabled = true;
+      button.title = "此模型未启用对话用途";
+    }
     const type = document.createElement("span");
     type.className = "model-profile-type";
     type.textContent = profile.type;
@@ -629,7 +628,8 @@ function renderModelConnectionOverview() {
     name.textContent = profile.name;
     const sub = document.createElement("small");
     sub.textContent = profile.sub || "";
-    button.append(type, name);
+    button.append(name);
+    if (!profile.id) button.prepend(type);
     if (profile.sub) button.append(sub);
     if (profile.current) {
       const status = document.createElement("span");
@@ -658,15 +658,39 @@ function renderModelConnectionOverview() {
       const group=document.createElement(modelManagerMode==="manage"?"details":"section");group.className="model-connection-group";
       const heading=document.createElement(modelManagerMode==="manage"?"summary":"p");
       heading.className = "muted";
-      heading.textContent = connections.get(groupId) || "本机模型";
+      heading.textContent = modelManagerMode === "manage" && profile.id ? [ROUTES.find(([id]) => id === profile.protocol)?.[1] || profile.protocol, profile.baseUrl].join(" · ") : connections.get(groupId) || "本机模型";
       const grid = document.createElement("div");
       grid.className = "model-saved-profiles";
       group.append(heading, grid);
-      groups.set(groupId, { group, grid });
+      if (modelManagerMode === "manage" && profile.id) {
+        group.append(modelDeleteButton("删除 API 连接", profile.provider, "connection", profile.connectionKey));
+      }
+      groups.set(groupId, { group, grid, protocol: profile.protocol, providerGroup: profile.providerGroup, providerName: profile.providerName, provider: profile.provider });
     }
-    groups.get(groupId).grid.append(button);
+    const row = document.createElement("div");
+    row.className = "model-profile-row";
+    row.append(button);
+    if (profile.id) row.append(modelDeleteButton("删除模型", profile.provider, "model", profile.id));
+    groups.get(groupId).grid.append(row);
   }
-  cards.replaceChildren(...Array.from(groups.values(), item => item.group));
+  cards.replaceChildren();
+  if (modelManagerMode === "manage") {
+    const providers = new Map();
+    for (const item of groups.values()) {
+      if (!item.providerGroup) continue;
+      if (!providers.has(item.providerGroup)) providers.set(item.providerGroup, []);
+      providers.get(item.providerGroup).push(item);
+    }
+    for (const [identifier, members] of providers) {
+      const section = document.createElement("details");
+      section.className = "model-connection-group";
+      const heading = document.createElement("summary");
+      heading.textContent = members[0].providerName;
+      section.append(heading, ...members.map(item => item.group), modelDeleteButton("删除整组服务商", members[0].provider, "group", identifier));
+      cards.append(section);
+    }
+    cards.append(...[...groups.values()].filter(item => !item.protocol).map(item => item.group));
+  } else cards.append(...Array.from(groups.values(), item => item.group));
   if (!profiles.length) {
     const empty = document.createElement("p");
     empty.className = "muted";
@@ -683,7 +707,36 @@ function renderModelConnectionOverview() {
   useButton.classList.toggle("hidden", isNew);
   useButton.textContent = selected?.model_kind && selected.model_kind !== "llm"
     ? `设为${MODEL_KIND_LABELS[selected.model_kind]}模型` : "切换对话到此模型";
-  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider));
+  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
+}
+
+function modelDeleteButton(label, provider, scope, identifier) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "secondary-button model-delete-button";
+  button.textContent = label;
+  button.addEventListener("click", async () => {
+    if (modelSwitchPending || settingsProvider.disabled) return;
+    modelSwitchPending = true;
+    try {
+      const url = `${API}/app/settings/claude/${provider}`;
+      const preview = await fetch(`${url}/deletion?${new URLSearchParams({scope, identifier})}`);
+      const data = await preview.json();
+      if (!preview.ok) throw new Error(data.error || "读取删除范围失败");
+      const descriptions = data.items.map(item => `${item.connection_name} · ${item.name}${item.uses.length ? `（正在配置使用：${item.uses.join("、")}）` : ""}`);
+      if (!confirm(`${label}，共 ${data.items.length} 个模型？\n${descriptions.join("\n")}\n删除后，引用这些模型的配置将不可用，需要手动重新选择模型。历史对话、记忆和费用记录保留。`)) return;
+      const response = await fetch(url, {method: "DELETE", headers: {"Content-Type": "application/json"}, body: JSON.stringify({scope, identifier, confirmed_ids: data.items.map(item => item.id)})});
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "删除失败");
+      settingsData = result.claude;
+      showProviderFields("");
+      updateModelPill();
+      renderSummaryModelSettings();
+      showMemoryToast("已删除所选配置");
+    } catch (error) { showMemoryToast(error.message, true); }
+    finally { modelSwitchPending = false; renderModelConnectionOverview(); }
+  });
+  return button;
 }
 
 function showSettingsProviders() {
@@ -758,7 +811,7 @@ function showProviderFields(profileId) {
     option.value = profile.id;
     let host = profile.base_url;
     try { host = new URL(profile.base_url).host; } catch {}
-    option.textContent = `${host} · ${profile.model}`;
+    option.textContent = `${profile.connection_name || host} · ${profile.display_name || profile.model}`;
     return option;
   });
   const newOption = document.createElement("option");
@@ -772,6 +825,14 @@ function showProviderFields(profileId) {
 
 let sourceModelProfileId = "";
 const apiModelId = document.querySelector("#apiModelId");
+const apiConnectionProtocol = document.querySelector("#apiConnectionProtocol");
+const apiModelKind = document.querySelector("#apiModelKind");
+const purposeButtons = [...document.querySelectorAll("[data-model-purpose]")];
+apiConnectionProtocol.addEventListener("change", () => {
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", apiConnectionProtocol.value !== "anthropic_compatible");
+});
+apiModelKind.addEventListener("change", () => document.querySelector("#apiTextPurposes").classList.toggle("hidden", apiModelKind.value !== "llm"));
+for (const button of purposeButtons) button.addEventListener("click", () => button.setAttribute("aria-pressed", String(button.getAttribute("aria-pressed") !== "true")));
 const addConnectionModel = document.querySelector("#addConnectionModel");
 const sharedModelConnection = document.querySelector("#apiSharedConnection");
 
@@ -797,7 +858,8 @@ function selectSharedModelConnection(value) {
   baseUrl.readOnly = Boolean(shared);
   document.querySelector("#apiConnectionName").value = shared?.profile.connection_name || "";
   document.querySelector("#apiConnectionFields").classList.toggle("hidden", Boolean(shared));
-  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  apiConnectionProtocol.value = shared?.profile.protocol || settingsProvider.value;
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", apiConnectionProtocol.value !== "anthropic_compatible");
   document.querySelector("#apiPrefixCacheEnabled").checked = shared?.profile.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(shared));
   document.querySelector("#modelConnectionInfo").textContent = shared ? modelConnectionLabel(shared.config, shared.profile) : "";
@@ -816,7 +878,11 @@ function showProfileFields() {
   document.querySelector("#apiConnectionName").value = profile?.connection_name || "";
   document.querySelector("#apiModelName").value = profile?.display_name || "";
   document.querySelector("#apiModelPurpose").value = profile?.purpose || "";
-  document.querySelector("#apiModelKind").value = profile?.model_kind || modelManagerKind;
+  apiModelKind.value = profile?.model_kind || modelManagerKind;
+  document.querySelector("#apiTextPurposes").classList.toggle("hidden", apiModelKind.value !== "llm");
+  for (const button of purposeButtons) button.setAttribute("aria-pressed", String((profile?.model_purposes || ["chat", "summary", "organizer"]).includes(button.dataset.modelPurpose)));
+  apiConnectionProtocol.value = profile?.protocol || settingsProvider.value;
+  document.querySelector("#apiConnectionProtocolRow").classList.toggle("hidden", !profile);
   document.querySelector("#apiSharedConnectionRow").classList.toggle("hidden", Boolean(profile));
   if (!profile && isExternalProvider(settingsProvider.value)) {
     sharedModelConnection.replaceChildren(new Option("单独配置 URL 和密钥", ""),
@@ -829,7 +895,7 @@ function showProfileFields() {
   apiKey.disabled = false;
   document.querySelector("#apiConnectionFields").open = !profile;
   document.querySelector("#apiConnectionFields").classList.remove("hidden");
-  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", settingsProvider.value !== "anthropic_compatible");
+  document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", apiConnectionProtocol.value !== "anthropic_compatible");
   document.querySelector("#apiPrefixCacheEnabled").checked = profile?.prefix_cache_enabled !== false;
   document.querySelector("#settingsProviderRow").classList.toggle("hidden", Boolean(profile) || !isExternalProvider(settingsProvider.value));
   document.querySelector("#modelEditTitle").textContent = profile ? `编辑模型 · ${profile.display_name || profile.model}`
@@ -2095,7 +2161,8 @@ async function saveModelSettings(connectionOnly = false) {
         base_url: document.querySelector("#baseUrl").value,
         api_key: apiKey.value,
       });
-      if (settingsProvider.value === "anthropic_compatible") {
+      if (connectionOnly) body.protocol = apiConnectionProtocol.value;
+      if ((body.protocol || settingsProvider.value) === "anthropic_compatible") {
         body.prefix_cache_enabled = document.querySelector("#apiPrefixCacheEnabled").checked;
       }
     }
@@ -2104,11 +2171,13 @@ async function saveModelSettings(connectionOnly = false) {
         model: apiModelId.value.trim(),
         display_name: document.querySelector("#apiModelName").value.trim(),
         purpose: document.querySelector("#apiModelPurpose").value.trim(),
-        model_kind: document.querySelector("#apiModelKind").value,
+        model_kind: apiModelKind.value,
+        model_purposes: apiModelKind.value === "llm" ? purposeButtons.filter(button => button.getAttribute("aria-pressed") === "true").map(button => button.dataset.modelPurpose) : null,
         vision_enabled: document.querySelector("#visionEnabled").checked,
         stream_enabled: document.querySelector("#apiStreamEnabled").checked,
       });
     }
+    if (body.model_purposes && !body.model_purposes.length) throw new Error("请至少选择一项用途。");
     const request = fetch(`${API}/app/settings/claude/${settingsProvider.value}`, {
       method: "PUT", headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
@@ -2123,6 +2192,10 @@ async function saveModelSettings(connectionOnly = false) {
     if (!connectionOnly) modelManagerKind = body.model_kind;
     if (profileId) {
       const saved = savedConfig.profiles.find(profile => profile.id === profileId);
+      if (connectionOnly) {
+        apiConnectionProtocol.value = saved.protocol || settingsProvider.value;
+        document.querySelector("#apiPrefixCacheRow").classList.toggle("hidden", apiConnectionProtocol.value !== "anthropic_compatible");
+      }
       document.querySelector("#modelConnectionInfo").textContent = modelConnectionLabel(savedConfig, saved);
       document.querySelector("#modelEditTitle").textContent = `编辑模型 · ${saved.display_name || saved.model}`;
     } else {
@@ -2204,8 +2277,7 @@ async function organizerRequest(path, method = "GET", body) {
 }
 
 function memoryModelOptionLabel(connection) {
-  return [connection.display_name || connection.model, connection.connection_name, connection.base_url]
-    .filter(Boolean).join(" · ");
+  return [connection.display_name || connection.model, connection.connection_name || connection.base_url].filter(Boolean).join(" · ");
 }
 
 async function loadMemoryOrganizerSettings() {
@@ -2222,7 +2294,7 @@ async function loadMemoryOrganizerSettings() {
     ]);
     fields.enabled.checked = settings.enabled;
     for (const key of ["trigger_tokens", "rules"]) fields[key].value = settings[key];
-    const items = availableChatModels();
+    const items = availableChatModels("organizer");
     if (!localCliHint("codex")) items.unshift({provider_id: "codex", display_name: "Codex 默认模型"});
     renderTextModelSelect(fields.route, settings, "跟随会话模型", items);
     const selected = organizerReturnSelection || picker.value || conversationId;

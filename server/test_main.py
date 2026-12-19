@@ -1404,6 +1404,34 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.memory_organizer_settings()["profile_id"], profiles["organize"])
         self.assertEqual(executor.resolve_route(provider).profile_id, profiles["chat"])
 
+    async def test_model_deletion_preview_preserves_used_routes_and_history(self):
+        from server.integrations import LocalExecutor, ProviderError
+        from server.main import ProviderDeletion, delete_provider_settings, preview_provider_deletion
+
+        provider = "openai_compatible"
+        executor = LocalExecutor(self.storage, Path(self.temporary_directory.name) / "models.json", {})
+        await executor.update_settings(provider, {"profile_id": "", "base_url": "https://models.test/v1", "api_key": "key", "model": "chat"})
+        profile = executor.saved[provider]["profiles"][0]["id"]
+        await executor.use_profile(provider, profile)
+        self.storage.bind_conversation("main", "claude", provider)
+        message = self.storage.save_message("main", "sienna", "claude", "user", "history", [])
+        self.storage.set_summary_settings({"model_provider": provider, "profile_id": profile})
+        with (
+            patch("server.main.local_executor", executor),
+            patch("server.main.action_service.settings", return_value={}),
+            patch("server.main.dream_service.settings", return_value={}),
+        ):
+            preview = await preview_provider_deletion(provider, "model", profile)
+            self.assertIn("对话选用配置", preview["items"][0]["uses"])
+            self.assertIn("摘要", preview["items"][0]["uses"])
+            response = await delete_provider_settings(provider, ProviderDeletion(scope="model", identifier=profile, confirmed_ids=[profile]))
+            self.assertIn("claude", response)
+        self.assertEqual(self.storage.get_conversation("main")["provider_id"], provider)
+        self.assertEqual(self.storage.get_summary_settings()["profile_id"], profile)
+        self.assertEqual(self.storage.message_by_id(message["id"])["text"], "history")
+        with self.assertRaises(ProviderError):
+            executor.resolve_route(provider)
+
     async def test_codex_dream_uses_completed_snapshot_and_rejects_missing_snapshot(self):
         from server.codex_app_server import CodexAppServerEvent
         from server.main import _generate_dream_text
