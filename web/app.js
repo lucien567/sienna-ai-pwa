@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "17440189563295746187";
-import { createSummaryUi } from "./summary-ui.js?v=17440189563295746187";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17440189563295746187";
-import { renderMarkdown } from "./markdown.js?v=17440189563295746187";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=17440189563295746187";
-import { createReadingRoom } from "./reading.js?v=17440189563295746187";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17440189563295746187";
-import { createVoiceSettings } from "./voice-settings.js?v=17440189563295746187";
-import { installSelectSheet } from "./select-sheet.js?v=17440189563295746187";
+const FRONTEND_BUILD = "15243835808574376062";
+import { createSummaryUi } from "./summary-ui.js?v=15243835808574376062";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=15243835808574376062";
+import { renderMarkdown } from "./markdown.js?v=15243835808574376062";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=15243835808574376062";
+import { createReadingRoom } from "./reading.js?v=15243835808574376062";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=15243835808574376062";
+import { createVoiceSettings } from "./voice-settings.js?v=15243835808574376062";
+import { installSelectSheet } from "./select-sheet.js?v=15243835808574376062";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17440189563295746187";
+import { createMindUI } from "./mind-ui.js?v=15243835808574376062";
 const MEMORY_LABELS = {
   not_started: "尚未开始",
   not_requested: "未请求",
@@ -1924,21 +1924,43 @@ async function loadMemoryIndex() {
       month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false,
     });
     const lastSuccess = result.last_success_at && new Date(result.last_success_at).toLocaleString("zh-CN");
-    const message = [result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
+    const message = [!["failed", "waiting_retry"].includes(result.status) && result.error, retryTime && `预计 ${retryTime} 重试`, lastSuccess && `最近成功 ${lastSuccess}`].filter(Boolean).join(" · ");
     if (status.textContent !== message) status.textContent = message;
     renderMemoryIndexCard("memoryIndex", result, "条", result.status, labels[result.status]);
     if (result.segments) {
       const {total, indexed, pending, old_available} = result.segments;
-      document.querySelector("#longMemoryIndexCounts").textContent = `长记忆分段 ${indexed} / ${total} 条`;
+      document.querySelector("#longMemoryIndexCounts").textContent = `长记忆分段索引 ${indexed} / ${total} 条记忆`;
       document.querySelector("#longMemoryIndexPercent").textContent = `${total ? Math.floor(indexed * 100 / total) : 0}%`;
       const progress = document.querySelector("#longMemoryIndexProgress");
       progress.max = Math.max(total, 1);
       progress.value = indexed;
+      document.querySelector("#memoryIndexPending").textContent = `待补建 ${result.pending + old_available} 条记忆`;
       document.querySelector("#longMemoryIndexPending").textContent = `待补建 ${pending} 条` + (pending ? ` · 旧索引可用 ${old_available} 条` : "");
     }
     if (result.history) renderMemoryIndexCard("historyIndex", result.history, "段", result.status, labels[result.status]);
-    retry.disabled = !["failed", "pending", "paused", "waiting_retry"].includes(result.status);
-    rebuild.disabled = result.status === "unconfigured";
+    const progress = result.progress;
+    const failed = ["failed", "waiting_retry"].includes(result.status);
+    const running = !failed && result.status !== "ready" && (result.status === "running" || result.manual_queued || progress?.active);
+    const complete = result.status === "ready" && progress?.total > 0;
+    retry.disabled = running || complete || result.status === "unconfigured" || (!failed && !result.maintenance_pending && !result.history?.preparing);
+    rebuild.disabled = running || result.status === "unconfigured";
+    retry.classList.toggle("index-task-running", running);
+    retry.textContent = running ? "正在补建…" : complete ? `✓ 全部补建完成 · ${progress.total}/${progress.total}` :
+      `${failed ? "重试补建" : "补建待处理索引"}（${result.maintenance_pending} 条）`;
+    const task = document.querySelector("#memoryIndexTask");
+    task.classList.toggle("hidden", !running && !failed);
+    if (running || failed) {
+      const completed = progress?.completed || 0;
+      const total = progress?.total ?? result.maintenance_pending;
+      document.querySelector("#memoryIndexTaskCount").textContent = `已完成 ${completed}/${total} 条`;
+      document.querySelector("#memoryIndexTaskPercent").textContent = `${total ? Math.floor(completed * 100 / total) : 0}%`;
+      const bar = document.querySelector("#memoryIndexTaskProgress");
+      bar.max = Math.max(total, 1);
+      bar.value = completed;
+      document.querySelector("#memoryIndexTaskHint").textContent = failed ? result.error || labels[result.status] : "已有索引仍可正常使用，无需重复点击";
+      document.querySelector("#memoryIndexMaintenance").open = true;
+    }
+    if (complete) document.querySelector("#memoryIndexMaintenance").open = true;
   } catch (error) {
     if (request !== memoryIndexRequest) return;
     status.textContent = error.message;
@@ -1954,7 +1976,10 @@ async function queueMemoryIndex(action) {
   stopMemoryIndexPolling();
   const request = memoryIndexRequest;
   const status = document.querySelector("#memoryIndexStatus");
-  document.querySelector("#retryMemoryIndex").disabled = true;
+  const retry = document.querySelector("#retryMemoryIndex");
+  retry.disabled = true;
+  retry.classList.add("index-task-running");
+  retry.textContent = "正在补建…";
   document.querySelector("#rebuildMemoryIndex").disabled = true;
   status.textContent = "正在提交索引任务…";
   try {
@@ -1963,6 +1988,9 @@ async function queueMemoryIndex(action) {
   } catch (error) {
     if (request !== memoryIndexRequest) return;
     status.textContent = error.message;
+    retry.classList.remove("index-task-running");
+    retry.textContent = "重试补建";
+    retry.disabled = false;
     memoryIndexTimer = setTimeout(loadMemoryIndex, 4000);
   }
 }
@@ -1973,6 +2001,13 @@ document.querySelector("#retryMemoryIndex")?.addEventListener("click", () => que
 document.querySelector("#rebuildMemoryIndex")?.addEventListener("click", () => queueMemoryIndex("rebuild"));
 
 const breathIndexSearch = document.querySelector("#breathIndexSearch");
+let breathIndexFilter = "";
+document.querySelectorAll("[data-breath-filter]").forEach(button => button.addEventListener("click", () => {
+  breathIndexFilter = button.dataset.breathFilter;
+  breathIndexSearch.elements.query.value = "";
+  indexListingPages.delete("index-breath");
+  showMemoryPage("index-breath");
+}));
 const recallTestForm = document.querySelector("#memoryRecallTestForm");
 let historyIndexConversation = null;
 const indexListingPages = new Map();
@@ -2018,7 +2053,7 @@ async function loadMemoryIndexListing(kind, page = 1) {
   const key = memoryPageKey(kind === "breath" ? "index-breath" : "index-history", conversation);
   if (kind === "breath") {
     params.set("query", breathIndexSearch.elements.query.value.trim());
-    params.set("status", breathIndexSearch.elements.status.value);
+    params.set("memory_filter", breathIndexFilter);
   } else {
     document.querySelector("#historyIndexBack").classList.toggle("hidden", groupList);
     if (conversation) params.set("conversation_id", conversation.id);
@@ -2030,8 +2065,19 @@ async function loadMemoryIndexListing(kind, page = 1) {
     const result = await memoryCenterRequest(`index/${kind}?${params}`);
     if (request !== indexListingRequest || epoch !== memoryPageEpoch || currentView() !== "memory") return;
     indexListingPages.set(key, result.page);
+    if (kind === "breath") {
+      const filters = document.querySelector("#breathIndexFilters");
+      filters.replaceChildren(...[["", "全部", "all"], ["long", "长记忆", "long"], ["pending", "待补建", "pending"]].map(([value, label, count]) => {
+        const button = memoryElement("button", "reasoning-choice", `${label} ${result.counts[count]}`);
+        button.type = "button";
+        button.classList.toggle("selected", breathIndexFilter === value);
+        button.setAttribute("aria-pressed", String(breathIndexFilter === value));
+        button.addEventListener("click", () => { breathIndexFilter = value; loadMemoryIndexListing("breath"); });
+        return button;
+      }));
+    }
     const subject = kind === "breath" ? "条记忆" : groupList ? "个会话" : "个分段";
-    notice.textContent = [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
+    notice.textContent = kind === "breath" && !params.get("query") && result.total ? "" : [conversation?.title, `${result.total} ${subject}`].filter(Boolean).join(" · ");
     const states = {indexed: "已索引", pending: "待索引", stale: "旧索引", unconfigured: "未配置向量"};
     result.items.forEach(item => {
       if (groupList) {
@@ -2052,12 +2098,26 @@ async function loadMemoryIndexListing(kind, page = 1) {
         segments.length && `片段 ${segments.filter(part => part.status === "indexed").length} / ${segments.length}`,
       ]);
       if (segments.length) {
+        const summary = record.querySelector("summary");
+        summary.classList.add("long-memory-summary");
+        summary.replaceChildren(memoryElement("strong", "", item.title || `记忆 #${item.id}`),
+          memoryElement("small", "memory-index-facts", `${rockTypeLabel(item)} · ${segments.length} 个片段`),
+          memoryElement("small", "memory-index-facts", `已完成 ${segments.filter(part => part.status === "indexed").length}/${segments.length} 个片段`));
+        const original = record.querySelector(".memory-index-text");
+        original.remove();
         const parts = memoryElement("div", "memory-index-segment-section");
         for (const part of segments) {
-          parts.append(memoryElement("small", "memory-index-facts", `片段 ${part.part} · ${states[part.status]} · ${part.start + 1}–${part.end} 字符`),
+          const row = memoryElement("div", "memory-index-part");
+          row.append(memoryElement("small", "memory-index-facts", `片段 ${part.part} · ${states[part.status]}`),
             memoryElement("p", "memory-index-text", part.content));
+          parts.append(row);
         }
-        record.append(parts);
+        const full = indexButton("查看完整原始记忆", () => {
+          original.classList.toggle("hidden");
+          full.textContent = original.classList.contains("hidden") ? "查看完整原始记忆" : "收起完整原始记忆";
+        });
+        original.classList.add("hidden");
+        record.append(parts, full, original);
       }
       root.append(record);
     });
@@ -2077,7 +2137,6 @@ breathIndexSearch?.addEventListener("submit", event => {
   event.preventDefault();
   loadMemoryIndexListing("breath");
 });
-breathIndexSearch?.elements.status?.addEventListener("change", () => loadMemoryIndexListing("breath"));
 document.querySelector("#historyIndexBack")?.addEventListener("click", backFromMemory);
 
 async function loadRecallTestConversations() {
@@ -2768,6 +2827,7 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   else messages.scrollTop = scrollTop;
 });
 let modelSheetSignature = null;
+let modelProviderFilter = "";
 let localCliStatus = null;
 let modelManagerKind = "llm";
 let modelManagerMode="use";
@@ -2915,6 +2975,7 @@ function availableChatModels(purpose = "chat") {
         purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
         connection_label: modelConnectionLabel(config, profile),
+        connection_id: profile.connection_id || profile.id,
       });
     }
   }
@@ -2998,29 +3059,68 @@ function renderModelSheet(filter = "") {
   const active = activeChatModel();
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
-  const visible = items.filter(item => `${item.display_name} ${item.model} ${item.provider_label} ${item.connection_label || ""} ${item.purpose || ""}`.toLocaleLowerCase("zh-CN").includes(query));
+  const groups = new Map();
+  for (const item of items) {
+    const key = item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id;
+    if (!groups.has(key)) groups.set(key, {label: item.connection_label || item.provider_label, items: []});
+    groups.get(key).items.push(item);
+  }
+  if (!groups.has(modelProviderFilter)) modelProviderFilter = "";
   const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
   const efforts = capability?.supported_reasoning_efforts || [];
-  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  const signature = JSON.stringify([query, active, items, efforts, modelProviderFilter]);
   if (signature === modelSheetSignature) return;
   modelSheetSignature = signature;
-  document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
-  const list = document.querySelector("#modelChoiceList");
-  list.replaceChildren(...visible.map(item => {
+  const filters = document.querySelector("#modelProviderFilters");
+  const scroll = filters.scrollLeft;
+  filters.replaceChildren(...[["", "全部"], ...Array.from(groups, ([key, group]) => [key, group.label])].map(([key, label]) => {
     const button = document.createElement("button");
-    const selected = isActiveChatModel(item, active);
     button.type = "button";
-    button.className = "model-choice";
-    button.dataset.cp = "tiny";
-    button.setAttribute("role", "option");
-    button.setAttribute("aria-selected", String(selected));
-    button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
-    button.querySelector("strong").textContent = item.display_name;
-    button.querySelector("small").textContent = item.connection_label || item.provider_label;
-    button.addEventListener("click", () => selectChatModel(item, button));
+    button.className = `reasoning-choice${key === modelProviderFilter ? " selected" : ""}`;
+    button.textContent = label;
+    button.setAttribute("aria-pressed", String(key === modelProviderFilter));
+    button.addEventListener("click", () => {
+      modelProviderFilter = key;
+      renderModelSheet(document.querySelector("#modelSearch").value);
+      document.querySelector("#modelChoiceList").scrollTop = 0;
+    });
     return button;
   }));
-  if (!visible.length) list.textContent = query ? "没有匹配的模型。" : "还没有已配置且可用的模型。";
+  filters.scrollLeft = scroll;
+  const list = document.querySelector("#modelChoiceList");
+  list.replaceChildren();
+  for (const [key, group] of groups) {
+    if (modelProviderFilter && key !== modelProviderFilter) continue;
+    const visible = group.items.filter(item => `${item.display_name} ${item.model} ${item.provider_label} ${group.label}`.toLocaleLowerCase("zh-CN").includes(query));
+    if (!visible.length) continue;
+    const section = document.createElement("div");
+    section.className = "model-picker-group";
+    section.role = "group";
+    section.setAttribute("aria-label", group.label);
+    const heading = document.createElement("div");
+    heading.className = "model-picker-heading";
+    const name = document.createElement("span");
+    name.textContent = group.label;
+    const count = document.createElement("span");
+    count.textContent = `${visible.length} 个模型`;
+    heading.append(name, count);
+    section.append(heading);
+    for (const item of visible) {
+      const button = document.createElement("button");
+      const selected = isActiveChatModel(item, active);
+      button.type = "button";
+      button.className = "model-choice";
+      button.dataset.cp = "tiny";
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(selected));
+      button.innerHTML = `<span><strong></strong></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
+      button.querySelector("strong").textContent = item.display_name;
+      button.addEventListener("click", () => selectChatModel(item, button));
+      section.append(button);
+    }
+    list.append(section);
+  }
+  if (!list.childElementCount) list.textContent = query ? "没有匹配的模型。" : "还没有已配置且可用的模型。";
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
@@ -3130,6 +3230,7 @@ async function refreshModelPickerSettings() {
 
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
+  modelProviderFilter = "";
   renderModelSheet();
   showSurfaceDialog(modelSheet, modelPill);
   try {
@@ -3319,6 +3420,7 @@ function renderModelConnectionOverview() {
       }
     } else if(modelManagerKind==="llm"||modelManagerMode==="manage"){
       const hint = localCliHint(id);
+      if (id === "claude_code_cli" && localCliStatus?.[id] === "missing") continue;
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
         sub: hint || (id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接"),

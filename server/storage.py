@@ -337,7 +337,7 @@ class ChatStorage:
                           (*params, (page - 1) * 6))
         return {"items": [dict(row) for row in rows], "total": total, "page": page, "pages": pages}
 
-    def memory_index_listing(self, index_key, configured, query, status, page):
+    def memory_index_listing(self, index_key, configured, query, status, page, memory_filter=""):
         self.initialize()
         with self._database() as db:
             result = self._index_listing(db, """
@@ -350,13 +350,18 @@ class ChatStorage:
                 SELECT * FROM (
                     SELECT m.id,m.title,m.content,m.memory_type,m.source_space,m.source_conversation_id,
                            m.source_message_id,m.occurred_at,m.archived,m.updated_at,
+                           (length(m.content)>? AND m.memory_type IN ('memory','feel','dream','knowledge')) AS is_long,
+                           coalesce(p.indexed=p.total,0) AS segments_ready,
                            CASE WHEN v.index_key=? OR p.indexed=p.total THEN 'indexed' WHEN v.index_key IS NOT NULL THEN 'stale'
                                 ELSE ? END AS status, json_array_length(v.vector) AS dimensions
                     FROM long_term_memories m LEFT JOIN memory_vectors v ON v.memory_id=m.id
                     LEFT JOIN parts p ON p.memory_id=m.id
                     WHERE ?='' OR instr(lower(m.content),lower(?))>0 OR instr(lower(COALESCE(m.title,'')),lower(?))>0
-                ) WHERE ?='' OR status=?
-            """, (segment_key(index_key), index_key, "pending" if configured else "unconfigured", query, query, query, status, status), page)
+                ) WHERE (?='' OR status=?) AND (
+                    ?='' OR (?='long' AND is_long) OR
+                    (?='pending' AND (status!='indexed' OR (is_long AND NOT segments_ready))))
+            """, (segment_key(index_key), LONG_MEMORY_LIMIT, index_key, "pending" if configured else "unconfigured",
+                  query, query, query, status, status, memory_filter, memory_filter, memory_filter), page)
             for item in result["items"]:
                 parts = memory_segments(item["content"]) if is_long_memory(item) else []
                 if not parts:

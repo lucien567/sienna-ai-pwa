@@ -39,6 +39,8 @@ class IndexRun:
     hard_pause: bool = False
     last_success_at: str | None = None
     prefer_history: bool = False
+    progress_start: int | None = None
+    progress_done: bool = False
 
 
 def index_error(error) -> tuple[str, bool]:
@@ -319,15 +321,30 @@ class MemoryRecall:
                       else "paused" if not enabled and not self._manual_index_task and (counts["pending"] or counts["segments"]["pending"] or history["pending"] or history["preparing"])
                       else "pending" if counts["pending"] or counts["segments"]["pending"] or history["pending"] or history["preparing"]
                       else "ready")
+        pending = counts["pending"] + counts["segments"]["old_available"] + history["pending"]
+        completed = counts["indexed"] - counts["segments"]["old_available"] + history["indexed"]
+        progress = None
+        if run and run.progress_start is not None:
+            done = max(0, completed - run.progress_start)
+            if status == "ready":
+                run.progress_done = True
+            progress = {"completed": done, "total": done + pending,
+                        "active": not run.progress_done and status in ("running", "pending")}
         return {**counts, "history": history, "status": status, "error": error,
+                "maintenance_pending": pending, "progress": progress,
+                "manual_queued": bool(self._manual_index_task),
                 "model": route.get("model") if route else None,
                 "retry_at": retry_at.isoformat() if retry_at else None,
                 "last_success_at": run.last_success_at if run else None}
 
-    async def index_listing(self, kind, page, *, query="", status="", conversation_id=""):
+    async def index_listing(self, kind, page, *, query="", status="", conversation_id="", memory_filter=""):
         route, key, _, _ = await self._index_configuration()
         if kind == "breath":
-            return await asyncio.to_thread(self.storage.memory_index_listing, key, bool(route), query, status, page)
+            listing = await asyncio.to_thread(self.storage.memory_index_listing, key, bool(route), query, status, page, memory_filter)
+            counts = await asyncio.to_thread(self.storage.memory_index_counts, key)
+            listing["counts"] = {"all": counts["total"], "long": counts["segments"]["total"],
+                                 "pending": counts["pending"] + counts["segments"]["old_available"]}
+            return listing
         listing = await asyncio.to_thread(self.storage.history_index_listing, key, bool(route), conversation_id, page)
         if conversation_id:
             for item in listing["items"]:
@@ -390,6 +407,13 @@ class MemoryRecall:
                 batch = pending + segments + history
                 size = len(batch)
                 if batch:
+                    if run.progress_start is None or run.progress_done:
+                        counts, history_counts = await asyncio.gather(
+                            asyncio.to_thread(self.storage.memory_index_counts, key),
+                            asyncio.to_thread(self.storage.history_index_counts, key),
+                        )
+                        run.progress_start = counts["indexed"] - counts["segments"]["old_available"] + history_counts["indexed"]
+                        run.progress_done = False
                     async with asyncio.timeout(22) as timer:
                         with call_scope("embedding_index_manual" if manual_task else "embedding_index",
                                         task_id=manual_task or run.task_id, related_id=key,
@@ -413,8 +437,11 @@ class MemoryRecall:
                         )
                     run.last_success_at = datetime.now(timezone.utc).isoformat()
                     run.task_id = uuid4().hex
-                elif manual_task == self._manual_index_task:
-                    self._manual_index_task = None
+                else:
+                    if manual_task == self._manual_index_task:
+                        self._manual_index_task = None
+                    if run.progress_start is not None:
+                        run.progress_done = True
                 run.failures = 0
                 run.error = run.retry_at = None
                 return size

@@ -1471,8 +1471,9 @@ async def memory_index_status():
 async def memory_index_breath(
     page: int = Query(default=1, ge=1), query: str = Query(default="", max_length=200),
     status: Literal["", "indexed", "pending", "stale", "unconfigured"] = "",
+    memory_filter: Literal["", "long", "pending"] = "",
 ):
-    return await memory_recall.index_listing("breath", page, query=query.strip(), status=status)
+    return await memory_recall.index_listing("breath", page, query=query.strip(), status=status, memory_filter=memory_filter)
 
 
 @app.get("/relay/app/memory-center/index/history")

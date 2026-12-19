@@ -3660,3 +3660,46 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #memoryView .memory-relative-filter p { margin:0; font-size:.78rem; }
 .memory-index-segment-section { display:grid; gap:5px; border-top:1px solid var(--home-line); padding-top:8px; margin-top:3px; }
 .memory-index-segment-section progress { width:100%; }
+
+/* Index maintenance and chat model picker */
+#memoryView .memory-index-breath .index-stat-link {
+  display:flex; width:100%; min-width:0; justify-content:space-between; align-items:center;
+  padding:2px 0; min-height:26px; background:transparent; border:0; border-radius:6px;
+  color:inherit; text-align:left; box-shadow:none;
+}
+#memoryView .memory-index-breath .index-stat-link:focus-visible { outline:2px solid var(--home-accent); }
+#memoryIndexTask { display:grid; gap:6px; margin:8px 0 12px; }
+#memoryIndexTask .index-task-counts { display:flex; justify-content:space-between; font-size:.82rem; }
+#memoryIndexTask progress { appearance:none; width:100%; height:6px; border:0; border-radius:999px; overflow:hidden; background:var(--home-line); }
+#memoryIndexTask progress::-webkit-progress-bar { background:var(--home-line); }
+#memoryIndexTask progress::-webkit-progress-value { background:var(--home-accent); border-radius:999px; }
+#memoryIndexTask progress::-moz-progress-bar { background:var(--home-accent); border-radius:999px; }
+#memoryIndexTaskHint { margin:0; font-size:.78rem; overflow-wrap:anywhere; }
+#retryMemoryIndex.index-task-running::before { content:""; display:inline-block; width:12px; height:12px; margin-right:7px; vertical-align:-1px; border:2px solid currentColor; border-right-color:transparent; border-radius:50%; animation:image-upload-spin .9s linear infinite; }
+#breathIndexFilters, #modelProviderFilters { display:flex; gap:6px; min-width:0; overflow-x:auto; overscroll-behavior-x:contain; scrollbar-width:none; }
+#breathIndexFilters .reasoning-choice, #modelProviderFilters .reasoning-choice { flex:0 0 auto; white-space:nowrap; min-height:34px; padding:5px 12px; font-size:.83rem; box-shadow:none; }
+#breathIndexSearch { grid-template-columns:minmax(0,1fr) auto; align-items:end; }
+#breathIndexItems .long-memory-summary { position:relative; padding-right:30px; list-style:none; }
+#breathIndexItems .long-memory-summary::-webkit-details-marker { display:none; }
+#breathIndexItems .long-memory-summary::after { content:"⌄"; position:absolute; right:12px; top:10px; color:var(--home-muted); }
+#breathIndexItems details[open] > .long-memory-summary::after { transform:rotate(180deg); }
+#breathIndexItems .memory-index-part { padding:7px 12px; border-bottom:1px solid var(--home-line); }
+#breathIndexItems .memory-index-part:last-child { border-bottom:0; }
+#breathIndexItems .memory-index-part .memory-index-text { padding:4px 0 0; }
+#breathIndexItems .memory-index-record > button { margin:8px 12px 12px; }
+#modelSheet { height:min(85dvh,680px); max-height:85dvh; }
+#modelSheet .model-sheet-scroll { display:flex; flex-direction:column; overflow:hidden; gap:6px; padding-bottom:6px; }
+#modelSheet .model-search { flex:none; margin:0; }
+#modelSheet #modelProviderFilters { flex:none; padding:2px 0 4px; }
+#modelSheet .model-choice-list { display:block; flex:1 1 0; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+#modelSheet .model-picker-group { display:grid; gap:4px; margin-bottom:8px; }
+#modelSheet .model-picker-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; color:var(--home-muted); font-size:.77rem; padding:4px 8px; }
+#modelSheet .model-picker-heading span:first-child { min-width:0; overflow-wrap:anywhere; }
+#modelSheet .model-picker-heading span:last-child { flex:none; }
+#modelSheet .model-choice { min-height:42px; padding:7px 11px; border-radius:12px; }
+#modelSheet .reasoning-section { flex:none; margin:0; padding:8px 0 4px; }
+#modelSheet .reasoning-section p { margin:3px 0 6px; }
+#modelSheet .reasoning-choice { min-height:34px; padding:5px 11px; }
+#modelSheet .manage-models { min-height:42px; }
+
+#breathIndexNotice:empty { display:none; }

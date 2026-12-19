@@ -62,6 +62,7 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   else messages.scrollTop = scrollTop;
 });
 let modelSheetSignature = null;
+let modelProviderFilter = "";
 let localCliStatus = null;
 let modelManagerKind = "llm";
 let modelManagerMode="use";
@@ -209,6 +210,7 @@ function availableChatModels(purpose = "chat") {
         purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
         connection_label: modelConnectionLabel(config, profile),
+        connection_id: profile.connection_id || profile.id,
       });
     }
   }
@@ -292,29 +294,68 @@ function renderModelSheet(filter = "") {
   const active = activeChatModel();
   const items = availableChatModels();
   const query = filter.trim().toLocaleLowerCase("zh-CN");
-  const visible = items.filter(item => `${item.display_name} ${item.model} ${item.provider_label} ${item.connection_label || ""} ${item.purpose || ""}`.toLocaleLowerCase("zh-CN").includes(query));
+  const groups = new Map();
+  for (const item of items) {
+    const key = item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id;
+    if (!groups.has(key)) groups.set(key, {label: item.connection_label || item.provider_label, items: []});
+    groups.get(key).items.push(item);
+  }
+  if (!groups.has(modelProviderFilter)) modelProviderFilter = "";
   const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
   const efforts = capability?.supported_reasoning_efforts || [];
-  const signature = JSON.stringify([query, items.length, active, visible, efforts]);
+  const signature = JSON.stringify([query, active, items, efforts, modelProviderFilter]);
   if (signature === modelSheetSignature) return;
   modelSheetSignature = signature;
-  document.querySelector("#modelSearchWrap").classList.toggle("hidden", items.length <= 5);
-  const list = document.querySelector("#modelChoiceList");
-  list.replaceChildren(...visible.map(item => {
+  const filters = document.querySelector("#modelProviderFilters");
+  const scroll = filters.scrollLeft;
+  filters.replaceChildren(...[["", "全部"], ...Array.from(groups, ([key, group]) => [key, group.label])].map(([key, label]) => {
     const button = document.createElement("button");
-    const selected = isActiveChatModel(item, active);
     button.type = "button";
-    button.className = "model-choice";
-    button.dataset.cp = "tiny";
-    button.setAttribute("role", "option");
-    button.setAttribute("aria-selected", String(selected));
-    button.innerHTML = `<span><strong></strong><small></small></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
-    button.querySelector("strong").textContent = item.display_name;
-    button.querySelector("small").textContent = item.connection_label || item.provider_label;
-    button.addEventListener("click", () => selectChatModel(item, button));
+    button.className = `reasoning-choice${key === modelProviderFilter ? " selected" : ""}`;
+    button.textContent = label;
+    button.setAttribute("aria-pressed", String(key === modelProviderFilter));
+    button.addEventListener("click", () => {
+      modelProviderFilter = key;
+      renderModelSheet(document.querySelector("#modelSearch").value);
+      document.querySelector("#modelChoiceList").scrollTop = 0;
+    });
     return button;
   }));
-  if (!visible.length) list.textContent = query ? "没有匹配的模型。" : "还没有已配置且可用的模型。";
+  filters.scrollLeft = scroll;
+  const list = document.querySelector("#modelChoiceList");
+  list.replaceChildren();
+  for (const [key, group] of groups) {
+    if (modelProviderFilter && key !== modelProviderFilter) continue;
+    const visible = group.items.filter(item => `${item.display_name} ${item.model} ${item.provider_label} ${group.label}`.toLocaleLowerCase("zh-CN").includes(query));
+    if (!visible.length) continue;
+    const section = document.createElement("div");
+    section.className = "model-picker-group";
+    section.role = "group";
+    section.setAttribute("aria-label", group.label);
+    const heading = document.createElement("div");
+    heading.className = "model-picker-heading";
+    const name = document.createElement("span");
+    name.textContent = group.label;
+    const count = document.createElement("span");
+    count.textContent = `${visible.length} 个模型`;
+    heading.append(name, count);
+    section.append(heading);
+    for (const item of visible) {
+      const button = document.createElement("button");
+      const selected = isActiveChatModel(item, active);
+      button.type = "button";
+      button.className = "model-choice";
+      button.dataset.cp = "tiny";
+      button.setAttribute("role", "option");
+      button.setAttribute("aria-selected", String(selected));
+      button.innerHTML = `<span><strong></strong></span><span class="model-check" aria-hidden="true">${selected ? "✓" : ""}</span>`;
+      button.querySelector("strong").textContent = item.display_name;
+      button.addEventListener("click", () => selectChatModel(item, button));
+      section.append(button);
+    }
+    list.append(section);
+  }
+  if (!list.childElementCount) list.textContent = query ? "没有匹配的模型。" : "还没有已配置且可用的模型。";
 
   const reasoning = document.querySelector("#reasoningChoices");
   const hint = document.querySelector("#reasoningHint");
@@ -424,6 +465,7 @@ async function refreshModelPickerSettings() {
 
 async function openModelSheet() {
   document.querySelector("#modelSearch").value = "";
+  modelProviderFilter = "";
   renderModelSheet();
   showSurfaceDialog(modelSheet, modelPill);
   try {
@@ -613,6 +655,7 @@ function renderModelConnectionOverview() {
       }
     } else if(modelManagerKind==="llm"||modelManagerMode==="manage"){
       const hint = localCliHint(id);
+      if (id === "claude_code_cli" && localCliStatus?.[id] === "missing") continue;
       profiles.push({ provider: id, type: label, id: "",
         name: id === "codex" ? "Codex 本地" : "Claude Code CLI",
         sub: hint || (id === "codex" ? (chatModelSettings.resolved_model || chatModelSettings.model || chatModelSettings.default_model || "默认模型") : "本机连接"),
