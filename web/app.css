@@ -3755,3 +3755,20 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .capability-parameter summary { cursor:pointer; color:var(--home-ink); overflow-wrap:anywhere; }
 .capability-note { display:grid; gap:4px; }
 .capability-note textarea { resize:vertical; min-height:84px; font-size:.85rem; }
+
+/* Grouped capability browsing and read-only input structure. */
+#capabilityCenter [hidden] { display:none!important; }
+.capability-group > .capability-card-head { background:#edf0eb; }
+.capability-group:nth-child(3n+2) > .capability-card-head { background:#e9edf1; }
+.capability-group:nth-child(3n) > .capability-card-head { background:#f2e9e6; }
+.capability-group > .capability-card-body { border:0; padding:6px; gap:5px; }
+.capability-group .capability-card { border:0; border-radius:9px; }
+.capability-card-head { padding:10px; }
+.capability-card-badges:empty { display:none; }
+.capability-input-entry { text-align:left; min-height:44px; border-radius:12px; padding:10px 14px; }
+#capabilityInputPage { display:grid; gap:8px; min-width:0; }
+#capabilityInputPage > p { margin:0; font-size:.82rem; line-height:1.6; }
+.capability-input-block { border:0; border-left:4px solid #c6d1d8; background:#edf0f3; }
+.capability-input-block[data-region="stable"] { border-left-color:#bdcdbf; background:#edf1e9; }
+.capability-input-block:nth-of-type(3n) { background:#f4ece8; }
+.capability-input-block .capability-card-body { border:0; padding-top:0; }

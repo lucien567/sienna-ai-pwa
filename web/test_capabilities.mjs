@@ -13,7 +13,8 @@ function element(tag = "div") {
     replaceChildren(...children) { this.children = children; },
     setAttribute(key, value) { this.attributes[key] = value; },
     addEventListener(event, handler) { this["on" + event] = handler; },
-    querySelector() { return null; },
+    classList: { add() {} },
+    querySelector(selector) { return find(this, node => selector.startsWith(".") && node.className?.split(" ").includes(selector.slice(1))); },
     scrollIntoView() {},
   };
 }
@@ -54,7 +55,7 @@ test("show channel limitations and load or edit a skill only on demand", async (
     skills: [{ id: cap.id, name: cap.name, description: cap.description, editable_note: true }],
   };
   const nodes = { "#capabilityCenter": center, "#capabilityList": list,
-    "#capabilitySearch": search, "#capabilityStatus": status, "#capabilityRefresh": element("button") };
+    "#capabilitySearch": search, "#capabilityStatus": status, "#capabilityRefresh": element("button"), "#capabilityInputEntry": element("button"), "#capabilityInputPage": element() };
   const context = vm.createContext({
     API: "/relay", providerId: "claude_code_cli", auth: () => ({}),
     document: { createElement: element, querySelector: key => nodes[key] },
@@ -74,7 +75,8 @@ test("show channel limitations and load or edit a skill only on demand", async (
   assert.ok(find(list, item => item.tag === "pre" && item.textContent.includes("object")));
   tabs[2].onclick();
   assert.equal(calls.length, 1);
-  const disclosure = list.children[0];
+  assert.equal(list.children[0].open, false);
+  const disclosure = find(list, node => !!node.ontoggle);
   disclosure.open = true;
   disclosure.ontoggle();
   await new Promise(resolve => setImmediate(resolve));
@@ -85,4 +87,22 @@ test("show channel limitations and load or edit a skill only on demand", async (
   await find(list, item => item.textContent === "保存补充说明").onclick();
   assert.equal(calls[2].options.method, "PUT");
   assert.deepEqual(JSON.parse(calls[2].options.body), { note: "新补充说明" });
+  search.value = "记忆";
+  search.oninput();
+  assert.ok(list.children[0].ontoggle, "search directly shows matching skill");
+  center.children = [list, nodes["#capabilityInputEntry"], nodes["#capabilityInputPage"]];
+  center.parentElement = { scrollTop: 120 };
+  for (const channel of ["claude_code_cli", "codex", "openai_compatible", "anthropic_compatible"]) {
+    context.providerId = channel;
+    nodes["#capabilityInputEntry"].onclick();
+    const page = nodes["#capabilityInputPage"];
+    assert.equal(page.hidden, false);
+    assert.equal(list.hidden, true);
+    assert.equal(!!find(page, node => node.textContent === "显式缓存断点"), channel === "anthropic_compatible");
+    assert.equal(calls.length, 3, "read-only structure makes no requests");
+    find(page, node => node.textContent === "返回能力中心").onclick();
+    assert.equal(list.hidden, false);
+    assert.equal(page.hidden, true);
+    assert.equal(center.parentElement.scrollTop, 120);
+  }
 });
