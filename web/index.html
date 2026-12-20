@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="9581393392209963939">
+  <meta name="sienna-frontend" content="451630649862153226">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=9581393392209963939">
+  <link rel="manifest" href="manifest.webmanifest?v=451630649862153226">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=9581393392209963939">
-  <script src="workroom-navigation.js?v=9581393392209963939"></script>
-  <link rel="stylesheet" href="app.css?v=9581393392209963939">
+  <link rel="stylesheet" href="workroom-navigation.css?v=451630649862153226">
+  <script src="workroom-navigation.js?v=451630649862153226"></script>
+  <link rel="stylesheet" href="app.css?v=451630649862153226">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -229,40 +229,42 @@
           <select id="imagenProfiles" aria-label="服务配置"></select>
           <div class="capability-actions"><button id="imagenUse" class="secondary-button hidden" type="button">设为默认</button><button id="imagenDisable" class="secondary-button hidden" type="button">停用</button><button id="imagenDelete" class="secondary-button hidden" type="button">删除</button></div>
           <form id="imagenForm" class="model-settings">
-            <label>名称<input name="label" required></label>
-            <label>接口协议<select name="protocol"><option value="images">OpenAI Images</option><option value="chat">Chat Completions</option></select></label>
+            <label>服务名称<input name="label" required></label>
+            <label>服务商<select name="provider"><option value="huanling">幻灵</option><option value="custom">自定义兼容服务</option></select></label>
+            <label>接口协议<select name="protocol"><option value="images">OpenAI Images</option><option value="gemini">Gemini 原生图片协议</option><option value="mj">Midjourney</option><option value="chat">Chat Completions</option></select></label>
             <label>API 基础地址<input name="base_url" type="url" required placeholder="https://…/v1"></label>
             <label>API Key<input name="key" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥"></label>
-            <label>模型列表<select id="imagenModels"><option value="">获取后选择模型</option></select></label>
             <label>模型 ID<input name="model" required placeholder="从列表选择或手动输入"></label>
             <button id="imagenLoadModels" class="secondary-button" type="button">获取模型</button>
-            <label>生成尺寸（按上游支持填写）<input name="size" value="1024x1024"></label>
-            <label>宽高比<input name="aspect_ratio" value="auto"></label>
-            <label>分辨率<input name="resolution" value="auto"></label>
-            <label>质量<input name="quality" value="auto"></label>
-            <details class="model-config-drawer model-extra-settings">
+            <label>模型列表<select id="imagenModels"><option value="">获取后选择模型</option></select></label>
+            <div class="imagen-mode"><span>当前任务模式</span><span id="imagenMode" class="capability-badge"></span></div>
+            <p id="imagenModelCapability" class="muted"></p>
+            <label data-image-param="size">生成尺寸<input name="size" value="auto"><select data-image-options="size" class="hidden" aria-label="生成尺寸"></select></label>
+            <label data-image-param="resolution">分辨率<input name="resolution" value="auto"><select data-image-options="resolution" class="hidden" aria-label="分辨率"></select></label>
+            <label data-image-param="aspect_ratio">宽高比<input name="aspect_ratio" value="auto"><select data-image-options="aspect_ratio" class="hidden" aria-label="宽高比"></select></label>
+            <label>正面提示词<textarea name="positive_prompt" rows="3"></textarea></label>
+            <label>负面提示词<textarea name="negative_prompt" rows="3"></textarea></label>
+            <details class="model-config-drawer model-extra-settings imagen-advanced">
               <summary>高级接口设置</summary>
+              <label>任务模式<select name="task_mode"><option value="auto">自动</option><option value="sync">同步</option><option value="async">异步</option></select></label>
+              <label data-image-param="quality">质量<input name="quality" value="auto"><select data-image-options="quality" class="hidden" aria-label="质量"></select></label>
               <label>生成接口<input name="url" type="url" placeholder="留空自动生成"></label>
               <label>修图接口<input name="edit_url" type="url" placeholder="留空自动生成"></label>
-              <label>模型列表接口<input name="models_url" type="url" placeholder="留空自动生成"></label>
+              <label>模型目录接口<input name="models_url" type="url" placeholder="留空自动生成"></label>
+              <label>任务查询基础地址<input name="tasks_url" type="url" placeholder="留空自动生成"></label>
               <label class="privacy-confirm pill-switch-row"><input name="edit_enabled" type="checkbox" class="pill-switch" role="switch" checked><span>支持修图</span></label>
-            </details>
-            <details class="model-config-drawer model-extra-settings">
-              <summary>默认提示词</summary>
-              <p class="muted">供模型创作时按需参考，可自由调整。</p>
-              <label>正向提示词<textarea name="positive_prompt" rows="3"></textarea></label>
-              <label>负向提示词<textarea name="negative_prompt" rows="3"></textarea></label>
             </details>
             <button class="primary-button" type="submit">保存并设为默认</button>
           </form>
           <p id="imagenStatus" role="status" class="muted"></p>
           <form id="imagenTestForm" class="imagen-test">
             <h3>生图服务测试</h3>
-            <p class="muted">使用当前表单配置（含未保存的修改）直接生成一张图片，测试可能产生费用。</p>
+            <p class="muted">使用当前表单配置（含未保存的修改）生成图片，测试可能产生费用。</p>
             <label>测试提示词<textarea name="prompt" rows="3" required maxlength="4000">奶油色背景，一只可爱的棕色小熊，柔和的手绘插画</textarea></label>
-            <button class="primary-button" type="submit">测试生成图片</button>
+            <button class="primary-button" type="submit" disabled>测试生成图片</button>
             <p id="imagenTestStatus" role="status" class="muted"></p>
-            <img id="imagenTestPreview" class="hidden" alt="生图服务测试结果">
+            <button id="imagenTestResume" class="secondary-button hidden" type="button">恢复原任务</button>
+            <div id="imagenTestPreview" class="imagen-test-preview"></div>
           </form>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
@@ -1113,8 +1115,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=9581393392209963939" defer></script>
-  <script src="caramel-home.js?v=9581393392209963939" defer></script>
-  <script type="module" src="app.js?v=9581393392209963939"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=451630649862153226" defer></script>
+  <script src="caramel-home.js?v=451630649862153226" defer></script>
+  <script type="module" src="app.js?v=451630649862153226"></script>
 </body>
 </html>

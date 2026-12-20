@@ -12,7 +12,6 @@ import re
 import sqlite3
 import subprocess
 import tempfile
-import time
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -30,7 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
-from server.visual_works import VisualService, Profile as ImageProfile, ImageTestError, endpoints as image_endpoints
+from server.visual_works import VisualService, Profile as ImageProfile, ImageTestError, ImageUpstreamError, redact_image_error
 from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
@@ -200,6 +199,9 @@ def save_image_config(profile: ImageProfile):
 class ImageModelsRequest(BaseModel):
     id: str = ""
     base_url: str
+    provider: str = "auto"
+    protocol: str = "images"
+    task_mode: str = "auto"
     models_url: str = ""
     key: str = ""
 
@@ -207,40 +209,53 @@ class ImageModelsRequest(BaseModel):
 @app.post("/relay/app/imagen/config/models")
 async def image_models(body: ImageModelsRequest):
     try:
-        item = image_endpoints({**body.model_dump(), "protocol": "images"})
-        old = next((p for p in visual_service.profiles(True)["items"] if p["id"] == body.id), None)
-        key = body.key
-        if old and not key:
-            if image_endpoints(old)["models_url"] != item["models_url"]:
-                raise ValueError("更换模型列表地址时请重新填写 API Key")
-            key = old["key"]
-        return {"models": await local_executor.list_models("openai_compatible", body.base_url, key, "",
-                                                            follow_redirects=False, models_url=item["models_url"])}
-    except (ValueError, ProviderError) as error:
-        raise HTTPException(400, "获取模型失败，请检查地址与密钥，或手动填写模型 ID") from None
+        profile = ImageProfile(label="模型目录", model="目录", **body.model_dump())
+        return await asyncio.to_thread(visual_service.model_catalog, profile.model_dump())
+    except ImageUpstreamError as error:
+        return JSONResponse({"error": str(error), "upstream_status": error.status}, status_code=502)
+    except ValueError as error:
+        raise HTTPException(400, redact_image_error(error, body.model_dump())) from None
 
 
 class ImageTestRequest(BaseModel):
     profile: ImageProfile
     prompt: str = Field(min_length=1, max_length=4000)
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
 @app.post("/relay/app/imagen/config/test")
-def test_image_generation(body: ImageTestRequest):
-    started = time.monotonic()
+async def test_image_generation(body: ImageTestRequest):
     try:
+        if not body.request_id:
+            raise ImageTestError("测试页面版本已更新，请刷新后再测试", status=409)
         if not body.prompt.strip():
             raise ImageTestError("请输入测试提示词", status=400)
-        data, mime = visual_service.test_generate(body.profile, body.prompt)
+        return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id),
+                            headers={"Cache-Control": "no-store"})
     except ImageTestError as error:
-        return JSONResponse({
-            "error": str(error), "upstream_status": error.upstream_status,
-            "elapsed_ms": round((time.monotonic() - started) * 1000),
-        }, status_code=error.status, headers={"Cache-Control": "no-store"})
-    return Response(content=data, media_type=mime, headers={
-        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
-        "X-Elapsed-Ms": str(round((time.monotonic() - started) * 1000)),
-    })
+        return JSONResponse({"error": str(error), "upstream_status": error.upstream_status},
+                            status_code=error.status, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/relay/app/imagen/config/test/latest")
+def latest_image_test():
+    return JSONResponse(visual_service.latest_test(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/relay/app/imagen/config/test/{job_id}")
+def image_test_status(job_id: str):
+    result = visual_service.test_status(job_id)
+    if result is None:
+        raise HTTPException(404, "测试任务不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/relay/app/imagen/config/test/{job_id}/resume")
+async def resume_image_test(job_id: str):
+    result = visual_service.test_status(job_id, resume=True)
+    if result is None:
+        raise HTTPException(404, "测试任务不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
 @app.post("/relay/app/imagen/config/{profile_id}/use")

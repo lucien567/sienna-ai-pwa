@@ -779,7 +779,13 @@ class ReplyCoordinator:
             if visual_service and user_arrival and not independent_auto:
                 profiles = visual_service.profiles()
                 profile = next((item for item in profiles["items"] if item["id"] == profiles["active"]), None)
-                visual_status = "本轮视觉能力：生图" + ("可用" if profile else "未配置") + "，修图" + ("可用" if profile and profile["edit_url"] else "未配置")
+                from server.visual_works import endpoints, reference_limit
+                try:
+                    resolved = endpoints(profile) if profile else None
+                except ValueError:
+                    resolved = None
+                visual_status = "本轮视觉能力：生图" + ("可用" if resolved else "未配置") + "，修图" + (
+                    "可用" if resolved and resolved["edit_url"] and reference_limit(resolved) else "未配置")
                 if provider_id == "claude_code_cli":
                     visual_status = "本轮可输出 SVG/HTML 作品；CLI 无生图及按需读取工具"
                 if provider_id != "claude_code_cli":

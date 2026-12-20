@@ -123,7 +123,7 @@ function connectStream() {
   };
   stream.addEventListener("visual_job", event => {
     const job = JSON.parse(event.data);
-    status.textContent = job.status === "failed" ? "图片生成失败" : job.status === "succeeded" ? "图片已生成" : "图片生成中…";
+    status.textContent = imageJobText(job);
   });
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);

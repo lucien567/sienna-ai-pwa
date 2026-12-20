@@ -1276,7 +1276,13 @@ dialog::backdrop {
 #imagenSettings .imagen-test { border-top:1px solid var(--home-line); padding-top:14px; }
 #imagenSettings .imagen-test h3 { margin:0; font-size:1rem; }
 #imagenTestStatus { white-space:pre-wrap; overflow-wrap:anywhere; }
-#imagenTestPreview { display:block; max-width:100%; width:auto; max-height:240px; object-fit:contain; justify-self:start; border:1px solid var(--home-line); border-radius:12px; }
+#imagenSettings .imagen-mode { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
+#imagenSettings .imagen-mode .capability-badge { white-space:normal; text-align:right; }
+#imagenSettings .imagen-advanced[open] { display:grid; gap:10px; min-width:0; }
+#imagenModelCapability:empty, #imagenTestPreview:empty { display:none; }
+#imagenTestPreview { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 130px),1fr)); gap:8px; max-width:100%; }
+#imagenTestPreview button { min-width:0; padding:0; background:transparent; border:1px solid var(--home-line); border-radius:12px; overflow:hidden; }
+#imagenTestPreview img { display:block; width:100%; max-height:240px; object-fit:contain; }
 #voicePreferences { padding-bottom:14px; border-bottom:1px solid var(--home-line); }
 #voicePreferences label { display:flex; align-items:center; justify-content:space-between; }
 #voicePreferences label.privacy-confirm { justify-content:flex-start; gap:10px; font-size:1rem; }
@@ -3804,3 +3810,5 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .visual-image-menu { width:min(260px, 85vw); gap:10px; padding:14px; border-radius:16px; }
 .visual-image-menu[open] { display:grid; }
 .visual-image-menu a { text-align:center; color:var(--home-ink); padding:10px; }
+
+.chat-visual-status, .chat-visual-image { overflow-wrap:anywhere; white-space:pre-wrap; }

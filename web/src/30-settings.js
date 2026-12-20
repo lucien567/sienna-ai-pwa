@@ -2514,15 +2514,70 @@ for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["
 
 const imageForm = document.querySelector("#imagenForm");
 const imageProfiles = document.querySelector("#imagenProfiles");
+const imageModels = document.querySelector("#imagenModels");
 let imageConfigData = {items: [], active: ""};
+let imageModelRows = new Map();
+
+function currentImageMode() {
+  const {provider, protocol, task_mode} = imageForm.elements;
+  if (task_mode.value !== "auto") return task_mode.value;
+  return provider.value === "huanling" && protocol.value !== "chat" ? "async" : "sync";
+}
+function currentImageModelInfo() {
+  return imageModelRows.get(imageForm.elements.model.value) || {image_capability: {}, parameter_options: {}};
+}
+function updateImageParameters() {
+  const {provider, protocol, task_mode} = imageForm.elements;
+  const mode = currentImageMode();
+  document.querySelector("#imagenMode").textContent = mode === "sync" ? "同步" : protocol.value === "mj" ? "异步 · Midjourney" : "异步";
+  task_mode.querySelector('option[value="async"]').disabled = protocol.value === "chat";
+  const info = currentImageModelInfo();
+  const known = Object.keys(info.image_capability || {}).length > 0;
+  let options = info.parameter_options || {};
+  if (!known) {
+    if (protocol.value === "gemini") options = {aspect_ratio: [], resolution: []};
+    else if (provider.value === "custom") options = {size: [], resolution: [], aspect_ratio: [], quality: []};
+  }
+  for (const label of imageForm.querySelectorAll("[data-image-param]")) {
+    const key = label.dataset.imageParam;
+    const input = imageForm.elements[key];
+    const select = label.querySelector("select");
+    const supported = Object.hasOwn(options, key);
+    const values = supported ? options[key] : [];
+    label.classList.toggle("hidden", !supported);
+    select.disabled = !supported || !values.length;
+    select.classList.toggle("hidden", select.disabled);
+    input.classList.toggle("hidden", !select.disabled);
+    if (values.length) {
+      select.replaceChildren(new Option("自动", "auto"), ...values.filter(value => value !== "auto").map(value => new Option(value, value)));
+      if (input.value !== "auto" && !values.includes(input.value)) input.value = "auto";
+      select.value = input.value || "auto";
+    }
+  }
+  document.querySelector("#imagenModelCapability").textContent = known
+    ? `已获取模型能力 · 最多 ${info.reference_limit ?? 1} 张参考图`
+    : provider.value === "huanling" && protocol.value !== "gemini" ? "获取模型后可选择上游支持的尺寸等参数。" : "";
+}
+function clearImageModelRows() {
+  imageModelRows = new Map();
+  imageModels.replaceChildren(new Option("获取后选择模型", ""));
+  updateImageParameters();
+}
 function fillImageProfile(id) {
   const item = imageConfigData.items.find(profile => profile.id === id);
-  for (const key of ["label", "base_url", "protocol", "url", "edit_url", "models_url", "model", "size", "quality", "aspect_ratio", "resolution", "positive_prompt", "negative_prompt"]) {
-    imageForm.elements[key].value = item?.[key] ?? ({protocol:"images",size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
+  const defaults = {provider:"huanling", base_url:"https://api.huanling.icu/v1", protocol:"images", task_mode:"auto",
+    size:"auto", quality:"auto", aspect_ratio:"auto", resolution:"auto"};
+  for (const key of ["label", "provider", "base_url", "protocol", "task_mode", "url", "edit_url", "models_url", "tasks_url", "model",
+    "size", "quality", "aspect_ratio", "resolution", "positive_prompt", "negative_prompt"]) {
+    imageForm.elements[key].value = item?.[key] ?? defaults[key] ?? "";
   }
   imageForm.elements.key.value = "";
   imageForm.elements.edit_enabled.checked = item?.edit_enabled ?? true;
-  document.querySelector("#imagenModels").replaceChildren(new Option("获取后选择模型", ""));
+  clearImageModelRows();
+  if (item) {
+    imageModelRows.set(item.model, {id:item.model, image_capability:item.image_capability, parameter_options:item.parameter_options, reference_limit:item.reference_limit});
+  }
+  updateImageParameters();
   document.querySelector("#imagenUse").classList.toggle("hidden", !item || id === imageConfigData.active);
   document.querySelector("#imagenDelete").classList.toggle("hidden", !item);
   document.querySelector("#imagenDisable").classList.toggle("hidden", !item || id !== imageConfigData.active);
@@ -2539,8 +2594,10 @@ async function imageConfigRequest(path = "", method = "GET", body) {
   fillImageProfile(imageProfiles.value);
 }
 async function loadImageProfiles() {
+  imageTestButton.disabled = true;
   try { await imageConfigRequest(); }
   catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+  await loadImageTest();
 }
 async function updateImageProfile(path, method, body) {
   try {
@@ -2550,25 +2607,49 @@ async function updateImageProfile(path, method, body) {
   } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
 }
 imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
-const imageModels = document.querySelector("#imagenModels");
-imageModels.onchange = () => { if (imageModels.value) imageForm.elements.model.value = imageModels.value; };
-imageForm.elements.model.addEventListener("input", () => { imageModels.value = imageForm.elements.model.value; });
+imageModels.onchange = () => {
+  if (imageModels.value) imageForm.elements.model.value = imageModels.value;
+  updateImageParameters();
+};
+imageForm.elements.model.addEventListener("input", () => {
+  imageModels.value = imageForm.elements.model.value;
+  updateImageParameters();
+});
+for (const key of ["provider", "protocol", "base_url", "models_url"]) {
+  imageForm.elements[key].addEventListener("change", () => {
+    if (key === "provider" && imageForm.elements.provider.value === "huanling" && !imageForm.elements.base_url.value) {
+      imageForm.elements.base_url.value = "https://api.huanling.icu/v1";
+    }
+    if (imageForm.elements.protocol.value === "chat" && imageForm.elements.task_mode.value === "async") imageForm.elements.task_mode.value = "auto";
+    clearImageModelRows();
+  });
+}
+imageForm.elements.task_mode.addEventListener("change", updateImageParameters);
+for (const select of imageForm.querySelectorAll("[data-image-options]")) {
+  select.addEventListener("change", () => { imageForm.elements[select.dataset.imageOptions].value = select.value; });
+}
 document.querySelector("#imagenLoadModels").onclick = async event => {
   const button = event.currentTarget;
   const status = document.querySelector("#imagenStatus");
-  const fields = () => ({id: imageProfiles.value, base_url: imageForm.elements.base_url.value, models_url: imageForm.elements.models_url.value, key: imageForm.elements.key.value});
+  const fields = () => ({
+    id: imageProfiles.value, base_url: imageForm.elements.base_url.value, models_url: imageForm.elements.models_url.value,
+    key: imageForm.elements.key.value, provider: imageForm.elements.provider.value, protocol: imageForm.elements.protocol.value,
+    task_mode: imageForm.elements.task_mode.value,
+  });
   const body = fields();
   button.disabled = true;
   status.textContent = "正在获取模型…";
   try {
     const response = await fetch(API + "/app/imagen/config/models", {
-      method: "POST", headers: {...auth(), "Content-Type": "application/json"}, body: JSON.stringify(body),
+      method: "POST", headers: {...auth(), "Content-Type":"application/json"}, body: JSON.stringify(body),
     });
     const result = await response.json();
     if (JSON.stringify(fields()) !== JSON.stringify(body)) return;
-    if (!response.ok) throw new Error(result.detail || "获取模型失败");
+    if (!response.ok) throw new Error(result.error || result.detail || "获取模型失败");
+    imageModelRows = new Map(result.items.map(model => [model.id, model]));
     imageModels.replaceChildren(new Option("请选择模型", ""), ...result.models.map(model => new Option(model, model)));
     imageModels.value = imageForm.elements.model.value;
+    updateImageParameters();
     status.textContent = `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。`;
   } catch (error) {
     status.textContent = error.message;
@@ -2580,21 +2661,119 @@ document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) 
 document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
 document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
 function currentImageProfile() {
-  return {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked};
+  return {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked,
+    image_capability: currentImageModelInfo().image_capability || {}};
 }
 imageForm.addEventListener("submit", event => {
   event.preventDefault();
   updateImageProfile("", "PUT", currentImageProfile());
 });
 
+const imageJobLabels = {
+  queued:"等待提交", submitting:"正在提交", processing:"上游生成中", running:"生成中", delivering:"正在交付图片",
+  succeeded:"图片已生成", failed:"生成失败", interrupted:"任务已中断", unknown:"提交结果未知",
+  poll_failed:"任务查询失败", download_failed:"图片交付失败",
+};
+function imageJobText(job) {
+  if (!job) return "图片生成中…";
+  const parts = [imageJobLabels[job.status] || job.status];
+  if (job.http_status != null && job.error) parts.push("HTTP " + job.http_status);
+  if (job.error) parts.push(job.error);
+  return parts.join(" · ");
+}
 const imageTestForm = document.querySelector("#imagenTestForm");
 const imageTestStatus = document.querySelector("#imagenTestStatus");
 const imageTestPreview = document.querySelector("#imagenTestPreview");
-let imageTestUrl = "";
-imageTestForm.addEventListener("submit", async event => {
+const imageTestButton = imageTestForm.querySelector("button[type=submit]");
+const imageTestResume = document.querySelector("#imagenTestResume");
+const activeImageJobs = new Set(["queued", "submitting", "processing", "running", "delivering"]);
+let imageTestJob = null;
+let imageTestTimer = 0;
+let imageTestVersion = 0;
+let imageTestSubmitting = false;
+let imageTestResultUrls = "";
+
+function renderImageTest(job) {
+  imageTestJob = job;
+  const active = !!job && activeImageJobs.has(job.status);
+  imageTestButton.disabled = active || imageTestSubmitting;
+  imageTestButton.textContent = active ? "任务进行中…" : "测试生成图片";
+  imageTestResume.classList.toggle("hidden", !job?.can_resume);
+  imageTestResume.disabled = active || imageTestSubmitting;
+  if (job) {
+    const elapsed = (job.elapsed_ms / 1000).toFixed(1);
+    imageTestStatus.textContent = `${imageJobText(job)} · ${elapsed} 秒` + (job.upstream_status ? ` · 上游 ${job.upstream_status}` : "") + (job.upstream_id ? `
+上游任务 ${job.upstream_id}` : "");
+  } else imageTestStatus.textContent = "";
+  const attachments = job?.result?.attachments || [];
+  const urls = attachments.map(item => item.url);
+  const resultKey = JSON.stringify(urls);
+  if (resultKey !== imageTestResultUrls) {
+    imageTestResultUrls = resultKey;
+    imageTestPreview.replaceChildren(...attachments.map((item, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      const image = document.createElement("img");
+      image.src = imageThumbnailUrl(item.url);
+      image.alt = `测试结果 ${index + 1}`;
+      image.onerror = () => { if (image.src.endsWith("/thumbnail")) image.src = item.url; };
+      button.append(image);
+      button.onclick = () => openImageViewer(item.url, image.alt, urls, index);
+      return button;
+    }));
+  }
+  if (active) scheduleImageTest();
+}
+function scheduleImageTest() {
+  clearTimeout(imageTestTimer);
+  imageTestTimer = setTimeout(() => {
+    if (!document.querySelector("#settingsView").classList.contains("hidden") && !document.querySelector("#imagenSettings").classList.contains("hidden")) void loadImageTest();
+  }, 2000);
+}
+async function loadImageTest() {
+  if (imageTestSubmitting) return;
+  clearTimeout(imageTestTimer);
+  const version = ++imageTestVersion;
+  imageTestButton.disabled = true;
+  try {
+    const response = await fetch(API + "/app/imagen/config/test/latest", {headers:auth()});
+    if (!response.ok) throw new Error("任务状态读取失败");
+    const job = await response.json();
+    if (version === imageTestVersion) renderImageTest(job);
+  } catch (error) {
+    if (version !== imageTestVersion) return;
+    imageTestStatus.textContent = error.message + "，正在重新查询原任务…";
+    scheduleImageTest();
+  }
+}
+async function submitImageTest(path, body) {
+  imageTestSubmitting = true;
+  ++imageTestVersion;
+  clearTimeout(imageTestTimer);
+  imageTestButton.disabled = imageTestResume.disabled = true;
+  imageTestStatus.textContent = path ? "正在恢复原任务…" : "正在提交测试…";
+  try {
+    const response = await fetch(API + "/app/imagen/config/test" + path, {
+      method: "POST", headers: {...auth(), "Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      imageTestSubmitting = false;
+      renderImageTest(imageTestJob);
+      imageTestStatus.textContent = result.error || "测试请求失败";
+      return;
+    }
+    imageTestSubmitting = false;
+    renderImageTest(result);
+  } catch (error) {
+    imageTestSubmitting = false;
+    imageTestStatus.textContent = "请求结果未知，正在查询原测试任务…";
+    scheduleImageTest();
+  }
+}
+imageTestForm.addEventListener("submit", event => {
   event.preventDefault();
-  const button = imageTestForm.querySelector("button[type=submit]");
-  if (button.disabled) return;
+  if (imageTestButton.disabled) return;
   if (!imageForm.elements.base_url.reportValidity() || !imageForm.elements.model.reportValidity()) return;
   const profile = currentImageProfile();
   profile.label ||= "测试配置";
@@ -2603,36 +2782,8 @@ imageTestForm.addEventListener("submit", async event => {
     imageTestStatus.textContent = "请输入测试提示词";
     return;
   }
-  if (imageTestUrl) URL.revokeObjectURL(imageTestUrl);
-  imageTestUrl = "";
-  imageTestPreview.removeAttribute("src");
-  imageTestPreview.classList.add("hidden");
-  button.disabled = true;
-  button.textContent = "正在生成…";
-  imageTestStatus.textContent = "正在生成图片，请等待服务响应…";
-  const started = performance.now();
-  const elapsed = ms => `${(Number(ms ?? (performance.now() - started)) / 1000).toFixed(1)} 秒`;
-  try {
-    const response = await fetch(API + "/app/imagen/config/test", {
-      method: "POST", headers: {...auth(), "Content-Type":"application/json"},
-      body: JSON.stringify({profile, prompt}),
-    });
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}));
-      const status = result.upstream_status != null ? `上游 HTTP ${result.upstream_status}` : `请求 HTTP ${response.status}`;
-      imageTestStatus.textContent = `生成失败 · ${elapsed(result.elapsed_ms)} · ${status}\n${result.error || "服务未返回错误详情"}`;
-      return;
-    }
-    const blob = await response.blob();
-    if (!blob.type.startsWith("image/")) throw new Error("服务未返回图片");
-    imageTestUrl = URL.createObjectURL(blob);
-    imageTestPreview.src = imageTestUrl;
-    imageTestPreview.classList.remove("hidden");
-    imageTestStatus.textContent = `生成成功 · ${elapsed(response.headers.get("X-Elapsed-Ms"))}`;
-  } catch (error) {
-    imageTestStatus.textContent = `生成失败 · ${elapsed()} · ${error.message}。请求结果可能未知，请勿重复提交。`;
-  } finally {
-    button.disabled = false;
-    button.textContent = "测试生成图片";
-  }
+  void submitImageTest("", {profile, prompt, request_id: crypto.randomUUID().replaceAll("-", "")});
 });
+imageTestResume.onclick = () => {
+  if (imageTestJob?.can_resume && !imageTestResume.disabled) void submitImageTest("/" + encodeURIComponent(imageTestJob.id) + "/resume");
+};

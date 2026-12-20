@@ -451,7 +451,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         appendAttachment(bubble, attachment, attachment.url);
         displayedImages.add(attachment.url);
       } else {
-        bubble.textContent = jobs.find(job => job.id === segment.id).status === "failed" ? "图片生成失败" : "图片生成中…";
+        bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
       }
     } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
@@ -470,10 +470,13 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
   for (const job of jobs) {
-    if (job.status === "succeeded" || segments.some(segment => segment.id === job.id)) continue;
+    if (job.status === "succeeded") continue;
+    const inline = segments.some(segment => segment.id === job.id);
+    const hasResult = (message.meta?.attachments || []).some(item => item.visual_job === job.id);
+    if (inline && !hasResult) continue;
     const badge = document.createElement("div");
     badge.className = "chat-visual-status";
-    badge.textContent = job.status === "failed" ? "图片生成失败" : "图片生成中…";
+    badge.textContent = imageJobText(job);
     bubbles.push(badge);
   }
   for (const bubble of bubbles) {
