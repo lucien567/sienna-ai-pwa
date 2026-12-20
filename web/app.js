@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "2360507067215589412";
-import { createSummaryUi } from "./summary-ui.js?v=2360507067215589412";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2360507067215589412";
-import { renderMarkdown } from "./markdown.js?v=2360507067215589412";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=2360507067215589412";
-import { createReadingRoom } from "./reading.js?v=2360507067215589412";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2360507067215589412";
-import { createVoiceSettings } from "./voice-settings.js?v=2360507067215589412";
-import { installSelectSheet } from "./select-sheet.js?v=2360507067215589412";
+const FRONTEND_BUILD = "7652181784758492697";
+import { createSummaryUi } from "./summary-ui.js?v=7652181784758492697";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7652181784758492697";
+import { renderMarkdown } from "./markdown.js?v=7652181784758492697";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=7652181784758492697";
+import { createReadingRoom } from "./reading.js?v=7652181784758492697";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7652181784758492697";
+import { createVoiceSettings } from "./voice-settings.js?v=7652181784758492697";
+import { installSelectSheet } from "./select-sheet.js?v=7652181784758492697";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2360507067215589412";
+import { createMindUI } from "./mind-ui.js?v=7652181784758492697";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5307,10 +5307,15 @@ const imageProfiles = document.querySelector("#imagenProfiles");
 let imageConfigData = {items: [], active: ""};
 function fillImageProfile(id) {
   const item = imageConfigData.items.find(profile => profile.id === id);
-  for (const key of ["label", "url", "edit_url", "model", "size", "quality", "aspect_ratio", "resolution"]) {
-    imageForm.elements[key].value = item?.[key] ?? ({size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
+  for (const key of ["label", "base_url", "protocol", "url", "edit_url", "models_url", "model", "size", "quality", "aspect_ratio", "resolution", "positive_prompt", "negative_prompt"]) {
+    imageForm.elements[key].value = item?.[key] ?? ({protocol:"images",size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
   }
   imageForm.elements.key.value = "";
+  imageForm.elements.edit_enabled.checked = item?.edit_enabled ?? true;
+  document.querySelector("#imagenModels").replaceChildren(new Option("获取后选择模型", ""));
+  document.querySelector("#imagenUse").classList.toggle("hidden", !item || id === imageConfigData.active);
+  document.querySelector("#imagenDelete").classList.toggle("hidden", !item);
+  document.querySelector("#imagenDisable").classList.toggle("hidden", !item || id !== imageConfigData.active);
 }
 async function imageConfigRequest(path = "", method = "GET", body) {
   const response = await fetch(API + "/app/imagen/config" + path, {
@@ -5320,8 +5325,8 @@ async function imageConfigRequest(path = "", method = "GET", body) {
   if (!response.ok) throw new Error(result.error || result.detail || "配置操作失败");
   imageConfigData = result;
   imageProfiles.replaceChildren(new Option("新增配置", ""), ...result.items.map(item => new Option(item.label + (item.id === result.active ? " · 默认" : ""), item.id)));
-  imageProfiles.value = result.active;
-  fillImageProfile(result.active);
+  imageProfiles.value = result.active || result.items[0]?.id || "";
+  fillImageProfile(imageProfiles.value);
 }
 async function loadImageProfiles() {
   try { await imageConfigRequest(); }
@@ -5335,13 +5340,38 @@ async function updateImageProfile(path, method, body) {
   } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
 }
 imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
-document.querySelector("#imagenNew").onclick = () => { imageProfiles.value = ""; fillImageProfile(""); };
+const imageModels = document.querySelector("#imagenModels");
+imageModels.onchange = () => { if (imageModels.value) imageForm.elements.model.value = imageModels.value; };
+imageForm.elements.model.addEventListener("input", () => { imageModels.value = imageForm.elements.model.value; });
+document.querySelector("#imagenLoadModels").onclick = async event => {
+  const button = event.currentTarget;
+  const status = document.querySelector("#imagenStatus");
+  const fields = () => ({id: imageProfiles.value, base_url: imageForm.elements.base_url.value, models_url: imageForm.elements.models_url.value, key: imageForm.elements.key.value});
+  const body = fields();
+  button.disabled = true;
+  status.textContent = "正在获取模型…";
+  try {
+    const response = await fetch(API + "/app/imagen/config/models", {
+      method: "POST", headers: {...auth(), "Content-Type": "application/json"}, body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (JSON.stringify(fields()) !== JSON.stringify(body)) return;
+    if (!response.ok) throw new Error(result.detail || "获取模型失败");
+    imageModels.replaceChildren(new Option("请选择模型", ""), ...result.models.map(model => new Option(model, model)));
+    imageModels.value = imageForm.elements.model.value;
+    status.textContent = `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
 document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
 document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
 imageForm.addEventListener("submit", event => {
   event.preventDefault();
-  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value});
+  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked});
 });
 const capabilityCenter = document.querySelector("#capabilityCenter");
 let capabilityData = null;
@@ -5433,6 +5463,10 @@ function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
   body.append(capabilityChannels(item.channels));
+  if (item.id === "visual_works") {
+    capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
+    capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
+  }
   capabilityField(body, "状态", capabilityStatusLabels[item.status] || item.status);
   capabilityField(body, "执行入口", item.entry);
   capabilityField(body, "结果反馈", item.feedback);
@@ -5449,8 +5483,11 @@ function renderCapabilityTool(item) {
   body.append(capabilityChannels(item.channels));
   capabilityField(body, "完整说明", item.description);
   capabilityField(body, "使用范围", capabilityKindLabels[item.scope]);
+  if (item.capabilities?.some(id => ["image_generation", "image_read", "visual_works"].includes(id))) {
+    capabilityField(body, "渠道限制", item.name === "image.read" ? "需要当轮视觉支持；Claude CLI 不支持" : "Claude CLI 不支持扩展工具调用");
+  }
   const related = capabilityData.capabilities.filter(cap => cap.tools.includes(item.name)
-    || (item.scope === "extension" && cap.id === "memory_lookup"));
+    || item.capabilities?.includes(cap.id));
   capabilityField(body, "关联能力", related.map(cap => cap.name).join(" · "));
   if (item.scope === "extension") capabilityField(body, "执行方式", "通过 home_execute_capability 调用");
   const schema = capabilityElement("pre", "capability-schema", JSON.stringify(item.inputSchema, null, 2));

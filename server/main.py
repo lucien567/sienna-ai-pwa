@@ -29,7 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
-from server.visual_works import VisualService, Profile as ImageProfile
+from server.visual_works import VisualService, Profile as ImageProfile, endpoints as image_endpoints
 from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
@@ -194,6 +194,29 @@ def save_image_config(profile: ImageProfile):
         return visual_service.configure(profile=profile)
     except ValueError as error:
         raise HTTPException(400, str(error)) from None
+
+
+class ImageModelsRequest(BaseModel):
+    id: str = ""
+    base_url: str
+    models_url: str = ""
+    key: str = ""
+
+
+@app.post("/relay/app/imagen/config/models")
+async def image_models(body: ImageModelsRequest):
+    try:
+        item = image_endpoints({**body.model_dump(), "protocol": "images"})
+        old = next((p for p in visual_service.profiles(True)["items"] if p["id"] == body.id), None)
+        key = body.key
+        if old and not key:
+            if image_endpoints(old)["models_url"] != item["models_url"]:
+                raise ValueError("更换模型列表地址时请重新填写 API Key")
+            key = old["key"]
+        return {"models": await local_executor.list_models("openai_compatible", body.base_url, key, "",
+                                                            follow_redirects=False, models_url=item["models_url"])}
+    except (ValueError, ProviderError) as error:
+        raise HTTPException(400, "获取模型失败，请检查地址与密钥，或手动填写模型 ID") from None
 
 
 @app.post("/relay/app/imagen/config/{profile_id}/use")

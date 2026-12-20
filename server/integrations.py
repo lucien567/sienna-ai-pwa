@@ -982,6 +982,7 @@ class LocalExecutor:
         *,
         follow_redirects: bool = True,
         ca_file: str | None = None,
+        models_url: str | None = None,
     ) -> list[str]:
         if provider not in _API_PROVIDERS:
             raise ProviderError("unsupported provider_id")
@@ -1011,7 +1012,7 @@ class LocalExecutor:
         for suffix in ("/chat/completions", "/messages"):
             if base.endswith(suffix):
                 base = base.removesuffix(suffix)
-        endpoint = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+        endpoint = models_url or (f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models")
         headers = {"Authorization": f"Bearer {api_key}", "User-Agent": _PROVIDER_USER_AGENT}
         if _protocol(provider, previous) == "anthropic_compatible":
             headers.update({"x-api-key": api_key, "anthropic-version": "2023-06-01"})

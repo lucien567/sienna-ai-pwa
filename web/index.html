@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="2360507067215589412">
+  <meta name="sienna-frontend" content="7652181784758492697">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=2360507067215589412">
+  <link rel="manifest" href="manifest.webmanifest?v=7652181784758492697">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=2360507067215589412">
-  <script src="workroom-navigation.js?v=2360507067215589412"></script>
-  <link rel="stylesheet" href="app.css?v=2360507067215589412">
+  <link rel="stylesheet" href="workroom-navigation.css?v=7652181784758492697">
+  <script src="workroom-navigation.js?v=7652181784758492697"></script>
+  <link rel="stylesheet" href="app.css?v=7652181784758492697">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -226,19 +226,34 @@
         <section class="settings-section hidden" data-settings-category="imagen" id="imagenSettings">
           <h2>图像生成</h2>
           <p class="muted">选择默认服务，生成与修图使用独立的图像 API。</p>
-          <select id="imagenProfiles"></select>
-          <div class="capability-actions"><button id="imagenUse" type="button">设为默认</button><button id="imagenNew" type="button">新增配置</button><button id="imagenDisable" type="button">停用</button><button id="imagenDelete" type="button">删除</button></div>
-          <form id="imagenForm">
+          <select id="imagenProfiles" aria-label="服务配置"></select>
+          <div class="capability-actions"><button id="imagenUse" class="secondary-button hidden" type="button">设为默认</button><button id="imagenDisable" class="secondary-button hidden" type="button">停用</button><button id="imagenDelete" class="secondary-button hidden" type="button">删除</button></div>
+          <form id="imagenForm" class="model-settings">
             <label>名称<input name="label" required></label>
-            <label>生成接口<input name="url" type="url" required placeholder="https://…/v1/images/generations"></label>
-            <label>修图接口<input name="edit_url" type="url" placeholder="https://…/v1/images/edits"></label>
+            <label>接口协议<select name="protocol"><option value="images">OpenAI Images</option><option value="chat">Chat Completions</option></select></label>
+            <label>API 基础地址<input name="base_url" type="url" required placeholder="https://…/v1"></label>
             <label>API Key<input name="key" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥"></label>
-            <label>模型 ID<input name="model" required></label>
+            <label>模型列表<select id="imagenModels"><option value="">获取后选择模型</option></select></label>
+            <label>模型 ID<input name="model" required placeholder="从列表选择或手动输入"></label>
+            <button id="imagenLoadModels" class="secondary-button" type="button">获取模型</button>
             <label>生成尺寸（按上游支持填写）<input name="size" value="1024x1024"></label>
             <label>宽高比<input name="aspect_ratio" value="auto"></label>
             <label>分辨率<input name="resolution" value="auto"></label>
             <label>质量<input name="quality" value="auto"></label>
-            <button type="submit">保存并设为默认</button>
+            <details class="model-config-drawer model-extra-settings">
+              <summary>高级接口设置</summary>
+              <label>生成接口<input name="url" type="url" placeholder="留空自动生成"></label>
+              <label>修图接口<input name="edit_url" type="url" placeholder="留空自动生成"></label>
+              <label>模型列表接口<input name="models_url" type="url" placeholder="留空自动生成"></label>
+              <label class="privacy-confirm pill-switch-row"><input name="edit_enabled" type="checkbox" class="pill-switch" role="switch" checked><span>支持修图</span></label>
+            </details>
+            <details class="model-config-drawer model-extra-settings">
+              <summary>默认提示词</summary>
+              <p class="muted">供模型创作时按需参考，可自由调整。</p>
+              <label>正向提示词<textarea name="positive_prompt" rows="3"></textarea></label>
+              <label>负向提示词<textarea name="negative_prompt" rows="3"></textarea></label>
+            </details>
+            <button class="primary-button" type="submit">保存并设为默认</button>
           </form>
           <p id="imagenStatus" role="status" class="muted"></p>
         </section>
@@ -1090,8 +1105,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=2360507067215589412" defer></script>
-  <script src="caramel-home.js?v=2360507067215589412" defer></script>
-  <script type="module" src="app.js?v=2360507067215589412"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=7652181784758492697" defer></script>
+  <script src="caramel-home.js?v=7652181784758492697" defer></script>
+  <script type="module" src="app.js?v=7652181784758492697"></script>
 </body>
 </html>

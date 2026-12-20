@@ -2517,10 +2517,15 @@ const imageProfiles = document.querySelector("#imagenProfiles");
 let imageConfigData = {items: [], active: ""};
 function fillImageProfile(id) {
   const item = imageConfigData.items.find(profile => profile.id === id);
-  for (const key of ["label", "url", "edit_url", "model", "size", "quality", "aspect_ratio", "resolution"]) {
-    imageForm.elements[key].value = item?.[key] ?? ({size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
+  for (const key of ["label", "base_url", "protocol", "url", "edit_url", "models_url", "model", "size", "quality", "aspect_ratio", "resolution", "positive_prompt", "negative_prompt"]) {
+    imageForm.elements[key].value = item?.[key] ?? ({protocol:"images",size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
   }
   imageForm.elements.key.value = "";
+  imageForm.elements.edit_enabled.checked = item?.edit_enabled ?? true;
+  document.querySelector("#imagenModels").replaceChildren(new Option("获取后选择模型", ""));
+  document.querySelector("#imagenUse").classList.toggle("hidden", !item || id === imageConfigData.active);
+  document.querySelector("#imagenDelete").classList.toggle("hidden", !item);
+  document.querySelector("#imagenDisable").classList.toggle("hidden", !item || id !== imageConfigData.active);
 }
 async function imageConfigRequest(path = "", method = "GET", body) {
   const response = await fetch(API + "/app/imagen/config" + path, {
@@ -2530,8 +2535,8 @@ async function imageConfigRequest(path = "", method = "GET", body) {
   if (!response.ok) throw new Error(result.error || result.detail || "配置操作失败");
   imageConfigData = result;
   imageProfiles.replaceChildren(new Option("新增配置", ""), ...result.items.map(item => new Option(item.label + (item.id === result.active ? " · 默认" : ""), item.id)));
-  imageProfiles.value = result.active;
-  fillImageProfile(result.active);
+  imageProfiles.value = result.active || result.items[0]?.id || "";
+  fillImageProfile(imageProfiles.value);
 }
 async function loadImageProfiles() {
   try { await imageConfigRequest(); }
@@ -2545,11 +2550,36 @@ async function updateImageProfile(path, method, body) {
   } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
 }
 imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
-document.querySelector("#imagenNew").onclick = () => { imageProfiles.value = ""; fillImageProfile(""); };
+const imageModels = document.querySelector("#imagenModels");
+imageModels.onchange = () => { if (imageModels.value) imageForm.elements.model.value = imageModels.value; };
+imageForm.elements.model.addEventListener("input", () => { imageModels.value = imageForm.elements.model.value; });
+document.querySelector("#imagenLoadModels").onclick = async event => {
+  const button = event.currentTarget;
+  const status = document.querySelector("#imagenStatus");
+  const fields = () => ({id: imageProfiles.value, base_url: imageForm.elements.base_url.value, models_url: imageForm.elements.models_url.value, key: imageForm.elements.key.value});
+  const body = fields();
+  button.disabled = true;
+  status.textContent = "正在获取模型…";
+  try {
+    const response = await fetch(API + "/app/imagen/config/models", {
+      method: "POST", headers: {...auth(), "Content-Type": "application/json"}, body: JSON.stringify(body),
+    });
+    const result = await response.json();
+    if (JSON.stringify(fields()) !== JSON.stringify(body)) return;
+    if (!response.ok) throw new Error(result.detail || "获取模型失败");
+    imageModels.replaceChildren(new Option("请选择模型", ""), ...result.models.map(model => new Option(model, model)));
+    imageModels.value = imageForm.elements.model.value;
+    status.textContent = `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。`;
+  } catch (error) {
+    status.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
 document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
 document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
 imageForm.addEventListener("submit", event => {
   event.preventDefault();
-  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value});
+  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked});
 });

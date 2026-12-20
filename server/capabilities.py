@@ -105,9 +105,9 @@ CAPABILITIES = (
     Capability("providers", "连接与模型", "模型配置、视觉能力、后台开关、用量与熔断。", "user",
                ("application",), "LocalExecutor / model_calls", "真实模型请求状态及用量",
                "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
-    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。源码读取工具仅在支持工具的渠道可用。", tools=(EXECUTE, READ_SKILL)),
-    Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；提交返回任务状态，image.status 查询真实结果。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。", "settings:imagen", (EXECUTE, READ_SKILL)),
-    Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；只在支持视觉的渠道可用。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
+    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。", tools=(EXECUTE, READ_SKILL)),
+    Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；提交返回任务状态，image.status 查询真实结果。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。当前默认服务的正向、负向提示词可按需参考，自主组织或覆盖为最终 prompt；两种兼容协议均使用最终文本提示，不另传负向提示词参数。", "settings:imagen", (EXECUTE, READ_SKILL)),
+    Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；image.read 需要当轮视觉支持；visual.list、image.describe 和 work.read 只需要扩展工具支持。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
 )
 BY_ID = {item.id: item for item in CAPABILITIES}
 MODEL_KINDS = {"native", "extension", "protocol"}
@@ -191,6 +191,14 @@ EXTENSIONS = (
 OPERATION_BY_ID = {op.id: op for op in EXTENSIONS}
 
 
+CAPABILITY_OPERATIONS = {
+    "memory_lookup": ("memory.search", "memory.read"),
+    "image_generation": ("image.generate", "image.edit", "image.status"),
+    "image_read": ("image.read", "image.describe", "visual.list"),
+    "visual_works": ("work.read", "visual.list"),
+}
+
+
 class ReadSkill(StrictArguments):
     skill: str = Field(min_length=1, max_length=100)
 
@@ -270,7 +278,8 @@ def read_skill(storage, skill_id, *, model_only=False):
         "builtin": True, "editable_note": editable,
         "availability": "说明不改变本轮权限或实际可用状态。",
         "user_note": _skill_note(storage, item.id) if editable else "",
-        "tools": item.tools, "operations": [_operation_public(op) for op in EXTENSIONS if op.id.startswith("memory.")] if item.id == "memory_lookup" else [_operation_public(op) for op in EXTENSIONS if op.id in {"image_generation": ("image.generate", "image.edit", "image.status"), "image_read": ("image.read", "image.describe", "visual.list"), "visual_works": ("work.read", "visual.list")}.get(item.id, ())],
+        "tools": item.tools, "operations": [_operation_public(op) for op in EXTENSIONS
+                                          if op.id in CAPABILITY_OPERATIONS.get(item.id, ())],
     }
     # Reuse the exact existing protocols rather than keeping a second copy of their instructions.
     if item.id == "core_memory":
@@ -280,6 +289,14 @@ def read_skill(storage, skill_id, *, model_only=False):
     elif item.id in {"memory_lookup", "skill_reference"}:
         from server.space_context import SpaceContinuity
         detail["tool_definitions"] = [tool for tool in chat_tools(SpaceContinuity) if tool["name"] in item.tools]
+    elif item.id == "image_generation":
+        with storage._database() as db:
+            row = db.execute("SELECT value FROM app_preferences WHERE key='visual_profiles'").fetchone()
+        config = json.loads(row["value"]) if row else {}
+        profile = next((p for p in config.get("items", []) if p["id"] == config.get("active")), {})
+        preferences = [label + "：" + profile[key] for key, label in
+                       (("positive_prompt", "正向提示词"), ("negative_prompt", "负向提示词")) if profile.get(key)]
+        detail["configured_instructions"] = "\n".join(preferences)
     elif item.id == "memory_tags":
         from server.memory_tags import emit_instructions
         detail["guide"] = emit_instructions(chat=True, include_moods=False)
@@ -432,7 +449,8 @@ def center_catalog(continuity, states):
     # Workroom tools are documented from their actual definitions; never included in chat_tools.
     from server.workroom_tools import TOOLS as WORKROOM_TOOLS
     tools.extend({"scope": "extension", "channels": TOOL_CHANNELS, "name": op.id,
-                  "description": op.description, "inputSchema": op.arguments.model_json_schema()} for op in EXTENSIONS)
+                  "description": op.description, "inputSchema": op.arguments.model_json_schema(),
+                  "capabilities": [key for key, names in CAPABILITY_OPERATIONS.items() if op.id in names]} for op in EXTENSIONS)
     tools.extend({"scope": "workroom", "channels": ("workroom_codex",), **tool} for tool in WORKROOM_TOOLS)
     tools.extend(reading_mcp_tools())
     return {

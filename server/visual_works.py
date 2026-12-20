@@ -43,7 +43,13 @@ class Profile(BaseModel):
     model_config = ConfigDict(extra='forbid')
     id: str = ''
     label: str = Field(min_length=1, max_length=100)
-    url: str = Field(min_length=1, max_length=2000)
+    base_url: str = ''
+    protocol: str = 'images'
+    url: str = ''
+    models_url: str = ''
+    edit_enabled: bool = True
+    positive_prompt: str = ''
+    negative_prompt: str = ''
     edit_url: str = ''
     key: str = ''
     model: str = Field(min_length=1, max_length=200)
@@ -51,6 +57,45 @@ class Profile(BaseModel):
     quality: str = 'auto'
     aspect_ratio: str = 'auto'
     resolution: str = 'auto'
+
+
+def normalize_profile(item):
+    """Expose legacy endpoint settings without discarding custom paths."""
+    item = dict(item)
+    if not item.get('base_url'):
+        url = item.get('url', '')
+        parsed = urlsplit(url)
+        suffix = next((s for s in ('/images/generations', '/chat/completions') if parsed.path.endswith(s)), '')
+        item['base_url'] = parsed._replace(path=parsed.path.removesuffix(suffix), query='', fragment='').geturl() if suffix else f'{parsed.scheme}://{parsed.netloc}'
+        item['protocol'] = 'chat' if '/chat/completions' in url else 'images'
+        item['edit_enabled'] = bool(item.get('edit_url'))
+        base = item['base_url'].rstrip('/')
+        if base.endswith('/v1'):
+            if url == base + suffix and suffix:
+                item['url'] = ''
+            standard_edit = '/chat/completions' if item['protocol'] == 'chat' else '/images/edits'
+            if item.get('edit_url') == base + standard_edit:
+                item['edit_url'] = ''
+    return item
+
+
+def endpoints(item):
+    item = normalize_profile(item)
+    base = item['base_url'].rstrip('/')
+    validate_endpoint(base)
+    if urlsplit(base).query:
+        raise ValueError('基础地址不能包含查询参数')
+    if item.get('protocol') not in ('images', 'chat'):
+        raise ValueError('接口协议无效')
+    base = base if base.endswith('/v1') else base + '/v1'
+    chat = item['protocol'] == 'chat'
+    item['url'] = item.get('url') or base + ('/chat/completions' if chat else '/images/generations')
+    item['edit_url'] = (item.get('edit_url') or base + ('/chat/completions' if chat else '/images/edits')) if item.get('edit_enabled', True) else ''
+    item['models_url'] = item.get('models_url') or base + '/models'
+    for key in ('url', 'edit_url', 'models_url'):
+        if item[key]:
+            validate_endpoint(item[key])
+    return item
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -105,7 +150,7 @@ def generate(profile, prompt, reference, limit):
     for key in ('aspect_ratio', 'resolution'):
         if profile.get(key, 'auto') != 'auto':
             params[key] = profile[key]
-    chat = '/chat/completions' in url
+    chat = '/chat/completions' in url or (profile.get('protocol') == 'chat' and '/images/' not in url)
     if chat:
         content = prompt
         if reference:
@@ -165,6 +210,7 @@ class VisualService:
         with self.storage._database() as db:
             row = db.execute("SELECT value FROM app_preferences WHERE key='visual_profiles'").fetchone()
         value = json.loads(row[0]) if row else {'active': '', 'items': []}
+        value['items'] = [normalize_profile(item) for item in value['items']]
         if not private:
             value['items'] = [{**{k:v for k,v in item.items() if k != 'key'}, 'key_configured': bool(item['key'])} for item in value['items']]
         return value
@@ -177,10 +223,8 @@ class VisualService:
             value = json.loads(row[0]) if row else {'active': '', 'items': []}
             items = value['items']
             if profile:
-                validate_endpoint(profile.url)
-                if profile.edit_url:
-                    validate_endpoint(profile.edit_url)
-                item = profile.model_dump()
+                item = normalize_profile(profile.model_dump())
+                endpoints(item)
                 item['id'] = profile.id or uuid4().hex
                 old = next((x for x in items if x['id'] == item['id']), None)
                 if old and not item['key']:
@@ -221,6 +265,8 @@ class VisualService:
     async def submit(self, source, prompt, message_id=None, index=1):
         config = self.profiles(True)
         profile = next((x for x in config['items'] if x['id'] == config['active']), None)
+        if profile:
+            profile = endpoints(profile)
         if not profile or (message_id and not profile['edit_url']):
             raise ValueError('请配置生图或修图接口')
         reference = self.reference(source, message_id, index) if message_id else None

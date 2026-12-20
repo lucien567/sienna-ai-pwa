@@ -88,6 +88,10 @@ function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
   body.append(capabilityChannels(item.channels));
+  if (item.id === "visual_works") {
+    capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
+    capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
+  }
   capabilityField(body, "状态", capabilityStatusLabels[item.status] || item.status);
   capabilityField(body, "执行入口", item.entry);
   capabilityField(body, "结果反馈", item.feedback);
@@ -104,8 +108,11 @@ function renderCapabilityTool(item) {
   body.append(capabilityChannels(item.channels));
   capabilityField(body, "完整说明", item.description);
   capabilityField(body, "使用范围", capabilityKindLabels[item.scope]);
+  if (item.capabilities?.some(id => ["image_generation", "image_read", "visual_works"].includes(id))) {
+    capabilityField(body, "渠道限制", item.name === "image.read" ? "需要当轮视觉支持；Claude CLI 不支持" : "Claude CLI 不支持扩展工具调用");
+  }
   const related = capabilityData.capabilities.filter(cap => cap.tools.includes(item.name)
-    || (item.scope === "extension" && cap.id === "memory_lookup"));
+    || item.capabilities?.includes(cap.id));
   capabilityField(body, "关联能力", related.map(cap => cap.name).join(" · "));
   if (item.scope === "extension") capabilityField(body, "执行方式", "通过 home_execute_capability 调用");
   const schema = capabilityElement("pre", "capability-schema", JSON.stringify(item.inputSchema, null, 2));
