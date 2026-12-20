@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
-from server.visual_works import VisualRead, project_works
+from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, project_works
 from server.capabilities import CapabilityError, call_chat_tool, chat_tools, protocol_directory, tool_error, tool_instructions
 from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
@@ -143,7 +143,8 @@ async def request_json(
 
 
 _CHAT_FORMAT_NOTE = (
-    "聊天支持 Markdown，可按表达需要使用。完整 svg 或 html-work 代码块可展示视觉作品；html-work 包含 HTML、CSS、JS，可在隔离环境互动。扩展语法：:mark[高亮]、:underline[下划线]、"
+    "聊天支持 Markdown，可按表达需要使用。完整 svg 或 html-work 代码块可展示视觉作品；html-work 包含 HTML、CSS、JS，可在隔离环境互动。"
+    + VISUAL_WORK_SIZE_GUIDE + "扩展语法：:mark[高亮]、:underline[下划线]、"
     ":color(red)[颜色]（red、blue、green、purple）、:size(large)[字号]（small、large）。"
     ":center[居中] 和 :right[右对齐] 各自独占一行。普通文字可用空行分成气泡，"
     "富文本结构之间可留两个空白行（三个连续换行符）另起气泡。"

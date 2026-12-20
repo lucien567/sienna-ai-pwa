@@ -444,7 +444,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       try { renderVisualWork(bubble, segment); }
       catch (error) { bubble.textContent = error.message; }
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
-      bubble.className = "chat-visual-image";
+      bubble.className = "chat-visual-image chat-generated-image";
       bubble.replaceChildren();
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
@@ -464,6 +464,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const item of remaining.filter(item => item.kind === "image")) {
     const bubble = document.createElement("div");
     bubble.className = "chat-visual-image";
+    if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
     bubbles.push(bubble);
   }

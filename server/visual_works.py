@@ -20,6 +20,8 @@ from uuid import uuid4
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
+VISUAL_WORK_SIZE_GUIDE = "SVG 和生成图片默认以约 200 CSS px 宽展示。HTML 按内容设计尺寸、适配聊天可用宽度，日常装饰性作品宜小巧，复杂互动作品可充分利用可用空间。"
+
 WORK = re.compile(r'^ {0,3}(`{3,}|~{3,})([^\n]*)\n(.*?)^ {0,3}\1[ \t]*$', re.M | re.S | re.I)
 
 

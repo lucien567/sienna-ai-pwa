@@ -221,8 +221,34 @@ export function renderVisualWork(target, segment) {
     iframe.referrerPolicy = "no-referrer";
     iframe.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'");
     const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'";
-    const bootstrap = '<script>for(const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","WebTransport"]){try{Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false})}catch{}};addEventListener("DOMContentLoaded",()=>{const report=()=>parent.postMessage({homeVisualHeight:Math.max(document.body.scrollHeight,document.body.offsetHeight)},"*");new ResizeObserver(report).observe(document.body);report()})<\/script>';
-    const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-x:hidden}*{box-sizing:border-box}</style>' + bootstrap + source;
+    const bootstrap = `<script>
+      for (const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","WebTransport"]) {
+        try { Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false}); } catch {}
+      }
+      addEventListener("DOMContentLoaded", () => {
+        let lastHeight = 0;
+        let pending = false;
+        const report = () => {
+          if (pending) return;
+          pending = true;
+          requestAnimationFrame(() => {
+            pending = false;
+            const body = document.body;
+            const top = Math.max(0, body.getBoundingClientRect().top + window.scrollY);
+            const height = Math.ceil(top + Math.max(1, body.scrollHeight, body.offsetHeight));
+            if (height === lastHeight) return;
+            lastHeight = height;
+            parent.postMessage({homeVisualHeight:height}, "*");
+          });
+        };
+        new ResizeObserver(report).observe(document.body);
+        new MutationObserver(report).observe(document.body, {subtree:true, childList:true, attributes:true, characterData:true});
+        addEventListener("resize", report);
+        addEventListener("load", report, true);
+        report();
+      });
+    <\/script>`;
+    const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + source;
     const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
     iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
     iframe.src = url;
@@ -231,10 +257,10 @@ export function renderVisualWork(target, segment) {
 }
 
 if (typeof window !== "undefined") window.addEventListener("message", event => {
-  if (event.origin !== "null" || !Number.isFinite(event.data?.homeVisualHeight)) return;
+  if (event.origin !== "null" || !Number.isFinite(event.data?.homeVisualHeight) || event.data.homeVisualHeight < 0) return;
   for (const frame of document.querySelectorAll(".chat-visual-work iframe")) {
     if (frame.contentWindow === event.source) {
-      frame.style.height = Math.min(900, Math.max(80, Math.ceil(event.data.homeVisualHeight))) + "px";
+      frame.style.height = Math.max(1, Math.ceil(event.data.homeVisualHeight)) + "px";
       break;
     }
   }

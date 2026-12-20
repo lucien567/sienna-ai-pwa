@@ -8,7 +8,7 @@ from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from server.visual_works import VisualRead, works
+from server.visual_works import VISUAL_WORK_SIZE_GUIDE, VisualRead, works
 from server.native_memory_tools import CORE_INSTRUCTIONS, INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 
 CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
@@ -105,7 +105,7 @@ CAPABILITIES = (
     Capability("providers", "连接与模型", "模型配置、视觉能力、后台开关、用量与熔断。", "user",
                ("application",), "LocalExecutor / model_calls", "真实模型请求状态及用量",
                "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
-    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。", tools=(EXECUTE, READ_SKILL)),
+    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。" + VISUAL_WORK_SIZE_GUIDE, tools=(EXECUTE, READ_SKILL)),
     Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；提交返回任务状态，image.status 查询真实结果。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。当前默认服务的正向、负向提示词可按需参考，自主组织或覆盖为最终 prompt；两种兼容协议均使用最终文本提示，不另传负向提示词参数。", "settings:imagen", (EXECUTE, READ_SKILL)),
     Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；image.read 需要当轮视觉支持；visual.list、image.describe 和 work.read 只需要扩展工具支持。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
 )

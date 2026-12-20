@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "12994904414122716491";
-import { createSummaryUi } from "./summary-ui.js?v=12994904414122716491";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=12994904414122716491";
-import { renderMarkdown } from "./markdown.js?v=12994904414122716491";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=12994904414122716491";
-import { createReadingRoom } from "./reading.js?v=12994904414122716491";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=12994904414122716491";
-import { createVoiceSettings } from "./voice-settings.js?v=12994904414122716491";
-import { installSelectSheet } from "./select-sheet.js?v=12994904414122716491";
+const FRONTEND_BUILD = "9581393392209963939";
+import { createSummaryUi } from "./summary-ui.js?v=9581393392209963939";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=9581393392209963939";
+import { renderMarkdown } from "./markdown.js?v=9581393392209963939";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=9581393392209963939";
+import { createReadingRoom } from "./reading.js?v=9581393392209963939";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=9581393392209963939";
+import { createVoiceSettings } from "./voice-settings.js?v=9581393392209963939";
+import { installSelectSheet } from "./select-sheet.js?v=9581393392209963939";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=12994904414122716491";
+import { createMindUI } from "./mind-ui.js?v=9581393392209963939";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -6799,7 +6799,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       try { renderVisualWork(bubble, segment); }
       catch (error) { bubble.textContent = error.message; }
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
-      bubble.className = "chat-visual-image";
+      bubble.className = "chat-visual-image chat-generated-image";
       bubble.replaceChildren();
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
@@ -6819,6 +6819,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   for (const item of remaining.filter(item => item.kind === "image")) {
     const bubble = document.createElement("div");
     bubble.className = "chat-visual-image";
+    if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
     bubbles.push(bubble);
   }
