@@ -658,6 +658,7 @@ test("connection and model saves send independent fields for an existing profile
     "#apiModelKind": { value: "llm" },
     "#visionEnabled": { checked: true },
     "#apiStreamEnabled": { checked: false },
+    "#apiPrefixCacheRow": { classList: { toggle() {} } },
   }));
   const requests = [];
   const status = {};
@@ -673,7 +674,9 @@ test("connection and model saves send independent fields for an existing profile
     settingsProvider: { value: "openai_compatible" }, sourceModelProfileId: "",
     isExternalProvider: provider => provider === "openai_compatible",
     settingsData: [], settingsMessage: status, apiKey, apiModelId: fields.get("#apiModelId"), modelSwitchPending: false,
-    modelManagerKind: "llm",
+    modelManagerKind: "llm", apiModelKind: fields.get("#apiModelKind"),
+    apiConnectionProtocol: { value: "openai_compatible" },
+    purposeButtons: [{ getAttribute: () => "true", dataset: { modelPurpose: "chat" } }],
     modelConnectionLabel: () => "Work",
     renderModelConnectionOverview() {}, renderSummaryModelSettings() {}, updateModelPill() {},
     async fetch(_url, request) {
@@ -687,12 +690,12 @@ test("connection and model saves send independent fields for an existing profile
   await context.saveModelSettings();
   assert.deepEqual(requests[0], {
     profile_id: "model-1", source_profile_id: "", model: "chat",
-    display_name: "Daily chat", purpose: "Conversation", model_kind: "llm", vision_enabled: true, stream_enabled: false,
+    display_name: "Daily chat", purpose: "Conversation", model_kind: "llm", model_purposes: ["chat"], vision_enabled: true, stream_enabled: false,
   });
   assert.equal(status.textContent, "模型配置已保存。");
   await context.saveModelSettings(true);
   assert.deepEqual(requests[1], {
-    profile_id: "model-1", source_profile_id: "", connection_name: "Work",
+    profile_id: "model-1", source_profile_id: "", protocol: "openai_compatible", connection_name: "Work",
     base_url: "https://gateway.test/v1", api_key: "new-key",
   });
   assert.equal(status.textContent, "连接设置已保存。");
@@ -1178,11 +1181,11 @@ test("relative threshold uses the existing settings form and segment progress st
 
   const indexCode = source.slice(source.indexOf("function renderMemoryIndexCard"), source.indexOf("async function queueMemoryIndex"));
   Object.assign(context, { memoryIndexRequest:0, stopMemoryIndexPolling() {}, currentView: () => "home",
-    memoryCenterRequest: async () => ({total:5,indexed:5,pending:0,status:"pending",segments:{total:2,indexed:1,pending:1,old_available:1},history:{total:3,indexed:3,pending:0}}) });
+    memoryCenterRequest: async () => ({total:5,indexed:5,pending:0,maintenance_pending:1,status:"pending",segments:{total:2,indexed:1,pending:1,old_available:1},history:{total:3,indexed:3,pending:0}}) });
   vm.runInContext(indexCode, context);
   await context.loadMemoryIndex();
   assert.equal(nodes.get("#memoryIndexCounts").textContent, "已索引 5 / 5 条");
-  assert.equal(nodes.get("#longMemoryIndexCounts").textContent, "长记忆分段 1 / 2 条");
+  assert.equal(nodes.get("#longMemoryIndexCounts").textContent, "长记忆分段索引 1 / 2 条记忆");
   assert.match(nodes.get("#longMemoryIndexPending").textContent, /旧索引可用 1 条/);
   assert.equal(nodes.get("#historyIndexCounts").textContent, "已索引 3 / 3 段");
   assert.equal(nodes.get("#retryMemoryIndex").disabled, false);
