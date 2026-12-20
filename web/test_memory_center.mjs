@@ -847,7 +847,9 @@ test("the regulator and action editor save their own parameters and preserve the
       enabled_actions: ["write"], decision_interval: 15, action_cooldown: 30, daily_limit: 24,
       silence_enabled: true, silence_minutes: 120, allow_night: false, timezone: "Asia/Shanghai",
       night_start: 0, night_end: 6, conversation_id: "", hooks: [{ id: "first", enabled: true }], ...follow } };
-  let actionSettings = { ...defaults["inner-actions"] };
+  const savedHooks = [{ id: "custom", enabled: true, type: "state", drive: "reflection",
+    threshold: 0.81, action: "auto", delay_minutes: 7, expires_minutes: 95, cooldown_minutes: 43 }];
+  let actionSettings = { ...defaults["inner-actions"], hooks: savedHooks };
   const context = vm.createContext({
     document: {
       createElement: tag => new Element(tag),
@@ -969,8 +971,11 @@ test("the regulator and action editor save their own parameters and preserve the
   await click("详细设置", actionRoot);
   const advanced = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "advanced");
   assert.equal(advanced.open, false);
-  assert.equal(advanced.children[0].textContent, "高级自定义");
-  assert.ok(advanced.querySelectorAll("button").some(node => node.textContent === "新增 Hook"));
+  assert.equal(advanced.children[0].textContent, "模型与会话");
+  assert.equal(advanced.querySelectorAll("input").length, 1);
+  assert.equal(advanced.querySelectorAll("select").length, 1);
+  assert.ok(!actionRoot.querySelectorAll("button").some(node => node.textContent === "新增 Hook"));
+  assert.ok(!actionRoot.querySelectorAll("details").some(node => node.dataset.group === "other"));
   for (const kind of ["actions", "limits", "schedule", "night"]) {
     const group = actionRoot.querySelectorAll("details").find(node => node.dataset.group === kind);
     assert.ok(group, kind);
@@ -984,13 +989,17 @@ test("the regulator and action editor save their own parameters and preserve the
   picker.value = JSON.stringify(selection);
   picker.handlers.change();
   const toggles = actionRoot.querySelectorAll("input").filter(input => input.type === "checkbox");
-  assert.equal(toggles.length, 6);
+  assert.equal(toggles.length, 5);
   const total = toggles.find(input => input["aria-label"] === "自主行动总开关");
   total.checked = false;
   await total.handlers.change();
   assert.equal(actionSettings.enabled, false);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: { enabled: false } });
   const limits = actionRoot.querySelectorAll("details").find(node => node.dataset.group === "limits");
+  const cooldown = limits.querySelectorAll("input").find(input => input.inputMode === "decimal" && input.value === "30");
+  assert.ok(cooldown);
+  cooldown.value = "35";
+  cooldown.handlers.input();
   const dailyLimit = limits.querySelectorAll("input").find(input => input.inputMode === "decimal" && input.value === "24");
   const writeCount = writes.length;
   dailyLimit.value = "";
@@ -1003,8 +1012,10 @@ test("the regulator and action editor save their own parameters and preserve the
   dailyLimit.value = "12";
   dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
-  const expected = { ...defaults["inner-actions"], daily_limit: 12, ...selection };
+  const expected = { ...defaults["inner-actions"], daily_limit: 12, action_cooldown: 35, ...selection };
   delete expected.enabled;
+  delete expected.hooks;
+  assert.deepEqual(actionSettings.hooks, savedHooks);
   assert.deepEqual(writes.at(-1), { section: "inner-actions", settings: expected });
   assert.equal(actionSettings.enabled, false);
   assert.equal(total.checked, false);
@@ -1012,6 +1023,9 @@ test("the regulator and action editor save their own parameters and preserve the
   assert.equal(Object.hasOwn(writes.at(-1).settings, "enabled"), false);
   assert.equal(actionSettings.enabled, false);
   assert.equal(actionSettings.model_provider, "follow");
+  assert.equal(actionSettings.action_cooldown, 30);
+  assert.equal(Object.hasOwn(writes.at(-1).settings, "hooks"), false);
+  assert.deepEqual(actionSettings.hooks, savedHooks);
   await click("运行记录", actionRoot);
   assert.equal(actionRoot.querySelectorAll("section").find(node => node.className === "mind-action-journal").hidden, false);
 });

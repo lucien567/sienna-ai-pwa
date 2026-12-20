@@ -7,7 +7,7 @@ function field(label,input,hint=""){const row=el("label","mind-field");row.appen
 function meter(label,value){const row=el("div","mind-meter"),p=el("progress");p.max=1;p.value=Number(value)||0;row.append(el("span","",label),el("span","",p.value.toFixed(2)),p);return row;}
 const MOOD_PALETTE={warm:"#A3B7C4",sweet:"#C9A7B6",calm:"#A5B8AC",flutter:"#B6A8C6",fire:"#C38C86",hope:"#C1B480",joy:"#D2B380",yearn:"#B99BAA",fresh:"#A0BDB8",rain:"#97A9BD",night:"#9D9AB8",weary:"#A5A8AB",stuffy:"#B5A79B",grit:"#B2AE90",jolt:"#CEA38D",ache:"#BE9AA3",awkward:"#B0A5BB",sour:"#BAB18C",anger:"#B88D88",grieve:"#A3A6B8"};
 const DRIVE_PALETTE={explore:"#C6AB78",reflection:"#9CAFA0",social:"#C8B698",intimacy:"#BD8991",duty:"#83A2BB",possess:"#AD95AB",boredom:"#A5AAA9",solitude:"#A6B0C6",attention:"#9BAEB9",share:"#D0A084",grieve:"#929CAD",anger:"#B39891",fatigue:"#A4ADB5"};
-const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔，也用于近期聊天期间暂缓普通驱动力判断。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"可指定能力，也可交由模型选择已启用能力或不行动。每个驱动力持续达标时只触发一次，回落后重新达标可再次触发。",proactive_enabled:"允许自主行动模型发送主动消息。",other_actions_enabled:"允许执行下列已启用的其他行动。",silence_enabled:"长时间没有实际互动时，提供一次自主判断机会。",enabled_actions:"其他自主行动已开启时可用的执行器。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
+const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔，也用于近期聊天期间暂缓普通驱动力判断。",action_cooldown:"同一行动成功执行后，再次执行该行动的最短间隔。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"可指定能力，也可交由模型选择已启用能力或不行动。每个驱动力持续达标时只触发一次，回落后重新达标可再次触发。",proactive_enabled:"允许自主行动模型发送主动消息。",other_actions_enabled:"允许执行下列已启用的其他行动。",silence_enabled:"长时间没有实际互动时，提供一次自主判断机会。",enabled_actions:"其他自主行动已开启时可用的执行器。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
 export function createMindUI({
  api, headers, formatTime, openLibrary, reloadLibrary,
  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
@@ -337,20 +337,6 @@ export function createMindUI({
    const area = group || el("details", "mind-config-section");
    if (!group) area.append(el("summary", "", name + " · " + value.length));
    if (HELP[key]) area.append(el("p", "mind-field-help", HELP[key]));
-   if (key === "hooks") {
-    value.forEach((rule, index) => {
-     const row = el("details", "mind-config-section");
-     row.append(el("summary", "", rule.id || "Hook " + (index + 1)));
-     for (const field of Object.keys(rule)) row.append(edit(rule, field, [...path, key], render, numericDrafts));
-     row.append(button("移除规则", () => { value.splice(index, 1); render(); }, "secondary-button mind-setting-remove"));
-     area.append(row);
-    });
-    area.append(button("新增 Hook", () => {
-     value.push({id:"hook_"+Date.now(),enabled:true,type:"state",drive:"*",threshold:.6,action:"auto",hour:12,minute:0,event:"reply",silence_minutes:180,delay_minutes:0,expires_minutes:60,cooldown_minutes:30});
-     render();
-    }));
-    return area;
-   }
    const choices = key === "links" ? [...Object.keys(registry?.drives || {}), "fatigue"] : key === "enabled_actions" ? ["write"] : [];
    const pills = el("div", "mind-choice-pills");
    for (const choice of choices) {
@@ -437,21 +423,10 @@ export function createMindUI({
    }
    return area;
   }
-  const hookOptions = {
-   type: ["state", "time", "event", "after_silence"],
-   drive: ["*", ...Object.keys(registry?.drives || {})],
-   action: ["auto", "send_message", "write"],
-   event: ["reply", "dream", "thought"],
-  };
   const choices = key === "fallback" ? [null, ...(obj.links || [])]
-   : key === "model_provider" ? ["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"]
-   : path.includes("hooks") && Object.hasOwn(hookOptions, key) ? hookOptions[key] : null;
+   : key === "model_provider" ? ["follow", "codex", "claude_code_cli", "anthropic_compatible", "openai_compatible"] : null;
   if (choices) return field(name, select(choices, value, selection => {
    obj[key] = selection === "" ? null : selection;
-   if (key === "type") {
-    Object.assign(obj, {drive:obj.drive||"*",threshold:obj.threshold??.6,hour:obj.hour??12,minute:obj.minute??0,event:obj.event||"reply",silence_minutes:obj.silence_minutes??180});
-    render();
-   }
   }), HELP[key]);
   const input = el("input");
   input.type = typeof value === "boolean" ? "checkbox" : key === "color" ? "color" : "text";
@@ -502,7 +477,7 @@ export function createMindUI({
    ["limits", "频率与额度", ["decision_interval", "action_cooldown", "daily_limit"]],
    ["schedule", "静默兜底", ["silence_enabled", "silence_minutes"]],
    ["night", "夜间规则", ["allow_night", "timezone", "night_start", "night_end"]],
-   ["advanced", "高级自定义", ["conversation_id", ...modelKeys, "hooks"]],
+   ["advanced", "模型与会话", ["conversation_id", ...modelKeys]],
   ],
  };
 
@@ -526,7 +501,7 @@ export function createMindUI({
    }
    for (const key of fields) {
     if (hookModel && modelKeys.includes(key)) continue;
-    if (key !== "hooks" && (Array.isArray(data[key]) || key === "drives" || key === "moods" || key === "actions")) {
+    if (Array.isArray(data[key]) || key === "drives" || key === "moods" || key === "actions") {
      edit(data, key, [], render, numericDrafts, group);
     } else group.append(edit(data, key, [], render, numericDrafts));
    }
@@ -537,7 +512,10 @@ export function createMindUI({
  // The endpoint merges omitted fields with current settings within its transaction.
  function editableSettings(selected, source) {
   const data = JSON.parse(JSON.stringify(source));
-  if (selected === "inner-actions") delete data.enabled;
+  if (selected === "inner-actions") {
+   delete data.enabled;
+   delete data.hooks;
+  }
   return data;
  }
 
@@ -590,7 +568,7 @@ export function createMindUI({
     const save = button("保存配置", () => persist(false), "secondary-button mind-settings-save");
     const reload = button("重新读取", () => settingsEditor(area, selected, isCurrent, { onSaved }), "secondary-button mind-settings-reload");
     const reset = button("恢复默认", () => persist(true), "secondary-button mind-settings-reset");
-    const resetNote = el("p", "mind-caption mind-settings-reset-note", "恢复默认会保留历史记录。");
+    const resetNote = el("p", "mind-caption mind-settings-reset-note", selected === "inner-actions" ? "恢复默认会保留历史记录和 Hook 触发规则。" : "恢复默认会保留历史记录。");
     resetNote.id = "mindSettingsResetNote";
     reset.setAttribute("aria-describedby", resetNote.id);
     row.append(save, reload, reset);
