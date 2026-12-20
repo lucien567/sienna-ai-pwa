@@ -126,8 +126,7 @@ def task_mode(item):
     return mode
 
 
-def endpoints(item):
-    item = normalize_profile(item)
+def api_base_url(item):
     base = item['base_url'].rstrip('/')
     validate_endpoint(base)
     if urlsplit(base).query:
@@ -136,7 +135,20 @@ def endpoints(item):
         raise ValueError('服务商无效')
     if item.get('protocol') not in ('images', 'gemini', 'mj', 'chat'):
         raise ValueError('接口协议无效')
-    base = base if base.endswith('/v1') else base + '/v1'
+    return base if base.endswith('/v1') else base + '/v1'
+
+
+def model_directory_url(item, base=None):
+    base = base or api_base_url(item)
+    directory = '/images/models' if item['provider'] == 'huanling' and item['protocol'] in ('images', 'mj') else '/models'
+    url = item.get('models_url') or base + directory
+    validate_endpoint(url)
+    return url
+
+
+def endpoints(item):
+    item = normalize_profile(item)
+    base = api_base_url(item)
     item['api_base'] = base
     protocol = item['protocol']
     mode = item['resolved_mode'] = task_mode(item)
@@ -144,10 +156,9 @@ def endpoints(item):
     suffix = '/async' if mode == 'async' and protocol != 'mj' else ''
     item['url'] = item.get('url') or base + ('/chat/completions' if chat else '/images/generations' + suffix)
     item['edit_url'] = (item.get('edit_url') or base + ('/chat/completions' if chat else '/images/edits' + suffix)) if item.get('edit_enabled', True) else ''
-    directory = '/images/models' if item['provider'] == 'huanling' and protocol in ('images', 'mj') else '/models'
-    item['models_url'] = item.get('models_url') or base + directory
+    item['models_url'] = model_directory_url(item, base)
     item['tasks_url'] = item.get('tasks_url') or base + '/images/tasks'
-    for key in ('url', 'edit_url', 'models_url', 'tasks_url'):
+    for key in ('url', 'edit_url', 'tasks_url'):
         if item[key]:
             validate_endpoint(item[key])
     # Legacy standard synchronous paths are normalized by normalize_profile.
@@ -615,22 +626,30 @@ class VisualService:
         return self.profiles()
 
     def model_catalog(self, profile):
+        # Match the established identification used for ordinary API model lists.
+        from server.integrations import _PROVIDER_USER_AGENT
+
         item = normalize_profile(profile)
         old = next((p for p in self.profiles(True)['items'] if p['id'] == item.get('id')), None)
-        item = endpoints(item)
+        item['models_url'] = model_directory_url(item)
         if old and not item['key']:
-            if origin(endpoints(old)['models_url']) != origin(item['models_url']):
+            if origin(model_directory_url(old)) != origin(item['models_url']):
                 raise ValueError('更换模型目录地址时请重新填写 API Key')
             item['key'] = old['key']
+        if item['provider'] == 'huanling' and not item['key']:
+            raise ValueError('请填写 API Key 或选择已保存密钥的配置')
+        headers = {**auth_headers(item), 'User-Agent': _PROVIDER_USER_AGENT, 'Accept': 'application/json'}
         try:
-            response = request_image_json(item['models_url'], auth_headers(item), 4 * 1024 * 1024)
+            response = request_image_json(item['models_url'], headers, 4 * 1024 * 1024)
         except (ImageUpstreamError, OSError) as error:
             raise ImageUpstreamError(getattr(error, 'status', None), redact_image_error(error, item)) from None
         if response.payload.get('error'):
             raise ImageUpstreamError(response.status, redact_image_error(response.payload['error'], item))
-        rows = response.payload.get('data') or response.payload.get('models')
+        rows = response.payload.get('data')
+        if rows is None:
+            rows = response.payload.get('models')
         if not isinstance(rows, list):
-            raise ValueError('模型目录响应格式无效')
+            raise ImageUpstreamError(response.status, '模型目录响应格式无效')
         models = []
         for row in rows:
             if not isinstance(row, dict) or not (row.get('id') or row.get('name')):

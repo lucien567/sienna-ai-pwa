@@ -301,13 +301,40 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(retry_delay(None,"images"),3)
 
     def test_model_catalog_retains_capability_and_correct_paths(self):
+        from server.integrations import _PROVIDER_USER_AGENT
+
+        saved = self.service.configure(profile=self.huanling())
+        # An empty model ID and password field are normal while selecting a model.
+        request = {"id":saved["active"], "base_url":"https://api.huanling.icu/v1",
+                   "provider":"huanling", "protocol":"images", "key":""}
         with patch("server.visual_works.build_opener") as opener:
             capability = {"supported_sizes":["1024x1024"],"max_reference_images":2}
-            opener.return_value.open.return_value = response({"data":[{"id":"gpt","image_capability":capability}]})
-            catalog = self.service.model_catalog(self.huanling().model_dump())
+            opener.return_value.open.return_value = response({"data":[
+                {"id":"gpt","image_capability":capability}, {"id":"gpt-image-2","object":"model"},
+            ]})
+            catalog = self.service.model_catalog(request)
+            self.assertEqual(catalog["models"], ["gpt", "gpt-image-2"])
             self.assertEqual(catalog["items"][0]["image_capability"],capability)
             self.assertEqual(catalog["items"][0]["parameter_options"],{"size":["1024x1024"]})
-            self.assertTrue(opener.return_value.open.call_args.args[0].full_url.endswith("/v1/images/models"))
+            self.assertEqual(catalog["items"][1]["image_capability"],{})
+            self.assertEqual(catalog["items"][1]["parameter_options"],{})
+            sent = opener.return_value.open.call_args.args[0]
+            self.assertEqual(sent.full_url,"https://api.huanling.icu/v1/images/models")
+            self.assertEqual(sent.get_method(),"GET")
+            self.assertEqual(sent.get_header("Authorization"),"Bearer private-key")
+            self.assertEqual(sent.get_header("User-agent"),_PROVIDER_USER_AGENT)
+            self.assertEqual(sent.get_header("Accept"),"application/json")
+        with patch("server.visual_works.build_opener") as opener:
+            from server.visual_works import ImageUpstreamError
+            opener.return_value.open.side_effect = HTTPError(
+                "https://api.huanling.icu/v1/images/models", 403, "denied", {},
+                io.BytesIO(b"error code: 1010 private-key")
+            )
+            with self.assertRaises(ImageUpstreamError) as caught:
+                self.service.model_catalog(request)
+            self.assertEqual(caught.exception.status,403)
+            self.assertIn("1010",str(caught.exception))
+            self.assertNotIn("private-key",str(caught.exception))
         self.assertEqual(endpoints(self.huanling(protocol="gemini").model_dump())["models_url"],"https://api.huanling.icu/v1/models")
         legacy = endpoints({"label":"legacy","base_url":"https://api.huanling.icu/v1","protocol":"images",
                             "model":"gemini-3.1-flash-image-preview","key":"old","url":"https://api.huanling.icu/v1/images/generations"})

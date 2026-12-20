@@ -209,8 +209,7 @@ class ImageModelsRequest(BaseModel):
 @app.post("/relay/app/imagen/config/models")
 async def image_models(body: ImageModelsRequest):
     try:
-        profile = ImageProfile(label="模型目录", model="目录", **body.model_dump())
-        return await asyncio.to_thread(visual_service.model_catalog, profile.model_dump())
+        return await asyncio.to_thread(visual_service.model_catalog, body.model_dump())
     except ImageUpstreamError as error:
         return JSONResponse({"error": str(error), "upstream_status": error.status}, status_code=502)
     except ValueError as error:
