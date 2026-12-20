@@ -10,7 +10,17 @@ def prepare_image(path: str | Path, mime: str) -> tuple[bytes, str]:
     path = Path(path)
     if mime == "image/gif":
         return path.read_bytes(), mime
-    with Image.open(path) as source:
+    return _prepare_image(path)
+
+
+def prepare_image_bytes(data: bytes, mime: str) -> tuple[bytes, str]:
+    if mime == "image/gif":
+        return data, mime
+    return _prepare_image(BytesIO(data))
+
+
+def _prepare_image(input_image) -> tuple[bytes, str]:
+    with Image.open(input_image) as source:
         width, height = source.size
         rotated = source.getexif().get(274) in (5, 6, 7, 8)
         factor = 1

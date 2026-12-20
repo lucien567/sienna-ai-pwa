@@ -290,11 +290,14 @@ class SpaceContinuity:
         return text
 
     def _message_source(self, row: dict[str, object], source: dict[str, object] | None = None, *,
-                        history_terms: list[str] | None = None) -> dict[str, object] | None:
+                        history_terms: list[str] | None = None, allow_image: bool = False) -> dict[str, object] | None:
         text = self.visible_text(row) if history_terms is None else history_search.visible_text(row)
         text = project_works(text, row.get("id"))
         if not text or text == "[SKIP]":
-            return None
+            if allow_image and text != "[SKIP]" and any(item.get("kind")=="image" for item in json.loads(row.get("attachments") or "[]")):
+                text = "[图片消息]"
+            else:
+                return None
         conversation_id = str(row["conversation_id"])
         reading = conversation_id.startswith("reading-")
         if source is None and reading and row.get("role") == "assistant" and row.get("reply_to_message_id"):
@@ -806,7 +809,7 @@ class SpaceContinuity:
                 source_id = str(action.get("source_id") or "")
                 if source_type == "message" and source_id.isdecimal():
                     row = self.storage.message_by_id(int(source_id))
-                    source = self._message_source(row) if row else None
+                    source = self._message_source(row,allow_image=True) if row else None
                 else:
                     source = self.reading.source(
                         source_type, source_id, str(action.get("book_id") or ""),

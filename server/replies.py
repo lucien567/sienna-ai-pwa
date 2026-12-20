@@ -927,6 +927,11 @@ class ReplyCoordinator:
                     reply_text = await self._settle_auto_comment(
                         conversation_id, message_id, reply_text, automatic_eligible_at,
                     )
+            collection_actions = []
+            if not independent_auto:
+                from server.capabilities import prepare_chat_collection_actions
+                reply_text, collection_actions = await prepare_chat_collection_actions(
+                    getattr(self.executor,"space_continuity",None),reply_text,message_id)
             presentation: dict[str, object] = {}
             if self.present_reply:
                 try:
@@ -935,6 +940,16 @@ class ReplyCoordinator:
                         reply_text, presentation = self.voice_service.decorate_reply(reply_text, presentation, conversation_id)
                 except Exception:
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
+
+            from server.collections import prepare_shares, replace_failed_markers
+            with self.storage._database() as db:
+                reply_text, collection_attachments, collection_results = prepare_shares(db, reply_text, self.attachments)
+            if collection_actions:
+                presentation["collection_actions"]=collection_actions
+            if collection_results:
+                presentation["collection_shares"] = collection_results
+                if "prose" in presentation:
+                    presentation["prose"] = replace_failed_markers(presentation["prose"],collection_results)
 
             if projection_diagnostics.get("history_notice"):
                 presentation["history_notice"] = projection_diagnostics["history_notice"]
@@ -962,7 +977,7 @@ class ReplyCoordinator:
                     agent_id,
                     "assistant",
                     reply_text,
-                    [],
+                    collection_attachments,
                     reply_to_message_id=message_id,
                     reply_status="succeeded",
                     presentation=presentation,
@@ -974,6 +989,7 @@ class ReplyCoordinator:
                     "succeeded",
                     message_id,
                     presentation=presentation,
+                    collection_attachments=collection_attachments,
                 )
             visual_service = getattr(getattr(self.executor, "space_continuity", None), "visual_service", None)
             if visual_service:
@@ -1010,7 +1026,9 @@ class ReplyCoordinator:
                     route=route,
                 )
             publication = self.events.publish_message(conversation_id, assistant)
-            inner_receipts = []
+            inner_receipts = [("collection.share", {"items": collection_results})] if collection_results else []
+            if collection_actions:
+                inner_receipts.append(("collection.manage",{"items":collection_actions}))
             if surfaced_ids and not independent_auto:
                 try:
                     await asyncio.to_thread(self.storage.record_memory_surfaces, int(assistant_row["id"]), surfaced_ids)

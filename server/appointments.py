@@ -65,6 +65,10 @@ def manage(storage, operation, values, source=None, visual=None):
                 if not job or job["status"] != "succeeded" or not stored_attachments(job["result"]):
                     raise ValueError("图片尚未准备完成")
                 attachments.extend(stored_attachments(job["result"]))
+            from server.collections import prepare_shares
+            body, shared, _ = prepare_shares(db,body,visual.attachments if visual else None,
+                                             strict=True,capacity=16-len(attachments))
+            attachments.extend(shared)
             if len(attachments)>16:
                 raise ValueError("预约图片最多 16 张")
             if attachments and visual:

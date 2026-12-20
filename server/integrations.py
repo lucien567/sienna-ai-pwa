@@ -1424,7 +1424,7 @@ class LocalExecutor:
                     name, args = decode(call)
                     return name in {"home_read_skill", "home_list_core_memories", "home_read_core_memory_history"} or (
                         name == "home_execute_capability" and args.get("capability") in {
-                            "memory.search", "memory.read", "history.search", "history.read", "visual.list", "work.read"})
+                            "memory.search", "memory.read", "history.search", "history.read", "visual.list", "work.read", "collection.albums", "collection.list", "collection.detail"})
                 except (ValueError, TypeError, AttributeError):
                     return False
 

@@ -73,6 +73,7 @@ const views = {
   settings: document.querySelector("#settingsView"),
   memory: document.querySelector("#memoryView"),
   reading: document.querySelector("#readingView"),
+  collection: document.querySelector("#collectionView"),
   stats: document.querySelector("#statsView"),
 };
 const messageNodes = new Map();

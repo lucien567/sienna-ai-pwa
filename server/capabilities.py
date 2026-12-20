@@ -88,6 +88,9 @@ CAPABILITIES = (
     Capability("appointments", "自主预约", "创建、查询、改期或取消未来唤醒与定时交付。", "extension",
                TOOL_CHANNELS, EXECUTE, "真实预约状态",
                "wake 到期结合届时上下文判断；delivery 提前准备正文（可含 HTML 作品代码块）及已完成图片任务 ID，到期直接交付。image.generate/edit 可传 for_appointment=true，图片准备过程不会自动发送到聊天。due_at 使用带时区的 ISO 8601 时间。context 保存真实背景。查询返回本会话预约；update 修改时间，cancel 取消待执行预约。", tools=(EXECUTE, READ_SKILL)),
+    Capability("collection", "收藏盒", "收藏图片、整理相册、查询实际图片及通过 [[collection:ID]] 分享。", "extension",
+               TOOL_CHANNELS, EXECUTE, "真实收藏与相册记录",
+               "collection.add 可用 reference=message_id:index 或已完成 job_id 与 index 收藏原图，album_id 可省略，tags 和 thought 可自主填写。albums 查看相册，list 可按相册、标签、来源及感想查询，detail 查看元数据，read 查看实际图片，update 修改相册或感想标签，remove 取消收藏。若无需再次读取写入结果，可在回复末尾的 <home-actions> 数组中用 {\"type\":\"capability\",\"capability\":\"collection.add\",\"arguments\":{...}} 登记收藏或相册写操作，程序执行并记录结果。Hook 如无需发送消息或随记，可用 none 决策的 body 附同一操作数组。已知收藏 ID 可直接在聊天正文或自主消息中独占一行输出 [[collection:42]]，程序复制实际图片并在该位置呈现。定时交付的 body 同样接受此协议，创建时保存实际图片。来源可通过 source_quote 引用真实消息 ID。", tools=(EXECUTE, READ_SKILL)),
     Capability("reading_auto", "共读自动评论", "阅读进度与批注事件触发独立检查。", "automatic",
                CHAT_CHANNELS, "ReadingLibrary / reading_auto_comment", "跳过、评论或批注",
                "只使用当前已读材料和真实共读事件；模型可选择安静。", "reading"),
@@ -111,7 +114,7 @@ CAPABILITIES = (
     Capability("providers", "连接与模型", "模型配置、视觉能力、后台开关、用量与熔断。", "user",
                ("application",), "LocalExecutor / model_calls", "真实模型请求状态及用量",
                "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
-    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。" + VISUAL_WORK_SIZE_GUIDE, tools=(EXECUTE, READ_SKILL)),
+    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；已知收藏 ID 可用独占一行的 [[collection:ID]] 分享实际图片；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。" + VISUAL_WORK_SIZE_GUIDE, tools=(EXECUTE, READ_SKILL)),
     Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；修图可用 message_id/index 引用单图，或 references 引用模型允许的多图。提交返回本地任务 ID 与状态；image.status 查询真实结果，可用 resume 恢复原任务查询或交付。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。当前默认服务的正向、负向提示词可按需参考，自主组织或覆盖为最终 prompt；各协议均使用最终文本提示，不另传负向提示词参数。", "settings:imagen", (EXECUTE, READ_SKILL)),
     Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；image.read 也接受生成任务 ID 与图片序号，需要当轮视觉支持；visual.list、image.describe 和 work.read 只需要扩展工具支持。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
 )
@@ -226,7 +229,51 @@ class AppointmentUpdate(AppointmentId):
 
 
 
+class CollectionId(StrictArguments):
+    id: int = Field(ge=1, le=2**63-1)
+
+
+class CollectionAlbum(StrictArguments):
+    name: str = Field(min_length=1,max_length=100)
+
+
+class CollectionRename(CollectionId, CollectionAlbum):
+    pass
+
+
+class CollectionList(StrictArguments):
+    album_id: int | None = Field(default=None,ge=1)
+    before_id: int | None = Field(default=None,ge=1)
+    query: str = Field(default="",max_length=200)
+    limit: int = Field(default=10,ge=1,le=50)
+
+
+class CollectionFields(StrictArguments):
+    album_id: int | None = Field(default=None,ge=1)
+    tags: list[str] | None = Field(default=None,max_length=50)
+    thought: str | None = Field(default=None,max_length=10000)
+
+
+class CollectionAdd(CollectionFields):
+    reference: str | None = Field(default=None,pattern=r"^[1-9][0-9]*:[1-9][0-9]*$",max_length=40)
+    job_id: str | None = Field(default=None,min_length=1,max_length=64)
+    index: int = Field(default=1,ge=1,le=16)
+
+
+class CollectionUpdate(CollectionFields, CollectionId):
+    pass
+
+
 EXTENSIONS = (
+    Operation("collection.albums", "查询相册", StrictArguments, None),
+    Operation("collection.create_album", "创建相册", CollectionAlbum, None),
+    Operation("collection.rename_album", "重命名相册", CollectionRename, None),
+    Operation("collection.list", "查询收藏", CollectionList, None),
+    Operation("collection.detail", "查看收藏信息", CollectionId, None),
+    Operation("collection.read", "查看实际收藏图片", CollectionId, None),
+    Operation("collection.add", "收藏图片", CollectionAdd, None),
+    Operation("collection.update", "整理收藏图片", CollectionUpdate, None),
+    Operation("collection.remove", "取消收藏", CollectionId, None),
     Operation("appointment.create", "创建预约", AppointmentCreate, None),
     Operation("appointment.list", "查询预约", StrictArguments, None),
     Operation("appointment.update", "修改预约时间", AppointmentUpdate, None),
@@ -247,6 +294,7 @@ OPERATION_BY_ID = {op.id: op for op in EXTENSIONS}
 
 
 CAPABILITY_OPERATIONS = {
+    "collection": tuple(op.id for op in EXTENSIONS if op.id.startswith("collection.")),
     "appointments": tuple("appointment."+op for op in ("create","list","update","cancel")),
     "memory_lookup": ("memory.search", "memory.read"),
     "history_lookup": ("history.search", "history.read"),
@@ -443,7 +491,7 @@ class HookToolContext:
             allowed = self.actions & (authorized_actions(settings) if self.appointment else available_actions(db, settings, at)).keys()
             if not allowed or (required_action and required_action not in allowed):
                 raise CapabilityError("unavailable", "本轮自主行动权限已变化")
-            if operation in {"home_write_core_memory", "image.describe"} and "write" not in allowed:
+            if operation in {"home_write_core_memory", "image.describe"} | COLLECTION_WRITES and "write" not in allowed:
                 raise CapabilityError("unavailable", "本轮未启用其他自主行动")
             if operation in {"image.generate", "image.edit", "image.status.resume"} and not allowed & {"write", "send_message"}:
                 raise CapabilityError("unavailable", "本轮视觉行动未授权")
@@ -455,7 +503,7 @@ class HookToolContext:
         if operation == "image.status" and isinstance(arguments.get("arguments"), dict) and arguments["arguments"].get("resume"):
             operation += ".resume"
         pending = self._execute(continuity, name, arguments, operation, vision_available, required_action)
-        if operation not in {"home_write_core_memory", "image.generate", "image.edit", "image.describe", "image.status.resume", "appointment.create", "appointment.update", "appointment.cancel"}:
+        if operation not in {"home_write_core_memory", "image.generate", "image.edit", "image.describe", "image.status.resume", "appointment.create", "appointment.update", "appointment.cancel", "collection.add", "collection.update", "collection.remove", "collection.create_album", "collection.rename_album"}:
             return await pending
         task = asyncio.create_task(pending)
         try:
@@ -477,7 +525,7 @@ class HookToolContext:
         status, result = "interrupted", {}
         try:
             self.authorize(storage, operation, required_action)
-            if operation == "image.read" and not vision_available:
+            if operation in {"image.read","collection.read"} and not vision_available:
                 raise CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉")
             if name == "home_write_core_memory" and isinstance(arguments, dict):
                 ids = arguments.get("source_message_ids")
@@ -487,7 +535,8 @@ class HookToolContext:
             if isinstance(answer, VisualRead):
                 from server.integrations import _image_source
                 from dataclasses import replace
-                answer = replace(answer, prepared_source=await asyncio.to_thread(_image_source, answer.attachment))
+                if not answer.prepared_source:
+                    answer = replace(answer, prepared_source=await asyncio.to_thread(_image_source, answer.attachment))
                 result = {"message": answer.text}
             else:
                 result = json.loads(answer)
@@ -503,6 +552,40 @@ class HookToolContext:
                            (status, json.dumps(result, ensure_ascii=False), receipt))
 
 
+COLLECTION_WRITES = frozenset({"collection.add", "collection.update", "collection.remove",
+                               "collection.create_album", "collection.rename_album"})
+
+
+async def prepare_chat_collection_actions(continuity, body, message_id=None, *, hook_context=None):
+    """Settle optional local collection writes in the existing presentation envelope."""
+    from server.space_context import split_reply_actions
+    if "<home-actions>" not in body:
+        return body, []
+    clean, actions = split_reply_actions(body)
+    deferred = [action for action in actions[:3] if isinstance(action,dict) and
+                action.get("type")=="capability" and isinstance(action.get("capability"),str) and
+                action["capability"] in COLLECTION_WRITES]
+    if not deferred:
+        return body, []
+    other = [action for action in actions[:3] if action not in deferred]
+    receipts=[]
+    for action in deferred:
+        operation=action["capability"]
+        try:
+            arguments={"capability":operation,"arguments":action.get("arguments")}
+            if hook_context:
+                answer=await hook_context.call(continuity,EXECUTE,arguments,required_action="write")
+            else:
+                answer=await call_chat_tool(continuity,EXECUTE,arguments,message_id)
+            result=json.loads(answer)
+        except Exception as error:
+            result=json.loads(tool_error(error))
+        receipts.append({"operation":operation,**result})
+    if other:
+        clean += "\n<home-actions>" + json.dumps(other,ensure_ascii=False) + "</home-actions>"
+    return clean,receipts
+
+
 async def prepare_hook_text_actions(continuity, context, body, *, send):
     """Execute deferred image operations from the existing presentation envelope."""
     from server.space_context import split_reply_actions
@@ -513,7 +596,7 @@ async def prepare_hook_text_actions(continuity, context, body, *, send):
     other = [action for action in actions[:3] if not isinstance(action, dict) or action.get("type") != "capability"]
     for action in deferred:
         name = action.get("capability")
-        if name not in {"image.generate", "image.edit"}:
+        if name not in {"image.generate", "image.edit"} | COLLECTION_WRITES:
             raise CapabilityError("unavailable", "该能力需使用工具入口")
         OPERATION_BY_ID[name].arguments.model_validate(action.get("arguments"))
     if not send and not clean:
@@ -524,7 +607,7 @@ async def prepare_hook_text_actions(continuity, context, body, *, send):
         answer = await context.call(continuity, EXECUTE, {"capability": name, "arguments": action.get("arguments")},
                                     required_action="send_message" if send else "write")
         job = json.loads(answer)
-        if send:
+        if send and name in {"image.generate", "image.edit"}:
             marker = "[[image:" + job["id"] + "]]"
             if marker not in markers:
                 markers.append(marker)
@@ -559,6 +642,18 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
                     raise CapabilityError("unavailable", "本轮会话上下文不可用")
                 values = params.model_dump()
                 bound = source.get("max_message_id", source.get("id"))
+                if operation.id.startswith("collection."):
+                    from server.collections import manage
+                    if operation.id=="collection.list":
+                        values["limit"]=min(values["limit"],10)
+                    result = await asyncio.to_thread(manage, continuity.storage, operation.id.split(".")[1], values, source, service)
+                    if operation.id=="collection.list":
+                        for item in result["items"]:
+                            item["thought"]=item["thought"][:200]
+                            item["tags"]=item["tags"][:10]
+                    if isinstance(result, VisualRead):
+                        return result
+                    return json.dumps({"status":"succeeded","result":result},ensure_ascii=False)
                 if operation.id.startswith("appointment."):
                     from server.appointments import manage
                     origin = {key: source[key] for key in ("conversation_id", "id", "max_message_id", "hook_decision_id") if key in source}

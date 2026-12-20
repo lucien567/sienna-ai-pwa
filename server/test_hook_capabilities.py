@@ -159,6 +159,62 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.publish.assert_awaited_once()
         self.assertEqual(len(json.loads(self.publish.call_args.args[0]["attachments"])), 1)
 
+    async def test_collection_deferred_hook_without_message(self):
+        from server.collections import manage as collection_manage
+        action={"type":"capability","capability":"collection.add","arguments":{"reference":f"{self.source['id']}:1"}}
+        self.responses=[self.final({"decision":"none","body":"<home-actions>"+json.dumps([action])+"</home-actions>"})]
+        self.queue()
+        await self.service.tick()
+        self.assertEqual(len(self.requests),1)
+        self.publish.assert_not_awaited()
+        self.assertEqual(len(collection_manage(self.storage,"list",{})["items"]),1)
+        self.assertEqual(self.service.list()["decisions"][0]["capability_calls"][0]["status"],"succeeded")
+
+    async def test_collection_hook_wake_and_direct_appointment(self):
+        from server.collections import manage as collection_manage
+        self.service.save_settings({"appointment_enabled":True, "appointment_daily_limit":3})
+        # Collect a prepared generation job directly, with no intervening chat delivery.
+        self.visual.configure(profile=Profile(label="mock",url="https://mock.test/images/generations",model="mock",key="fake"))
+        with patch("server.visual_works.build_opener") as opener:
+            opener.return_value.open.return_value=response({"data":[image_item()]})
+            job=json.loads(await call_chat_tool(self.continuity,EXECUTE,self.extension("image.generate",prompt="blue",for_appointment=True)[1],self.source["id"]))
+            await wait_jobs(self.visual)
+        def finish_hook(body):
+            result=json.loads(body["messages"][-1]["content"])["result"]
+            return self.final({"decision":"execute","action":"send_message","body":f"[[collection:{result['id']}]]"})
+        self.responses=[self.tools(self.extension("collection.add",job_id=job["id"],thought="喜欢")),finish_hook]
+        self.queue()
+        await self.service.tick()
+        self.assertEqual(len(self.requests),2)
+        self.publish.assert_awaited_once()
+        item=collection_manage(self.storage,"list",{})["items"][0]
+        first=self.publish.call_args.args[0]
+        self.assertEqual(json.loads(first["attachments"])[0]["collection_id"],item["id"])
+        marker=f"[[collection:{item['id']}]]"
+        due=stamp(now()+timedelta(days=1))
+        for kind,body in (("wake",""),("delivery",marker)):
+            result=await call_chat_tool(self.continuity,EXECUTE,self.extension("appointment.create",kind=kind,due_at=due,context="分享收藏",body=body)[1],self.source["id"])
+            self.assertEqual(json.loads(result)["status"],"succeeded")
+        with self.storage._database() as db:
+            db.execute("UPDATE appointments SET due_at=? WHERE kind='wake'",(stamp(now()-timedelta(seconds=1)),))
+        self.responses=[self.tools(self.extension("collection.read",id=item["id"])),
+                        self.final({"decision":"execute","action":"send_message","body":marker})]
+        await self.service.tick()
+        self.assertEqual(len(self.requests),4)
+        self.assertEqual(self.publish.await_count,2)
+        collection_manage(self.storage,"remove",{"id":item["id"]})
+        with self.storage._database() as db:
+            db.execute("UPDATE appointments SET due_at=? WHERE kind='delivery'",(stamp(now()-timedelta(seconds=1)),))
+        await self.service.tick()
+        await self.service.tick()
+        self.assertEqual(len(self.requests),4)
+        self.assertEqual(self.publish.await_count,3)
+        urls=[json.loads(call.args[0]["attachments"])[0]["url"] for call in self.publish.await_args_list]
+        self.assertEqual(len(set(urls)),3)
+        for url in urls:
+            self.visual.attachments.resolve([{"url":url}])
+        self.assertEqual(self.service.list()["background_usage"]["appointment"]["requests"],2)
+
     async def test_plain_html_and_source_reference_take_one_request(self):
         body = "看看这个\n\n```html-work\n<title>灯塔</title><b>光</b>\n```\n\n<home-actions>" + json.dumps(
             [{"type": "source_quote", "source_id": str(self.source["id"])}]) + "</home-actions>"
