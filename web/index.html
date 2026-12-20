@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="9899952129029457">
+  <meta name="sienna-frontend" content="13582261274043225619">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=9899952129029457">
+  <link rel="manifest" href="manifest.webmanifest?v=13582261274043225619">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=9899952129029457">
-  <script src="workroom-navigation.js?v=9899952129029457"></script>
-  <link rel="stylesheet" href="app.css?v=9899952129029457">
+  <link rel="stylesheet" href="workroom-navigation.css?v=13582261274043225619">
+  <script src="workroom-navigation.js?v=13582261274043225619"></script>
+  <link rel="stylesheet" href="app.css?v=13582261274043225619">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -828,6 +828,12 @@
       </div>
     </section>
 
+    <section id="collectionView" class="view collection-view hidden" aria-label="收藏盒">
+      <header class="page-header"><button id="collectionBack" class="plain-button" type="button" aria-label="返回">‹</button><h1 id="collectionTitle">收藏盒</h1><span></span></header>
+      <div id="collectionContent" class="settings-content collection-content"></div>
+      <input id="collectionImport" type="file" accept=".zip,application/zip" hidden>
+    </section>
+
     <section id="readingView" class="view reading-view hidden" aria-label="与 Lucien 共读">
       <header class="reading-header">
         <button id="readingReturn" type="button" class="plain-button" aria-label="返回小家">‹</button>
@@ -985,6 +991,7 @@
     </div>
     <nav id="settingsDrawerCategories" data-cp-group="off" class="settings-categories drawer-settings-categories" aria-label="小家功能">
       <button id="homeMemory" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M12 20s-7-4.2-8.5-8.2A4.8 4.8 0 0 1 12 6.5a4.8 4.8 0 0 1 8.5 5.3C19 15.8 12 20 12 20Z"/></svg></span><span><strong>记忆中心</strong><small>记忆记录与会话摘要</small></span><span aria-hidden="true">›</span></button>
+      <button id="homeCollection" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><circle cx="9" cy="10" r="1.5"/><path d="m5 16 5-4 4 3 3-3 3 4"/></svg></span><span><strong>收藏盒</strong><small>Lucien 珍藏的图片</small></span><span aria-hidden="true">›</span></button>
       <button id="homeReading" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 5.5C6 4 9.5 4.2 12 6v14c-2.5-1.8-6-2-9-.5V5.5Zm18 0C18 4 14.5 4.2 12 6v14c2.5-1.8 6-2 9-.5V5.5Z"/></svg></span><span><strong>共读书房</strong><small>一起读书</small></span><span aria-hidden="true">›</span></button>
       <button id="homeWorkroom" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h16v13H4ZM9 7V4h6v3M4 12h16"/></svg></span><span><strong>开发工作间</strong><small>Codex 与版本更新</small></span><span aria-hidden="true">›</span></button>
       <button id="homeSettings" type="button" data-cp="none"><span class="settings-category-icon" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h2M10 17h10M14 5h4v4h-4ZM6 15h4v4H6Z"/></svg></span><span><strong>设置</strong><small>连接、个性化、通知与诊断</small></span><span aria-hidden="true">›</span></button>
@@ -1125,8 +1132,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=9899952129029457" defer></script>
-  <script src="caramel-home.js?v=9899952129029457" defer></script>
-  <script type="module" src="app.js?v=9899952129029457"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=13582261274043225619" defer></script>
+  <script src="caramel-home.js?v=13582261274043225619" defer></script>
+  <script type="module" src="app.js?v=13582261274043225619"></script>
 </body>
 </html>

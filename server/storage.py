@@ -1115,6 +1115,8 @@ class ChatStorage:
                 )
             with self._database() as db:
                 history_search.install_vectors(db)
+                from server.collections import schema as collection_schema
+                collection_schema(db)
             self._initialized = True
 
     def core_memories(self, include_inactive: bool = False) -> list[dict]:

@@ -302,6 +302,7 @@ document.querySelector("#homeFunctions").addEventListener("click", showSettingsD
 document.querySelector("#backHome").addEventListener("click",()=>navigationBack(()=>go("home")));
 document.querySelector("#homeSettings").addEventListener("click", () => { enterDrawerFunction(); openSettings(currentView()); });
 document.querySelector("#homeMemory").addEventListener("click", () => { enterDrawerFunction(); openMemoryCenter(); });
+document.querySelector("#homeCollection").addEventListener("click", () => { enterDrawerFunction(); go("collection",{albumId:null,imageId:null}); });
 document.querySelector("#homeReading").addEventListener("click", () => { enterDrawerFunction(); readingRoom.openFrom({ returnView: currentView() }); go("reading"); });
 document.querySelector("#homeWorkroom").addEventListener("click", () => {
   settleSurfaceTransition();

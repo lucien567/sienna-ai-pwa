@@ -188,7 +188,7 @@ function hideTypingIndicator() {
 }
 
 function currentView() {
-  return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats)$/)?.[1] || "home";
+  return location.hash.match(/^#\/(home|chat|settings|memory|reading|stats|collection)$/)?.[1] || "home";
 }
 
 let renderedView = null;
@@ -207,6 +207,7 @@ function captureHomePage(view=currentView()){
   if(view==="memory")Object.assign(page,{page:memoryPage,mind:mind.navigationState(),query:librarySearch.elements.query.value,
     organizerConversation:document.querySelector("#conversationOrganizerForm").elements.conversation.value,returnView:memoryReturnView,
     ...(memoryPage === "index-history" ? { indexConversation: historyIndexConversation } : {})});
+  if(view==="collection")Object.assign(page,collectionNavigationState());
   return page;
 }
 function rememberHomeEntry(){
@@ -309,6 +310,7 @@ function renderActiveView(active,entry=null,animateMemoryTabs=false) {
     });
   }
   else stopMemoryIndexPolling();
+  if (active === "collection") renderCollection(entry);
   if (active === "stats") loadUsageStats();
   if (active === "reading") readingRoom.enter();
   else readingRoom.leave();

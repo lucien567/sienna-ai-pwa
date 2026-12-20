@@ -1329,6 +1329,81 @@ def get_inner_actions(before_intents: int | None = None, before_decisions: int |
                       before_notes: int | None = None, before_receipts: int | None = None):
     return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
 
+@app.get("/relay/app/collections/image/{image_id}")
+def get_collection_image(image_id: int, thumbnail: bool = False):
+    from server.collections import image_bytes
+    try:
+        data,mime=image_bytes(storage,image_id,thumbnail)
+        return Response(content=data,media_type=mime,headers={"Cache-Control":"private, no-store"})
+    except ValueError as error:
+        raise HTTPException(404,str(error)) from error
+
+
+@app.post("/relay/app/collections/manage/{operation}")
+def manage_collection(operation: str, body: dict):
+    from server.capabilities import OPERATION_BY_ID
+    from server.collections import manage
+    from pydantic import ValidationError
+    import sqlite3
+    definition=OPERATION_BY_ID.get("collection."+operation)
+    if not definition or operation=="read":
+        raise HTTPException(404,"未知收藏操作")
+    try:
+        # UI selects a real source message (or completed job); it has the same
+        # image validation as the model tool.
+        source=None
+        body=dict(body)
+        if operation=="add":
+            reference=body.get("reference")
+            if reference:
+                source=storage.message_by_id(int(reference.split(":")[0]))
+            elif body.get("job_id"):
+                job=visual_service.job(body["job_id"])
+                if job:
+                    source={"conversation_id":job["conversation"]}
+            if not source:
+                raise ValueError("图片来源不可用")
+        values=definition.arguments.model_validate(body).model_dump()
+        return manage(storage,operation,values,source,visual_service)
+    except (ValueError,KeyError,TypeError,ValidationError,sqlite3.IntegrityError) as error:
+        raise HTTPException(422,str(error)) from error
+
+
+@app.get("/relay/app/collections/export")
+def export_collection():
+    from server.collections import export_zip
+    import tempfile
+    output=tempfile.SpooledTemporaryFile(max_size=8*1024*1024)
+    try:
+        export_zip(storage,output)
+        output.seek(0)
+    except Exception:
+        output.close()
+        raise
+    def chunks():
+        with output:
+            while chunk:=output.read(65536):
+                yield chunk
+    return StreamingResponse(chunks(),media_type="application/zip",
+                             headers={"Content-Disposition":'attachment; filename="collection.zip"'})
+
+
+@app.post("/relay/app/collections/import")
+async def import_collection(request: Request):
+    from server.collections import MAX_ARCHIVE,import_zip
+    import zipfile
+    import sqlite3
+    content=bytearray()
+    async for chunk in request.stream():
+        content.extend(chunk)
+        if len(content)>MAX_ARCHIVE:
+            raise HTTPException(413,"收藏档案过大")
+    try:
+        return await asyncio.to_thread(import_zip,storage,content)
+    except (ValueError,KeyError,TypeError,zipfile.BadZipFile,sqlite3.IntegrityError,OverflowError,RuntimeError) as error:
+        raise HTTPException(422,"收藏档案无效") from error
+
+
 @app.get("/relay/app/memory-center/appointments")
 def list_appointments():
     from server.appointments import manage

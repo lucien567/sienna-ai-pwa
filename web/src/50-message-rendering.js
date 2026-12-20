@@ -476,6 +476,12 @@ function presentationCard(action) {
   return null;
 }
 
+function appendCollectionButton(bubble,message,attachment){
+  if(!Number.isInteger(message.id))return;
+  const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
+  if(index>0)bubble.append(collectionButton("收藏",()=>collectChatImage(message.id,index),"plain-button chat-collect-button"));
+}
+
 function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
@@ -534,6 +540,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
         appendAttachment(bubble, attachment, attachment.url);
+        appendCollectionButton(bubble,message,attachment);
         displayedImages.add(attachment.url);
       } else {
         bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
@@ -551,6 +558,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.className = "chat-visual-image";
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
+    appendCollectionButton(bubble,message,item);
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));

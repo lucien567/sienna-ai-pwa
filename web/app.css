@@ -3880,3 +3880,23 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .visual-image-menu a { text-align:center; color:var(--home-ink); padding:10px; }
 
 .chat-visual-status, .chat-visual-image { overflow-wrap:anywhere; white-space:pre-wrap; }
+
+/* Collection box */
+.collection-view { overflow-y:auto; background:var(--home-surface); color:var(--home-ink); }
+.collection-content { align-content:start; max-width:780px; margin-inline:auto; }
+.collection-controls { display:flex; flex-wrap:wrap; gap:8px; }
+.collection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; }
+.collection-card { min-width:0; display:grid; gap:6px; text-align:left; padding:10px; border:1px solid var(--home-line); border-radius:18px; color:var(--home-ink); background:color-mix(in srgb,var(--home-surface) 75%,white); overflow:hidden; }
+.collection-card img,.collection-empty-cover { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:12px; }
+.collection-empty-cover { display:grid; place-items:center; background:var(--home-selected); color:var(--home-ink); font-size:.85rem; }
+.collection-card strong,.collection-card p { overflow:hidden; text-overflow:ellipsis; margin:0; }
+.collection-card p { font-size:.85rem; white-space:pre-wrap; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; }
+.collection-card small { opacity:.75; }
+.collection-dates h2 { font-size:.95rem; font-weight:500; margin:16px 0 8px; }
+.collection-full-image { display:block; max-width:100%; max-height:65vh; margin:auto; object-fit:contain; border-radius:16px; }
+.collection-editor,.collection-source { display:grid; gap:12px; padding:14px; border:1px solid var(--home-line); border-radius:18px; }
+.collection-editor label { display:grid; gap:6px; }
+.collection-editor :is(input,select,textarea) { width:100%; min-width:0; font:inherit; color:inherit; border:1px solid var(--home-line); background:var(--home-surface); border-radius:10px; padding:9px; }
+.collection-source p { margin:0; overflow-wrap:anywhere; }
+.chat-collect-button { font-size:.76rem; padding:3px 9px; display:block; margin:4px 0 0 auto; }
+@media(min-width:660px){.collection-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
