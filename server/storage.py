@@ -862,6 +862,15 @@ class ChatStorage:
                       context_state TEXT,
                       summary_additional_prompt TEXT NOT NULL DEFAULT ''
                     );
+                    CREATE TABLE IF NOT EXISTS visual_jobs (
+                      id TEXT PRIMARY KEY,
+                      source INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+                      conversation TEXT NOT NULL,
+                      fingerprint TEXT UNIQUE NOT NULL,
+                      status TEXT NOT NULL,
+                      result TEXT DEFAULT '',
+                      error TEXT DEFAULT ''
+                    );
                     CREATE TABLE IF NOT EXISTS app_preferences (
                       key TEXT PRIMARY KEY,
                       value TEXT NOT NULL

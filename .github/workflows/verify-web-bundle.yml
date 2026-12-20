@@ -25,4 +25,4 @@ jobs:
       - name: Memory center unified list and detail interactions
         run: node --test web/test_memory_center.mjs
       - name: Shared Markdown parsing
-        run: node --test web/test_markdown.mjs
+        run: node --test web/test_markdown.mjs web/test_chat_markdown.mjs

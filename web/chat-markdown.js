@@ -159,3 +159,83 @@ export function renderChatMarkdown(target, value) {
     button.addEventListener("click", () => copyCode(code.textContent, button));
   }
 }
+
+// A complete work is rendered only after the reply is stored. The chat parser
+// keeps ordinary HTML escaped and the interactive document has an opaque origin.
+export function visualSegments(value, style) {
+  const text = String(value || "").replace(/\r\n?/g, "\n");
+  const lines = text.split("\n");
+  const parts = [];
+  let last = 0;
+  const blocks = markdown.parse(text, {}).filter(token => token.level === 0 && token.map);
+  const appendPart = (start, end, part) => {
+    if (start > last) parts.push(...chatMessageSegments(lines.slice(last,start).join("\n"), style).filter(item=>item.text.trim()));
+    parts.push(part);
+    last = end;
+  };
+  for (const block of blocks) {
+    const [start, end] = block.map;
+    const kind = block.info?.trim().toLowerCase();
+    if (block.type === "fence" && ["svg", "html-work"].includes(kind)) {
+      const closing = lines[end - 1]?.trim();
+      if (closing !== block.markup) continue;
+      appendPart(start, end, {type:"visual-work", kind, source:block.content, text:lines.slice(start,end).join("\n")});
+    } else if (block.type === "paragraph_open") {
+      for (let line = start; line < end; line++) {
+        const match = /^\s*\[\[image:([a-f0-9]{32})\]\]\s*$/.exec(lines[line]);
+        if (match) appendPart(line, line + 1, {type:"image-work", id:match[1], text:lines[line]});
+      }
+    }
+  }
+  if (last < lines.length) parts.push(...chatMessageSegments(lines.slice(last).join("\n"), style).filter(item=>item.text.trim()));
+  return parts.length ? parts : chatMessageSegments(text, style);
+}
+export function suppressStreamingWorks(text) {
+  return String(text).replace(/\[\[image:[a-f0-9]{32}\]\]/gi, "图片生成中…").replace(/^ {0,3}(?:`{3,}|~{3,})(?:svg|html-work)[ \t]*\n[\s\S]*$/im, "作品创作中…");
+}
+
+export function renderVisualWork(target, segment) {
+  const source = segment.source;
+  if (source.length > 200000) throw new Error("作品源码过大");
+  if (segment.kind === "svg") {
+    const documentSVG = new DOMParser().parseFromString(source, "image/svg+xml");
+    if (documentSVG.querySelector("parsererror") || documentSVG.documentElement.localName !== "svg" ||
+        /<!DOCTYPE|<!ENTITY/i.test(source)) throw new Error("SVG 格式无效");
+    const forbidden = new Set(["script","foreignobject","iframe","object","embed","image","a","audio","video","style"]);
+    for (const node of documentSVG.querySelectorAll("*")) {
+      if (node.namespaceURI !== "http://www.w3.org/2000/svg" || forbidden.has(node.localName.toLowerCase())) throw new Error("SVG 包含不允许的元素");
+      for (const attr of node.attributes) {
+        const key = attr.localName.toLowerCase(), value = attr.value;
+        if (key.startsWith("on") || (key === "href" && !value.startsWith("#")) ||
+            /@import|url\s*\(\s*(?!#)/i.test(value)) throw new Error("SVG 包含外部资源或事件");
+      }
+    }
+    const image = document.createElement("img");
+    image.alt = documentSVG.querySelector("title")?.textContent || "SVG 作品";
+    image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(documentSVG));
+    target.append(image);
+  } else {
+    const iframe = document.createElement("iframe");
+    iframe.title = "互动作品";
+    iframe.setAttribute("sandbox", "allow-scripts");
+    iframe.referrerPolicy = "no-referrer";
+    iframe.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'");
+    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'";
+    const bootstrap = '<script>for(const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","WebTransport"]){try{Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false})}catch{}};addEventListener("DOMContentLoaded",()=>{const report=()=>parent.postMessage({homeVisualHeight:Math.max(document.body.scrollHeight,document.body.offsetHeight)},"*");new ResizeObserver(report).observe(document.body);report()})<\/script>';
+    const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-x:hidden}*{box-sizing:border-box}</style>' + bootstrap + source;
+    const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
+    iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
+    iframe.src = url;
+    target.append(iframe);
+  }
+}
+
+if (typeof window !== "undefined") window.addEventListener("message", event => {
+  if (event.origin !== "null" || !Number.isFinite(event.data?.homeVisualHeight)) return;
+  for (const frame of document.querySelectorAll(".chat-visual-work iframe")) {
+    if (frame.contentWindow === event.source) {
+      frame.style.height = Math.min(900, Math.max(80, Math.ceil(event.data.homeVisualHeight))) + "px";
+      break;
+    }
+  }
+});

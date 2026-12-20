@@ -3777,3 +3777,14 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .capability-input-block[data-region="stable"] { border-left-color:#bdcdbf; background:#edf1e9; }
 .capability-input-block:nth-of-type(3n) { background:#f4ece8; }
 .capability-input-block .capability-card-body { border:0; padding-top:0; }
+.chat-visual-image { width: min(50%, 180px); max-width:100%; color:var(--home-muted); font-size:.8rem; }
+.chat-visual-image .chat-image { height:auto; border-radius:10px; background:transparent; }
+.chat-visual-image .chat-image img { height:auto; object-fit:contain; }
+.chat-visual-work { max-width:100%; min-width:0; overflow:hidden; }
+.chat-visual-work img { display:block; max-width:100%; height:auto; }
+.chat-visual-work iframe { display:block; width:min(100%, 440px); height:340px; border:0; background:transparent; }
+.chat-visual-status { font-size:.8rem; color:var(--home-muted); }
+.visual-image-menu { width:min(260px, 85vw); gap:10px; padding:14px; border-radius:16px; }
+.visual-image-menu[open] { display:grid; }
+.visual-image-menu a { text-align:center; color:var(--home-ink); padding:10px; }
+.chat-visual-work:has(iframe) { width:min(100%, 440px); }

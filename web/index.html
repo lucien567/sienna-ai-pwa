@@ -2,18 +2,19 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="674915971138383960">
+  <meta name="sienna-frontend" content="2073734377415429555">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=674915971138383960">
+  <link rel="manifest" href="manifest.webmanifest?v=2073734377415429555">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=674915971138383960">
-  <script src="workroom-navigation.js?v=674915971138383960"></script>
-  <link rel="stylesheet" href="app.css?v=674915971138383960">
+  <link rel="stylesheet" href="workroom-navigation.css?v=2073734377415429555">
+  <script src="workroom-navigation.js?v=2073734377415429555"></script>
+  <link rel="stylesheet" href="app.css?v=2073734377415429555">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -218,8 +219,28 @@
           <h2>连接与服务</h2>
           <nav class="connection-service-links" aria-label="连接与服务分类">
             <button type="button" data-cp="tiny" data-settings-target="model"><span class="connection-service-icon" aria-hidden="true">◎</span><span><strong>模型管理</strong><small>对话、向量和重排模型</small></span><span aria-hidden="true">›</span></button>
+            <button type="button" data-cp="tiny" data-settings-target="imagen"><span class="connection-service-icon" aria-hidden="true">◇</span><span><strong>图像生成</strong><small>生图与修图 API</small></span><span aria-hidden="true">›</span></button>
             <button type="button" data-cp="tiny" data-settings-target="voice"><span class="connection-service-icon" aria-hidden="true">♫</span><span><strong>语音服务</strong><small>服务接入、音色、主动语音、情绪表现</small></span><span aria-hidden="true">›</span></button>
           </nav>
+        </section>
+        <section class="settings-section hidden" data-settings-category="imagen">
+          <h2>图像生成</h2>
+          <p class="muted">选择默认服务，生成与修图使用独立的图像 API。</p>
+          <select id="imagenProfiles"></select>
+          <div class="capability-actions"><button id="imagenUse" type="button">设为默认</button><button id="imagenNew" type="button">新增配置</button><button id="imagenDisable" type="button">停用</button><button id="imagenDelete" type="button">删除</button></div>
+          <form id="imagenForm">
+            <label>名称<input name="label" required></label>
+            <label>生成接口<input name="url" type="url" required placeholder="https://…/v1/images/generations"></label>
+            <label>修图接口<input name="edit_url" type="url" placeholder="https://…/v1/images/edits"></label>
+            <label>API Key<input name="key" type="password" autocomplete="new-password" placeholder="留空保留已保存密钥"></label>
+            <label>模型 ID<input name="model" required></label>
+            <label>生成尺寸（按上游支持填写）<input name="size" value="1024x1024"></label>
+            <label>宽高比<input name="aspect_ratio" value="auto"></label>
+            <label>分辨率<input name="resolution" value="auto"></label>
+            <label>质量<input name="quality" value="auto"></label>
+            <button type="submit">保存并设为默认</button>
+          </form>
+          <p id="imagenStatus" role="status" class="muted"></p>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
           <div class="voice-service-card">
@@ -1069,8 +1090,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=674915971138383960" defer></script>
-  <script src="caramel-home.js?v=674915971138383960" defer></script>
-  <script type="module" src="app.js?v=674915971138383960"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=2073734377415429555" defer></script>
+  <script src="caramel-home.js?v=2073734377415429555" defer></script>
+  <script type="module" src="app.js?v=2073734377415429555"></script>
 </body>
 </html>

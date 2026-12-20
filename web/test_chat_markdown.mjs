@@ -94,3 +94,33 @@ test("inline kaomoji with spaces and combining marks coexist with standard Markd
   }
   assert.equal(chatMarkdownHtml("(*真的 强调*)"), "<p>(<em>真的 强调</em>)</p>\n");
 });
+
+test("completed works preserve expression order while ordinary HTML stays inert", async () => {
+  const {visualSegments, suppressStreamingWorks} = await import("./chat-markdown.js");
+  const fence = String.fromCharCode(96).repeat(3);
+  const source = "before\n\n" + fence + "svg\n<svg/>\n" + fence + "\n\nafter\n\n" + fence + "html-work\n<button>Play</button>\n" + fence;
+  assert.deepEqual(visualSegments(source).map(item => item.type), ["paragraph","visual-work","paragraph","visual-work"]);
+  assert.doesNotMatch(suppressStreamingWorks(source), /<svg/);
+  assert.match(chatMarkdownHtml("<button>Play</button>"), /&lt;button/);
+});
+
+test("interactive works get an opaque sandbox and network-denying CSP", async () => {
+  const {renderVisualWork} = await import("./chat-markdown.js");
+  const saved = globalThis.document;
+  const attributes = {};
+  const iframe = {setAttribute:(key,value)=>attributes[key]=value, addEventListener(){}};
+  globalThis.document = {createElement(tag){assert.equal(tag,"iframe"); return iframe;}};
+  try {
+    renderVisualWork({append(node){assert.equal(node,iframe);}}, {kind:"html-work",source:"<button>Play</button>"});
+    assert.equal(attributes.sandbox,"allow-scripts");
+    const response = await fetch(iframe.src);
+    const html = await response.text();
+    assert.match(html, /default-src 'none'/);
+    assert.match(html, /connect-src 'none'/);
+    assert.match(html, /form-action 'none'/);
+    assert.match(html, /<button>Play<\/button>/);
+    URL.revokeObjectURL(iframe.src);
+  } finally {
+    globalThis.document = saved;
+  }
+});

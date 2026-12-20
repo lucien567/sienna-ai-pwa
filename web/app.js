@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "674915971138383960";
-import { createSummaryUi } from "./summary-ui.js?v=674915971138383960";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=674915971138383960";
-import { renderMarkdown } from "./markdown.js?v=674915971138383960";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=674915971138383960";
-import { createReadingRoom } from "./reading.js?v=674915971138383960";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=674915971138383960";
-import { createVoiceSettings } from "./voice-settings.js?v=674915971138383960";
-import { installSelectSheet } from "./select-sheet.js?v=674915971138383960";
+const FRONTEND_BUILD = "2073734377415429555";
+import { createSummaryUi } from "./summary-ui.js?v=2073734377415429555";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2073734377415429555";
+import { renderMarkdown } from "./markdown.js?v=2073734377415429555";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=2073734377415429555";
+import { createReadingRoom } from "./reading.js?v=2073734377415429555";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2073734377415429555";
+import { createVoiceSettings } from "./voice-settings.js?v=2073734377415429555";
+import { installSelectSheet } from "./select-sheet.js?v=2073734377415429555";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=674915971138383960";
+import { createMindUI } from "./mind-ui.js?v=2073734377415429555";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2818,6 +2818,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   capabilities: "能力中心",
+  imagen: "图像生成",
   "capability-input": "模型输入结构",
   model: "模型管理",
   memory: "记忆与摘要",
@@ -3283,6 +3284,7 @@ function showSettingsCategory(category = "") {
   if (category === "capabilities" && !capabilityData) loadCapabilityCenter();
   if (category === "capability-input") renderCapabilityInput();
   if (category === "voice") voiceSettings.load();
+  if (category === "imagen") loadImageProfiles();
   if (category === "advanced") {
     loadUsageSettings();
     loadBackgroundModelCalls();
@@ -3294,7 +3296,7 @@ function showSettingsCategory(category = "") {
   if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
-  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
+  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice","imagen"].includes(previous)) ? "back" : "forward";
   const update = () => {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
@@ -3303,7 +3305,7 @@ function showSettingsCategory(category = "") {
         || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice", "imagen"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
     view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
   if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
@@ -5299,6 +5301,48 @@ async function loadCatchupStatus(action = "") {
 for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["catchupRefresh", ""]]) {
   document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
+
+const imageForm = document.querySelector("#imagenForm");
+const imageProfiles = document.querySelector("#imagenProfiles");
+let imageConfigData = {items: [], active: ""};
+function fillImageProfile(id) {
+  const item = imageConfigData.items.find(profile => profile.id === id);
+  for (const key of ["label", "url", "edit_url", "model", "size", "quality", "aspect_ratio", "resolution"]) {
+    imageForm.elements[key].value = item?.[key] ?? ({size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
+  }
+  imageForm.elements.key.value = "";
+}
+async function imageConfigRequest(path = "", method = "GET", body) {
+  const response = await fetch(API + "/app/imagen/config" + path, {
+    method, headers: {...auth(), "Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || result.detail || "配置操作失败");
+  imageConfigData = result;
+  imageProfiles.replaceChildren(new Option("新增配置", ""), ...result.items.map(item => new Option(item.label + (item.id === result.active ? " · 默认" : ""), item.id)));
+  imageProfiles.value = result.active;
+  fillImageProfile(result.active);
+}
+async function loadImageProfiles() {
+  try { await imageConfigRequest(); }
+  catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+}
+async function updateImageProfile(path, method, body) {
+  try {
+    await imageConfigRequest(path, method, body);
+    document.querySelector("#imagenStatus").textContent = "已保存";
+    capabilityData = null;
+  } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+}
+imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
+document.querySelector("#imagenNew").onclick = () => { imageProfiles.value = ""; fillImageProfile(""); };
+document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
+document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
+document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
+imageForm.addEventListener("submit", event => {
+  event.preventDefault();
+  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value});
+});
 const capabilityCenter = document.querySelector("#capabilityCenter");
 let capabilityData = null;
 let capabilityTab = "capabilities";
@@ -5542,6 +5586,7 @@ document.querySelector("#capabilityRefresh").addEventListener("click", loadCapab
 const capabilityToolSummary = {
   home_list_core_memories: "查看核心记忆及当前版本", home_read_core_memory_history: "追溯核心记忆修订历史",
   home_write_core_memory: "新增或修订核心记忆", home_read_skill: "按需查阅技能说明", home_execute_capability: "执行已登记的扩展操作",
+  "image.describe": "保存已有图片描述", "visual.list": "查看图片及作品引用", "image.generate": "提交文生图任务", "image.edit": "提交参考图修图任务", "image.status": "查询生图状态", "image.read": "按需看历史图", "work.read": "读取作品源码",
   "memory.search": "按关键词检索普通记忆", "memory.read": "按编号阅读普通记忆",
   workroom_file: "读取或写入项目文件", workroom_command: "经审批执行项目命令",
 };
@@ -5549,7 +5594,7 @@ const capabilityToolGroups = [["chat", "聊天工具", "核心记忆与两个精
 const capabilitySkillGroups = [["memory", "记忆与认知", ""], ["expression", "交流与表达", ""], ["mind", "情绪与自主性", ""], ["reading", "共读", ""], ["other", "其他能力", ""]];
 function capabilitySkillGroup(id) {
   if (["core_memory", "memory_lookup", "memory_tags", "breath", "summary", "organizer", "dreams", "memory_transfer"].includes(id)) return "memory";
-  if (["chat_format", "voice", "conversation", "personalization"].includes(id)) return "expression";
+  if (["chat_format", "voice", "conversation", "personalization", "visual_works", "image_generation", "image_read"].includes(id)) return "expression";
   if (["thoughts", "drives", "inside", "actions", "action_hooks"].includes(id)) return "mind";
   return id.startsWith("reading") ? "reading" : "other";
 }
@@ -6650,20 +6695,87 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : chatMessageSegments(message.text, chatBubbleStyle);
+    : visualSegments(message.text, chatBubbleStyle);
+  const displayedImages = new Set();
+  const jobs = message.meta?.presentation?.visual_jobs || [];
   const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
-    if (isBridge) renderMarkdown(bubble, segment.text);
+    if (segment.type === "visual-work" && !isHuman && !isBridge) {
+      bubble.className = "chat-visual-work";
+      bubble.replaceChildren();
+      try { renderVisualWork(bubble, segment); }
+      catch (error) { bubble.textContent = error.message; }
+    } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
+      bubble.className = "chat-visual-image";
+      bubble.replaceChildren();
+      const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
+      if (attachment) {
+        appendAttachment(bubble, attachment, attachment.url);
+        displayedImages.add(attachment.url);
+      } else {
+        bubble.textContent = jobs.find(job => job.id === segment.id).status === "failed" ? "图片生成失败" : "图片生成中…";
+      }
+    } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
-  appendImageGallery(bubbles, message.meta?.attachments || []);
+  const remaining = (message.meta?.attachments || []).filter(item => !displayedImages.has(item.url));
+  for (const item of remaining.filter(item => item.kind === "image")) {
+    const bubble = document.createElement("div");
+    bubble.className = "chat-visual-image";
+    appendAttachment(bubble, item, item.url);
+    bubbles.push(bubble);
+  }
+  appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
+  for (const job of jobs) {
+    if (job.status === "succeeded" || segments.some(segment => segment.id === job.id)) continue;
+    const badge = document.createElement("div");
+    badge.className = "chat-visual-status";
+    badge.textContent = job.status === "failed" ? "图片生成失败" : "图片生成中…";
+    bubbles.push(badge);
+  }
+  for (const bubble of bubbles) {
+    for (const button of bubble.querySelectorAll(".chat-image")) {
+      const image = button.querySelector("img");
+      const items = message.meta?.attachments || [];
+      const index = items.findIndex(item => image.src.endsWith(item.url) || image.src.endsWith(item.url + "/thumbnail"));
+      if (index < 0) continue;
+      button.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        const dialog = document.createElement("dialog");
+        dialog.className = "settings-section visual-image-menu";
+        const item = items[index];
+        const save = document.createElement("a");
+        save.href = item.url;
+        save.download = item.name || "image";
+        save.textContent = "保存图片";
+        dialog.append(save);
+        for (const [label, prefix] of [["引用图片", "图片"], ["继续修图", "请修改图片"]]) {
+          const action = document.createElement("button");
+          action.type = "button";
+          action.textContent = label;
+          action.onclick = () => {
+            input.value += (input.value ? "\n" : "") + prefix + " " + message.id + ":" + (index + 1) + " ";
+            resizeComposer(); dialog.close(); input.focus();
+          };
+          dialog.append(action);
+        }
+        const close = document.createElement("button");
+        close.textContent = "取消";
+        close.onclick = () => dialog.close();
+        dialog.append(close);
+        dialog.addEventListener("close", () => dialog.remove(), {once:true});
+        document.body.append(dialog);
+        showSurfaceDialog(dialog, button);
+      });
+    }
+  }
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
@@ -6762,7 +6874,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai" && !isAutonomous) hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)) hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);
@@ -6858,7 +6970,7 @@ const liveMarkdownSource = new WeakMap();
 
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
-  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const parts = chatMessageSegments(suppressStreamingWorks(preview.dataset.text || ""), chatBubbleStyle);
   const content = preview.querySelector(".message-content");
   while (content.children.length < parts.length) {
     const bubble = document.createElement("div");
@@ -6905,6 +7017,10 @@ function connectStream() {
     render(message);
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
+  stream.addEventListener("visual_job", event => {
+    const job = JSON.parse(event.data);
+    status.textContent = job.status === "failed" ? "图片生成失败" : job.status === "succeeded" ? "图片已生成" : "图片生成中…";
+  });
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
@@ -7321,74 +7437,18 @@ function showUploadFeedback(text, filesToSend) {
 
 const completedImageUploads = new WeakMap();
 
-function isAnimatedImage(data, type) {
-  const bytes = new Uint8Array(data);
-  const view = new DataView(data);
-  const word = offset => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (type === "image/png") {
-    if (bytes.length < 8 || word(0) !== "\x89PNG" || word(4) !== "\r\n\x1a\n") return true;
-    for (let offset = 8; offset + 12 <= bytes.length;) {
-      const size = view.getUint32(offset);
-      if (size > bytes.length - offset - 12) return true;
-      const chunk = word(offset + 4);
-      if (chunk === "acTL") return true;
-      if (chunk === "IDAT") return false;
-      offset += size + 12;
-    }
-    return true;
-  }
-  if (type === "image/webp") {
-    if (bytes.length < 12 || word(0) !== "RIFF" || word(8) !== "WEBP" || view.getUint32(4, true) + 8 !== bytes.length) return true;
-    for (let offset = 12; offset + 8 <= bytes.length;) {
-      const size = view.getUint32(offset + 4, true);
-      if (size > bytes.length - offset - 8) return true;
-      const chunk = word(offset);
-      if (chunk === "ANIM" || (chunk === "VP8X" && size >= 1 && (bytes[offset + 8] & 2))) return true;
-      offset += 8 + size + (size % 2);
-    }
-    return false;
-  }
-  return false;
-}
-
-async function preparePhoto(file) {
-  const type = imageType(file);
-  if (!["image/jpeg", "image/png", "image/webp"].includes(type) || typeof createImageBitmap !== "function") return file;
-  let image;
-  try {
-    if (type !== "image/jpeg" && isAnimatedImage(await file.arrayBuffer(), type)) return file;
-    image = await createImageBitmap(file);
-    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-    const outputType = type === "image/png" ? "image/webp" : type;
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.65));
-    if (blob && blob.type === outputType && blob.size < file.size) return blob;
-  } catch {
-    // Keep the original if the browser cannot compress this photo.
-  } finally {
-    image?.close();
-  }
-  return file;
-}
-
 async function upload(file) {
   const cached = completedImageUploads.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
-  let prepared;
   try {
-    prepared = await preparePhoto(file);
-    data = await prepared.arrayBuffer();
+    data = await file.arrayBuffer();
   } catch {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
-  const type = prepared === file ? imageType(file) : prepared.type;
-  const name = prepared !== file && type === "image/webp" && imageType(file) === "image/png"
-    ? file.name.replace(/\.[^.]+$/, "") + ".webp" : file.name;
+  const type = imageType(file);
+  const name = file.name;
   if (type) {
     const bytes = new Uint8Array(data);
     const id = crypto.randomUUID().replaceAll("-", "");
@@ -8024,7 +8084,7 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   navigationBack(()=>{
     if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
     else if(activeSettingsCategory==="capability-input")showSettingsCategory("capabilities");
-    else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
+    else if(activeSettingsCategory)showSettingsCategory(["model","voice","imagen"].includes(activeSettingsCategory)?"connections":"");
     else go(settingsReturnView||"home");
   });
 });

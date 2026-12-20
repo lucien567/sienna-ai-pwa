@@ -22,6 +22,7 @@ from server import history_search
 
 from server.reading import _search_terms, _term_score
 from server.reply_headers import dialogue_text
+from server.visual_works import project_works
 from server.message_sources import is_user_originated_sender
 
 
@@ -274,6 +275,7 @@ class SpaceContinuity:
     def _message_source(self, row: dict[str, object], source: dict[str, object] | None = None, *,
                         history_terms: list[str] | None = None) -> dict[str, object] | None:
         text = self.visible_text(row) if history_terms is None else history_search.visible_text(row)
+        text = project_works(text, row.get("id"))
         if not text or text == "[SKIP]":
             return None
         conversation_id = str(row["conversation_id"])

@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
+from server.visual_works import project_works
 from server.model_calls import model_timeout
 from server.message_sources import is_user_originated_sender
 from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_settings
@@ -77,7 +78,7 @@ def estimate_text_tokens(text: str) -> int:
 
 
 def _message_tokens(item: dict[str, object]) -> int:
-    return estimate_text_tokens(str(item.get("text") or "")) + _MESSAGE_OVERHEAD
+    return estimate_text_tokens(project_works(str(item.get("text") or ""), item.get("id"))) + _MESSAGE_OVERHEAD
 
 
 def _messages_tokens(items: list[dict[str, object]]) -> int:

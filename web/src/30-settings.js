@@ -28,6 +28,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   capabilities: "能力中心",
+  imagen: "图像生成",
   "capability-input": "模型输入结构",
   model: "模型管理",
   memory: "记忆与摘要",
@@ -493,6 +494,7 @@ function showSettingsCategory(category = "") {
   if (category === "capabilities" && !capabilityData) loadCapabilityCenter();
   if (category === "capability-input") renderCapabilityInput();
   if (category === "voice") voiceSettings.load();
+  if (category === "imagen") loadImageProfiles();
   if (category === "advanced") {
     loadUsageSettings();
     loadBackgroundModelCalls();
@@ -504,7 +506,7 @@ function showSettingsCategory(category = "") {
   if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
-  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
+  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice","imagen"].includes(previous)) ? "back" : "forward";
   const update = () => {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
@@ -513,7 +515,7 @@ function showSettingsCategory(category = "") {
         || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice", "imagen"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
     view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
   if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
@@ -2509,3 +2511,45 @@ async function loadCatchupStatus(action = "") {
 for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["catchupRefresh", ""]]) {
   document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
+
+const imageForm = document.querySelector("#imagenForm");
+const imageProfiles = document.querySelector("#imagenProfiles");
+let imageConfigData = {items: [], active: ""};
+function fillImageProfile(id) {
+  const item = imageConfigData.items.find(profile => profile.id === id);
+  for (const key of ["label", "url", "edit_url", "model", "size", "quality", "aspect_ratio", "resolution"]) {
+    imageForm.elements[key].value = item?.[key] ?? ({size:"1024x1024",quality:"auto",aspect_ratio:"auto",resolution:"auto"}[key] || "");
+  }
+  imageForm.elements.key.value = "";
+}
+async function imageConfigRequest(path = "", method = "GET", body) {
+  const response = await fetch(API + "/app/imagen/config" + path, {
+    method, headers: {...auth(), "Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || result.detail || "配置操作失败");
+  imageConfigData = result;
+  imageProfiles.replaceChildren(new Option("新增配置", ""), ...result.items.map(item => new Option(item.label + (item.id === result.active ? " · 默认" : ""), item.id)));
+  imageProfiles.value = result.active;
+  fillImageProfile(result.active);
+}
+async function loadImageProfiles() {
+  try { await imageConfigRequest(); }
+  catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+}
+async function updateImageProfile(path, method, body) {
+  try {
+    await imageConfigRequest(path, method, body);
+    document.querySelector("#imagenStatus").textContent = "已保存";
+    capabilityData = null;
+  } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+}
+imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
+document.querySelector("#imagenNew").onclick = () => { imageProfiles.value = ""; fillImageProfile(""); };
+document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
+document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
+document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
+imageForm.addEventListener("submit", event => {
+  event.preventDefault();
+  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value});
+});

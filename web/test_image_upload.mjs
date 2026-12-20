@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 const source = readFileSync(new URL("./src/70-uploads-and-push.js", import.meta.url), "utf8");
-const uploadCode = source.slice(source.indexOf("function isAnimatedImage(data, type)"), source.indexOf("function urlBase64ToUint8Array"));
+const uploadCode = source.slice(source.indexOf("async function upload(file)"), source.indexOf("function urlBase64ToUint8Array"));
 const selectionCode = [
   source.slice(source.indexOf("function imageType(file)"), source.indexOf("function showSelectedFiles")),
   source.slice(source.indexOf("async function selectAttachments"), source.indexOf("function drawImageCrop")),
@@ -72,34 +72,23 @@ test("uploads a stable copy of the selected image bytes", async () => {
   assert.equal((await upload(file)).name, "photo.jpg");
 });
 
-test("compresses a large JPEG before uploading it", async () => {
-  let closed = false;
-  const compressed = new Uint8Array([4, 5, 6]).buffer;
-  const canvas = {
-    getContext: () => ({ drawImage: () => {} }),
-    toBlob: (callback, type, quality) => {
-      assert.equal(type, "image/jpeg");
-      assert.equal(quality, 0.65);
-      assert.equal(canvas.width, 1280);
-      assert.equal(canvas.height, 960);
-      callback({ type, size: 3, arrayBuffer: async () => compressed });
-    },
-  };
+test("preserves large JPEG bytes for later edits", async () => {
+  const bytes = new Uint8Array(400000);
+  bytes[0] = 255;
+  const chunks = [];
   const upload = makeUpload(async (_url, options) => {
     const body = JSON.parse(options.body);
-    assert.equal(body.total, 3);
-    assert.equal(body.data, "BAUG");
+    assert.equal(body.total, bytes.length);
     assert.equal(body.type, "image/jpeg");
-    return { ok: true, json: async () => ({ url: "/relay/uploads/test.jpg" }) };
-  }, undefined, {
-    createImageBitmap: async () => ({ width: 4000, height: 3000, close: () => { closed = true; } }),
-    document: { createElement: () => canvas },
-  });
-  await upload({ name: "photo.jpg", type: "image/jpeg", size: 4000000, arrayBuffer: async () => assert.fail("original should not be uploaded") });
-  assert.equal(closed, true);
+    chunks.push(Buffer.from(body.data, "base64"));
+    const received = body.offset + chunks.at(-1).length;
+    return {ok:true, json:async()=>received === bytes.length ? {url:"/relay/uploads/test.jpg"} : {received}};
+  }, undefined, {createImageBitmap: async()=>assert.fail("upload must keep original")});
+  await upload({name:"photo.jpg",type:"image/jpeg",size:bytes.length,arrayBuffer:async()=>bytes.buffer});
+  assert.deepEqual(Buffer.concat(chunks), Buffer.from(bytes));
 });
 
-test("uploads original JPEG if compression fails", async () => {
+test("uploads original JPEG in chunks", async () => {
   const bytes = new Uint8Array(300000);
   let received = 0;
   const upload = makeUpload(async (_url, options) => {
@@ -111,7 +100,7 @@ test("uploads original JPEG if compression fails", async () => {
   assert.equal(received, bytes.length);
 });
 
-test("compresses a static PNG to WebP with matching metadata", async () => {
+test("preserves a static PNG with matching metadata", async () => {
   const bytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 0, 73, 68, 65, 84, 0, 0, 0, 0]);
   const compressed = new Uint8Array([7, 8, 9]).buffer;
   const canvas = {
@@ -120,9 +109,9 @@ test("compresses a static PNG to WebP with matching metadata", async () => {
   };
   const upload = makeUpload(async (_url, options) => {
     const body = JSON.parse(options.body);
-    assert.equal(body.type, "image/webp");
-    assert.equal(body.name, "image.webp");
-    assert.equal(body.data, "BwgJ");
+    assert.equal(body.type, "image/png");
+    assert.equal(body.name, "image.png");
+    assert.equal(body.data, Buffer.from(bytes).toString("base64"));
     return { ok: true, json: async () => ({ url: "/relay/uploads/test.png" }) };
   }, undefined, {
     createImageBitmap: async () => ({ width: 1600, height: 1200, close: () => {} }),
@@ -149,7 +138,7 @@ test("preserves animated PNG, WebP, and GIF", async () => {
   }
 });
 
-test("compresses static WebP and keeps WebP metadata", async () => {
+test("preserves static WebP and keeps WebP metadata", async () => {
   const bytes = new Uint8Array([82, 73, 70, 70, 14, 0, 0, 0, 87, 69, 66, 80, 86, 80, 56, 88, 1, 0, 0, 0, 0, 0]);
   const canvas = {
     getContext: () => ({ drawImage: () => {} }),
@@ -159,7 +148,7 @@ test("compresses static WebP and keeps WebP metadata", async () => {
     const body = JSON.parse(options.body);
     assert.equal(body.type, "image/webp");
     assert.equal(body.name, "photo.webp");
-    assert.equal(body.data, "BAU=");
+    assert.equal(body.data, Buffer.from(bytes).toString("base64"));
     return { ok: true, json: async () => ({ url: "/relay/uploads/test.webp" }) };
   }, undefined, {
     createImageBitmap: async () => ({ width: 1600, height: 1200, close: () => {} }),

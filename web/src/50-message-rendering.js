@@ -430,20 +430,87 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : chatMessageSegments(message.text, chatBubbleStyle);
+    : visualSegments(message.text, chatBubbleStyle);
+  const displayedImages = new Set();
+  const jobs = message.meta?.presentation?.visual_jobs || [];
   const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
-    if (isBridge) renderMarkdown(bubble, segment.text);
+    if (segment.type === "visual-work" && !isHuman && !isBridge) {
+      bubble.className = "chat-visual-work";
+      bubble.replaceChildren();
+      try { renderVisualWork(bubble, segment); }
+      catch (error) { bubble.textContent = error.message; }
+    } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
+      bubble.className = "chat-visual-image";
+      bubble.replaceChildren();
+      const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
+      if (attachment) {
+        appendAttachment(bubble, attachment, attachment.url);
+        displayedImages.add(attachment.url);
+      } else {
+        bubble.textContent = jobs.find(job => job.id === segment.id).status === "failed" ? "图片生成失败" : "图片生成中…";
+      }
+    } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
-  appendImageGallery(bubbles, message.meta?.attachments || []);
+  const remaining = (message.meta?.attachments || []).filter(item => !displayedImages.has(item.url));
+  for (const item of remaining.filter(item => item.kind === "image")) {
+    const bubble = document.createElement("div");
+    bubble.className = "chat-visual-image";
+    appendAttachment(bubble, item, item.url);
+    bubbles.push(bubble);
+  }
+  appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
+  for (const job of jobs) {
+    if (job.status === "succeeded" || segments.some(segment => segment.id === job.id)) continue;
+    const badge = document.createElement("div");
+    badge.className = "chat-visual-status";
+    badge.textContent = job.status === "failed" ? "图片生成失败" : "图片生成中…";
+    bubbles.push(badge);
+  }
+  for (const bubble of bubbles) {
+    for (const button of bubble.querySelectorAll(".chat-image")) {
+      const image = button.querySelector("img");
+      const items = message.meta?.attachments || [];
+      const index = items.findIndex(item => image.src.endsWith(item.url) || image.src.endsWith(item.url + "/thumbnail"));
+      if (index < 0) continue;
+      button.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        const dialog = document.createElement("dialog");
+        dialog.className = "settings-section visual-image-menu";
+        const item = items[index];
+        const save = document.createElement("a");
+        save.href = item.url;
+        save.download = item.name || "image";
+        save.textContent = "保存图片";
+        dialog.append(save);
+        for (const [label, prefix] of [["引用图片", "图片"], ["继续修图", "请修改图片"]]) {
+          const action = document.createElement("button");
+          action.type = "button";
+          action.textContent = label;
+          action.onclick = () => {
+            input.value += (input.value ? "\n" : "") + prefix + " " + message.id + ":" + (index + 1) + " ";
+            resizeComposer(); dialog.close(); input.focus();
+          };
+          dialog.append(action);
+        }
+        const close = document.createElement("button");
+        close.textContent = "取消";
+        close.onclick = () => dialog.close();
+        dialog.append(close);
+        dialog.addEventListener("close", () => dialog.remove(), {once:true});
+        document.body.append(dialog);
+        showSurfaceDialog(dialog, button);
+      });
+    }
+  }
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
@@ -542,7 +609,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai" && !isAutonomous) hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)) hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);

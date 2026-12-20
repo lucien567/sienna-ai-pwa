@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, Request, build_opener, urlopen
 
 from server.processes import probe_local_cli
+from server.visual_works import VisualRead, project_works
 from server.capabilities import CapabilityError, call_chat_tool, chat_tools, protocol_directory, tool_error, tool_instructions
 from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
@@ -142,7 +143,7 @@ async def request_json(
 
 
 _CHAT_FORMAT_NOTE = (
-    "聊天支持 Markdown，可按表达需要使用。扩展语法：:mark[高亮]、:underline[下划线]、"
+    "聊天支持 Markdown，可按表达需要使用。完整 svg 或 html-work 代码块可展示视觉作品；html-work 包含 HTML、CSS、JS，可在隔离环境互动。扩展语法：:mark[高亮]、:underline[下划线]、"
     ":color(red)[颜色]（red、blue、green、purple）、:size(large)[字号]（small、large）。"
     ":center[居中] 和 :right[右对齐] 各自独占一行。普通文字可用空行分成气泡，"
     "富文本结构之间可留两个空白行（三个连续换行符）另起气泡。"
@@ -305,6 +306,9 @@ def _content(text: str, attachments: object, provider: str) -> str | list[dict[s
             })
         else:
             blocks.append({"type": "image", "source": source})
+    references = [item.get("visual_reference") for item in images]
+    if any(references):
+        text += "\n图片输入顺序：" + "、".join(ref or "当前消息附件" for ref in references)
     blocks.append({"type": "text", "text": text})
     return blocks
 
@@ -322,7 +326,7 @@ def _history(messages: object) -> list[dict[str, object]]:
         meta = item.get("meta") if isinstance(item.get("meta"), dict) else {}
         result.append({
             "role": role,
-            "content": str(item["text"]),
+            "content": project_works(str(item["text"]), item.get("id")),
             "sender_id": str(meta.get("sender_id") or ""),
             "attachments": (item.get("attachments") or []) if role == "user" else [],
         })
@@ -1282,6 +1286,7 @@ class LocalExecutor:
         on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
         observe_request=None,
         has_cache_breakpoints: bool = False,
+        vision_remaining: int = 0,
     ) -> dict[str, object] | None:
         """Offer the stable Home tool catalog through the existing function-call loop."""
         local_catalog = (
@@ -1399,6 +1404,16 @@ class LocalExecutor:
                     except Exception as error:
                         answer = tool_error(error)
                         failed = True
+                    if isinstance(answer, VisualRead):
+                        if vision_remaining <= 0:
+                            answer = tool_error(CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉"))
+                            failed = True
+                        else:
+                            try:
+                                answer = [{"type": "text", "text": answer.text}, {"type": "image", "source": _image_source(answer.attachment)}]
+                                vision_remaining -= 1
+                            except ProviderError as error:
+                                answer, failed = tool_error(error), True
                     results.append({
                         "type": "tool_result", "tool_use_id": str(call.get("id") or ""),
                         "content": answer if name in local_tools else answer[:10000],
@@ -1410,6 +1425,7 @@ class LocalExecutor:
                     "role": "assistant", "content": message.get("content"),
                     "tool_calls": calls,
                 })
+                visual_results = []
                 for call in calls:
                     fn = call.get("function") if isinstance(call, dict) else None
                     fn = fn if isinstance(fn, dict) else {}
@@ -1421,10 +1437,22 @@ class LocalExecutor:
                         answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
                     except Exception as error:
                         answer = tool_error(error)
+                    if isinstance(answer, VisualRead):
+                        if vision_remaining <= 0:
+                            answer = tool_error(CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉"))
+                        else:
+                            try:
+                                visual_results.extend(_content(answer.text, [answer.attachment], "openai_compatible"))
+                                vision_remaining -= 1
+                                answer = json.dumps({"status": "succeeded", "message": "图片见随后视觉输入"}, ensure_ascii=False)
+                            except ProviderError as error:
+                                answer = tool_error(error)
                     request_body["messages"].append({
                         "role": "tool", "tool_call_id": str(call.get("id") or ""),
                         "content": answer if name in local_tools else answer[:10000],
                     })
+                if visual_results:
+                    request_body["messages"].append({"role": "user", "content": visual_results})
         raise ProviderError("native tool turn budget exceeded")
 
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
@@ -1462,7 +1490,7 @@ class LocalExecutor:
                 current_messages.append({
                     "role": str(current.get("role") or "user"),
                     "content": _content(
-                        provider_message_text(current, compact=True),
+                        provider_message_text(current, compact=True, project=False),
                         job.get("attachments"),
                         provider,
                     ),
@@ -1605,6 +1633,7 @@ class LocalExecutor:
                 current_message_id=job.get("current_message_id"),
                 observe_request=observe_request,
                 has_cache_breakpoints=has_cache_breakpoints,
+                vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,
             )
         except HTTPError as error:
             raise _http_error(error, provider) from error
@@ -1716,6 +1745,9 @@ class LocalExecutor:
             image_blocks.append({"type": "image", "source": _image_source(attachment)})
         input_data = None
         if image_blocks:
+            refs = [item.get("visual_reference") for item in _images(job.get("attachments"))]
+            if any(refs):
+                prompt += "\n图片输入顺序：" + "、".join(ref or "当前消息附件" for ref in refs)
             args.extend(("--input-format", "stream-json"))
             event = {
                 "type": "user",

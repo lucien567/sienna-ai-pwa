@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.visual_works import VisualService, Profile as ImageProfile
 from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
@@ -177,6 +178,37 @@ attachment_store = AttachmentStore(
 )
 avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
+visual_service = VisualService(storage, attachment_store, event_hub)
+space_continuity.visual_service = visual_service
+app.router.add_event_handler("startup", visual_service.recover)
+
+
+@app.get("/relay/app/imagen/config")
+def image_configs():
+    return visual_service.profiles()
+
+
+@app.put("/relay/app/imagen/config")
+def save_image_config(profile: ImageProfile):
+    try:
+        return visual_service.configure(profile=profile)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+@app.post("/relay/app/imagen/config/{profile_id}/use")
+def use_image_config(profile_id: str):
+    try:
+        return visual_service.configure(active="" if profile_id == "disabled" else profile_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+@app.delete("/relay/app/imagen/config/{profile_id}")
+def delete_image_config(profile_id: str):
+    return visual_service.configure(delete=profile_id)
+
+
 local_executor = LocalExecutor(
     storage,
     _DATA_ROOT / "provider-settings.json",
@@ -624,6 +656,8 @@ async def collect_codex_reply(
     if not isinstance(model_input, ModelInput):
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
     prompt = serialize_model_input(model_input)
+    if any(item.get("visual_reference") for item in attachments):
+        prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
     context_items = model_input_context_items(model_input)
     streamed_reply = ""
     completed_reply = ""
@@ -1963,6 +1997,8 @@ async def get_capability_center():
 
     tool_state = "conditional" if any(channels[name] != "unavailable" for name in TOOL_CHANNELS) else "unavailable"
     states = {
+        "image_generation": tool_state if visual_service.profiles()["active"] else "unavailable",
+        "image_read": tool_state,
         "core_memory": tool_state, "memory_lookup": tool_state, "skill_reference": tool_state,
         "chat_format": "conditional", "memory_tags": "conditional", "thoughts": "conditional",
         "drives": "conditional", "inside": "conditional", "reading_actions": "conditional",

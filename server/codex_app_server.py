@@ -335,8 +335,21 @@ async def stream_codex_app_server(
                     except Exception as error:
                         from server.capabilities import tool_error
                         output = tool_error(error)
+                from server.visual_works import VisualRead
+                if isinstance(output, VisualRead):
+                    from server.integrations import _image_source
+                    try:
+                        source = _image_source(output.attachment)
+                        items = [{"type": "inputText", "text": output.text},
+                                 {"type": "inputImage", "imageUrl": f"data:{source['media_type']};base64,{source['data']}"}]
+                    except Exception as error:
+                        from server.capabilities import tool_error
+                        success = False
+                        items = [{"type": "inputText", "text": tool_error(error)}]
+                else:
+                    items = [{"type": "inputText", "text": output}]
                 await _write_json(process.stdin, {"id": message["id"], "result": {
-                    "success": success, "contentItems": [{"type": "inputText", "text": output}],
+                    "success": success, "contentItems": items,
                 }})
                 yield CodexAppServerEvent("activity")
                 continue

@@ -8,6 +8,7 @@ from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from server.visual_works import VisualRead, works
 from server.native_memory_tools import CORE_INSTRUCTIONS, INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
 
 CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
@@ -104,6 +105,9 @@ CAPABILITIES = (
     Capability("providers", "连接与模型", "模型配置、视觉能力、后台开关、用量与熔断。", "user",
                ("application",), "LocalExecutor / model_calls", "真实模型请求状态及用量",
                "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
+    Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。源码读取工具仅在支持工具的渠道可用。", tools=(EXECUTE, READ_SKILL)),
+    Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；提交返回任务状态，image.status 查询真实结果。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。", "settings:imagen", (EXECUTE, READ_SKILL)),
+    Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；只在支持视觉的渠道可用。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
 )
 BY_ID = {item.id: item for item in CAPABILITIES}
 MODEL_KINDS = {"native", "extension", "protocol"}
@@ -148,7 +152,39 @@ def _read_memory(continuity, memory_id):
     return _memory_view(row, 6000) if row and not row.get("archived") else None
 
 
+class GenerateImage(StrictArguments):
+    prompt: str = Field(min_length=1, max_length=4000)
+
+
+class ReadVisual(StrictArguments):
+    message_id: int = Field(ge=1)
+    index: int = Field(default=1, ge=1, le=16)
+
+
+class EditImage(GenerateImage, ReadVisual):
+    pass
+
+
+class VisualList(StrictArguments):
+    before_id: int | None = Field(default=None, ge=1)
+
+
+class DescribeImage(ReadVisual):
+    description: str = Field(min_length=1, max_length=1000)
+
+
+class ImageStatus(StrictArguments):
+    job_id: str = Field(min_length=1, max_length=64)
+
+
 EXTENSIONS = (
+    Operation("image.generate", "提交文生图任务", GenerateImage, None),
+    Operation("image.edit", "引用附件提交修图任务", EditImage, None),
+    Operation("image.status", "查询任务真实状态", ImageStatus, None),
+    Operation("visual.list", "分页查看本会话的图片和作品引用", VisualList, None),
+    Operation("image.describe", "保存已有的真实视觉描述", DescribeImage, None),
+    Operation("image.read", "读取历史附件图像", ReadVisual, None),
+    Operation("work.read", "读取历史作品完整源码", ReadVisual, None),
     Operation("memory.search", "按关键词查询未归档记忆，最多四项。", SearchMemory, _search_memory),
     Operation("memory.read", "按 ID 阅读未归档记忆，正文最多 6000 字。", ReadMemory, _read_memory),
 )
@@ -234,7 +270,7 @@ def read_skill(storage, skill_id, *, model_only=False):
         "builtin": True, "editable_note": editable,
         "availability": "说明不改变本轮权限或实际可用状态。",
         "user_note": _skill_note(storage, item.id) if editable else "",
-        "tools": item.tools, "operations": [_operation_public(op) for op in EXTENSIONS] if item.id == "memory_lookup" else [],
+        "tools": item.tools, "operations": [_operation_public(op) for op in EXTENSIONS if op.id.startswith("memory.")] if item.id == "memory_lookup" else [_operation_public(op) for op in EXTENSIONS if op.id in {"image_generation": ("image.generate", "image.edit", "image.status"), "image_read": ("image.read", "image.describe", "visual.list"), "visual_works": ("work.read", "visual.list")}.get(item.id, ())],
     }
     # Reuse the exact existing protocols rather than keeping a second copy of their instructions.
     if item.id == "core_memory":
@@ -315,7 +351,49 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None):
             if operation is None:
                 raise CapabilityError("unavailable", "该扩展能力未登记或不可用")
             params = operation.arguments.model_validate(request.arguments)
-            result = await asyncio.to_thread(operation.handler, continuity, **params.model_dump())
+            if operation.handler is not None:
+                result = await asyncio.to_thread(operation.handler, continuity, **params.model_dump())
+            else:
+                service = getattr(continuity, "visual_service", None)
+                source = continuity.storage.message_by_id(current_message_id) if current_message_id else None
+                if service is None or source is None:
+                    raise CapabilityError("unavailable", "本轮视觉能力不可用")
+                values = params.model_dump()
+                if operation.id in {"image.generate", "image.edit"}:
+                    return json.dumps(await service.submit(source, **values), ensure_ascii=False)
+                if operation.id == "image.status":
+                    result = service.status(source, **values)
+                elif operation.id == "visual.list":
+                    rows, more = continuity.storage.history_page(source["conversation_id"], min(params.before_id or source["id"] + 1, source["id"] + 1), 50)
+                    items = []
+                    for row in rows:
+                        for index, attachment in enumerate(json.loads(row["attachments"]), 1):
+                            if attachment.get("kind") == "image":
+                                items.append({"message_id":row["id"], "index":index, "kind":"image", "name":attachment.get("name"),
+                                              "description":attachment.get("description"), "generation_prompt":attachment.get("generation_prompt")})
+                        for index, (kind, _) in enumerate(works(row["text"]), 1):
+                            items.append({"message_id":row["id"], "index":index, "kind":kind})
+                    result = {"items":items, "next_before_id":rows[0]["id"] if more else None}
+                elif operation.id == "image.describe":
+                    service.reference(source, params.message_id, params.index)
+                    with continuity.storage._database() as db:
+                        row = db.execute("SELECT attachments FROM messages WHERE id=?", (params.message_id,)).fetchone()
+                        if not row:
+                            raise CapabilityError("unavailable", "附件已删除")
+                        attachments = json.loads(row[0])
+                        attachments[params.index-1]["description"] = params.description
+                        db.execute("UPDATE messages SET attachments=? WHERE id=?", (json.dumps(attachments, ensure_ascii=False), params.message_id))
+                    result = {"message_id":params.message_id, "index":params.index, "description":params.description}
+                elif operation.id == "image.read":
+                    attachment = service.reference(source, **values)
+                    attachment["path"] = str(attachment["path"])
+                    return VisualRead(attachment, f"图片引用 {params.message_id}:{params.index}")
+                elif operation.id == "work.read":
+                    row = continuity.storage.message_by_id(params.message_id)
+                    if not row or row["conversation_id"] != source["conversation_id"] or row["id"] > source["id"]:
+                        raise CapabilityError("unavailable", "作品不可用")
+                    entries = works(row["text"])
+                    result = {"kind": entries[params.index-1][0], "source": entries[params.index-1][1]} if params.index <= len(entries) else None
         else:
             raise CapabilityError("unavailable", "本轮工具不可用")
     except ValidationError:

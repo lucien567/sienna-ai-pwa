@@ -241,6 +241,7 @@ document.querySelector("#capabilityRefresh").addEventListener("click", loadCapab
 const capabilityToolSummary = {
   home_list_core_memories: "查看核心记忆及当前版本", home_read_core_memory_history: "追溯核心记忆修订历史",
   home_write_core_memory: "新增或修订核心记忆", home_read_skill: "按需查阅技能说明", home_execute_capability: "执行已登记的扩展操作",
+  "image.describe": "保存已有图片描述", "visual.list": "查看图片及作品引用", "image.generate": "提交文生图任务", "image.edit": "提交参考图修图任务", "image.status": "查询生图状态", "image.read": "按需看历史图", "work.read": "读取作品源码",
   "memory.search": "按关键词检索普通记忆", "memory.read": "按编号阅读普通记忆",
   workroom_file: "读取或写入项目文件", workroom_command: "经审批执行项目命令",
 };
@@ -248,7 +249,7 @@ const capabilityToolGroups = [["chat", "聊天工具", "核心记忆与两个精
 const capabilitySkillGroups = [["memory", "记忆与认知", ""], ["expression", "交流与表达", ""], ["mind", "情绪与自主性", ""], ["reading", "共读", ""], ["other", "其他能力", ""]];
 function capabilitySkillGroup(id) {
   if (["core_memory", "memory_lookup", "memory_tags", "breath", "summary", "organizer", "dreams", "memory_transfer"].includes(id)) return "memory";
-  if (["chat_format", "voice", "conversation", "personalization"].includes(id)) return "expression";
+  if (["chat_format", "voice", "conversation", "personalization", "visual_works", "image_generation", "image_read"].includes(id)) return "expression";
   if (["thoughts", "drives", "inside", "actions", "action_hooks"].includes(id)) return "mind";
   return id.startsWith("reading") ? "reading" : "other";
 }

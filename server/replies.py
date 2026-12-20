@@ -48,14 +48,6 @@ _PROVIDER_AGENTS = {
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
-# shortcut: history recall needs an explicit image reference until the UI can reference a message.
-_HISTORICAL_IMAGE_REFERENCE = re.compile(
-    r"(?:刚才|之前|前面|上次|上一|那|这|这些|那些).{0,8}(?:张|个|些)?(?:图|图片|照片|截图|相片)"
-    r"|(?:图|图片|照片|截图|相片)(?:里|中|上|呢|吗|是什么|有什么|怎么看)"
-    r"|(?:再|重新)(?:看|分析|识别)(?:一下|一遍|一次)?"
-    r"|(?:previous|earlier|last|that|those|the)\s+(?:image|photo|picture|screenshot)s?\b",
-    re.IGNORECASE,
-)
 
 
 class ReplyError(Exception):
@@ -231,6 +223,9 @@ class ReplyCoordinator:
             self.storage.switch_provider(conversation_id, agent_id, provider_id)
 
         public_attachments = [{key: value for key, value in item.items() if key != "path"} for item in resolved]
+        for item in public_attachments:
+            if item.get("kind") == "image":
+                item["source"] = "uploaded"
         row = self.storage.save_message(
             conversation_id,
             sender_id,
@@ -779,12 +774,27 @@ class ReplyCoordinator:
                 api_rules, *(rule.rstrip("\n") for rule, _ in (*leading_parts, *trailing_parts)),
                 chat_action_rules(availability_required=True) if offers_chat_actions else "",
             )))
+            visual_service = getattr(getattr(self.executor, "space_continuity", None), "visual_service", None)
+            visual_status = ""
+            if visual_service and user_arrival and not independent_auto:
+                profiles = visual_service.profiles()
+                profile = next((item for item in profiles["items"] if item["id"] == profiles["active"]), None)
+                visual_status = "本轮视觉能力：生图" + ("可用" if profile else "未配置") + "，修图" + ("可用" if profile and profile["edit_url"] else "未配置")
+                if provider_id == "claude_code_cli":
+                    visual_status = "本轮可输出 SVG/HTML 作品；CLI 无生图及按需读取工具"
+                if provider_id != "claude_code_cli":
+                    try:
+                        self.executor.ensure_vision(provider_id)
+                        visual_status += "，按需看图可用"
+                    except ProviderError:
+                        visual_status += "，当前模型未启用视觉"
+                application_context += "\n" + visual_status
             external = {
                 "personalization": self.storage.get_custom_instructions(),
                 "application_context": application_context,
                 "api_application_context": api_application,
                 "turn_data": "\n\n".join(filter(None, (
-                    clock, drive_data, "本轮可用行动和已有意图：\n" + action_data if action_data else "", thought_data,
+                    clock, visual_status, drive_data, "本轮可用行动和已有意图：\n" + action_data if action_data else "", thought_data,
                 ))),
                 "quoted_context": quoted_context,
                 "api_quoted_context": api_quoted,
@@ -809,6 +819,13 @@ class ReplyCoordinator:
             prior, vision_attachments = self._history_with_vision(
                 conversation_id, message_id, text, attachments,
             )
+            if provider_id not in {"codex", "claude_code_cli"} and vision_attachments and not any(item.get("kind") == "image" for item in attachments):
+                try:
+                    self.executor.ensure_vision(provider_id)
+                except ProviderError:
+                    vision_attachments = []
+                    for item in prior:
+                        item.pop("attachments", None)
             phase_times["provider_started"] = time.monotonic()
             if provider_id == "codex":
                 with model_scope():
@@ -952,6 +969,9 @@ class ReplyCoordinator:
                     message_id,
                     presentation=presentation,
                 )
+            visual_service = getattr(getattr(self.executor, "space_continuity", None), "visual_service", None)
+            if visual_service:
+                assistant_row = visual_service.attach_ready(message_id) or assistant_row
             diagnostic = save_diagnostic("succeeded", time.monotonic(), usage)
             persist_metric(diagnostic, int(assistant_row["id"]))
             assistant = public_message(assistant_row)
@@ -1131,6 +1151,9 @@ class ReplyCoordinator:
                     "failed",
                     message_id,
                 )
+            visual_service = getattr(getattr(self.executor, "space_continuity", None), "visual_service", None)
+            if visual_service:
+                failure_row = visual_service.attach_ready(message_id) or failure_row
             persist_metric(diagnostic, int(failure_row["id"]))
             failure = public_message(failure_row)
             attach_usage(failure, diagnostic)
@@ -1156,23 +1179,36 @@ class ReplyCoordinator:
             for row in self.storage.history_before(conversation_id, message_id, 200)
         ]
         vision = [item for item in current_attachments if item.get("kind") == "image"]
-        if not _HISTORICAL_IMAGE_REFERENCE.search(text):
+        previous = self.storage.previous_user_message(conversation_id, message_id)
+        for index, item in enumerate(current_attachments, 1):
+            if item.get("kind") == "image":
+                item["visual_reference"] = f"{message_id}:{index}"
+        if not previous:
             return prior, vision
-        remaining = max(0, 4 - len(vision))
+        remaining = min(3, max(0, 16 - len(vision)))
+        seen = {item["url"] for item in vision}
         for item in reversed(prior):
-            if remaining <= 0:
+            if remaining <= 0 or item["id"] < previous["id"]:
                 break
             references = item.get("meta", {}).get("attachments", [])
-            resolved = [
-                attachment
-                for attachment in self.attachments.resolve(references)
-                if attachment.get("kind") == "image"
-            ][:remaining]
-            if not resolved:
-                continue
-            item["attachments"] = resolved
-            vision.extend(resolved)
-            remaining -= len(resolved)
+            selected = []
+            for index, attachment in reversed(list(enumerate(references, 1))):
+                if remaining <= 0:
+                    break
+                if attachment.get("url") in seen:
+                    continue
+                try:
+                    resolved = self.attachments.resolve([attachment])[0]
+                except Exception:
+                    continue
+                if resolved.get("kind") != "image":
+                    continue
+                resolved["visual_reference"] = f'{item["id"]}:{index}'
+                selected.append(resolved)
+                seen.add(resolved["url"])
+                remaining -= 1
+            item["attachments"] = selected
+            vision.extend(selected)
         return prior, vision
 
     async def _settle_auto_comment(
