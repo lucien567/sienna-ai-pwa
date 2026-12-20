@@ -146,34 +146,53 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("echoed-secret", result["error"])
             opener.return_value.open.assert_called_once()
 
-    async def test_image_test_uses_multipart_edit_and_rejects_unavailable_edit(self):
+    async def test_image_test_uses_verified_curl_edit_and_rejects_unavailable_edit(self):
         uploaded = self.service.attachments.upload("ref.png", "image/png", picture_bytes())
         reference = self.service.attachments.resolve([uploaded])[0]
         profile = self.huanling()
-        with patch("server.visual_works.requests.post") as post, patch("server.visual_works.build_opener") as opener:
-            post.return_value = upload_response(
-                {"id":"imgtask_test_edit","status":"processing","poll_url":"/v1/images/tasks/imgtask_test_edit"},
-                202, {"Retry-After":"0"})
-            opener.return_value.open.return_value = response(
-                {"status":"completed","result":{"data":[image_item()]}}, 200, {"Retry-After":"0"})
+        captured = {}
+        def fake_curl(command, **kwargs):
+            captured.update(command=command, kwargs=kwargs)
+            Path(command[command.index('--output') + 1]).write_text(
+                json.dumps({"data":[image_item()]}), encoding="utf-8")
+            class Result:
+                returncode = 0
+                stdout = b"200"
+                stderr = b""
+            return Result()
+        with patch("server.visual_works.shutil.which", return_value="/usr/bin/curl"), \
+             patch("server.visual_works.subprocess.run", side_effect=fake_curl) as run, \
+             patch("server.visual_works.build_opener") as opener:
             job = await self.service.test_generate(profile, "change scarf", "a" * 32, references=[reference])
             await wait_jobs(self.service)
-            self.assertEqual(post.call_args.args[0], "https://api.huanling.icu/v1/images/edits/async")
-            call = post.call_args.kwargs
-            self.assertEqual(call["headers"]["Authorization"], "Bearer private-key")
-            self.assertEqual(call["headers"]["User-Agent"], "Sienna-Home/1.0")
-            self.assertEqual(call["headers"]["Accept"], "application/json")
-            self.assertEqual(call["data"], {"model":"model","prompt":"change scarf","response_format":"url"})
-            self.assertEqual(call["files"], [("image", ("image.png", picture_bytes(), "image/png"))])
-            self.assertEqual(call["timeout"], 60)
-            self.assertTrue(opener.return_value.open.call_args.args[0].full_url.endswith("/v1/images/tasks/imgtask_test_edit"))
+            command = captured["command"]
+            self.assertEqual(command[0], "/usr/bin/curl")
+            self.assertIn("https://api.huanling.icu/v1/images/edits", command)
+            self.assertEqual(command[command.index('--max-time') + 1], "300")
+            self.assertEqual(command[command.index('--connect-timeout') + 1], "20")
+            self.assertEqual(command[command.index('--request') + 1], "POST")
+            self.assertEqual([command[i + 1] for i, value in enumerate(command) if value == "--form-string"],
+                             ["model=model", "prompt=change scarf"])
+            forms = [command[i + 1] for i, value in enumerate(command) if value == "--form"]
+            self.assertEqual(len(forms), 1)
+            self.assertTrue(forms[0].startswith("image=@"))
+            self.assertTrue(forms[0].endswith(".png;type=image/png"))
+            self.assertNotIn("response_format", " ".join(command))
+            self.assertNotIn("private-key", " ".join(command))
+            self.assertIn('header = "Authorization: Bearer private-key"', captured["kwargs"]["input"].decode())
+            self.assertNotIn("shell", captured["kwargs"])
+            self.assertEqual(captured["kwargs"]["timeout"], 315)
+            run.assert_called_once()
+            opener.assert_not_called()
         result = self.service.test_status(job["id"])
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(result["result"]["attachments"][0]["reference_image"], "ref.png")
+        self.assertEqual(self.service.job(job["id"])["task_mode"], "sync")
         self.assertIsNone(self.service.job(job["id"])["source"])
         with self.storage._database() as db:
             self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
-        with patch("server.visual_works.requests.post") as post:
+        with patch("server.visual_works.shutil.which") as which, \
+             patch("server.visual_works.subprocess.run") as run:
             for blocked in (
                 profile.model_copy(update={"edit_enabled": False}),
                 profile.model_copy(update={"image_capability": {"max_reference_images": 0}}),
@@ -181,7 +200,19 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(ImageTestError) as caught:
                     await self.service.test_generate(blocked, "edit", "b" * 32, references=[reference])
                 self.assertIn("修图", str(caught.exception))
-            post.assert_not_called()
+            run.assert_not_called()
+            which.assert_not_called()
+        class Failed:
+            returncode = 52
+            stdout = b"000"
+            stderr = b"curl: (52) Empty reply from server"
+        with patch("server.visual_works.shutil.which", return_value="/usr/bin/curl"), \
+             patch("server.visual_works.subprocess.run", return_value=Failed()):
+            failed = await self.service.test_generate(profile, "edit fails", "c" * 32, references=[reference])
+            await wait_jobs(self.service)
+            outcome = self.service.test_status(failed["id"])
+            self.assertEqual(outcome["status"], "unknown")
+            self.assertIn("Empty reply", outcome["error"])
 
     async def test_huanling_images_async_polls_and_delivers_all_images(self):
         source, reply = self.chat_source()
@@ -395,6 +426,11 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertIn("1010",str(caught.exception))
             self.assertNotIn("private-key",str(caught.exception))
         self.assertEqual(endpoints(self.huanling(protocol="gemini").model_dump())["models_url"],"https://api.huanling.icu/v1/models")
+        huanling = endpoints(self.huanling().model_dump())
+        self.assertTrue(huanling["url"].endswith("/v1/images/generations/async"))
+        self.assertEqual(huanling["edit_url"], "https://api.huanling.icu/v1/images/edits")
+        self.assertEqual(endpoints(self.huanling(edit_url="https://api.huanling.icu/v1/images/edits/async").model_dump())["edit_url"],
+                         "https://api.huanling.icu/v1/images/edits/async")
         legacy = endpoints({"label":"legacy","base_url":"https://api.huanling.icu/v1","protocol":"images",
                             "model":"gemini-3.1-flash-image-preview","key":"old","url":"https://api.huanling.icu/v1/images/generations"})
         self.assertEqual(legacy["protocol"],"gemini")

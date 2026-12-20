@@ -9,7 +9,10 @@ import ipaddress
 import json
 import logging
 import re
+import shutil
 import socket
+import subprocess
+import tempfile
 import time
 from pathlib import Path
 from dataclasses import dataclass
@@ -156,7 +159,8 @@ def endpoints(item):
     chat = protocol == 'chat'
     suffix = '/async' if mode == 'async' and protocol != 'mj' else ''
     item['url'] = item.get('url') or base + ('/chat/completions' if chat else '/images/generations' + suffix)
-    item['edit_url'] = (item.get('edit_url') or base + ('/chat/completions' if chat else '/images/edits' + suffix)) if item.get('edit_enabled', True) else ''
+    edit_suffix = '' if item['provider'] == 'huanling' and protocol == 'images' else suffix
+    item['edit_url'] = (item.get('edit_url') or base + ('/chat/completions' if chat else '/images/edits' + edit_suffix)) if item.get('edit_enabled', True) else ''
     item['models_url'] = model_directory_url(item, base)
     item['tasks_url'] = item.get('tasks_url') or base + '/images/tasks'
     for key in ('url', 'edit_url', 'tasks_url'):
@@ -169,10 +173,21 @@ def endpoints(item):
             path = urlsplit(item[key]).path.rstrip('/')
             if not path:
                 continue
+            if key == 'edit_url' and protocol == 'images':
+                if path.endswith('/async') and mode != 'async':
+                    raise ValueError('自定义接口路径与当前任务模式不一致')
+                continue
             if protocol != 'chat' and ('/images/generations' in path or '/images/edits' in path):
                 if path.endswith('/async') != bool(suffix):
                     raise ValueError('自定义接口路径与当前任务模式不一致')
     return item
+
+
+def huanling_sync_edit(profile):
+    if profile.get('provider') != 'huanling' or profile.get('protocol') != 'images':
+        return False
+    path = urlsplit(profile.get('edit_url') or '').path.rstrip('/')
+    return '/images/edits' in path and not path.endswith('/async')
 
 
 PARAMETER_ALIASES = {
@@ -449,6 +464,55 @@ def request_image_multipart(url, headers, limit, fields, files, timeout=60):
     return image_response(status, raw, response_headers)
 
 
+def request_image_curl_edit(profile, prompt, references, limit):
+    """Send a Huanling sync edit using the verified curl multipart behavior."""
+    url = profile['edit_url']
+    validate_endpoint(url)
+    curl = shutil.which('curl')
+    if not curl:
+        raise OSError('未找到 curl')
+    key = profile.get('key', '')
+    if any(char in key for char in '\r\n'):
+        raise ValueError('API Key 格式无效')
+    config = ''
+    if key:
+        escaped = key.replace('\\', '\\\\').replace('"', '\\"')
+        config = f'header = "Authorization: Bearer {escaped}"\n'
+    handle = tempfile.NamedTemporaryFile(prefix='sienna-edit-', suffix='.json', delete=False)
+    response_path = Path(handle.name)
+    handle.close()
+    field = 'image[]' if len(references) > 1 else 'image'
+    try:
+        command = [
+            curl, '--silent', '--show-error', '--max-time', '300', '--connect-timeout', '20',
+            '--config', '-', '--request', 'POST', url,
+            '--form-string', f"model={profile['model']}",
+            '--form-string', f'prompt={prompt}',
+        ]
+        for reference in references:
+            command.extend(['--form', f"{field}=@{reference['path']};type={reference['mime']}"])
+        command.extend(['--output', str(response_path), '--write-out', '%{http_code}'])
+        try:
+            process = subprocess.run(command, input=config.encode('utf-8'), capture_output=True,
+                                     timeout=315, check=False)
+        except subprocess.TimeoutExpired:
+            raise OSError('修图请求超过 300 秒') from None
+        if process.returncode != 0:
+            detail = process.stderr.decode('utf-8', errors='replace').strip()
+            raise OSError(detail or f'curl 请求失败（退出码 {process.returncode}）')
+        try:
+            status = int(process.stdout.decode('ascii', errors='ignore').strip() or '0')
+        except ValueError:
+            status = 0
+        raw = response_path.read_bytes()[:limit * 2 + 1]
+    finally:
+        response_path.unlink(missing_ok=True)
+    if not 200 <= status < 300:
+        detail = raw[:8192].decode('utf-8', errors='replace') or f'HTTP {status}'
+        raise ImageUpstreamError(status, detail)
+    return image_response(status, raw, {})
+
+
 def auth_headers(profile):
     return {'Authorization': 'Bearer ' + profile['key']} if profile['key'] else {}
 
@@ -458,6 +522,8 @@ def generate(profile, prompt, references, limit, idempotency_key=''):
     url = profile['edit_url'] if references else profile['url']
     headers = auth_headers(profile)
     protocol = profile['protocol']
+    if references and huanling_sync_edit(profile):
+        return request_image_curl_edit(profile, prompt, references, limit)
     options = request_parameters(profile)
     params = {'model': profile['model'], 'prompt': prompt, **options}
     if protocol == 'gemini':
@@ -786,7 +852,7 @@ class VisualService:
         if len(references) > limit:
             raise ValueError('当前模型不支持修图' if limit == 0 else f'当前模型最多支持 {limit} 张参考图')
         request_parameters(profile)
-        if profile['resolved_mode'] == 'async':
+        if profile['resolved_mode'] == 'async' and not (references and huanling_sync_edit(profile)):
             submission_url = profile['edit_url'] if references else profile['url']
             poll_endpoint(profile, submission_url, 'validation', '')
 
@@ -838,6 +904,7 @@ class VisualService:
         return self.reserve(item, '\n'.join(parts), references, None, 'test:' + (request_id or uuid4().hex))
 
     def reserve(self, profile, prompt, references, source, fingerprint):
+        job_mode = 'sync' if references and huanling_sync_edit(profile) else profile['resolved_mode']
         self.initialize()
         with self.storage._database() as db:
             db.execute('BEGIN IMMEDIATE')
@@ -854,7 +921,7 @@ class VisualService:
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (job_id, source['id'] if source else None, source['conversation_id'] if source else '',
                   fingerprint, 'queued', 'chat' if source else 'test', profile.get('id', ''), json.dumps(profile),
-                  json.dumps({'prompt':prompt, 'references':references}), profile['protocol'], profile['resolved_mode'],
+                  json.dumps({'prompt':prompt, 'references':references}), profile['protocol'], job_mode,
                   'not_submitted', job_id if profile['protocol'] == 'mj' and profile['resolved_mode'] == 'async' else '', now, now))
         self.publish(job_id)
         self.schedule(job_id)
@@ -1101,6 +1168,7 @@ class VisualService:
             self.publish(job_id)
             row = self.job(job_id)
             request = json.loads(row['request_data'])
+            sync_edit = bool(request.get('references')) and huanling_sync_edit(profile)
             try:
                 response = await asyncio.to_thread(generate, profile, request['prompt'], request['references'],
                                                    self.attachments.max_bytes, row['idempotency_key'])
@@ -1114,7 +1182,7 @@ class VisualService:
                 self.finish(row, 'failed', redact_image_error(json.dumps(response.payload['error'], ensure_ascii=False), profile),
                             http_status=response.status, submission_state='rejected')
                 return
-            if profile['resolved_mode'] == 'async' or response.status == 202:
+            if not sync_edit and (profile['resolved_mode'] == 'async' or response.status == 202):
                 try:
                     accepted = self.receipt(row, profile, response)
                 except ValueError as error:
