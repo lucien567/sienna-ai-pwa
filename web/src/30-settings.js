@@ -2579,7 +2579,60 @@ document.querySelector("#imagenLoadModels").onclick = async event => {
 document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
 document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
 document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
+function currentImageProfile() {
+  return {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked};
+}
 imageForm.addEventListener("submit", event => {
   event.preventDefault();
-  updateImageProfile("", "PUT", {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked});
+  updateImageProfile("", "PUT", currentImageProfile());
+});
+
+const imageTestForm = document.querySelector("#imagenTestForm");
+const imageTestStatus = document.querySelector("#imagenTestStatus");
+const imageTestPreview = document.querySelector("#imagenTestPreview");
+let imageTestUrl = "";
+imageTestForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const button = imageTestForm.querySelector("button[type=submit]");
+  if (button.disabled) return;
+  if (!imageForm.elements.base_url.reportValidity() || !imageForm.elements.model.reportValidity()) return;
+  const profile = currentImageProfile();
+  profile.label ||= "测试配置";
+  const prompt = imageTestForm.elements.prompt.value.trim();
+  if (!prompt) {
+    imageTestStatus.textContent = "请输入测试提示词";
+    return;
+  }
+  if (imageTestUrl) URL.revokeObjectURL(imageTestUrl);
+  imageTestUrl = "";
+  imageTestPreview.removeAttribute("src");
+  imageTestPreview.classList.add("hidden");
+  button.disabled = true;
+  button.textContent = "正在生成…";
+  imageTestStatus.textContent = "正在生成图片，请等待服务响应…";
+  const started = performance.now();
+  const elapsed = ms => `${(Number(ms ?? (performance.now() - started)) / 1000).toFixed(1)} 秒`;
+  try {
+    const response = await fetch(API + "/app/imagen/config/test", {
+      method: "POST", headers: {...auth(), "Content-Type":"application/json"},
+      body: JSON.stringify({profile, prompt}),
+    });
+    if (!response.ok) {
+      const result = await response.json().catch(() => ({}));
+      const status = result.upstream_status != null ? `上游 HTTP ${result.upstream_status}` : `请求 HTTP ${response.status}`;
+      imageTestStatus.textContent = `生成失败 · ${elapsed(result.elapsed_ms)} · ${status}\n${result.error || "服务未返回错误详情"}`;
+      return;
+    }
+    const blob = await response.blob();
+    if (!blob.type.startsWith("image/")) throw new Error("服务未返回图片");
+    imageTestUrl = URL.createObjectURL(blob);
+    imageTestPreview.src = imageTestUrl;
+    imageTestPreview.classList.remove("hidden");
+    imageTestStatus.textContent = `生成成功 · ${elapsed(response.headers.get("X-Elapsed-Ms"))}`;
+  } catch (error) {
+    imageTestStatus.textContent = `生成失败 · ${elapsed()} · ${error.message}。请求结果可能未知，请勿重复提交。`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "测试生成图片";
+  }
 });

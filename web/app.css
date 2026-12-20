@@ -1272,7 +1272,11 @@ dialog::backdrop {
 #imagenSettings .capability-actions { gap:6px; }
 #imagenSettings .capability-actions button { min-height:38px; padding:6px 11px; font-size:.82rem; border:1px solid var(--home-line); border-radius:999px; background:color-mix(in srgb, var(--home-surface) 70.2%, transparent); }
 #imagenSettings form > button[type="submit"] { min-height:42px; padding:10px 16px; border:1px solid var(--home-line); border-radius:999px; background:var(--home-selected); color:var(--home-ink); }
-#imagenStatus:empty { display:none; }
+#imagenStatus:empty, #imagenTestStatus:empty { display:none; }
+#imagenSettings .imagen-test { border-top:1px solid var(--home-line); padding-top:14px; }
+#imagenSettings .imagen-test h3 { margin:0; font-size:1rem; }
+#imagenTestStatus { white-space:pre-wrap; overflow-wrap:anywhere; }
+#imagenTestPreview { display:block; max-width:100%; width:auto; max-height:240px; object-fit:contain; justify-self:start; border:1px solid var(--home-line); border-radius:12px; }
 #voicePreferences { padding-bottom:14px; border-bottom:1px solid var(--home-line); }
 #voicePreferences label { display:flex; align-items:center; justify-content:space-between; }
 #voicePreferences label.privacy-confirm { justify-content:flex-start; gap:10px; font-size:1rem; }

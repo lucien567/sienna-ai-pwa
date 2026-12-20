@@ -12,6 +12,7 @@ import re
 import sqlite3
 import subprocess
 import tempfile
+import time
 from datetime import datetime, timezone
 from functools import partial
 from pathlib import Path
@@ -29,7 +30,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
-from server.visual_works import VisualService, Profile as ImageProfile, endpoints as image_endpoints
+from server.visual_works import VisualService, Profile as ImageProfile, ImageTestError, endpoints as image_endpoints
 from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
@@ -217,6 +218,29 @@ async def image_models(body: ImageModelsRequest):
                                                             follow_redirects=False, models_url=item["models_url"])}
     except (ValueError, ProviderError) as error:
         raise HTTPException(400, "获取模型失败，请检查地址与密钥，或手动填写模型 ID") from None
+
+
+class ImageTestRequest(BaseModel):
+    profile: ImageProfile
+    prompt: str = Field(min_length=1, max_length=4000)
+
+
+@app.post("/relay/app/imagen/config/test")
+def test_image_generation(body: ImageTestRequest):
+    started = time.monotonic()
+    try:
+        if not body.prompt.strip():
+            raise ImageTestError("请输入测试提示词", status=400)
+        data, mime = visual_service.test_generate(body.profile, body.prompt)
+    except ImageTestError as error:
+        return JSONResponse({
+            "error": str(error), "upstream_status": error.upstream_status,
+            "elapsed_ms": round((time.monotonic() - started) * 1000),
+        }, status_code=error.status, headers={"Cache-Control": "no-store"})
+    return Response(content=data, media_type=mime, headers={
+        "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+        "X-Elapsed-Ms": str(round((time.monotonic() - started) * 1000)),
+    })
 
 
 @app.post("/relay/app/imagen/config/{profile_id}/use")

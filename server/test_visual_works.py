@@ -1,16 +1,18 @@
 import asyncio
+import base64
 import io
 import json
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from PIL import Image
 from server.attachments import AttachmentStore
 from server.events import EventHub
 from server.storage import ChatStorage
-from server.visual_works import Profile, VisualService, project_works, works
+from server.visual_works import ImageTestError, Profile, VisualService, project_works, works
 from server.model_input import provider_message_text
 
 
@@ -39,6 +41,69 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(service.reference({**source, "id":reply["id"]}, reply["id"], 1)["mime"], "image/png")
             with self.assertRaises(ValueError):
                 service.reference({**source, "conversation_id":"other", "id":reply["id"]}, reply["id"], 1)
+
+    def test_service_test_uses_current_profile_and_never_persists_images(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "test.db")
+            service = VisualService(storage, AttachmentStore(root / "uploads"), EventHub())
+            saved = service.configure(profile=Profile(
+                label="saved", base_url="https://example.test/v1", model="old", key="private-key"
+            ))
+            profile = Profile(id=saved["active"], label="draft", base_url="https://example.test/v1",
+                              model="draft-model", size="512x512", positive_prompt="soft", negative_prompt="blur")
+            picture = io.BytesIO()
+            Image.new("RGB", (5, 4)).save(picture, "PNG")
+            encoded = base64.b64encode(picture.getvalue()).decode()
+            for protocol, suffix, payload in (
+                ("images", "/images/generations", {"data": [{"b64_json": encoded}]}),
+                ("chat", "/chat/completions", {"choices": [{"message": {"content": "data:image/png;base64," + encoded}}]}),
+            ):
+                with self.subTest(protocol=protocol), patch("server.visual_works.build_opener") as opener:
+                    response = io.BytesIO(json.dumps(payload).encode())
+                    response.status = 200
+                    opener.return_value.open.return_value = response
+                    image, mime = service.test_generate(profile.model_copy(update={"protocol": protocol}), "bear")
+                    self.assertEqual((image, mime), (picture.getvalue(), "image/png"))
+                    opener.return_value.open.assert_called_once()
+                    request = opener.return_value.open.call_args.args[0]
+                    self.assertTrue(request.full_url.endswith(suffix))
+                    self.assertEqual(request.get_header("Authorization"), "Bearer private-key")
+                    body = json.loads(request.data)
+                    self.assertEqual(body["model"], "draft-model")
+                    self.assertEqual(body["size"], "512x512")
+                    prompt = body["prompt"] if protocol == "images" else body["messages"][0]["content"]
+                    self.assertIn("bear", prompt)
+                    self.assertIn("soft", prompt)
+                    self.assertIn("blur", prompt)
+                    self.assertNotIn("negative_prompt", body)
+            self.assertEqual(service.profiles(), saved)
+            with storage._database() as db:
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM visual_jobs").fetchone()[0], 0)
+                self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+            self.assertFalse(any((root / "uploads").glob("*")))
+
+    def test_service_test_reports_real_http_error_and_blocks_concurrent_tests(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            service = VisualService(ChatStorage(root / "test.db"), AttachmentStore(root / "uploads"), EventHub())
+            profile = Profile(label="test", base_url="https://example.test", model="model", key="private-key")
+            with patch("server.visual_works.build_opener") as opener:
+                error = HTTPError("https://example.test/v1/images/generations", 429, "limit", {},
+                                  io.BytesIO(b'{"error":{"message":"quota exceeded private-key","api_key":"echoed-secret"}}'))
+                opener.return_value.open.side_effect = error
+                with self.assertRaises(ImageTestError) as caught:
+                    service.test_generate(profile, "bear")
+                self.assertEqual(caught.exception.upstream_status, 429)
+                self.assertIn("quota exceeded", str(caught.exception))
+                self.assertNotIn("private-key", str(caught.exception))
+                self.assertNotIn("echoed-secret", str(caught.exception))
+                opener.return_value.open.assert_called_once()
+                with service.test_lock:
+                    with self.assertRaises(ImageTestError) as busy:
+                        service.test_generate(profile, "bear")
+                    self.assertEqual(busy.exception.status, 409)
+                opener.return_value.open.assert_called_once()
 
     def test_projection_retains_source_reference_and_original(self):
         fence = chr(96) * 3

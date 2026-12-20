@@ -10,8 +10,10 @@ import json
 import re
 import socket
 from pathlib import Path
+from threading import Lock
 from dataclasses import dataclass
-from urllib.parse import urlsplit, urljoin
+from urllib.parse import urlsplit, urljoin, parse_qsl, quote, quote_plus
+from urllib.error import HTTPError
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from uuid import uuid4
 
@@ -98,6 +100,36 @@ def endpoints(item):
     return item
 
 
+class ImageUpstreamError(ValueError):
+    def __init__(self, status, detail):
+        self.status = status
+        super().__init__(detail)
+
+
+class ImageTestError(ValueError):
+    def __init__(self, detail, status=502, upstream_status=None):
+        self.status = status
+        self.upstream_status = upstream_status
+        super().__init__(detail)
+
+
+def redact_image_error(detail, profile):
+    text = str(detail)
+    secrets = [profile.get('key', '')]
+    try:
+        secrets.extend(value for _, value in parse_qsl(urlsplit(profile.get('url', '')).query))
+    except ValueError:
+        pass
+    for secret in sorted(set(secrets) - {''}, key=len, reverse=True):
+        for value in {secret, quote(secret, safe=''), quote_plus(secret), json.dumps(secret)[1:-1]}:
+            text = text.replace(value, '[redacted]')
+    text = re.sub(r"""(?i)((?:authorization|api[_ -]?key|access[_ -]?token|token|cookie|password|secret)["']?\s*[:=]\s*)(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|(?:(?:bearer|basic)\s+)?[^\s,;\]}]+)""", r'\1[redacted]', text)
+    text = re.sub(r"""(?i)\bbearer\s+[^\s,;"']+""", 'Bearer [redacted]', text)
+    text = re.sub(r'(?i)\bsk-[a-z0-9_-]+', '[redacted]', text)
+    text = re.sub(r'https?://[^\s"<>]+', '[地址已隐藏]', text, flags=re.I)
+    return text.strip()[:2000]
+
+
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -131,7 +163,7 @@ def download(url, limit):
                 url = urljoin(url, location)
                 continue
             if response.status != 200:
-                raise ValueError('图片下载失败')
+                raise ImageUpstreamError(response.status, '图片下载失败：' + response.read(8192).decode('utf-8', errors='replace'))
             return response.read(limit + 1)
         finally:
             connection.close()
@@ -167,32 +199,50 @@ def generate(profile, prompt, reference, limit):
         body = json.dumps(params).encode()
         headers['Content-Type'] = 'application/json'
     with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=1200) as response:
-        payload = json.loads(response.read(limit * 2 + 1))
-    if chat:
-        content = payload['choices'][0]['message']['content']
-        if isinstance(content, list):
-            urls = [part.get('image_url', {}).get('url') for part in content if part.get('type') == 'image_url']
-            content = next((url for url in urls if url), ' '.join(str(part.get('text', '')) for part in content))
-        match = re.search(r'!\[[^]]*\]\((https://[^\s)]+)\)|(?:https://[^\s)]+)', content)
-        value = content if content.startswith('data:image/') else (match.group(1) or match.group(0)) if match else ''
-        data = base64.b64decode(value.split(',', 1)[1], validate=True) if value.startswith('data:image/') else download(value, limit)
-    else:
-        item = payload['data'][0]
-        data = base64.b64decode(item['b64_json'], validate=True) if item.get('b64_json') else download(item['url'], limit)
-    if not 0 < len(data) <= limit:
-        raise ValueError('图片大小超限')
-    with Image.open(io.BytesIO(data)) as image:
-        mime = Image.MIME.get(image.format)
-        image.verify()
-    if mime not in {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}:
-        raise ValueError('不支持的图片格式')
-    return data, mime
+        status = response.status
+        raw = response.read(limit * 2 + 1)
+        try:
+            payload = json.loads(raw)
+        except (ValueError, UnicodeError):
+            raise ImageUpstreamError(status, '上游返回非 JSON 响应：' + raw[:8192].decode('utf-8', errors='replace')) from None
+        if isinstance(payload, dict) and payload.get('error'):
+            raise ImageUpstreamError(status, json.dumps(payload['error'], ensure_ascii=False))
+    try:
+        if chat:
+            content = payload['choices'][0]['message']['content']
+            if isinstance(content, list):
+                urls = [part.get('image_url', {}).get('url') for part in content if part.get('type') == 'image_url']
+                content = next((url for url in urls if url), ' '.join(str(part.get('text', '')) for part in content))
+            match = re.search(r'!\[[^]]*\]\((https://[^\s)]+)\)|(?:https://[^\s)]+)', content)
+            value = content if content.startswith('data:image/') else (match.group(1) or match.group(0)) if match else ''
+            if not value:
+                raise ImageUpstreamError(status, '上游未返回图片：' + content[:8192])
+            data = base64.b64decode(value.split(',', 1)[1], validate=True) if value.startswith('data:image/') else download(value, limit)
+        else:
+            item = payload['data'][0]
+            data = base64.b64decode(item['b64_json'], validate=True) if item.get('b64_json') else download(item['url'], limit)
+        if not 0 < len(data) <= limit:
+            raise ValueError('图片大小超限')
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                mime = Image.MIME.get(image.format)
+                image.verify()
+        except (OSError, Image.DecompressionBombError) as error:
+            raise ImageUpstreamError(status, '上游图片无法读取：' + str(error)) from None
+        if mime not in {'image/png', 'image/jpeg', 'image/webp', 'image/gif'}:
+            raise ValueError('不支持的图片格式')
+        return data, mime
+    except ImageUpstreamError:
+        raise
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+        raise ImageUpstreamError(status, '上游响应或图片格式异常：' + str(error)) from None
 
 
 class VisualService:
     def __init__(self, storage, attachments, events):
         self.storage, self.attachments, self.events = storage, attachments, events
         self.tasks = set()
+        self.test_lock = Lock()
 
     def initialize(self):
         self.storage.initialize()
@@ -241,6 +291,47 @@ class VisualService:
                 value['active'] = active
             db.execute("INSERT INTO app_preferences(key,value) VALUES ('visual_profiles',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (json.dumps(value),))
         return self.profiles()
+
+    def test_generate(self, profile, prompt):
+        if not self.test_lock.acquire(blocking=False):
+            raise ImageTestError('已有生图测试正在进行', status=409)
+        try:
+            try:
+                item = endpoints(profile.model_dump())
+                if profile.id and not profile.key:
+                    old = next((p for p in self.profiles(True)['items'] if p['id'] == profile.id), None)
+                    if old is None:
+                        raise ValueError('已保存的配置不存在')
+                    previous = urlsplit(endpoints(old)['url'])
+                    current = urlsplit(item['url'])
+                    if (previous.hostname, previous.port or 443) != (current.hostname, current.port or 443):
+                        raise ValueError('更换服务地址时请重新填写 API Key')
+                    item['key'] = old['key']
+            except ValueError as error:
+                raise ImageTestError('配置无效：' + redact_image_error(error, profile.model_dump()), status=400) from None
+            parts = [prompt.strip()]
+            if item.get('positive_prompt', '').strip():
+                parts.append('正向提示词：' + item['positive_prompt'].strip())
+            if item.get('negative_prompt', '').strip():
+                parts.append('负向提示词（请避免）：' + item['negative_prompt'].strip())
+            try:
+                return generate(item, '\n'.join(parts), None, self.attachments.max_bytes)
+            except HTTPError as error:
+                try:
+                    detail = error.read(8192).decode('utf-8', errors='replace') or str(error.reason)
+                except (OSError, AttributeError):
+                    detail = str(error.reason)
+                finally:
+                    error.close()
+                raise ImageTestError(redact_image_error(detail, item), upstream_status=error.code) from None
+            except ImageUpstreamError as error:
+                raise ImageTestError(redact_image_error(error, item), upstream_status=error.status) from None
+            except OSError as error:
+                raise ImageTestError('连接或图片读取失败：' + redact_image_error(error, item)) from None
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError) as error:
+                raise ImageTestError('上游响应或图片格式异常：' + redact_image_error(error, item)) from None
+        finally:
+            self.test_lock.release()
 
     def reference(self, source, message_id, index):
         row = self.storage.message_by_id(message_id)

@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="7652181784758492697">
+  <meta name="sienna-frontend" content="12994904414122716491">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=7652181784758492697">
+  <link rel="manifest" href="manifest.webmanifest?v=12994904414122716491">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=7652181784758492697">
-  <script src="workroom-navigation.js?v=7652181784758492697"></script>
-  <link rel="stylesheet" href="app.css?v=7652181784758492697">
+  <link rel="stylesheet" href="workroom-navigation.css?v=12994904414122716491">
+  <script src="workroom-navigation.js?v=12994904414122716491"></script>
+  <link rel="stylesheet" href="app.css?v=12994904414122716491">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -256,6 +256,14 @@
             <button class="primary-button" type="submit">保存并设为默认</button>
           </form>
           <p id="imagenStatus" role="status" class="muted"></p>
+          <form id="imagenTestForm" class="imagen-test">
+            <h3>生图服务测试</h3>
+            <p class="muted">使用当前表单配置（含未保存的修改）直接生成一张图片，测试可能产生费用。</p>
+            <label>测试提示词<textarea name="prompt" rows="3" required maxlength="4000">奶油色背景，一只可爱的棕色小熊，柔和的手绘插画</textarea></label>
+            <button class="primary-button" type="submit">测试生成图片</button>
+            <p id="imagenTestStatus" role="status" class="muted"></p>
+            <img id="imagenTestPreview" class="hidden" alt="生图服务测试结果">
+          </form>
         </section>
         <section id="voiceSettings" class="settings-section hidden" data-settings-category="voice">
           <div class="voice-service-card">
@@ -1105,8 +1113,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=7652181784758492697" defer></script>
-  <script src="caramel-home.js?v=7652181784758492697" defer></script>
-  <script type="module" src="app.js?v=7652181784758492697"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=12994904414122716491" defer></script>
+  <script src="caramel-home.js?v=12994904414122716491" defer></script>
+  <script type="module" src="app.js?v=12994904414122716491"></script>
 </body>
 </html>
