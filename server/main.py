@@ -29,6 +29,7 @@ from pydantic import BaseModel, Field
 from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
+from server.visual_works import VisualService, Profile as ImageProfile, ImageTestError, ImageUpstreamError, redact_image_error
 from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
@@ -177,6 +178,116 @@ attachment_store = AttachmentStore(
 )
 avatar_store = AvatarStore(_UPLOAD_ROOT / "avatars")
 event_hub = EventHub()
+visual_service = VisualService(storage, attachment_store, event_hub)
+space_continuity.visual_service = visual_service
+app.router.add_event_handler("startup", visual_service.recover)
+
+
+@app.get("/relay/app/imagen/config")
+def image_configs():
+    return visual_service.profiles()
+
+
+@app.put("/relay/app/imagen/config")
+def save_image_config(profile: ImageProfile):
+    try:
+        return visual_service.configure(profile=profile)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+class ImageModelsRequest(BaseModel):
+    id: str = ""
+    base_url: str
+    provider: str = "auto"
+    protocol: str = "images"
+    task_mode: str = "auto"
+    models_url: str = ""
+    key: str = ""
+
+
+@app.post("/relay/app/imagen/config/models")
+async def image_models(body: ImageModelsRequest):
+    try:
+        return await asyncio.to_thread(visual_service.model_catalog, body.model_dump())
+    except ImageUpstreamError as error:
+        return JSONResponse({"error": str(error), "upstream_status": error.status}, status_code=502)
+    except ValueError as error:
+        raise HTTPException(400, redact_image_error(error, body.model_dump())) from None
+
+
+class ImageTestReference(BaseModel):
+    url: str = Field(min_length=1, max_length=300)
+    name: str = Field(default="", max_length=120)
+    size: int | None = Field(default=None, ge=0)
+    mime: str = Field(default="", max_length=100)
+    kind: str = Field(default="image", max_length=20)
+
+
+class ImageTestRequest(BaseModel):
+    profile: ImageProfile
+    prompt: str = Field(min_length=1, max_length=4000)
+    references: list[ImageTestReference] = Field(default_factory=list, max_length=16)
+    request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+
+
+@app.post("/relay/app/imagen/config/test")
+async def test_image_generation(body: ImageTestRequest):
+    try:
+        if not body.request_id:
+            raise ImageTestError("测试页面版本已更新，请刷新后再测试", status=409)
+        if not body.prompt.strip():
+            raise ImageTestError("请输入测试提示词", status=400)
+        try:
+            references = attachment_store.resolve([reference.model_dump() for reference in body.references])
+        except HTTPException as error:
+            raise ImageTestError(str(error.detail), status=error.status_code) from None
+        if any(reference["kind"] != "image" for reference in references):
+            raise ImageTestError("参考文件必须是图片", status=400)
+        for index, reference in enumerate(references, 1):
+            reference['reference'] = reference.get('name') or f'测试参考图 {index}'
+        return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id,
+                                                              references=references),
+                            headers={"Cache-Control": "no-store"})
+    except ImageTestError as error:
+        return JSONResponse({"error": str(error), "upstream_status": error.upstream_status},
+                            status_code=error.status, headers={"Cache-Control": "no-store"})
+
+
+@app.get("/relay/app/imagen/config/test/latest")
+def latest_image_test():
+    return JSONResponse(visual_service.latest_test(), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/relay/app/imagen/config/test/{job_id}")
+def image_test_status(job_id: str):
+    result = visual_service.test_status(job_id)
+    if result is None:
+        raise HTTPException(404, "测试任务不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/relay/app/imagen/config/test/{job_id}/resume")
+async def resume_image_test(job_id: str):
+    result = visual_service.test_status(job_id, resume=True)
+    if result is None:
+        raise HTTPException(404, "测试任务不存在")
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
+@app.post("/relay/app/imagen/config/{profile_id}/use")
+def use_image_config(profile_id: str):
+    try:
+        return visual_service.configure(active="" if profile_id == "disabled" else profile_id)
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from None
+
+
+@app.delete("/relay/app/imagen/config/{profile_id}")
+def delete_image_config(profile_id: str):
+    return visual_service.configure(delete=profile_id)
+
+
 local_executor = LocalExecutor(
     storage,
     _DATA_ROOT / "provider-settings.json",
@@ -624,6 +735,8 @@ async def collect_codex_reply(
     if not isinstance(model_input, ModelInput):
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
     prompt = serialize_model_input(model_input)
+    if any(item.get("visual_reference") for item in attachments):
+        prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
     context_items = model_input_context_items(model_input)
     streamed_reply = ""
     completed_reply = ""
@@ -1963,6 +2076,8 @@ async def get_capability_center():
 
     tool_state = "conditional" if any(channels[name] != "unavailable" for name in TOOL_CHANNELS) else "unavailable"
     states = {
+        "image_generation": tool_state if visual_service.profiles()["active"] else "unavailable",
+        "image_read": tool_state,
         "core_memory": tool_state, "memory_lookup": tool_state, "skill_reference": tool_state,
         "chat_format": "conditional", "memory_tags": "conditional", "thoughts": "conditional",
         "drives": "conditional", "inside": "conditional", "reading_actions": "conditional",

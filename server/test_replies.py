@@ -421,7 +421,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.storage.history("blocked-image", 0, 10), [])
         self.assertEqual(self.executor.jobs, [])
 
-    async def test_plain_text_after_four_images_sends_no_images_but_followup_keeps_ownership(self):
+    async def test_previous_turn_keeps_three_images_then_expires(self):
         uploaded = [
             self.attachments.upload(f"image-{index}.png", "image/png", f"image-{index}".encode())
             for index in range(4)
@@ -444,7 +444,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         )
 
         self.assertEqual(json.loads(plain_message["attachments"]), [])
-        self.assertEqual(self.codex_calls[-1][3], [])
+        self.assertEqual(len(self.codex_calls[-1][3]), 3)
 
         await self.coordinator.switch_provider("history-images", "anthropic_compatible")
         await self.coordinator.submit(
@@ -458,9 +458,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         ]
 
         self.assertEqual(followup_job["attachments"], [])
-        self.assertEqual(len(image_history), 1)
-        self.assertEqual(image_history[0]["id"], image_message["id"])
-        self.assertEqual(len(image_history[0]["attachments"]), 4)
+        self.assertEqual(image_history, [])
 
     async def test_historical_images_never_cross_conversations(self):
         first = self.attachments.upload("first.png", "image/png", b"first")
@@ -509,8 +507,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             "switch-image", "sienna", "codex", "codex", "再看一次", [],
         )
         await self.coordinator.wait_idle("switch-image")
-        self.assertEqual(len(self.codex_calls[-1][3]), 1)
-        self.assertEqual(self.codex_calls[-1][3][0]["name"], "switch.png")
+        self.assertEqual(self.codex_calls[-1][3], [])
 
     async def test_image_failure_retry_reuses_original_attachment_without_new_user_message(self):
         uploaded = self.attachments.upload("retry.png", "image/png", b"image")

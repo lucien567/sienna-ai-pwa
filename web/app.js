@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "674915971138383960";
-import { createSummaryUi } from "./summary-ui.js?v=674915971138383960";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=674915971138383960";
-import { renderMarkdown } from "./markdown.js?v=674915971138383960";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=674915971138383960";
-import { createReadingRoom } from "./reading.js?v=674915971138383960";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=674915971138383960";
-import { createVoiceSettings } from "./voice-settings.js?v=674915971138383960";
-import { installSelectSheet } from "./select-sheet.js?v=674915971138383960";
+const FRONTEND_BUILD = "11960668846280959607";
+import { createSummaryUi } from "./summary-ui.js?v=11960668846280959607";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=11960668846280959607";
+import { renderMarkdown } from "./markdown.js?v=11960668846280959607";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=11960668846280959607";
+import { createReadingRoom } from "./reading.js?v=11960668846280959607";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=11960668846280959607";
+import { createVoiceSettings } from "./voice-settings.js?v=11960668846280959607";
+import { installSelectSheet } from "./select-sheet.js?v=11960668846280959607";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -139,7 +139,6 @@ function updateStatusDot() {
 
 new MutationObserver(updateStatusDot).observe(status, { childList: true, characterData: true, subtree: true });
 updateStatusDot();
-
 function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
   memoryToast.textContent = message;
@@ -570,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=674915971138383960";
+import { createMindUI } from "./mind-ui.js?v=11960668846280959607";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2818,6 +2817,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   capabilities: "能力中心",
+  imagen: "图像生成",
   "capability-input": "模型输入结构",
   model: "模型管理",
   memory: "记忆与摘要",
@@ -3283,6 +3283,7 @@ function showSettingsCategory(category = "") {
   if (category === "capabilities" && !capabilityData) loadCapabilityCenter();
   if (category === "capability-input") renderCapabilityInput();
   if (category === "voice") voiceSettings.load();
+  if (category === "imagen") loadImageProfiles();
   if (category === "advanced") {
     loadUsageSettings();
     loadBackgroundModelCalls();
@@ -3294,7 +3295,7 @@ function showSettingsCategory(category = "") {
   if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
-  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
+  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice","imagen"].includes(previous)) ? "back" : "forward";
   const update = () => {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
@@ -3303,7 +3304,7 @@ function showSettingsCategory(category = "") {
         || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice", "imagen"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
     view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
   if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
@@ -5299,6 +5300,465 @@ async function loadCatchupStatus(action = "") {
 for (const [id, action] of [["catchupStart", "start"], ["catchupRun", "run"], ["catchupRefresh", ""]]) {
   document.querySelector("#" + id)?.addEventListener("click", () => loadCatchupStatus(action));
 }
+
+const imageForm = document.querySelector("#imagenForm");
+const imageProfiles = document.querySelector("#imagenProfiles");
+const imageModels = document.querySelector("#imagenModels");
+let imageConfigData = {items: [], active: ""};
+let imageModelRows = new Map();
+
+function currentImageMode() {
+  const {provider, protocol, task_mode} = imageForm.elements;
+  if (task_mode.value !== "auto") return task_mode.value;
+  return provider.value === "huanling" && protocol.value !== "chat" ? "async" : "sync";
+}
+function currentImageModelInfo() {
+  return imageModelRows.get(imageForm.elements.model.value) || {image_capability: {}, parameter_options: {}};
+}
+function updateImageParameters() {
+  const {provider, protocol, task_mode} = imageForm.elements;
+  const mode = currentImageMode();
+  document.querySelector("#imagenMode").textContent = mode === "sync" ? "同步" : protocol.value === "mj" ? "异步 · Midjourney" : "异步";
+  task_mode.querySelector('option[value="async"]').disabled = protocol.value === "chat";
+  const info = currentImageModelInfo();
+  const known = Object.keys(info.image_capability || {}).length > 0;
+  let options = info.parameter_options || {};
+  if (!known) {
+    if (protocol.value === "gemini") options = {aspect_ratio: [], resolution: []};
+    else if (provider.value === "custom") options = {size: [], resolution: [], aspect_ratio: [], quality: []};
+  }
+  for (const label of imageForm.querySelectorAll("[data-image-param]")) {
+    const key = label.dataset.imageParam;
+    const input = imageForm.elements[key];
+    const select = label.querySelector("select");
+    const supported = Object.hasOwn(options, key);
+    const values = supported ? options[key] : [];
+    label.classList.toggle("hidden", !supported);
+    select.disabled = !supported || !values.length;
+    select.classList.toggle("hidden", select.disabled);
+    input.classList.toggle("hidden", !select.disabled);
+    if (values.length) {
+      select.replaceChildren(new Option("自动", "auto"), ...values.filter(value => value !== "auto").map(value => new Option(value, value)));
+      if (input.value !== "auto" && !values.includes(input.value)) input.value = "auto";
+      select.value = input.value || "auto";
+    }
+  }
+  document.querySelector("#imagenModelCapability").textContent = known
+    ? `已获取模型能力 · 最多 ${info.reference_limit ?? 1} 张参考图`
+    : imageModelRows.has(imageForm.elements.model.value) ? "当前模型没有返回能力信息。"
+    : provider.value === "huanling" && protocol.value !== "gemini" ? "获取模型后可选择上游支持的尺寸等参数。" : "";
+  if (typeof updateImageTestReferenceState === "function") updateImageTestReferenceState();
+}
+function clearImageModelRows() {
+  imageModelRows = new Map();
+  imageModels.replaceChildren(new Option("获取后选择模型", ""));
+  updateImageParameters();
+}
+function fillImageProfile(id) {
+  const item = imageConfigData.items.find(profile => profile.id === id);
+  const defaults = {provider:"huanling", base_url:"https://api.huanling.icu/v1", protocol:"images", task_mode:"auto",
+    size:"auto", quality:"auto", aspect_ratio:"auto", resolution:"auto"};
+  for (const key of ["label", "provider", "base_url", "protocol", "task_mode", "url", "edit_url", "models_url", "tasks_url", "model",
+    "size", "quality", "aspect_ratio", "resolution", "positive_prompt", "negative_prompt"]) {
+    imageForm.elements[key].value = item?.[key] ?? defaults[key] ?? "";
+  }
+  imageForm.elements.key.value = "";
+  imageForm.elements.edit_enabled.checked = item?.edit_enabled ?? true;
+  clearImageModelRows();
+  if (item) {
+    imageModelRows.set(item.model, {id:item.model, image_capability:item.image_capability, parameter_options:item.parameter_options, reference_limit:item.reference_limit});
+  }
+  updateImageParameters();
+  document.querySelector("#imagenUse").classList.toggle("hidden", !item || id === imageConfigData.active);
+  document.querySelector("#imagenDelete").classList.toggle("hidden", !item);
+  document.querySelector("#imagenDisable").classList.toggle("hidden", !item || id !== imageConfigData.active);
+}
+async function imageConfigRequest(path = "", method = "GET", body) {
+  const response = await fetch(API + "/app/imagen/config" + path, {
+    method, headers: {...auth(), "Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}),
+  });
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || result.detail || "配置操作失败");
+  imageConfigData = result;
+  imageProfiles.replaceChildren(new Option("新增配置", ""), ...result.items.map(item => new Option(item.label + (item.id === result.active ? " · 默认" : ""), item.id)));
+  imageProfiles.value = result.active || result.items[0]?.id || "";
+  fillImageProfile(imageProfiles.value);
+}
+async function loadImageProfiles() {
+  imageTestButton.disabled = true;
+  try { await imageConfigRequest(); }
+  catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+  await loadImageTest();
+}
+async function updateImageProfile(path, method, body) {
+  try {
+    await imageConfigRequest(path, method, body);
+    document.querySelector("#imagenStatus").textContent = "已保存";
+    capabilityData = null;
+  } catch (error) { document.querySelector("#imagenStatus").textContent = error.message; }
+}
+imageProfiles.addEventListener("change", () => fillImageProfile(imageProfiles.value));
+imageModels.onchange = () => {
+  if (imageModels.value) imageForm.elements.model.value = imageModels.value;
+  updateImageParameters();
+};
+imageForm.elements.model.addEventListener("input", () => {
+  imageModels.value = imageForm.elements.model.value;
+  updateImageParameters();
+});
+for (const key of ["provider", "protocol", "base_url", "models_url"]) {
+  imageForm.elements[key].addEventListener("change", () => {
+    if (key === "provider" && imageForm.elements.provider.value === "huanling" && !imageForm.elements.base_url.value) {
+      imageForm.elements.base_url.value = "https://api.huanling.icu/v1";
+    }
+    if (imageForm.elements.protocol.value === "chat" && imageForm.elements.task_mode.value === "async") imageForm.elements.task_mode.value = "auto";
+    clearImageModelRows();
+  });
+}
+imageForm.elements.task_mode.addEventListener("change", updateImageParameters);
+for (const select of imageForm.querySelectorAll("[data-image-options]")) {
+  select.addEventListener("change", () => { imageForm.elements[select.dataset.imageOptions].value = select.value; });
+}
+document.querySelector("#imagenLoadModels").addEventListener("click", async event => {
+  const button = event.currentTarget;
+  const status = document.querySelector("#imagenModelCapability");
+  if (button.disabled) return;
+  button.disabled = true;
+  button.textContent = "正在获取模型…";
+  status.textContent = "正在获取模型列表…";
+  try {
+    const fields = () => ({
+      id: imageProfiles.value, base_url: imageForm.elements.base_url.value, models_url: imageForm.elements.models_url.value,
+      key: imageForm.elements.key.value, provider: imageForm.elements.provider.value, protocol: imageForm.elements.protocol.value,
+      task_mode: imageForm.elements.task_mode.value,
+    });
+    const body = fields();
+    const response = await fetch(API + "/app/imagen/config/models", {
+      method: "POST", headers: {...auth(), "Content-Type":"application/json"}, body: JSON.stringify(body),
+    });
+    const result = await response.json().catch(() => ({}));
+    if (JSON.stringify(fields()) !== JSON.stringify(body)) {
+      status.textContent = "连接配置已变化，请重新获取模型。";
+      return;
+    }
+    if (!response.ok) {
+      const code = result.upstream_status != null ? `上游 HTTP ${result.upstream_status}` : `HTTP ${response.status}`;
+      throw new Error(`${code} · ${result.error || result.detail || "获取模型失败"}`);
+    }
+    if (!Array.isArray(result.models) || !Array.isArray(result.items)) throw new Error("模型目录响应格式无效");
+    imageModelRows = new Map(result.items.map(model => [model.id, model]));
+    imageModels.replaceChildren(new Option("请选择模型", ""), ...result.models.map(model => new Option(model, model)));
+    const modelId = imageForm.elements.model;
+    if (!modelId.value.trim() && result.models.length) modelId.value = result.models[0];
+    imageModels.value = result.models.includes(modelId.value) ? modelId.value : "";
+    updateImageParameters();
+    const capability = status.textContent;
+    status.textContent = result.models.length
+      ? `已获取 ${result.models.length} 个模型，可选择或手动填写模型 ID。${capability ? " " + capability : ""}`
+      : "模型目录未返回可用模型，可手动填写模型 ID。";
+  } catch (error) {
+    status.textContent = `获取模型失败：${error.message}`;
+  } finally {
+    button.disabled = false;
+    button.textContent = "获取模型";
+  }
+});
+document.querySelector("#imagenUse").onclick = () => { if (imageProfiles.value) updateImageProfile("/" + encodeURIComponent(imageProfiles.value) + "/use", "POST"); };
+document.querySelector("#imagenDisable").onclick = () => updateImageProfile("/disabled/use", "POST");
+document.querySelector("#imagenDelete").onclick = () => { if (imageProfiles.value && confirm("删除这套生图配置？")) updateImageProfile("/" + encodeURIComponent(imageProfiles.value), "DELETE"); };
+function currentImageProfile() {
+  return {...Object.fromEntries(new FormData(imageForm)), id:imageProfiles.value, edit_enabled:imageForm.elements.edit_enabled.checked,
+    image_capability: currentImageModelInfo().image_capability || {}};
+}
+imageForm.addEventListener("submit", event => {
+  event.preventDefault();
+  updateImageProfile("", "PUT", currentImageProfile());
+});
+
+const imageJobLabels = {
+  queued:"等待提交", submitting:"正在提交", processing:"上游生成中", running:"生成中", delivering:"正在交付图片",
+  succeeded:"图片已生成", failed:"生成失败", interrupted:"任务已中断", unknown:"提交结果未知",
+  poll_failed:"任务查询失败", download_failed:"图片交付失败",
+};
+function imageJobText(job) {
+  if (!job) return "图片生成中…";
+  const parts = [imageJobLabels[job.status] || job.status];
+  if (job.http_status != null && job.error) parts.push("HTTP " + job.http_status);
+  if (job.error) parts.push(job.error);
+  return parts.join(" · ");
+}
+const imageTestForm = document.querySelector("#imagenTestForm");
+const imageTestStatus = document.querySelector("#imagenTestStatus");
+const imageTestPreview = document.querySelector("#imagenTestPreview");
+const imageTestButton = imageTestForm.querySelector("button[type=submit]");
+const imageTestResume = document.querySelector("#imagenTestResume");
+const activeImageJobs = new Set(["queued", "submitting", "processing", "running", "delivering"]);
+let imageTestJob = null;
+let imageTestTimer = 0;
+let imageTestVersion = 0;
+let imageTestSubmitting = false;
+let imageTestResultUrls = "";
+const imageTestReferenceInput = document.querySelector("#imagenTestReferenceInput");
+const imageTestReferencePick = document.querySelector("#imagenTestReferencePick");
+const imageTestReferenceList = document.querySelector("#imagenTestReferences");
+const imageTestReferenceHint = document.querySelector("#imagenTestReferenceHint");
+const imageTestReferenceStatus = document.querySelector("#imagenTestReferenceStatus");
+let imageTestReferences = [];
+let imageTestUploading = 0;
+
+function formatImageTestSize(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return "大小未知";
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(2)} MB`;
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+function imageTestEditCapability() {
+  if (!imageForm.elements.edit_enabled.checked) {
+    return {ok: false, limit: 0, reason: "当前配置未启用修图，请先在高级接口设置中开启「支持修图」。"};
+  }
+  const rawLimit = currentImageModelInfo().reference_limit;
+  const limit = Number.isInteger(rawLimit) ? rawLimit : 1;
+  if (limit <= 0) return {ok: false, limit: 0, reason: "当前模型不支持修图。"};
+  return {ok: true, limit, reason: ""};
+}
+function updateImageTestControls() {
+  const active = !!imageTestJob && activeImageJobs.has(imageTestJob.status);
+  const uploading = imageTestUploading > 0;
+  const capability = imageTestEditCapability();
+  const unsupported = imageTestReferences.length > 0 && !capability.ok;
+  imageTestButton.disabled = active || imageTestSubmitting || uploading || unsupported;
+  imageTestButton.textContent = active ? "任务进行中…" : uploading ? "参考图片上传中…" : imageTestReferences.length ? "测试修图" : "测试生成图片";
+  imageTestResume.disabled = active || imageTestSubmitting || uploading;
+  imageTestReferencePick.disabled = active || imageTestSubmitting || uploading;
+  imageTestReferenceHint.classList.toggle("is-warning", unsupported);
+  imageTestReferenceHint.textContent = !imageTestReferences.length
+    ? "不添加参考图片时调用生图接口。"
+    : !capability.ok ? `修图不可用：${capability.reason}`
+    : `已选择 ${imageTestReferences.length} / ${capability.limit} 张参考图片，测试将调用修图接口。`;
+  for (const button of imageTestReferenceList.querySelectorAll("button[data-reference-remove]")) {
+    button.disabled = active || imageTestSubmitting || uploading;
+  }
+}
+function renderImageTestReferences() {
+  imageTestReferenceList.replaceChildren(...imageTestReferences.map((item, index) => {
+    const row = document.createElement("div");
+    row.className = "imagen-test-reference";
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "imagen-test-reference-preview";
+    preview.setAttribute("aria-label", `查看参考图片 ${item.name || index + 1}`);
+    const image = document.createElement("img");
+    image.src = item.previewUrl;
+    image.alt = item.name || `参考图片 ${index + 1}`;
+    preview.append(image);
+    preview.onclick = () => openImageViewer(item.url || item.previewUrl, image.alt);
+    const info = document.createElement("div");
+    info.className = "imagen-test-reference-info";
+    const name = document.createElement("span");
+    name.className = "imagen-test-reference-name";
+    name.textContent = item.name || `参考图片 ${index + 1}`;
+    const meta = document.createElement("span");
+    meta.className = "muted";
+    meta.textContent = `${formatImageTestSize(item.size)}${item.uploading ? " · 正在上传…" : ""}`;
+    info.append(name, meta);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "imagen-test-reference-remove";
+    remove.dataset.referenceRemove = "1";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `移除 ${item.name || "参考图片"}`);
+    remove.onclick = () => removeImageTestReference(item);
+    row.append(preview, info, remove);
+    return row;
+  }));
+  updateImageTestControls();
+}
+function updateImageTestReferenceState() {
+  if (!imageTestReferences.length) imageTestReferenceStatus.textContent = "";
+  updateImageTestControls();
+}
+function removeImageTestReference(item) {
+  const index = imageTestReferences.indexOf(item);
+  if (index < 0 || item.uploading) return;
+  imageTestReferences.splice(index, 1);
+  URL.revokeObjectURL(item.previewUrl);
+  imageTestReferenceStatus.textContent = "";
+  renderImageTestReferences();
+}
+async function addImageTestReferenceFiles(input) {
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length) return;
+  const capability = imageTestEditCapability();
+  if (!capability.ok) {
+    imageTestReferenceStatus.textContent = `无法添加参考图片：${capability.reason}`;
+    updateImageTestControls();
+    return;
+  }
+  const remaining = capability.limit - imageTestReferences.length;
+  if (remaining <= 0) {
+    imageTestReferenceStatus.textContent = `当前模型最多支持 ${capability.limit} 张参考图片。`;
+    return;
+  }
+  imageTestReferenceStatus.textContent = files.length > remaining
+    ? `当前模型最多支持 ${capability.limit} 张参考图片，已忽略多出的 ${files.length - remaining} 张。` : "";
+  let accepted = 0;
+  for (const file of files) {
+    if (accepted >= remaining) break;
+    const mime = imageType(file);
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) {
+      imageTestReferenceStatus.textContent = `已跳过 ${file.name}：仅支持 PNG、JPEG、WebP 或 GIF 图片。`;
+      continue;
+    }
+    if (!file.size || file.size > 50 * 1024 * 1024) {
+      imageTestReferenceStatus.textContent = `已跳过 ${file.name}：图片大小需在 50 MB 以内。`;
+      continue;
+    }
+    accepted += 1;
+    const entry = {
+      name: file.name, size: file.size, mime, kind: "image", url: "",
+      previewUrl: URL.createObjectURL(file), uploading: true,
+    };
+    imageTestReferences.push(entry);
+    imageTestUploading += 1;
+    renderImageTestReferences();
+    void upload(file).then(result => {
+      if (!imageTestReferences.includes(entry)) return;
+      entry.url = result.url;
+      entry.name = result.name || entry.name;
+      entry.size = result.size || entry.size;
+      entry.mime = result.mime || entry.mime;
+      entry.uploading = false;
+    }).catch(error => {
+      const index = imageTestReferences.indexOf(entry);
+      if (index >= 0) imageTestReferences.splice(index, 1);
+      URL.revokeObjectURL(entry.previewUrl);
+      imageTestReferenceStatus.textContent = `参考图片上传失败：${error.message}`;
+    }).finally(() => {
+      imageTestUploading -= 1;
+      renderImageTestReferences();
+    });
+  }
+  updateImageTestControls();
+}
+
+function renderImageTest(job) {
+  imageTestJob = job;
+  const active = !!job && activeImageJobs.has(job.status);
+  imageTestResume.classList.toggle("hidden", !job?.can_resume);
+  updateImageTestControls();
+  if (job) {
+    const elapsed = (job.elapsed_ms / 1000).toFixed(1);
+    imageTestStatus.textContent = `${imageJobText(job)} · ${elapsed} 秒` + (job.upstream_status ? ` · 上游 ${job.upstream_status}` : "") + (job.upstream_id ? `
+上游任务 ${job.upstream_id}` : "");
+  } else imageTestStatus.textContent = "";
+  const attachments = job?.result?.attachments || [];
+  const urls = attachments.map(item => item.url);
+  const resultKey = JSON.stringify(urls);
+  if (resultKey !== imageTestResultUrls) {
+    imageTestResultUrls = resultKey;
+    imageTestPreview.replaceChildren(...attachments.map((item, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      const image = document.createElement("img");
+      image.src = imageThumbnailUrl(item.url);
+      image.alt = `测试结果 ${index + 1}`;
+      image.onerror = () => { if (image.src.endsWith("/thumbnail")) image.src = item.url; };
+      button.append(image);
+      button.onclick = () => openImageViewer(item.url, image.alt, urls, index);
+      return button;
+    }));
+  }
+  if (active) scheduleImageTest();
+}
+function scheduleImageTest() {
+  clearTimeout(imageTestTimer);
+  imageTestTimer = setTimeout(() => {
+    if (!document.querySelector("#settingsView").classList.contains("hidden") && !document.querySelector("#imagenSettings").classList.contains("hidden")) void loadImageTest();
+  }, 2000);
+}
+async function loadImageTest() {
+  if (imageTestSubmitting) return;
+  clearTimeout(imageTestTimer);
+  const version = ++imageTestVersion;
+  imageTestButton.disabled = true;
+  try {
+    const response = await fetch(API + "/app/imagen/config/test/latest", {headers:auth()});
+    if (!response.ok) throw new Error("任务状态读取失败");
+    const job = await response.json();
+    if (version === imageTestVersion) renderImageTest(job);
+  } catch (error) {
+    if (version !== imageTestVersion) return;
+    imageTestStatus.textContent = error.message + "，正在重新查询原任务…";
+    scheduleImageTest();
+  }
+}
+async function submitImageTest(path, body) {
+  imageTestSubmitting = true;
+  ++imageTestVersion;
+  clearTimeout(imageTestTimer);
+  updateImageTestControls();
+  imageTestStatus.textContent = path ? "正在恢复原任务…" : "正在提交测试…";
+  try {
+    const response = await fetch(API + "/app/imagen/config/test" + path, {
+      method: "POST", headers: {...auth(), "Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {}),
+    });
+    const result = await response.json();
+    if (!response.ok) {
+      imageTestSubmitting = false;
+      renderImageTest(imageTestJob);
+      imageTestStatus.textContent = result.error || "测试请求失败";
+      return;
+    }
+    imageTestSubmitting = false;
+    renderImageTest(result);
+  } catch (error) {
+    imageTestSubmitting = false;
+    imageTestStatus.textContent = "请求结果未知，正在查询原测试任务…";
+    updateImageTestControls();
+    scheduleImageTest();
+  }
+}
+imageTestForm.addEventListener("submit", event => {
+  event.preventDefault();
+  if (imageTestButton.disabled) return;
+  if (!imageForm.elements.base_url.reportValidity() || !imageForm.elements.model.reportValidity()) return;
+  const profile = currentImageProfile();
+  profile.label ||= "测试配置";
+  const prompt = imageTestForm.elements.prompt.value.trim();
+  if (!prompt) {
+    imageTestStatus.textContent = "请输入测试提示词";
+    return;
+  }
+  if (imageTestUploading || imageTestReferences.some(item => item.uploading)) {
+    imageTestStatus.textContent = "参考图片仍在上传，请稍候";
+    return;
+  }
+  const references = imageTestReferences.map(({url, name, size, mime}) => ({url, name, size, mime, kind: "image"}));
+  if (references.some(item => !item.url)) {
+    imageTestStatus.textContent = "参考图片未上传完成，请稍候";
+    return;
+  }
+  if (references.length) {
+    const capability = imageTestEditCapability();
+    if (!capability.ok) {
+      imageTestStatus.textContent = `修图不可用：${capability.reason}`;
+      return;
+    }
+    if (references.length > capability.limit) {
+      imageTestStatus.textContent = `当前模型最多支持 ${capability.limit} 张参考图片`;
+      return;
+    }
+  }
+  void submitImageTest("", {profile, prompt, references, request_id: crypto.randomUUID().replaceAll("-", "")});
+});
+imageTestResume.onclick = () => {
+  if (imageTestJob?.can_resume && !imageTestResume.disabled) void submitImageTest("/" + encodeURIComponent(imageTestJob.id) + "/resume");
+};
+imageTestReferencePick.onclick = () => imageTestReferenceInput.click();
+imageTestReferenceInput.addEventListener("change", () => { void addImageTestReferenceFiles(imageTestReferenceInput); });
+imageForm.elements.edit_enabled.addEventListener("change", updateImageTestReferenceState);
 const capabilityCenter = document.querySelector("#capabilityCenter");
 let capabilityData = null;
 let capabilityTab = "capabilities";
@@ -5389,6 +5849,10 @@ function renderCapabilityCard(item) {
   const unsupported = ["native", "extension"].includes(item.kind) && !item.channels.includes(providerId);
   const { card, body } = capabilityCard(item.name, "", item.description, unsupported ? "unsupported" : item.status === "conditional" ? "" : item.status);
   body.append(capabilityChannels(item.channels));
+  if (item.id === "visual_works") {
+    capabilityField(body, "文本输出协议", "SVG / HTML 作品 · 所有聊天渠道");
+    capabilityField(body, "源码读取工具", "Codex、OpenAI 兼容、Anthropic 兼容；Claude CLI 不支持");
+  }
   capabilityField(body, "状态", capabilityStatusLabels[item.status] || item.status);
   capabilityField(body, "执行入口", item.entry);
   capabilityField(body, "结果反馈", item.feedback);
@@ -5405,8 +5869,11 @@ function renderCapabilityTool(item) {
   body.append(capabilityChannels(item.channels));
   capabilityField(body, "完整说明", item.description);
   capabilityField(body, "使用范围", capabilityKindLabels[item.scope]);
+  if (item.capabilities?.some(id => ["image_generation", "image_read", "visual_works"].includes(id))) {
+    capabilityField(body, "渠道限制", item.name === "image.read" ? "需要当轮视觉支持；Claude CLI 不支持" : "Claude CLI 不支持扩展工具调用");
+  }
   const related = capabilityData.capabilities.filter(cap => cap.tools.includes(item.name)
-    || (item.scope === "extension" && cap.id === "memory_lookup"));
+    || item.capabilities?.includes(cap.id));
   capabilityField(body, "关联能力", related.map(cap => cap.name).join(" · "));
   if (item.scope === "extension") capabilityField(body, "执行方式", "通过 home_execute_capability 调用");
   const schema = capabilityElement("pre", "capability-schema", JSON.stringify(item.inputSchema, null, 2));
@@ -5542,6 +6009,7 @@ document.querySelector("#capabilityRefresh").addEventListener("click", loadCapab
 const capabilityToolSummary = {
   home_list_core_memories: "查看核心记忆及当前版本", home_read_core_memory_history: "追溯核心记忆修订历史",
   home_write_core_memory: "新增或修订核心记忆", home_read_skill: "按需查阅技能说明", home_execute_capability: "执行已登记的扩展操作",
+  "image.describe": "保存已有图片描述", "visual.list": "查看图片及作品引用", "image.generate": "提交文生图任务", "image.edit": "提交参考图修图任务", "image.status": "查询生图状态", "image.read": "按需看历史图", "work.read": "读取作品源码",
   "memory.search": "按关键词检索普通记忆", "memory.read": "按编号阅读普通记忆",
   workroom_file: "读取或写入项目文件", workroom_command: "经审批执行项目命令",
 };
@@ -5549,7 +6017,7 @@ const capabilityToolGroups = [["chat", "聊天工具", "核心记忆与两个精
 const capabilitySkillGroups = [["memory", "记忆与认知", ""], ["expression", "交流与表达", ""], ["mind", "情绪与自主性", ""], ["reading", "共读", ""], ["other", "其他能力", ""]];
 function capabilitySkillGroup(id) {
   if (["core_memory", "memory_lookup", "memory_tags", "breath", "summary", "organizer", "dreams", "memory_transfer"].includes(id)) return "memory";
-  if (["chat_format", "voice", "conversation", "personalization"].includes(id)) return "expression";
+  if (["chat_format", "voice", "conversation", "personalization", "visual_works", "image_generation", "image_read"].includes(id)) return "expression";
   if (["thoughts", "drives", "inside", "actions", "action_hooks"].includes(id)) return "mind";
   return id.startsWith("reading") ? "reading" : "other";
 }
@@ -6321,6 +6789,82 @@ function appendAttachment(bubble, attachment, url) {
   bubble.append(button);
 }
 
+function htmlWorkTitle(source) {
+  const match = /<title[^>]*>([\s\S]{1,320}?)<\/title>/i.exec(source);
+  const title = match?.[1]?.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  return title ? title.slice(0, 120) : "互动作品";
+}
+
+function openVisualWorkSheet(segment, title, source) {
+  const chatScrollTop = messages.scrollTop;
+  const dialog = document.createElement("dialog");
+  dialog.id = "visualWorkSheet";
+  dialog.className = "model-sheet visual-work-sheet";
+  dialog.setAttribute("aria-labelledby", "visualWorkSheetTitle");
+  const handleZone = document.createElement("div");
+  handleZone.className = "sheet-handle-zone";
+  handleZone.dataset.cp = "none";
+  const handle = document.createElement("span");
+  handle.className = "sheet-handle";
+  handle.setAttribute("aria-hidden", "true");
+  handleZone.append(handle);
+  const head = document.createElement("div");
+  head.className = "model-sheet-head visual-work-sheet-head";
+  const heading = document.createElement("h2");
+  heading.id = "visualWorkSheetTitle";
+  heading.textContent = title;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭作品");
+  close.textContent = "×";
+  close.addEventListener("click", () => closeSurfaceDialog(dialog));
+  head.append(heading, close);
+  const body = document.createElement("div");
+  body.className = "visual-work-sheet-body";
+  body.append(createVisualWorkFrame(segment));
+  dialog.append(handleZone, head, body);
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => {
+    resetSurfaceDialog(dialog);
+    dialog.remove();
+    if (messages.scrollTop !== chatScrollTop) messages.scrollTop = chatScrollTop;
+  });
+  document.body.append(dialog);
+  bindSheetDrag(dialog, handleZone);
+  showSurfaceDialog(dialog, source);
+}
+
+function renderHtmlWorkCard(target, segment) {
+  if (segment.source.length > 200000) throw new Error("作品源码过大");
+  const title = htmlWorkTitle(segment.source);
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "chat-visual-card";
+  card.setAttribute("aria-label", `打开互动作品：${title}`);
+  const icon = document.createElement("span");
+  icon.className = "chat-visual-card-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="m9.5 10-2 2 2 2m5-4 2 2-2 2"/></svg>';
+  const copy = document.createElement("span");
+  copy.className = "chat-visual-card-copy";
+  const name = document.createElement("span");
+  name.className = "chat-visual-card-name";
+  name.textContent = title;
+  const type = document.createElement("span");
+  type.className = "chat-visual-card-type";
+  type.textContent = "HTML 互动作品";
+  copy.append(name, type);
+  card.append(icon, copy);
+  card.addEventListener("click", () => openVisualWorkSheet(segment, title, card));
+  target.append(card);
+}
+
 function appendImageGallery(bubbles, attachments) {
   const images = attachments.filter(item => item.kind === "image");
   const files = attachments.filter(item => item.kind !== "image");
@@ -6650,20 +7194,100 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : chatMessageSegments(message.text, chatBubbleStyle);
+    : visualSegments(message.text, chatBubbleStyle);
+  const displayedImages = new Set();
+  const jobs = message.meta?.presentation?.visual_jobs || [];
   const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
-    if (isBridge) renderMarkdown(bubble, segment.text);
+    if (segment.type === "visual-work" && !isHuman && !isBridge) {
+      bubble.replaceChildren();
+      try {
+        if (segment.kind === "html-work") {
+          bubble.className = "chat-visual-card-message";
+          renderHtmlWorkCard(bubble, segment);
+        } else {
+          bubble.className = "chat-visual-work";
+          renderVisualWork(bubble, segment);
+        }
+      } catch (error) {
+        bubble.className = "chat-visual-work";
+        bubble.textContent = error.message;
+      }
+    } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
+      bubble.className = "chat-visual-image chat-generated-image";
+      bubble.replaceChildren();
+      const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
+      if (attachment) {
+        appendAttachment(bubble, attachment, attachment.url);
+        displayedImages.add(attachment.url);
+      } else {
+        bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
+      }
+    } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
     lastHumanMessage = message;
   }
-  appendImageGallery(bubbles, message.meta?.attachments || []);
+  const remaining = (message.meta?.attachments || []).filter(item => !displayedImages.has(item.url));
+  for (const item of remaining.filter(item => item.kind === "image")) {
+    const bubble = document.createElement("div");
+    bubble.className = "chat-visual-image";
+    if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
+    appendAttachment(bubble, item, item.url);
+    bubbles.push(bubble);
+  }
+  appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
+  for (const job of jobs) {
+    if (job.status === "succeeded") continue;
+    const inline = segments.some(segment => segment.id === job.id);
+    const hasResult = (message.meta?.attachments || []).some(item => item.visual_job === job.id);
+    if (inline && !hasResult) continue;
+    const badge = document.createElement("div");
+    badge.className = "chat-visual-status";
+    badge.textContent = imageJobText(job);
+    bubbles.push(badge);
+  }
+  for (const bubble of bubbles) {
+    for (const button of bubble.querySelectorAll(".chat-image")) {
+      const image = button.querySelector("img");
+      const items = message.meta?.attachments || [];
+      const index = items.findIndex(item => image.src.endsWith(item.url) || image.src.endsWith(item.url + "/thumbnail"));
+      if (index < 0) continue;
+      button.addEventListener("contextmenu", event => {
+        event.preventDefault();
+        const dialog = document.createElement("dialog");
+        dialog.className = "settings-section visual-image-menu";
+        const item = items[index];
+        const save = document.createElement("a");
+        save.href = item.url;
+        save.download = item.name || "image";
+        save.textContent = "保存图片";
+        dialog.append(save);
+        for (const [label, prefix] of [["引用图片", "图片"], ["继续修图", "请修改图片"]]) {
+          const action = document.createElement("button");
+          action.type = "button";
+          action.textContent = label;
+          action.onclick = () => {
+            input.value += (input.value ? "\n" : "") + prefix + " " + message.id + ":" + (index + 1) + " ";
+            resizeComposer(); dialog.close(); input.focus();
+          };
+          dialog.append(action);
+        }
+        const close = document.createElement("button");
+        close.textContent = "取消";
+        close.onclick = () => dialog.close();
+        dialog.append(close);
+        dialog.addEventListener("close", () => dialog.remove(), {once:true});
+        document.body.append(dialog);
+        showSurfaceDialog(dialog, button);
+      });
+    }
+  }
   const group = livePreview || document.createElement("div");
   if (livePreview) {
     group.removeAttribute("id");
@@ -6762,7 +7386,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai" && !isAutonomous) hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)) hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);
@@ -6781,7 +7405,6 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";
   }
 }
-
 async function history(scrollAfterLoad = false, resetPage = false) {
   const requestedId = conversationId;
   const params = new URLSearchParams({ conversation_id: conversationId });
@@ -6858,7 +7481,7 @@ const liveMarkdownSource = new WeakMap();
 
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
-  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const parts = chatMessageSegments(suppressStreamingWorks(preview.dataset.text || ""), chatBubbleStyle);
   const content = preview.querySelector(".message-content");
   while (content.children.length < parts.length) {
     const bubble = document.createElement("div");
@@ -6905,6 +7528,10 @@ function connectStream() {
     render(message);
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
+  stream.addEventListener("visual_job", event => {
+    const job = JSON.parse(event.data);
+    status.textContent = imageJobText(job);
+  });
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
@@ -7321,74 +7948,18 @@ function showUploadFeedback(text, filesToSend) {
 
 const completedImageUploads = new WeakMap();
 
-function isAnimatedImage(data, type) {
-  const bytes = new Uint8Array(data);
-  const view = new DataView(data);
-  const word = offset => String.fromCharCode(...bytes.subarray(offset, offset + 4));
-  if (type === "image/png") {
-    if (bytes.length < 8 || word(0) !== "\x89PNG" || word(4) !== "\r\n\x1a\n") return true;
-    for (let offset = 8; offset + 12 <= bytes.length;) {
-      const size = view.getUint32(offset);
-      if (size > bytes.length - offset - 12) return true;
-      const chunk = word(offset + 4);
-      if (chunk === "acTL") return true;
-      if (chunk === "IDAT") return false;
-      offset += size + 12;
-    }
-    return true;
-  }
-  if (type === "image/webp") {
-    if (bytes.length < 12 || word(0) !== "RIFF" || word(8) !== "WEBP" || view.getUint32(4, true) + 8 !== bytes.length) return true;
-    for (let offset = 12; offset + 8 <= bytes.length;) {
-      const size = view.getUint32(offset + 4, true);
-      if (size > bytes.length - offset - 8) return true;
-      const chunk = word(offset);
-      if (chunk === "ANIM" || (chunk === "VP8X" && size >= 1 && (bytes[offset + 8] & 2))) return true;
-      offset += 8 + size + (size % 2);
-    }
-    return false;
-  }
-  return false;
-}
-
-async function preparePhoto(file) {
-  const type = imageType(file);
-  if (!["image/jpeg", "image/png", "image/webp"].includes(type) || typeof createImageBitmap !== "function") return file;
-  let image;
-  try {
-    if (type !== "image/jpeg" && isAnimatedImage(await file.arrayBuffer(), type)) return file;
-    image = await createImageBitmap(file);
-    const scale = Math.min(1, 1280 / Math.max(image.width, image.height));
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(image.width * scale));
-    canvas.height = Math.max(1, Math.round(image.height * scale));
-    canvas.getContext("2d").drawImage(image, 0, 0, canvas.width, canvas.height);
-    const outputType = type === "image/png" ? "image/webp" : type;
-    const blob = await new Promise(resolve => canvas.toBlob(resolve, outputType, 0.65));
-    if (blob && blob.type === outputType && blob.size < file.size) return blob;
-  } catch {
-    // Keep the original if the browser cannot compress this photo.
-  } finally {
-    image?.close();
-  }
-  return file;
-}
-
 async function upload(file) {
   const cached = completedImageUploads.get(file);
   if (cached) return cached;
   const size = `${(file.size / 1024 / 1024).toFixed(2)} MB`;
   let data;
-  let prepared;
   try {
-    prepared = await preparePhoto(file);
-    data = await prepared.arrayBuffer();
+    data = await file.arrayBuffer();
   } catch {
     throw new Error(`手机无法读取文件 · ${size} · 请重新选择`);
   }
-  const type = prepared === file ? imageType(file) : prepared.type;
-  const name = prepared !== file && type === "image/webp" && imageType(file) === "image/png"
-    ? file.name.replace(/\.[^.]+$/, "") + ".webp" : file.name;
+  const type = imageType(file);
+  const name = file.name;
   if (type) {
     const bytes = new Uint8Array(data);
     const id = crypto.randomUUID().replaceAll("-", "");
@@ -8024,7 +8595,7 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   navigationBack(()=>{
     if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
     else if(activeSettingsCategory==="capability-input")showSettingsCategory("capabilities");
-    else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
+    else if(activeSettingsCategory)showSettingsCategory(["model","voice","imagen"].includes(activeSettingsCategory)?"connections":"");
     else go(settingsReturnView||"home");
   });
 });

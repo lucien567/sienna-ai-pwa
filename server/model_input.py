@@ -9,6 +9,7 @@ from html import escape
 
 from server.context_projection import ProjectionResult
 from server.context_rendering import compact_application_data, compact_recalled_memory, compact_space_context, memory_snapshot
+from server.visual_works import project_works
 from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
@@ -33,7 +34,7 @@ class ModelInput:
                          if item.get("classification") != "core_memory" and item.get("selection_status") == "selected" and item.get("injected_text"))
 
 
-def _attachment_receipts(value: object) -> list[str]:
+def _attachment_receipts(value: object, message_id=None) -> list[str]:
     try:
         attachments = json.loads(value) if isinstance(value, str) else value
     except json.JSONDecodeError:
@@ -41,12 +42,17 @@ def _attachment_receipts(value: object) -> list[str]:
     if not isinstance(attachments, list):
         return []
     result = []
-    for attachment in attachments:
+    for index, attachment in enumerate(attachments, 1):
         if not isinstance(attachment, dict):
             continue
         name = attachment.get("name") or attachment.get("url")
         if name:
-            result.append(f"[attachment sent: {name}]")
+            if attachment.get("kind") == "image":
+                description = str(attachment.get("description") or "")[:240]
+                prompt = str(attachment.get("generation_prompt") or "")[:240]
+                result.append(f"[图片 {message_id}:{index} · {name} · {attachment.get('source') or '历史附件'}" + (f" · 描述 {description}" if description else "") + (f" · 生成提示词 {prompt}" if prompt else "") + (f" · 参考图 {attachment['reference_image']}" if attachment.get("reference_image") else "") + "]")
+            else:
+                result.append(f"[attachment sent: {name}]")
     return result
 
 
@@ -71,12 +77,12 @@ def _message_header(item: dict[str, object], *, include_role: bool) -> str:
     return "[" + " ".join(fields) + "]"
 
 
-def serialize_message(item: dict[str, object], *, compact: bool = False) -> str:
+def serialize_message(item: dict[str, object], *, compact: bool = False, project: bool = True) -> str:
     body = [
         (_compact_message_header(item, include_speaker=True) if compact else None)
         or _message_header(item, include_role=True),
-        dialogue_text(item),
-        *_attachment_receipts(item.get("attachments")),
+        project_works(dialogue_text(item), item.get("id")) if project else dialogue_text(item),
+        *_attachment_receipts(item.get("attachments"), item.get("id")),
     ]
     return "\n".join(part for part in body if part)
 
@@ -236,7 +242,7 @@ def serialize_turn_context(value: ModelInput) -> str:
 
 def _current_message(item: dict[str, object]) -> str:
     return ('<current_message source="sqlite" trust="direct">\n'
-            + serialize_message(item, compact=True) + "\n</current_message>")
+            + serialize_message(item, compact=True, project=False) + "\n</current_message>")
 
 
 def serialize_model_input(
@@ -283,11 +289,11 @@ def _compact_message_header(item: dict[str, object], *, include_speaker: bool = 
     return f"[ID={message_id} {stamp}{speaker}]"
 
 
-def provider_message_text(item: dict[str, object], *, compact: bool = False) -> str:
+def provider_message_text(item: dict[str, object], *, compact: bool = False, project: bool = True) -> str:
     body = [
         (_compact_message_header(item) if compact else None) or _message_header(item, include_role=False),
-        dialogue_text(item),
-        *_attachment_receipts(item.get("attachments")),
+        project_works(dialogue_text(item), item.get("id")) if project else dialogue_text(item),
+        *_attachment_receipts(item.get("attachments"), item.get("id")),
     ]
     return "\n".join(part for part in body if part)
 
@@ -328,7 +334,7 @@ def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str,
                       "injected_text": application})
     current = value.current_message
     current_text = "" if current is None else (
-        provider_message_text(current, compact=True) if for_api else _current_message(current)
+        provider_message_text(current, compact=True, project=False) if for_api else _current_message(current)
     )
     for classification, title, original, injected in (
         ("current_message", "本轮消息", serialize_message(current) if current is not None else "", current_text),

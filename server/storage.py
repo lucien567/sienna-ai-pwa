@@ -28,6 +28,35 @@ from server.dreams import decay_dreams
 _LOG = logging.getLogger(__name__)
 
 
+_VISUAL_JOBS_SCHEMA = """
+CREATE TABLE IF NOT EXISTS visual_jobs (
+    id TEXT PRIMARY KEY,
+    source INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+    conversation TEXT NOT NULL,
+    fingerprint TEXT UNIQUE NOT NULL,
+    status TEXT NOT NULL,
+    result TEXT DEFAULT '',
+    error TEXT DEFAULT '',
+    purpose TEXT NOT NULL DEFAULT 'chat',
+    profile_id TEXT NOT NULL DEFAULT '',
+    profile_snapshot TEXT NOT NULL DEFAULT '',
+    request_data TEXT NOT NULL DEFAULT '',
+    protocol TEXT NOT NULL DEFAULT '',
+    task_mode TEXT NOT NULL DEFAULT '',
+    submission_state TEXT NOT NULL DEFAULT '',
+    upstream_id TEXT NOT NULL DEFAULT '',
+    poll_url TEXT NOT NULL DEFAULT '',
+    upstream_status TEXT NOT NULL DEFAULT '',
+    idempotency_key TEXT NOT NULL DEFAULT '',
+    http_status INTEGER,
+    created_at REAL NOT NULL DEFAULT 0,
+    submitted_at REAL,
+    next_poll_at REAL,
+    updated_at REAL NOT NULL DEFAULT 0
+)
+"""
+
+
 class ChatStorage:
     def __init__(self, path: str | Path):
         self.path = Path(path)
@@ -1039,6 +1068,16 @@ class ChatStorage:
                     "INSERT OR IGNORE INTO memory_observability_meta (key, value) VALUES ('started_at', ?)",
                     (now,),
                 )
+                db.execute(_VISUAL_JOBS_SCHEMA)
+                if "purpose" not in {row[1] for row in db.execute("PRAGMA table_info(visual_jobs)")}:
+                    # The old table required a chat source. Tests share the queue without a fake message.
+                    db.execute("ALTER TABLE visual_jobs RENAME TO visual_jobs_legacy")
+                    db.execute(_VISUAL_JOBS_SCHEMA)
+                    db.execute("""
+                        INSERT INTO visual_jobs(id,source,conversation,fingerprint,status,result,error)
+                        SELECT id,source,conversation,fingerprint,status,result,error FROM visual_jobs_legacy ORDER BY rowid
+                    """)
+                    db.execute("DROP TABLE visual_jobs_legacy")
                 self._add_missing_columns(db)
                 if "active" not in {row[1] for row in db.execute("PRAGMA table_info(core_memories)")}:
                     db.execute("ALTER TABLE core_memories ADD COLUMN active INTEGER NOT NULL DEFAULT 1")

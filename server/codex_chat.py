@@ -25,6 +25,7 @@ from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
 from server.stream_reply import resolve_stream_failure
 from server.processes import probe_local_cli
+from server.visual_works import VisualRead
 from server.capabilities import call_chat_tool, chat_tools, tool_instructions
 
 
@@ -161,8 +162,16 @@ def _codex_events(
 ):
     native_tools = {}
     if space_continuity is not None:
+        remaining = max(0, 16 - len(image_paths))
         async def call(name, arguments):
-            return await call_chat_tool(space_continuity, name, arguments, current_message_id)
+            nonlocal remaining
+            answer = await call_chat_tool(space_continuity, name, arguments, current_message_id)
+            if isinstance(answer, VisualRead):
+                if remaining <= 0:
+                    from server.capabilities import CapabilityError
+                    raise CapabilityError("unavailable", "本轮图片容量已满")
+                remaining -= 1
+            return answer
 
         native_tools = {"dynamic_tools": chat_tools(space_continuity), "call_dynamic_tool": call}
         if command is None:

@@ -74,7 +74,7 @@ const liveMarkdownSource = new WeakMap();
 
 function paintLiveReply(preview) {
   if (document.querySelector("#liveReplyPreview") !== preview) return;
-  const parts = chatMessageSegments(preview.dataset.text || "", chatBubbleStyle);
+  const parts = chatMessageSegments(suppressStreamingWorks(preview.dataset.text || ""), chatBubbleStyle);
   const content = preview.querySelector(".message-content");
   while (content.children.length < parts.length) {
     const bubble = document.createElement("div");
@@ -121,6 +121,10 @@ function connectStream() {
     render(message);
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
   };
+  stream.addEventListener("visual_job", event => {
+    const job = JSON.parse(event.data);
+    status.textContent = imageJobText(job);
+  });
   stream.addEventListener("reply_delta", event => {
     const update = JSON.parse(event.data);
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
