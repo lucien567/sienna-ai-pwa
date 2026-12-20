@@ -47,6 +47,14 @@ For interaction design or UI changes, consult `docs/interaction-patterns.md` whe
 - 保留必要的权限校验、隐私与数据安全、并发保护、防重复执行、资源消耗控制和真实行动反馈。不得将未执行的行动记为已完成。
 - 优先复用已有能力和模型调用，避免重复建设。发现实际问题后再针对性调整，不为假设中的问题预设大量硬性门控，也不因本原则启动无关模块的审计或重构。
 
+### Unified capability development
+
+- 新增能力先在 `server/capabilities.py` 统一登记，复用现有参数校验、执行与结果反馈。区分原生工具、扩展能力、文本输出协议、用户操作和程序自动机制，不强行将所有能力转换为工具调用。
+- 保留三个核心记忆原生工具；`home_read_skill` 按需读取本地详细说明与参数规范，`home_execute_capability` 仅执行已登记的扩展操作。完整定义留在本地，模型通过精简目录自主决定是否读取和执行；能力说明遵守上面的模型自主性原则。
+- 保持固定工具定义及顺序稳定，精简目录默认放在稳定前缀，动态可用状态放在当轮背景，详细 Skills 与工具结果按需进入当前调用上下文。新增能力可正常更新一次前缀，但不要引入非必要的逐轮变化；保护缓存断点、历史前缀、摘要、核心记忆、熔断及费用统计机制。
+- 统一定义、分别适配渠道，以实际支持和当轮权限为准。API 兼容渠道与 Codex 已接入聊天工具，Claude CLI 当前只支持已有文本输出协议。技能说明不授予权限，聊天扩展入口不开放工作间命令；保留权限校验与真实执行回执，不把任务提交成功写成执行成功。
+- 能力中心复用注册信息、真实状态和现有设置；个人补充说明不替代内置定义或权限，不另建重复的配置与技能体系。
+
 ### Development worktree synchronization
 
 - Before each development task, check the current branch, local HEAD, and working tree status. Fetch the relevant remote refs and compare local HEAD with the latest commit on its upstream branch.
