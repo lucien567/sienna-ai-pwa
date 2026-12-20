@@ -54,6 +54,23 @@ _LEGACY_READING_RECALL = re.compile(
 )
 
 
+def split_reply_actions(text: str) -> tuple[str, list]:
+    start = text.rfind(_ACTION_OPEN)
+    end = text.find(_ACTION_CLOSE, start + len(_ACTION_OPEN)) if start >= 0 else -1
+    if start < 0:
+        return text.strip(), []
+    if end < 0:
+        return text[:start].strip(), []
+    clean = (text[:start] + text[end + len(_ACTION_CLOSE):]).strip()
+    try:
+        requested = json.loads(text[start + len(_ACTION_OPEN):end].strip())
+    except json.JSONDecodeError:
+        return clean, []
+    if isinstance(requested, dict):
+        requested = [requested]
+    return clean, requested if isinstance(requested, list) else []
+
+
 def strip_legacy_reading_recall(value: str) -> str:
     return _LEGACY_READING_RECALL.sub("", value)
 
@@ -757,24 +774,9 @@ class SpaceContinuity:
         return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
 
     def present_reply(self, text: str) -> tuple[str, dict[str, object]]:
-        start = text.rfind(_ACTION_OPEN)
-        end = text.find(_ACTION_CLOSE, start + len(_ACTION_OPEN)) if start >= 0 else -1
-        if start < 0:
-            return text.strip(), {}
-        if end < 0:
-            return text[:start].strip(), {}
-        raw = text[start + len(_ACTION_OPEN):end].strip()
-        clean = (text[:start] + text[end + len(_ACTION_CLOSE):]).strip()
+        clean, requested = split_reply_actions(text)
         if not clean:
             return "", {}
-        try:
-            requested = json.loads(raw)
-        except json.JSONDecodeError:
-            return clean, {}
-        if isinstance(requested, dict):
-            requested = [requested]
-        if not isinstance(requested, list):
-            return clean, {}
         actions = []
         for action in requested[:3]:
             if not isinstance(action, dict):

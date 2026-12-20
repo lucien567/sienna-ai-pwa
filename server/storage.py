@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS visual_jobs (
     id TEXT PRIMARY KEY,
     source INTEGER REFERENCES messages(id) ON DELETE CASCADE,
     conversation TEXT NOT NULL,
+    hook_decision_id INTEGER,
+    delivery_message_id INTEGER REFERENCES messages(id) ON DELETE SET NULL,
     fingerprint TEXT UNIQUE NOT NULL,
     status TEXT NOT NULL,
     result TEXT DEFAULT '',
@@ -1078,6 +1080,15 @@ class ChatStorage:
                         SELECT id,source,conversation,fingerprint,status,result,error FROM visual_jobs_legacy ORDER BY rowid
                     """)
                     db.execute("DROP TABLE visual_jobs_legacy")
+                for table, columns in {
+                    "visual_jobs": {"hook_decision_id": "INTEGER", "delivery_message_id": "INTEGER REFERENCES messages(id) ON DELETE SET NULL"},
+                    "model_call_attempts": {"automatic": "INTEGER NOT NULL DEFAULT 0", "continuation_reservations": "INTEGER NOT NULL DEFAULT 0"},
+                }.items():
+                    existing = {row[1] for row in db.execute(f"PRAGMA table_info({table})")}
+                    for name, definition in columns.items():
+                        if name not in existing:
+                            db.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                db.execute("CREATE INDEX IF NOT EXISTS visual_jobs_by_hook ON visual_jobs(hook_decision_id)")
                 self._add_missing_columns(db)
                 if "active" not in {row[1] for row in db.execute("PRAGMA table_info(core_memories)")}:
                     db.execute("ALTER TABLE core_memories ADD COLUMN active INTEGER NOT NULL DEFAULT 1")
@@ -3205,6 +3216,13 @@ class ChatStorage:
                 "SELECT attachments FROM messages WHERE conversation_id = ?",
                 (conversation_id,),
             ).fetchall()
+            # Hook jobs have no fabricated user-message foreign key. Their
+            # conversation owns the result until it is attached to a message.
+            from server.visual_works import stored_attachments
+            removed_job_urls = {item["url"] for job in db.execute(
+                "SELECT result FROM visual_jobs WHERE conversation=? AND purpose='hook'", (conversation_id,))
+                for item in stored_attachments(job["result"]) if isinstance(item.get("url"), str)}
+            db.execute("DELETE FROM visual_jobs WHERE conversation=? AND purpose='hook'", (conversation_id,))
             db.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
             db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             try:
@@ -3227,7 +3245,7 @@ class ChatStorage:
             retained = db.execute(
                 "SELECT attachments FROM messages WHERE attachments != '[]'"
             ).fetchall()
-        removed_urls = self._attachment_urls(removed)
+        removed_urls = self._attachment_urls(removed) | removed_job_urls
         return sorted(removed_urls - self._attachment_urls(retained))
 
     @staticmethod

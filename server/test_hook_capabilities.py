@@ -1,0 +1,247 @@
+"""Mock-only coverage of Hook tools, request accounting and autonomous delivery."""
+import asyncio
+import copy
+import json
+import tempfile
+import unittest
+from datetime import timedelta
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from server import main
+from server.attachments import AttachmentStore
+from server.capabilities import EXECUTE, READ_SKILL, call_chat_tool
+from server.events import EventHub
+from server.inner_actions import ActionService, enqueue, now
+from server.dreams import stamp
+from server.integrations import LocalExecutor
+from server.reading import ReadingLibrary
+from server.space_context import SpaceContinuity
+from server.storage import ChatStorage
+from server.test_visual_works import image_item, picture_bytes, response, wait_jobs
+from server.visual_works import Profile, VisualService
+
+
+class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.storage = ChatStorage(root / "relay.db")
+        self.reading = ReadingLibrary(self.storage.path)
+        self.continuity = SpaceContinuity(self.storage, self.reading)
+        self.visual = VisualService(self.storage, AttachmentStore(root / "uploads"), EventHub())
+        self.continuity.visual_service = self.visual
+        self.storage.bind_conversation("main", "codex", "openai_compatible")
+        photo = self.visual.attachments.upload("photo.png", "image/png", picture_bytes())
+        self.source = self.storage.save_message("main", "sienna", "codex", "user", "旧港口", [photo])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "记得旧港口", [],
+                                  reply_to_message_id=self.source["id"])
+        self.continuity.create_memory("旧港口的灯塔")
+        self.publish = AsyncMock()
+        self.requests = []
+        self.responses = []
+        self.executor = LocalExecutor(self.storage, root / "providers.json", {
+            provider: {"base_url": "https://mock.test/v1", "api_key": "fake", "model": "mock",
+                       "vision_enabled": True, "stream_enabled": False}
+            for provider in ("openai_compatible", "anthropic_compatible")
+        }, request=self.request, space_continuity=self.continuity)
+        for name, value in (("storage", self.storage), ("reading_library", self.reading),
+                            ("space_continuity", self.continuity), ("local_executor", self.executor)):
+            patcher = patch.object(main, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.service = ActionService(self.storage, main._generate_action_decision, publish=self.publish,
+                                     present_reply=lambda text, _: self.continuity.present_reply(text),
+                                     visual_service=self.visual, continuity=self.continuity)
+        self.service.save_settings({"hooks": [], "silence_enabled": False, "allow_night": True,
+                                    "proactive_enabled": True, "decision_interval": 1})
+
+    async def request(self, url, *, body, **kwargs):
+        self.requests.append(copy.deepcopy(body))
+        answer = self.responses.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer(body) if callable(answer) else answer
+
+    def queue(self, key="test"):
+        at = now()
+        with self.storage._database() as db:
+            enqueue(db, source=key, conversation_id="main", action="auto", reason="模拟",
+                    earliest_at=stamp(at), expires_at=stamp(at+timedelta(minutes=20)), at=at)
+
+    def final(self, value, anthropic=False, cost=None):
+        answer = ({"content": [{"type": "text", "text": json.dumps(value)}],
+                   "stop_reason": "end_turn", "usage": {"input_tokens": 7, "output_tokens": 2}}
+                  if anthropic else {"choices": [{"message": {"content": json.dumps(value)}}],
+                                      "usage": {"prompt_tokens": 7, "completion_tokens": 2}})
+        if cost is not None:
+            answer["cost_usd"] = cost
+        return answer
+
+    def tools(self, *calls, anthropic=False):
+        if anthropic:
+            return {"content": [{"type": "tool_use", "id": str(i), "name": name, "input": args}
+                                for i, (name, args) in enumerate(calls)]}
+        return {"choices": [{"message": {"content": "先查看资料。",
+                 "tool_calls": [{"id": str(i), "type": "function", "function": {
+                     "name": name, "arguments": json.dumps(args)}} for i, (name, args) in enumerate(calls)]}}]}
+
+    def extension(self, name, **args):
+        return EXECUTE, {"capability": name, "arguments": args}
+
+    async def test_plain_html_and_source_reference_take_one_request(self):
+        body = "看看这个\n\n```html-work\n<title>灯塔</title><b>光</b>\n```\n\n<home-actions>" + json.dumps(
+            [{"type": "source_quote", "source_id": str(self.source["id"])}]) + "</home-actions>"
+        self.responses = [self.final({"decision": "execute", "action": "send_message", "body": body}, cost=.01)]
+        self.queue()
+        await self.service.tick()
+        self.assertEqual(len(self.requests), 1)
+        self.publish.assert_awaited_once()
+        row = self.publish.call_args.args[0]
+        self.assertIsNone(row["reply_to_message_id"])
+        self.assertIn("html-work", row["text"])
+        self.assertEqual(json.loads(row["presentation"])["actions"][0]["source_id"], str(self.source["id"]))
+        records = self.service.list()
+        self.assertEqual(records["decisions"][0]["model_requests"]["requests"], 1)
+        self.assertEqual(records["background_usage"]["reported_cost_usd"], .01)
+
+    async def test_query_batch_and_visual_followup_keep_prefix_and_no_message(self):
+        for anthropic in (False, True):
+            with self.subTest(anthropic=anthropic):
+                self.service.save_settings({"model_provider": "anthropic_compatible" if anthropic else "openai_compatible",
+                                            "request_limit": 3})
+                self.responses = [
+                    self.tools((READ_SKILL, {"skill": "memory_lookup"}),
+                               self.extension("memory.search", query="旧港口"),
+                               self.extension("history.read", message_id=self.source["id"]), anthropic=anthropic),
+                    self.tools(self.extension("image.read", message_id=self.source["id"]), anthropic=anthropic),
+                    self.final({"decision": "none"}, anthropic, cost=.02)]
+                self.requests.clear()
+                self.queue(str(anthropic))
+                with self.storage._database() as db:
+                    db.execute("UPDATE action_decisions SET occurred_at=?", (stamp(now()-timedelta(minutes=2)),))
+                await self.service.tick()
+                self.assertEqual(len(self.requests), 3)
+                first, second, third = self.requests
+                self.assertEqual(first["tools"], third["tools"])
+                self.assertEqual(first["messages"], second["messages"][:len(first["messages"])])
+                self.assertIn("旧港口的灯塔", json.dumps(second, ensure_ascii=False))
+                self.assertIn("base64", json.dumps(third))
+                self.assertEqual(third["tool_choice"], {"type": "none"} if anthropic else "none")
+                records = self.service.list()
+                self.assertEqual(records["decisions"][0]["model_requests"]["requests"], 3)
+                self.assertEqual(len(records["decisions"][0]["capability_calls"]), 4)
+                self.publish.assert_not_called()
+        self.assertEqual(self.service.list()["background_usage"]["requests"], 6)
+        self.assertEqual(self.service.list()["background_usage"]["reported_cost_usd"], .04)
+
+    async def test_budget_last_request_cannot_execute_tools_or_send(self):
+        self.service.save_settings({"request_limit": 1, "daily_request_limit": 1})
+        self.responses = [self.tools(self.extension("memory.search", query="旧港口"))]
+        self.queue()
+        await self.service.tick()
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.requests[0]["tool_choice"], "none")
+        decision = self.service.list()["decisions"][0]
+        self.assertEqual(decision["status"], "failed")
+        self.assertEqual(decision["capability_calls"], [])
+        self.publish.assert_not_called()
+        self.queue("second")
+        await self.service.tick()
+        self.assertEqual(len(self.requests), 1)
+
+    async def test_generation_binds_real_autonomous_message_and_publishes_once(self):
+        self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
+        def final(body):
+            answer = json.loads(body["messages"][-1]["content"])
+            job_id = answer["id"]
+            return self.final({"decision": "execute", "action": "send_message", "body": "一张图\n\n[[image:"+job_id+"]]"})
+        self.responses = [self.tools(self.extension("image.generate", prompt="blue")), final]
+        self.queue()
+        with patch("server.visual_works.build_opener") as opener:
+            opener.return_value.open.return_value = response({"data": [image_item()]})
+            await self.service.tick()
+            await wait_jobs(self.visual)
+            opener.return_value.open.assert_called_once()
+        self.publish.assert_awaited_once()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        self.assertEqual(len(json.loads(row["attachments"])), 1)
+        self.assertIsNone(row["reply_to_message_id"])
+        with self.storage._database() as db:
+            job = dict(db.execute("SELECT * FROM visual_jobs").fetchone())
+            self.assertIsNone(job["source"])
+            self.assertEqual(job["delivery_message_id"], row["id"])
+            self.assertEqual(job["status"], "succeeded")
+            self.assertEqual(db.execute("SELECT count(*) FROM action_receipts").fetchone()[0], 1)
+        self.assertEqual(len(self.requests), 2)
+        picture = await call_chat_tool(self.continuity, EXECUTE, {
+            "capability": "image.read", "arguments": {"job_id": job["id"]}}, row["id"])
+        self.assertEqual(picture.attachment["mime"], "image/png")
+
+    async def test_deferred_image_protocol_needs_only_one_model_request(self):
+        self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
+        self.service.save_settings({"request_limit": 1})
+        action = {"type": "capability", "capability": "image.generate", "arguments": {"prompt": "blue"}}
+        self.responses = [self.final({"decision": "execute", "action": "send_message",
+                                     "body": "一张图\n<home-actions>" + json.dumps([action]) + "</home-actions>"})]
+        self.queue()
+        with patch("server.visual_works.build_opener") as opener:
+            opener.return_value.open.return_value = response({"data": [image_item()]})
+            await self.service.tick()
+            await wait_jobs(self.visual)
+            opener.return_value.open.assert_called_once()
+        self.assertEqual(len(self.requests), 1)
+        self.publish.assert_awaited_once()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        self.assertIn("[[image:", row["text"])
+        self.assertNotIn("<home-actions>", row["text"])
+        self.assertEqual(len(json.loads(row["attachments"])), 1)
+
+    async def test_codex_uses_shared_tools_and_reserves_continuation(self):
+        from server.codex_app_server import CodexAppServerEvent
+        self.service.save_settings({"model_provider": "codex", "model": "fixture", "request_limit": 2})
+        observed = []
+        async def events(command, **kwargs):
+            yield CodexAppServerEvent("request_dispatching")
+            yield CodexAppServerEvent("request_submitted")
+            observed.append(await kwargs["call_dynamic_tool"](READ_SKILL, {"skill": "image_read"}))
+            yield CodexAppServerEvent("usage", turn_usage={"inputTokens": 17, "outputTokens": 5})
+            yield CodexAppServerEvent("completed", final_agent_text='{"decision":"none"}')
+        self.queue()
+        with patch("server.codex_chat.stream_codex_app_server", events), patch.dict(main.os.environ, {"CODEX_BIN": "mock-codex"}):
+            await self.service.tick()
+        self.assertIn("image.read", observed[0])
+        model = self.service.list()["decisions"][0]["model_requests"]
+        self.assertEqual(model, {"requests": 1, "continuation_reservations": 1, "cli_turns": 1})
+        self.publish.assert_not_called()
+
+    async def test_effects_are_denied_after_authorization_revocation(self):
+        self.service.save_settings({"other_actions_enabled": False})
+        self.responses = [self.tools(("home_write_core_memory", {"content": "测试", "reason": "测试",
+                          "source_message_ids": [self.source["id"]]})),
+                          self.final({"decision": "none"})]
+        self.queue()
+        await self.service.tick()
+        self.assertIn("unavailable", json.dumps(self.requests[-1]))
+        self.assertEqual(self.storage.core_memories(), [])
+        self.assertEqual(self.service.list()["decisions"][0]["capability_calls"][0]["status"], "unavailable")
+
+    async def test_failed_image_has_real_failure_status_and_no_duplicate_delivery(self):
+        from urllib.error import HTTPError
+        self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
+        action = {"type": "capability", "capability": "image.generate", "arguments": {"prompt": "blue"}}
+        self.responses = [self.final({"decision": "execute", "action": "send_message",
+                                     "body": "尝试画一张图\n<home-actions>" + json.dumps([action]) + "</home-actions>"})]
+        self.queue()
+        with patch("server.visual_works.build_opener") as opener:
+            opener.return_value.open.side_effect = HTTPError("https://mock.test", 400, "failed", {}, None)
+            await self.service.tick()
+            await wait_jobs(self.visual)
+            opener.return_value.open.assert_called_once()
+        self.publish.assert_awaited_once()
+        row = self.storage.message_by_id(self.publish.call_args.args[0]["id"])
+        self.assertEqual(json.loads(row["attachments"]), [])
+        self.assertEqual(json.loads(row["presentation"])["visual_jobs"][0]["status"], "failed")
+        self.assertEqual(self.service.list()["decisions"][0]["visual_jobs"][0]["status"], "failed")
+        self.assertEqual(len(self.requests), 1)

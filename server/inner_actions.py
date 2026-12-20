@@ -8,7 +8,7 @@ import re
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
-from server.model_calls import background_state_from_db, call_scope, error_details
+from server.model_calls import background_state_from_db, call_scope, error_details, hook_request_usage, hook_remaining, background_usage
 from server.memory_observability import safe_error
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
@@ -33,7 +33,7 @@ def transient_execution_failure(exc, action):
 MODEL_FIELDS = ("model_provider", "profile_id", "model")
 DEFAULTS=dict(enabled=True, proactive_enabled=False, other_actions_enabled=True,
               silence_enabled=True, silence_minutes=120,
-              decision_interval=15, action_cooldown=30, daily_limit=24,
+              decision_interval=15, action_cooldown=30, daily_limit=24, request_limit=0, daily_request_limit=0,
               timezone="Asia/Shanghai", night_start=0, night_end=6, allow_night=False,
               conversation_id="", enabled_actions=["write"],
               model_provider="follow", profile_id="", model="",
@@ -60,6 +60,10 @@ def schema(db):
         action TEXT NOT NULL, payload TEXT NOT NULL, created_at TEXT NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS inner_notes(
         id INTEGER PRIMARY KEY, intent_id INTEGER NOT NULL UNIQUE, body TEXT NOT NULL, created_at TEXT NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS hook_capability_calls(
+        id INTEGER PRIMARY KEY, decision_id INTEGER NOT NULL, operation TEXT NOT NULL,
+        status TEXT NOT NULL, result TEXT NOT NULL DEFAULT '{}')""")
+    db.execute("CREATE INDEX IF NOT EXISTS hook_capability_calls_by_decision ON hook_capability_calls(decision_id)")
     db.execute("CREATE TABLE IF NOT EXISTS hook_receipts(hook_id TEXT PRIMARY KEY, fired_at TEXT NOT NULL, marker TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS chat_intent_decisions(message_id INTEGER PRIMARY KEY)")
     db.execute("CREATE TABLE IF NOT EXISTS action_decisions(id INTEGER PRIMARY KEY, intent_id INTEGER NOT NULL, occurred_at TEXT NOT NULL)")
@@ -150,7 +154,7 @@ def validate_config(value,registry):
     for k in ("enabled", "allow_night", "proactive_enabled", "other_actions_enabled", "silence_enabled"):
         if type(c[k]) is not bool: raise ValueError("开关无效")
     for k,a,b in [("decision_interval",1,1440),("action_cooldown",1,1440),("daily_limit",0,100),
-                  ("night_start",0,23),("night_end",0,23),("silence_minutes",1,10080)]:
+                  ("request_limit",0,2**31-1),("daily_request_limit",0,2**31-1),("night_start",0,23),("night_end",0,23),("silence_minutes",1,10080)]:
         checked_int(c[k],a,b)
     try: ZoneInfo(c["timezone"])
     except (KeyError,TypeError,ValueError): raise ValueError("时区无效")
@@ -206,10 +210,13 @@ def enqueue(db,*,source,conversation_id,action,reason,topic="",tone="",trigger=N
     return row[0] if row else None
 
 class ActionService:
-    def __init__(self,storage,generate,busy=None, *, route_paused=None, publish=None):
+    def __init__(self,storage,generate,busy=None, *, route_paused=None, publish=None, present_reply=None, visual_service=None, continuity=None):
         self.storage=storage; self.generate=generate; self.busy=busy or (lambda _:False)
         self.route_paused = route_paused
         self.publish = publish
+        self.present_reply = present_reply
+        self.visual_service = visual_service
+        self.continuity = continuity
         self.lock=asyncio.Lock()
     def settings(self):
         self.storage.initialize()
@@ -270,7 +277,16 @@ class ActionService:
             receipts = [dict(r, payload=json.loads(r["payload"])) for r in page(
                 "receipts", "SELECT * FROM action_receipts", before_receipts)]
             notes = [dict(r) for r in page("notes", "SELECT * FROM inner_notes", before_notes)]
+            settings, at = config(db), now()
             for decision in decisions:
+                usage = hook_request_usage(db, settings, at, decision["id"])
+                decision["model_requests"] = {key: usage[key] for key in ("requests", "continuation_reservations", "cli_turns")}
+                if usage["requests"]:
+                    decision["usage"] = {key: value for key, value in usage.items() if key.endswith("_tokens") and value is not None} or None
+                decision["capability_calls"] = [dict(row, result=json.loads(row["result"])) for row in db.execute(
+                    "SELECT operation,status,result FROM hook_capability_calls WHERE decision_id=? ORDER BY id", (decision["id"],))]
+                decision["visual_jobs"] = [dict(row) for row in db.execute(
+                    "SELECT id,status,error,delivery_message_id FROM visual_jobs WHERE hook_decision_id=? ORDER BY rowid", (decision["id"],))]
                 if decision["status"] in {"failed", "temporary_failure"} or (decision.get("execution") or {}).get("status") == "failed":
                     decision["failure"] = failure_details(db, decision)
             for intent in intents:
@@ -283,6 +299,7 @@ class ActionService:
                         intent["failure"] = failure_details(db, decision)
             return {"intents": intents, "decisions": decisions, "quota": decision_quota(db, config(db), now()),
                     "runtime": self.runtime_status(db, config(db), now()),
+                    "background_usage": background_usage(db, config(db), now()),
                     "receipts": receipts, "notes": notes, "next_cursors": cursors}
 
     def runtime_status(self, db, c, at):
@@ -308,6 +325,8 @@ class ActionService:
             result.update(status="paused", reason="后台模型调用已暂停")
         elif not authorized:
             result.update(status="disabled", reason="未启用行动权限")
+        elif hook_remaining(db, c, at, None) == 0:
+            result.update(status="paused", reason="今日自主行动模型请求预算已用完")
         elif not global_status["daily_quota"]["remaining"]:
             result.update(status="paused", reason="今日判断额度已用完")
         elif global_status["quiet_hours"]["active"]:
@@ -468,7 +487,7 @@ class ActionService:
             if not authorized:
                 return None
             quota = decision_quota(db, c, at)
-            if not quota["remaining"]:
+            if not quota["remaining"] or hook_remaining(db, c, at, None) == 0:
                 return None
             if night_blocked(c, local):
                 return None
@@ -632,7 +651,8 @@ class ActionService:
                                    ("cancelled" if status == "cancelled" else "skipped", stamp(at), result, row["id"]))
                 elif status == "execute":
                     execution_status, execution_result = execute_intent(db, row, action, body, result, c, at,
-                                                                         storage=self.storage)
+                                                                         storage=self.storage, present_reply=self.present_reply,
+                                                                         visual_service=self.visual_service, decision_id=item["decision_id"])
                     details = {**details, "execution": {"action": action, "status": execution_status,
                                                         "result": execution_result, "at": stamp(at)}}
                     if action == "send_message" and execution_status == "succeeded":
@@ -677,6 +697,11 @@ class ActionService:
                 payload["intent"] = item["action"] if item["action"] != "auto" else None
                 payload["thoughts"] = [{k:t[k] for k in ("id","body","keywords","drive","intensity","state")}
                                        for t in await asyncio.to_thread(ThoughtPool(self.storage).list)]
+                from server.capabilities import HookToolContext
+                with self.storage._database() as db:
+                    bound = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE role='user' OR reply_status='succeeded'").fetchone()[0]
+                hook_context = HookToolContext(item["conversation_id"], item["decision_id"], bound,
+                                               frozenset(item["capabilities"]), item["claimed_at"])
                 prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
                 async with asyncio.timeout(90) as timer:
                     with call_scope("hook", item["conversation_id"], related_id=item["decision_id"],
@@ -686,6 +711,7 @@ class ActionService:
                             **item["model_options"],
                             "hook_turn_data": payload,
                             "observe": details.update,
+                            "hook_context": hook_context,
                         })
                 obj = parse_background_json(answer)
                 decision, action, reason, body, defer_minutes = parse_decision(
@@ -701,6 +727,23 @@ class ActionService:
                     raise ValueError("安排未列出")
                 if intent_id is not None and decision not in {"schedule", "defer", "cancel"}:
                     raise ValueError("目标安排仅用于安排、延后或取消")
+                if self.continuity and decision == "execute" and body:
+                    from server.capabilities import prepare_hook_text_actions
+                    # Recheck the original destination before submitting any deferred image.
+                    if action == "send_message":
+                        with self.storage._database() as db:
+                            current = db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna' AND conversation_id=?",
+                                                 (item["conversation_id"],)).fetchone()[0]
+                        if not self.busy(item["conversation_id"]) and current == item["last_user"]:
+                            body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=True)
+                        elif '<home-actions>' in body and '"capability"' in body:
+                            details.update(status="cancelled", reason="目标会话已开始新一轮交流")
+                            await asyncio.to_thread(self._finish, item, details, "cancelled", details["reason"])
+                            return
+                    elif action == "write":
+                        body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=False)
+                    if not body:
+                        raise ValueError("行动正文为空")
             except asyncio.CancelledError:
                 await asyncio.to_thread(self._finish, item, {**details, "status": "failed", "error": "运行中断"},
                                         "failed", "运行中断")
@@ -755,6 +798,17 @@ HOOK_DECISION_RULES = (
     "capabilities 为当前可执行能力，schedule_capabilities 为可安排的能力；capability_status 展示全部能力和状态原因。"
     "global_status 单独列出后台、额度和静默状态；intents 与 due_intents 是未结束安排；recent_results 是近期及相关行动结果。"
     "conversation_activity 给出本地时间、目标会话上次用户交流间隔，以及相关消息变化。"
+    "工具返回真实查询或执行结果；已执行的工具操作不必再次请求确认。工具可用时按需读取能力说明。"
+    "tool_scope 提供真实会话和授权；其他自主行动允许核心记忆写入，主动消息仍必须由 send_message 结算。"
+    "完成工具操作后可选择 none，表示不再执行后续行动。最终只返回一个 JSON 对象。"
+    "send_message 的 body 使用聊天 Markdown、作品代码块及已登记的图片位置协议；"
+    "来源引用可使用 <home-actions> 中的 source_quote（真实历史消息 ID）。"
+    "若无需再读取生图结果即可决定行动，可在 body 的 <home-actions> 数组中登记 "
+    '{"type":"capability","capability":"image.generate","arguments":{"prompt":"..."}} '
+    "或 image.edit（参数沿用同一技能）。应用提交后，send_message 自动附真实任务图片；write 可保存随记并提交任务。"
+    "需要根据图片或任务结果继续判断时正常使用工具。"
+
+    "普通聊天专属的私密标签与交流满足度结算不适用于此后台决策。"
     "只返回以下结构，由应用执行行动："
     + DECISION_FORMAT
 )
@@ -1128,7 +1182,7 @@ def defer_intent(db, row, action, reason, settings, at, defer_minutes):
     return stamp(next_at) if status == "pending" else None
 
 
-def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None):
+def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None, present_reply=None, visual_service=None, decision_id=None):
     if action not in available_actions(db, settings, at):
         status, result = "cancelled", "行动授权或冷却状态已变化"
     elif action == "write":
@@ -1140,10 +1194,19 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
         if storage is None or message_id is not None or conversation is None:
             status, result = "cancelled", "消息投递未授权或会话不存在"
         else:
+            from server.memory_tags import strip_memory_tags
+            body = strip_memory_tags(body).strip()
+            presentation = {}
+            if present_reply:
+                body, presentation = present_reply(body, row["conversation_id"])
+            if not body:
+                raise ValueError("主动消息没有可交付正文")
             message = storage.save_message(
                 row["conversation_id"], "lucien", conversation["agent_id"], "assistant", body, [],
-                presentation={"source_type": "autonomous_action"}, db=db, created_at=stamp(at),
+                presentation={**presentation, "source_type": "autonomous_action"}, db=db, created_at=stamp(at),
             )
+            if visual_service:
+                message = visual_service.bind_hook_delivery(message, decision_id, db)
             message_id = message["id"]
             status, result = "succeeded", reason
     else:

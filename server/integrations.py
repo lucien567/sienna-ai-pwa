@@ -29,7 +29,7 @@ from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
 from server.model_calls import (
     BackgroundCallBlocked, ModelAttempt, UpstreamModelError, call_scope, connection_pause_reason,
-    current_call, error_details, observe_stream_usage,
+    current_call, error_details, observe_stream_usage, hook_remaining,
 )
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
 from server.reading import split_turn_context
@@ -1277,8 +1277,10 @@ class LocalExecutor:
             "usage": usage,
         }
 
-    async def _call_chat_tool(self, name, arguments, local_tools, current_message_id):
+    async def _call_chat_tool(self, name, arguments, local_tools, current_message_id, hook_context=None, continuity=None, vision_available=True):
         if name in local_tools:
+            if hook_context:
+                return await hook_context.call(continuity, name, arguments, vision_available=vision_available)
             return await call_chat_tool(self.space_continuity, name, arguments, current_message_id)
         raise CapabilityError("unavailable", "本轮工具不可用")
 
@@ -1288,13 +1290,11 @@ class LocalExecutor:
         on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
         observe_request=None,
         has_cache_breakpoints: bool = False,
-        vision_remaining: int = 0,
+        vision_remaining: int = 0, hook_context=None, continuity=None,
     ) -> dict[str, object] | None:
         """Offer the stable Home tool catalog through the existing function-call loop."""
-        local_catalog = (
-            chat_tools(self.space_continuity)
-            if self.space_continuity is not None and allow_local_memory else []
-        )
+        continuity = continuity or self.space_continuity
+        local_catalog = chat_tools(continuity) if continuity is not None and allow_local_memory else []
         local_tools = {entry["name"] for entry in local_catalog}
         catalog = local_catalog
         if not catalog:
@@ -1327,7 +1327,15 @@ class LocalExecutor:
 
         prefix: list[str] = []
         for step in range(5):
-            if step == 4:
+            final_step = step == 4
+            if hook_context:
+                from server.inner_actions import config, now
+                with self.storage._database() as db:
+                    remaining = hook_remaining(db, config(db), now(), hook_context.decision_id)
+                if remaining == 0:
+                    raise BackgroundCallBlocked("自主行动模型请求预算已用完")
+                final_step = final_step or remaining == 1
+            if final_step:
                 # An explicit text turn avoids an endless tool loop.
                 request_body["tool_choice"] = {"type": "none"} if anthropic else "none"
             try:
@@ -1373,7 +1381,7 @@ class LocalExecutor:
                 )[:300],
             )
             if not calls:
-                if prefix:
+                if prefix and not hook_context:
                     if anthropic:
                         response["content"] = [{"type": "text", "text": "\n\n".join(prefix) + "\n"}] + list(content or [])
                     elif isinstance(message, dict):
@@ -1381,7 +1389,9 @@ class LocalExecutor:
                             [*prefix, str(message.get("content") or "")],
                         ).strip()
                 return response
-            if step == 4:
+            if final_step:
+                if hook_context and remaining == 1:
+                    raise BackgroundCallBlocked("自主行动模型请求预算已用完")
                 raise ProviderError("provider continued calling tools after tool_choice=none")
             partial = (
                 "\n".join(str(block.get("text")) for block in content or []
@@ -1392,27 +1402,46 @@ class LocalExecutor:
                 prefix.append(partial.strip())
                 if callable(on_delta):
                     on_delta("\n\n")
+            def decode(call):
+                if anthropic:
+                    return str(call.get("name") or ""), call.get("input")
+                fn = call.get("function") or {}
+                return str(fn.get("name") or ""), json.loads(str(fn.get("arguments") or "{}"))
+
+            async def execute(call):
+                try:
+                    name, arguments = decode(call)
+                    if not isinstance(arguments, dict):
+                        raise ValueError("invalid tool arguments")
+                    answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id,
+                                                        hook_context, continuity, vision_remaining > 0)
+                    return name, answer, False
+                except Exception as error:
+                    return "", tool_error(error), True
+
+            def read_only(call):
+                try:
+                    name, args = decode(call)
+                    return name in {"home_read_skill", "home_list_core_memories", "home_read_core_memory_history"} or (
+                        name == "home_execute_capability" and args.get("capability") in {
+                            "memory.search", "memory.read", "history.search", "history.read", "visual.list", "work.read"})
+                except (ValueError, TypeError, AttributeError):
+                    return False
+
+            parallel = len(calls) > 1 and all(read_only(call) for call in calls)
+            batch = await asyncio.gather(*(execute(call) for call in calls)) if parallel else None
             if anthropic:
                 request_body["messages"].append({"role": "assistant", "content": content})
                 results = []
-                for call in calls:
-                    name = str(call.get("name") or "")
-                    arguments = call.get("input")
-                    failed = False
-                    try:
-                        if not isinstance(arguments, dict):
-                            raise ValueError("invalid tool arguments")
-                        answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
-                    except Exception as error:
-                        answer = tool_error(error)
-                        failed = True
+                for index, call in enumerate(calls):
+                    name, answer, failed = batch[index] if batch is not None else await execute(call)
                     if isinstance(answer, VisualRead):
                         if vision_remaining <= 0:
                             answer = tool_error(CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉"))
                             failed = True
                         else:
                             try:
-                                answer = [{"type": "text", "text": answer.text}, {"type": "image", "source": _image_source(answer.attachment)}]
+                                answer = [{"type": "text", "text": answer.text}, {"type": "image", "source": answer.prepared_source or _image_source(answer.attachment)}]
                                 vision_remaining -= 1
                             except ProviderError as error:
                                 answer, failed = tool_error(error), True
@@ -1428,23 +1457,20 @@ class LocalExecutor:
                     "tool_calls": calls,
                 })
                 visual_results = []
-                for call in calls:
-                    fn = call.get("function") if isinstance(call, dict) else None
-                    fn = fn if isinstance(fn, dict) else {}
-                    name = str(fn.get("name") or "")
-                    try:
-                        arguments = json.loads(str(fn.get("arguments") or "{}"))
-                        if not isinstance(arguments, dict):
-                            raise ValueError("invalid tool arguments")
-                        answer = await self._call_chat_tool(name, arguments, local_tools, current_message_id)
-                    except Exception as error:
-                        answer = tool_error(error)
+                for index, call in enumerate(calls):
+                    name, answer, _ = batch[index] if batch is not None else await execute(call)
                     if isinstance(answer, VisualRead):
                         if vision_remaining <= 0:
                             answer = tool_error(CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉"))
                         else:
                             try:
-                                visual_results.extend(_content(answer.text, [answer.attachment], "openai_compatible"))
+                                if answer.prepared_source:
+                                    source = answer.prepared_source
+                                    visual_results.extend([{"type": "image_url", "image_url": {
+                                        "url": f"data:{source['media_type']};base64,{source['data']}"}},
+                                        {"type": "text", "text": answer.text}])
+                                else:
+                                    visual_results.extend(_content(answer.text, [answer.attachment], "openai_compatible"))
                                 vision_remaining -= 1
                                 answer = json.dumps({"status": "succeeded", "message": "图片见随后视觉输入"}, ensure_ascii=False)
                             except ProviderError as error:
@@ -1578,6 +1604,10 @@ class LocalExecutor:
                 try:
                     response = await attempt.request(request)
                     raw = response[1] if isinstance(response, tuple) else response.get("usage")
+                    if isinstance(response, dict):
+                        for cost_key in ("cost_usd", "total_cost_usd"):
+                            if cost_key in response:
+                                raw = {**(raw or {}), cost_key: response[cost_key]}
                     model = None if isinstance(response, tuple) else response.get("model")
                     attempt.observe_usage(raw, model)
                     usage = normalize_usage(raw, anthropic=anthropic)
@@ -1629,12 +1659,13 @@ class LocalExecutor:
             def on_delta(delta: str) -> None:
                 loop.call_soon_threadsafe(callback, delta)
         try:
-            native_result = None if job.get("_summary_only") is True else await self._api_native_roundtrips(
+            native_result = None if job.get("_summary_only") is True and not job.get("_hook_context") else await self._api_native_roundtrips(
                 endpoint, headers, body, anthropic, on_delta=on_delta,
                 allow_local_memory=job.get("_allow_local_memory", True),
                 current_message_id=job.get("current_message_id"),
                 observe_request=observe_request,
                 has_cache_breakpoints=has_cache_breakpoints,
+                hook_context=job.get("_hook_context"), continuity=job.get("_hook_continuity"),
                 vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,
             )
         except HTTPError as error:
@@ -1784,7 +1815,10 @@ class LocalExecutor:
                     **({"model": resolved_model} if resolved_model else {}),
                     **({"usage": result["usage"]} if isinstance(result.get("usage"), dict) else {}),
                 })
-            attempt.response(result.get("usage"), resolved_model)
+            raw_usage = result.get("usage")
+            if "total_cost_usd" in result:
+                raw_usage = {**(raw_usage or {}), "total_cost_usd": result["total_cost_usd"]}
+            attempt.response(raw_usage, resolved_model)
             if result.get("is_error"):
                 raise UpstreamModelError(result.get("error") or reply)
             if job.get("_dream_only") is True and (

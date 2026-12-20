@@ -1,5 +1,5 @@
 // Shared inner-system UI: no model output is inserted as HTML.
-const names={drives:"驱动力",moods:"情绪",actions:"行动",cross:"交叉促进/抑制",thought_links:"念头反哺",fatigue_links:"疲劳联动",satisfaction_levels:"满足等级",label:"名称",enabled:"启用",initial:"初始值",growth:"每小时增长",retreat:"每小时回落",freeze:"夜间冻结",thought_rate:"反哺系数",color:"颜色",hot:"高情绪过滤",links:"推荐联动",fallback:"兜底方向",stimulus:"兜底幅度",satisfy:"满足系数",inhibit:"抑制系数",stimulate:"刺激量",timezone:"时区",night_start:"夜间开始",night_end:"夜间结束",fatigue_growth:"疲劳增长",fatigue_recovery:"疲劳恢复",high:"高位阈值",low:"回落阈值",max_elapsed_hours:"离线补偿小时",max_effect:"单维刺激上限",round_effect:"整轮刺激上限",max_dimensions:"联动维度上限",max_feels:"每轮感受上限",distill_recent_hours:"补充刺激有效小时",decay_per_hour:"闪念消散/小时",reinforcement:"强化增量",promotion:"晋升阈值",obsession_growth:"执念增长/小时",disappear:"消散阈值",drive_per_hour:"反哺全局系数",capacity:"念头容量",start_hour:"做梦开始",end_hour:"做梦结束",end_hour:"做梦结束",idle_hours:"静默小时",interval_hours:"梦境间隔小时",daily_limit:"每日上限",decay_enabled:"梦境衰减",decay_hours:"衰减周期小时",floor:"最低权重",initial_weight:"初始权重",conversation_id:"主会话 ID（空为自动）",model_provider:"模型服务商",profile_id:"连接 ID",model:"模型 ID",themes:"梦境基调",decision_interval:"决策间隔分钟",action_cooldown:"行动冷却分钟",allow_night:"夜间行动",proactive_enabled:"主动消息",other_actions_enabled:"其他自主行动",silence_enabled:"静默兜底",enabled_actions:"启用执行器",hooks:"Hook 触发规则",id:"标识",type:"类型",drive:"驱动力",threshold:"状态阈值",action:"行动",delay_minutes:"等待分钟",silence_minutes:"静默分钟",after_silence:"静默触发",expires_minutes:"过期分钟",cooldown_minutes:"冷却分钟",hour:"小时",minute:"分钟",event:"事件",light:"轻度",medium:"中度",full:"充分",chat:"实际交流",read:"阅读",write:"写随记",send_message:"主动消息",schedule:"安排唤醒",reschedule:"修改安排",cancel:"取消安排",silence:"静默兜底",browse:"探索",share:"分享",call:"通话",rest:"休息",breath:"浮现",memory:"记忆关联",thought:"念头变化",fatigue:"疲劳",auto:"模型自主判断",state:"状态",time:"时间",event:"事件",reply:"回复",dream:"梦境",pending:"待触发",running:"执行中",succeeded:"完成",cancelled:"取消",expired:"过期",failed:"失败",empty:"未找到",skipped:"未行动",coalesced:"已合并",flash:"闪念",obsession:"执念",ended:"结束"};
+const names={drives:"驱动力",moods:"情绪",actions:"行动",cross:"交叉促进/抑制",thought_links:"念头反哺",fatigue_links:"疲劳联动",satisfaction_levels:"满足等级",label:"名称",enabled:"启用",initial:"初始值",growth:"每小时增长",retreat:"每小时回落",freeze:"夜间冻结",thought_rate:"反哺系数",color:"颜色",hot:"高情绪过滤",links:"推荐联动",fallback:"兜底方向",stimulus:"兜底幅度",satisfy:"满足系数",inhibit:"抑制系数",stimulate:"刺激量",timezone:"时区",night_start:"夜间开始",night_end:"夜间结束",fatigue_growth:"疲劳增长",fatigue_recovery:"疲劳恢复",high:"高位阈值",low:"回落阈值",max_elapsed_hours:"离线补偿小时",max_effect:"单维刺激上限",round_effect:"整轮刺激上限",max_dimensions:"联动维度上限",max_feels:"每轮感受上限",distill_recent_hours:"补充刺激有效小时",decay_per_hour:"闪念消散/小时",reinforcement:"强化增量",promotion:"晋升阈值",obsession_growth:"执念增长/小时",disappear:"消散阈值",drive_per_hour:"反哺全局系数",capacity:"念头容量",start_hour:"做梦开始",end_hour:"做梦结束",end_hour:"做梦结束",idle_hours:"静默小时",interval_hours:"梦境间隔小时",daily_limit:"每日上限",decay_enabled:"梦境衰减",decay_hours:"衰减周期小时",floor:"最低权重",initial_weight:"初始权重",conversation_id:"主会话 ID（空为自动）",model_provider:"模型服务商",profile_id:"连接 ID",model:"模型 ID",themes:"梦境基调",decision_interval:"决策间隔分钟",action_cooldown:"行动冷却分钟",request_limit:"单次模型请求预算",daily_request_limit:"每日模型请求预算",allow_night:"夜间行动",proactive_enabled:"主动消息",other_actions_enabled:"其他自主行动",silence_enabled:"静默兜底",enabled_actions:"启用执行器",hooks:"Hook 触发规则",id:"标识",type:"类型",drive:"驱动力",threshold:"状态阈值",action:"行动",delay_minutes:"等待分钟",silence_minutes:"静默分钟",after_silence:"静默触发",expires_minutes:"过期分钟",cooldown_minutes:"冷却分钟",hour:"小时",minute:"分钟",event:"事件",light:"轻度",medium:"中度",full:"充分",chat:"实际交流",read:"阅读",write:"写随记",send_message:"主动消息",schedule:"安排唤醒",reschedule:"修改安排",cancel:"取消安排",silence:"静默兜底",browse:"探索",share:"分享",call:"通话",rest:"休息",breath:"浮现",memory:"记忆关联",thought:"念头变化",fatigue:"疲劳",auto:"模型自主判断",state:"状态",time:"时间",event:"事件",reply:"回复",dream:"梦境",pending:"待触发",running:"执行中",succeeded:"完成",cancelled:"取消",expired:"过期",failed:"失败",empty:"未找到",skipped:"未行动",coalesced:"已合并",flash:"闪念",obsession:"执念",ended:"结束"};
 const el=(tag,cls="",text="")=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
 function button(text,fn,cls="secondary-button"){const b=el("button",cls,text);b.type="button";b.addEventListener("click",fn);return b;}
 function card(title,body,meta){const c=el("article","mind-card");if(title)c.append(el("h4","",title));if(body)c.append(el("div","mind-body",body));if(meta)c.append(el("p","mind-caption",meta));return c;}
@@ -7,7 +7,7 @@ function field(label,input,hint=""){const row=el("label","mind-field");row.appen
 function meter(label,value){const row=el("div","mind-meter"),p=el("progress");p.max=1;p.value=Number(value)||0;row.append(el("span","",label),el("span","",p.value.toFixed(2)),p);return row;}
 const MOOD_PALETTE={warm:"#A3B7C4",sweet:"#C9A7B6",calm:"#A5B8AC",flutter:"#B6A8C6",fire:"#C38C86",hope:"#C1B480",joy:"#D2B380",yearn:"#B99BAA",fresh:"#A0BDB8",rain:"#97A9BD",night:"#9D9AB8",weary:"#A5A8AB",stuffy:"#B5A79B",grit:"#B2AE90",jolt:"#CEA38D",ache:"#BE9AA3",awkward:"#B0A5BB",sour:"#BAB18C",anger:"#B88D88",grieve:"#A3A6B8"};
 const DRIVE_PALETTE={explore:"#C6AB78",reflection:"#9CAFA0",social:"#C8B698",intimacy:"#BD8991",duty:"#83A2BB",possess:"#AD95AB",boredom:"#A5AAA9",solitude:"#A6B0C6",attention:"#9BAEB9",share:"#D0A084",grieve:"#929CAD",anger:"#B39891",fatigue:"#A4ADB5"};
-const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔，也用于近期聊天期间暂缓普通驱动力判断。",action_cooldown:"同一行动成功执行后，再次执行该行动的最短间隔。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"可指定能力，也可交由模型选择已启用能力或不行动。每个驱动力持续达标时只触发一次，回落后重新达标可再次触发。",proactive_enabled:"允许自主行动模型发送主动消息。",other_actions_enabled:"允许执行下列已启用的其他行动。",silence_enabled:"长时间没有实际互动时，提供一次自主判断机会。",enabled_actions:"其他自主行动已开启时可用的执行器。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
+const HELP={drives:"每种驱力的初始值、增长与回落。",moods:"情绪标签的显示名称、颜色与可联动方向。",actions:"实际完成行动后，哪些驱力减少或增加。新增名称不等于接通新能力。",cross:"一种驱力变化时，对其他驱力的影响。",thought_links:"念头强度如何反哺相关驱力。",fatigue_links:"模型读取状态时，各驱力关联的疲劳变化量。",initial:"新建驱力时的初始数值（0–1）。",growth:"每小时自然增加的数值；0 表示不随时间增加。",retreat:"进入高位回落时，每小时减少的数值。",freeze:"夜间冻结该驱力的自然变化。",hot:"在不相关的冷话题中，需要更强检索证据才浮现。",links:"可选联动方向，并不代表每次都触发。",fallback:"模型没有指定联动时使用的默认方向。",stimulus:"没有指定联动幅度时使用的默认增量。",satisfy:"行动完成后，原值乘以该系数；0.7 表示减少30%。",inhibit:"连带抑制的倍率；小于1表示降低。",stimulate:"完成行动后增加或减少的数值。",threshold:"达到该数值才符合状态触发条件。",decision_interval:"两次后台模型决策的最短间隔，也用于近期聊天期间暂缓普通驱动力判断。",action_cooldown:"同一行动成功执行后，再次执行该行动的最短间隔。",request_limit:"0 为沿用渠道现有工具循环及超时限制。API 按实际请求计数，Codex 按调用轮次及工具续调预留计数。",daily_request_limit:"0 为不增加额外的每日请求限制；仅用于自主行动判断。",daily_limit:"每日允许启动的次数上限，不保证每次都会执行。",decay_hours:"梦境权重的衰减周期（小时），不是删除期限。",floor:"梦境权重下降的最低值。",capacity:"同时保留的活跃念头数量上限。",reinforcement:"一次有效强化增加的强度。",promotion:"闪念晋升为执念的强度阈值。",disappear:"低于该强度的闪念结束。",decay_per_hour:"闪念每小时减少的强度。",obsession_growth:"执念每小时增加的强度。",hooks:"可指定能力，也可交由模型选择已启用能力或不行动。每个驱动力持续达标时只触发一次，回落后重新达标可再次触发。",proactive_enabled:"允许自主行动模型发送主动消息。",other_actions_enabled:"允许执行下列已启用的其他行动。",silence_enabled:"长时间没有实际互动时，提供一次自主判断机会。",enabled_actions:"其他自主行动已开启时可用的执行器。",expires_minutes:"超过该时间未执行，意图失效。",delay_minutes:"触发后至少等待多久才可判断。",cooldown_minutes:"同一规则再次触发的最短间隔。",silence_minutes:"距离最近一次真实用户消息的静默时长。",model_provider:"跟随会话或独立指定服务商。",profile_id:"使用的模型连接标识，留空按默认规则。",model:"模型标识，留空使用选定连接的默认值。",timezone:"用于夜间规则、每日限额和做梦时段。"};
 export function createMindUI({
  api, headers, formatTime, openLibrary, reloadLibrary,
  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
@@ -189,13 +189,18 @@ export function createMindUI({
   runtimeCard(records.runtime,runtime);
   const controls=el("section","mind-action-control"),status=el("p","mind-action-meta"),toggle=el("input");
   toggle.type="checkbox";toggle.className="pill-switch";toggle.setAttribute("role","switch");toggle.setAttribute("aria-label","自主行动总开关");
-  const quota=el("p","mind-action-quota"),notice=el("p","mind-action-meta");notice.setAttribute("role","status");
+  const quota=el("p","mind-action-quota"),usage=el("p","mind-action-meta"),notice=el("p","mind-action-meta");notice.setAttribute("role","status");
   const switchRow = el("div", "mind-action-switch");
   switchRow.append(field("自主行动", toggle), status);
-  controls.append(switchRow, quota, el("p","mind-action-meta","关闭后暂停后台判断和聊天中的自主行动。主动消息、其他行动及静默兜底可在详细设置中独立配置。失败、超时和暂缓后的再次判断均计入今日额度。"), notice);
+  controls.append(switchRow, quota, usage, el("p","mind-action-meta","关闭后暂停后台判断和聊天中的自主行动。主动消息、其他行动及静默兜底可在详细设置中独立配置。失败、超时和暂缓后的再次判断均计入今日额度。"), notice);
   function updateControls(){
    toggle.checked=config?.enabled===true;toggle.disabled=busy||!config;
    status.textContent=config?(config.enabled?"已启用":"已暂停"):"无法读取开关";notice.textContent=configError;
+   const u=records.background_usage;
+   usage.textContent=u?"今日后台模型请求 "+u.requests+(u.cli_turns?"（含 CLI 调用 "+u.cli_turns+" 次，内部请求数未知）":"")+
+    " · 已报告费用 "+(u.reported_cost_usd==null?"未知":"$"+u.reported_cost_usd.toFixed(6))+
+    (u.cost_reported<u.requests?"（部分调用未报告金额）":""):"";
+   if(u?.hook)usage.textContent+=" · 今日自主行动预算用量 "+(u.hook.requests+u.hook.continuation_reservations)+(config?.daily_request_limit?" / "+config.daily_request_limit:"");
    const q=records.quota;quota.textContent=q?"今日判断 "+q.used+" / "+q.limit+" · "+formatTime(q.resets_at)+" 重置":"暂时无法读取今日额度";
   }
   toggle.addEventListener("change",async()=>{
@@ -228,7 +233,7 @@ export function createMindUI({
     onSaved: async () => {
      try {
       const params = new URLSearchParams(sections.map(([key]) => ["before_" + key, "0"]));
-      records.quota = (await center("actions?" + params)).quota;
+      const latest=await center("actions?" + params);records.quota=latest.quota;records.background_usage=latest.background_usage;
       if (requestId === actionSeq) {updateControls();await refreshRuntime();}
      } catch { /* Keep the last reported quota when the refresh fails. */ }
     },
@@ -255,6 +260,17 @@ export function createMindUI({
    });
    if(type==="decisions")return actionEntry("意图 #"+x.intent_id+" · "+(actionStates[x.status]||label(x.status)),[x.reason,x.failure?null:x.error].filter(Boolean).join("\n"),[x.failure?failureCategory(x.failure.reason):null,formatTime(x.occurred_at),x.provider_id,x.connection_name||x.provider_host,x.model].filter(Boolean).join(" · "),actionStatus(x,type),content=>{
     appendFailure(content,x.failure);
+    if(x.model_requests){
+     const r=x.model_requests;
+     content.append(el("p","mind-caption","模型请求 "+r.requests+(r.cli_turns?"（CLI 调用 "+r.cli_turns+" 次，内部请求数未知）":"")+
+      (r.continuation_reservations?" · 工具续调预留 "+r.continuation_reservations:"")));
+    }
+    for(const call of x.capability_calls||[]){
+     const detail=el("details","mind-config-section");
+     detail.append(el("summary","",call.operation+" · "+label(call.status)),el("pre","memory-text",JSON.stringify(call.result,null,2)));
+     content.append(detail);
+    }
+    for(const job of x.visual_jobs||[])content.append(el("p","mind-caption","生图 "+job.id+" · "+label(job.status)+(job.error?" · "+job.error:"")));
     if(x.execution)content.append(el("p","mind-caption","执行结果 · "+label(x.execution.status)+" · "+(x.execution.result||"")));
     if(x.target_intent_id && x.target_intent_id!==x.intent_id)content.append(el("p","mind-caption","操作意图 #"+x.target_intent_id));
     if(x.deferred_until)content.append(el("p","mind-caption","最早再次判断 "+formatTime(x.deferred_until)));
@@ -308,7 +324,7 @@ export function createMindUI({
      const params=new URLSearchParams();for(const [type] of sections)params.set("before_"+type,String(records.next_cursors[type]??0));
      try{const more=await center("actions?"+params);if(requestId!==actionSeq)return;
       for(const [type] of sections){const seen=new Set((records[type]||[]).map(x=>x.id));records[type].push(...(more[type]||[]).filter(x=>!seen.has(x.id)));}
-      records.next_cursors=more.next_cursors;records.quota=more.quota;updateControls();
+      records.next_cursors=more.next_cursors;records.quota=more.quota;records.background_usage=more.background_usage;updateControls();
      }catch(error){loadError="读取失败："+error.message;}finally{loadingMore=false;}
      if(requestId===actionSeq)render();
     });moreButton.disabled=loadingMore;list.append(moreButton);
@@ -474,7 +490,7 @@ export function createMindUI({
   ],
   "inner-actions": [
    ["actions", "行动权限", ["proactive_enabled", "other_actions_enabled", "enabled_actions"]],
-   ["limits", "频率与额度", ["decision_interval", "action_cooldown", "daily_limit"]],
+   ["limits", "频率与额度", ["decision_interval", "action_cooldown", "daily_limit", "request_limit", "daily_request_limit"]],
    ["schedule", "静默兜底", ["silence_enabled", "silence_minutes"]],
    ["night", "夜间规则", ["allow_night", "timezone", "night_start", "night_end"]],
    ["advanced", "模型与会话", ["conversation_id", ...modelKeys]],

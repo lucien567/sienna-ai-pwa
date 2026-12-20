@@ -18,7 +18,7 @@ from server.codex_app_server import (
 from server.context_projection import (
     ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
 )
-from server.model_calls import BackgroundCallBlocked, ModelAttempt, current_call
+from server.model_calls import BackgroundCallBlocked, ModelAttempt, current_call, reserve_hook_continuation
 from server.provider_usage import normalize_codex_usage
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
@@ -158,14 +158,22 @@ def _codex_events(
     personalization: str = "",
     *,
     space_continuity=None,
-    current_message_id: int | None = None,
+    current_message_id: int | None = None, hook_context=None,
 ):
     native_tools = {}
     if space_continuity is not None:
         remaining = max(0, 16 - len(image_paths))
         async def call(name, arguments):
             nonlocal remaining
-            answer = await call_chat_tool(space_continuity, name, arguments, current_message_id)
+            if hook_context:
+                scope = current_call.get()
+                reserve_hook_continuation(space_continuity.storage, scope)
+                try:
+                    answer = await hook_context.call(space_continuity, name, arguments, vision_available=remaining > 0)
+                finally:
+                    reserve_hook_continuation(space_continuity.storage, scope, reserve=False)
+            else:
+                answer = await call_chat_tool(space_continuity, name, arguments, current_message_id)
             if isinstance(answer, VisualRead):
                 if remaining <= 0:
                     from server.capabilities import CapabilityError

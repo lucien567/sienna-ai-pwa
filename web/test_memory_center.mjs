@@ -844,7 +844,7 @@ test("the regulator and action editor save their own parameters and preserve the
   const follow = { model_provider: "follow", profile_id: "", model: "" };
   const defaults = { thoughts: { capacity: 30 }, dreams: { idle_hours: 3 },
     "inner-actions": { enabled: true, proactive_enabled: false, other_actions_enabled: true,
-      enabled_actions: ["write"], decision_interval: 15, action_cooldown: 30, daily_limit: 24,
+      enabled_actions: ["write"], decision_interval: 15, action_cooldown: 30, daily_limit: 24, request_limit: 0, daily_request_limit: 0,
       silence_enabled: true, silence_minutes: 120, allow_night: false, timezone: "Asia/Shanghai",
       night_start: 0, night_end: 6, conversation_id: "", hooks: [{ id: "first", enabled: true }], ...follow } };
   const savedHooks = [{ id: "custom", enabled: true, type: "state", drive: "reflection",
@@ -867,6 +867,7 @@ test("the regulator and action editor save their own parameters and preserve the
       if (section === "actions" || section.startsWith("actions?")) {
         return { ok: true, json: async () => ({
           quota: { used: 2, limit: actionSettings.daily_limit, resets_at: "明天" },
+          background_usage: { requests: 3, cli_turns: 0, reported_cost_usd: 0.02, cost_reported: 2, hook: { requests: 2, continuation_reservations: 0 } },
           runtime: { status: "cooldown", cooldown_total_seconds: 1800,
             cooldowns: [{ action: "write", available_at: new Date(Date.now()+600000).toISOString() }] },
           intents: [{ id: 1, status: "pending", action: "write", created_at: "2026-12-01T00:00:00Z" },
@@ -962,6 +963,7 @@ test("the regulator and action editor save their own parameters and preserve the
 
   await mind.actions();
   assert.ok(actionRoot.querySelectorAll("span").some(node => node.textContent === "冷却中"));
+  assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent.includes("今日后台模型请求 3")));
   assert.ok(actionRoot.querySelectorAll("progress").some(node => node.max === 1800));
   assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent === "额度或计费异常"));
   assert.ok(actionRoot.querySelectorAll("p").some(node => node.textContent.includes("服务端未返回")));
@@ -1000,6 +1002,12 @@ test("the regulator and action editor save their own parameters and preserve the
   assert.ok(cooldown);
   cooldown.value = "35";
   cooldown.handlers.input();
+  const budgets = limits.querySelectorAll("input").filter(input => input.value === "0");
+  assert.equal(budgets.length, 2);
+  budgets[0].value = "6";
+  budgets[0].handlers.input();
+  budgets[1].value = "30";
+  budgets[1].handlers.input();
   const dailyLimit = limits.querySelectorAll("input").find(input => input.inputMode === "decimal" && input.value === "24");
   const writeCount = writes.length;
   dailyLimit.value = "";
@@ -1012,7 +1020,7 @@ test("the regulator and action editor save their own parameters and preserve the
   dailyLimit.value = "12";
   dailyLimit.handlers.input();
   await click("保存配置", actionRoot);
-  const expected = { ...defaults["inner-actions"], daily_limit: 12, action_cooldown: 35, ...selection };
+  const expected = { ...defaults["inner-actions"], daily_limit: 12, action_cooldown: 35, request_limit: 6, daily_request_limit: 30, ...selection };
   delete expected.enabled;
   delete expected.hooks;
   assert.deepEqual(actionSettings.hooks, savedHooks);
