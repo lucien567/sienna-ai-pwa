@@ -31,7 +31,7 @@ def transient_execution_failure(exc, action):
         marker in str(exc).lower() for marker in ("locked", "busy", "interrupted", "temporarily unavailable")
     )
 MODEL_FIELDS = ("model_provider", "profile_id", "model")
-DEFAULTS=dict(enabled=True, proactive_enabled=False, other_actions_enabled=True,
+DEFAULTS=dict(enabled=True, appointment_enabled=False, appointment_daily_limit=0, appointment_request_limit=0, appointment_daily_request_limit=0, proactive_enabled=False, other_actions_enabled=True,
               silence_enabled=True, silence_minutes=120,
               decision_interval=15, action_cooldown=30, daily_limit=24, request_limit=0, daily_request_limit=0,
               timezone="Asia/Shanghai", night_start=0, night_end=6, allow_night=False,
@@ -46,6 +46,8 @@ INSIDE_INSTRUCTIONS=(
 )
 def now(): return datetime.now(timezone.utc)
 def schema(db):
+    from server.appointments import schema as appointment_schema
+    appointment_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS inside_letters(
         id INTEGER PRIMARY KEY, message_id INTEGER NOT NULL, conversation_id TEXT NOT NULL,
         mark TEXT NOT NULL, body TEXT NOT NULL, created_at TEXT NOT NULL,
@@ -79,7 +81,7 @@ def decision_quota(db, settings, at):
     end = (start + timedelta(days=1)).astimezone(timezone.utc)
     start_key, end_key = (boundary.astimezone(timezone.utc).isoformat(timespec="microseconds").replace("+00:00", "Z")
                           for boundary in (start, end))
-    used = db.execute("SELECT count(*) FROM action_decisions WHERE occurred_at>=? AND occurred_at<?",
+    used = db.execute("SELECT count(*) FROM action_decisions WHERE occurred_at>=? AND occurred_at<? AND intent_id NOT IN (SELECT intent_id FROM appointments WHERE intent_id IS NOT NULL)",
                       (start_key, end_key)).fetchone()[0]
     limit = settings["daily_limit"]
     return {"used": used, "limit": limit, "remaining": max(0, limit - used), "resets_at": stamp(end)}
@@ -151,10 +153,10 @@ def validate_config(value,registry):
     if isinstance(c.get("hooks"), list):
         for h in c["hooks"]:
             if isinstance(h,dict) and h.get("action") == "recall": h["action"]="auto"
-    for k in ("enabled", "allow_night", "proactive_enabled", "other_actions_enabled", "silence_enabled"):
+    for k in ("enabled", "appointment_enabled", "allow_night", "proactive_enabled", "other_actions_enabled", "silence_enabled"):
         if type(c[k]) is not bool: raise ValueError("开关无效")
     for k,a,b in [("decision_interval",1,1440),("action_cooldown",1,1440),("daily_limit",0,100),
-                  ("request_limit",0,2**31-1),("daily_request_limit",0,2**31-1),("night_start",0,23),("night_end",0,23),("silence_minutes",1,10080)]:
+                  ("appointment_daily_limit",0,2**31-1),("appointment_request_limit",0,2**31-1),("appointment_daily_request_limit",0,2**31-1),("request_limit",0,2**31-1),("daily_request_limit",0,2**31-1),("night_start",0,23),("night_end",0,23),("silence_minutes",1,10080)]:
         checked_int(c[k],a,b)
     try: ZoneInfo(c["timezone"])
     except (KeyError,TypeError,ValueError): raise ValueError("时区无效")
@@ -279,7 +281,7 @@ class ActionService:
             notes = [dict(r) for r in page("notes", "SELECT * FROM inner_notes", before_notes)]
             settings, at = config(db), now()
             for decision in decisions:
-                usage = hook_request_usage(db, settings, at, decision["id"])
+                usage = hook_request_usage(db, settings, at, decision["id"], source="appointment" if db.execute("SELECT 1 FROM appointments WHERE intent_id=?", (decision["intent_id"],)).fetchone() else "hook")
                 decision["model_requests"] = {key: usage[key] for key in ("requests", "continuation_reservations", "cli_turns")}
                 if usage["requests"]:
                     decision["usage"] = {key: value for key, value in usage.items() if key.endswith("_tokens") and value is not None} or None
@@ -334,7 +336,7 @@ class ActionService:
         else:
             if cooling and len(cooling) == len(authorized):
                 result.update(status="cooldown", reason="已授权的行动正在冷却")
-            last = db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
+            last = db.execute("SELECT occurred_at FROM action_decisions WHERE intent_id NOT IN (SELECT intent_id FROM appointments WHERE intent_id IS NOT NULL) ORDER BY id DESC LIMIT 1").fetchone()
             interval_at = dt(last[0]) + timedelta(minutes=c["decision_interval"]) if last else at
             latest_user = db.execute("""SELECT conversation_id,created_at FROM messages
                 WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1""").fetchone()
@@ -431,6 +433,70 @@ class ActionService:
             if not db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone(): return None
             row=db.execute("SELECT id, occurred_at FROM thought_events WHERE event='promoted' ORDER BY id DESC LIMIT 1").fetchone()
         return str(row[0]) if row and (resumed_at is None or (row[1] and dt(row[1]) > resumed_at)) else None
+    def _claim_appointment(self, state, at):
+        from server.appointments import usage
+        self.storage.initialize()
+        with self.storage._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            schema(db)
+            c = config(db)
+            interrupted = db.execute("""UPDATE appointments SET status='failed',result='运行中断，执行结果需核对'
+                WHERE status='running' AND started_at<? RETURNING intent_id""", (stamp(at-timedelta(minutes=5)),)).fetchall()
+            for row in interrupted:
+                db.execute("UPDATE action_intents SET status='failed',updated_at=?,result='运行中断' WHERE id=? AND status='running'", (stamp(at),row["intent_id"]))
+                db.execute("""UPDATE action_decision_details SET details=json_set(details,'$.status','failed','$.error','运行中断') WHERE decision_id IN (SELECT id FROM action_decisions WHERE intent_id=?)""", (row["intent_id"],))
+            if not c["appointment_enabled"]:
+                return None
+            limit = c["appointment_daily_limit"]
+            if limit and usage(db, c, at) >= limit:
+                return None
+            for row in db.execute("SELECT * FROM appointments WHERE status='pending' AND due_at<=? ORDER BY due_at,id", (stamp(at),)).fetchall():
+                conv = db.execute("SELECT agent_id FROM conversations WHERE id=?", (row["conversation_id"],)).fetchone()
+                if not conv:
+                    db.execute("UPDATE appointments SET status='failed',result='目标会话不存在' WHERE id=?", (row["id"],))
+                    continue
+                if row["kind"] == "delivery":
+                    if not c["proactive_enabled"]:
+                        continue
+                    attachments = json.loads(row["attachments"])
+                    from server.memory_tags import strip_memory_tags
+                    body = strip_memory_tags(row["body"]).strip()
+                    try:
+                        if attachments and self.visual_service:
+                            self.visual_service.attachments.resolve(attachments)
+                        presentation = {}
+                        if body and self.present_reply:
+                            body, presentation = self.present_reply(body, row["conversation_id"])
+                        if not body and not attachments:
+                            raise ValueError("正文为空")
+                    except Exception as error:
+                        db.execute("UPDATE appointments SET status='failed',started_at=?,result=? WHERE id=?",
+                                   (stamp(at), type(error).__name__, row["id"]))
+                        continue
+                    message = self.storage.save_message(row["conversation_id"], "lucien", conv["agent_id"], "assistant",
+                        body, attachments, presentation={**presentation,"source_type":"autonomous_action"}, db=db, created_at=stamp(at))
+                    db.execute("UPDATE appointments SET status='succeeded',started_at=?,message_id=?,result='已交付' WHERE id=?",
+                               (stamp(at), message["id"], row["id"]))
+                    db.execute("INSERT INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
+                               (f"appointment:{row['id']}",message["id"],"send_message",'{"result":"已交付"}',stamp(at)))
+                    return {"delivery":message}
+                if not background_state_from_db(db)["enabled"] or not authorized_actions(c):
+                    continue
+                if hook_remaining(db,c,at,None,source="appointment") == 0 or (self.route_paused and self.route_paused(row["conversation_id"],c)):
+                    continue
+                intent_id = enqueue(db, source=f"appointment:{row['id']}", conversation_id=row["conversation_id"],
+                    action="auto", reason=row["context"], trigger={"type":"appointment","appointment_id":row["id"],"origin":json.loads(row["origin"])},
+                    earliest_at=stamp(at),expires_at=stamp(at+timedelta(minutes=5)),at=at)
+                db.execute("UPDATE action_intents SET status='running' WHERE id=?", (intent_id,))
+                db.execute("UPDATE appointments SET status='running',started_at=?,intent_id=? WHERE id=?", (stamp(at),intent_id,row["id"]))
+                decision_id = db.execute("INSERT INTO action_decisions(intent_id,occurred_at) VALUES(?,?)",(intent_id,stamp(at))).lastrowid
+                db.execute("INSERT INTO action_decision_details VALUES(?,?)",(decision_id,'{"status":"running"}'))
+                intent = db.execute("SELECT * FROM action_intents WHERE id=?", (intent_id,)).fetchone()
+                allowed = authorized_actions(c)
+                item = self._claimed_item(db,intent,[intent_summary(intent)],c,at,state,config_from_db(db),allowed,allowed,True,decision_id)
+                return dict(item, appointment_id=row["id"])
+        return None
+
     def _claim(self,state,at):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -541,7 +607,7 @@ class ActionService:
                 if intent_id is not None:
                     db.execute("INSERT INTO hook_receipts VALUES(?,?,?) ON CONFLICT(hook_id) DO UPDATE SET fired_at=excluded.fired_at,marker=excluded.marker",(h["id"],stamp(at),receipt_marker))
             if db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone(): return None
-            last=db.execute("SELECT occurred_at FROM action_decisions ORDER BY id DESC LIMIT 1").fetchone()
+            last=db.execute("SELECT occurred_at FROM action_decisions WHERE intent_id NOT IN (SELECT intent_id FROM appointments WHERE intent_id IS NOT NULL) ORDER BY id DESC LIMIT 1").fetchone()
             if last and (at-dt(last[0])).total_seconds()<c["decision_interval"]*60: return None
             pending = db.execute("SELECT * FROM action_intents WHERE status='pending' ORDER BY id").fetchall()
             latest_user = db.execute(
@@ -577,27 +643,35 @@ class ActionService:
                 decision_id = db.execute("INSERT INTO action_decisions(intent_id,occurred_at) VALUES(?,?)",
                                          (row["id"],stamp(at))).lastrowid
                 db.execute("INSERT INTO action_decision_details VALUES(?,?)", (decision_id, '{"status":"running"}'))
-                latest_chat = db.execute("SELECT id,created_at FROM messages WHERE conversation_id=? AND role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1",(row["conversation_id"],)).fetchone()
-                latest_decision = db.execute("SELECT max(occurred_at) FROM action_decisions WHERE intent_id=? AND id<?",(row["id"],decision_id)).fetchone()[0]
-                cap_status, global_status = action_statuses(db, c, at, exclude_intent_id=row["id"])
-                related_ids = {member["id"] for member in due}
-                related_ids.update(member["id"] for member in pending_intents(db, row["conversation_id"], c, at))
-                current_local = at.astimezone(ZoneInfo(c["timezone"]))
-                last_chat_age = (at-dt(latest_chat["created_at"])).total_seconds() if latest_chat else None
-                return dict(row, decision_id=decision_id, automatic=automatic, claimed_at=stamp(at),
-                            model_options={field: c[field] for field in MODEL_FIELDS},
-                            capabilities=available if automatic else {row["action"]: available[row["action"]]},
-                            authorized=authorized if automatic else {row["action"]: authorized[row["action"]]},
-                            due_intents=due, intents=pending_intents(db, row["conversation_id"], c, at),
-                            capability_status=cap_status, global_status=global_status,
-                            recent_results=action_results(db, at, related_ids),
-                            conversation_activity={"timezone":c["timezone"], "current_local_time":current_local.isoformat(),
-                                "last_user_message_at":latest_chat["created_at"] if latest_chat else None,
-                                "seconds_since_last_user_message":max(0,int(last_chat_age)) if last_chat_age is not None else None,
-                                "user_message_since_intent_created":bool(latest_chat and dt(latest_chat["created_at"]) > dt(row["created_at"])),
-                                "user_message_since_last_judgement":bool(latest_chat and latest_decision and dt(latest_chat["created_at"]) > dt(latest_decision))},
-                            drive=model_drive_state(state, registry),
-                            last_user=latest_chat["id"] if latest_chat else None)
+                return self._claimed_item(db, row, due, c, at, state, registry, available, authorized, automatic, decision_id)
+
+    def _claimed_item(self, db, row, due, c, at, state, registry, available, authorized, automatic, decision_id):
+        latest_chat = db.execute("SELECT id,created_at FROM messages WHERE conversation_id=? AND role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1",(row["conversation_id"],)).fetchone()
+        latest_decision = db.execute("SELECT max(occurred_at) FROM action_decisions WHERE intent_id=? AND id<?",(row["id"],decision_id)).fetchone()[0]
+        cap_status, global_status = action_statuses(db, c, at, exclude_intent_id=row["id"])
+        if row["source"].startswith("appointment:"):
+            global_status["appointment"] = True
+            for key in cap_status:
+                cap_status[key].update(executable=key in available, schedulable=c["appointment_enabled"],
+                    status="READY" if key in available else "NOT_AUTHORIZED", reason="预约行动权限")
+        related_ids = {member["id"] for member in due}
+        related_ids.update(member["id"] for member in pending_intents(db, row["conversation_id"], c, at))
+        current_local = at.astimezone(ZoneInfo(c["timezone"]))
+        last_chat_age = (at-dt(latest_chat["created_at"])).total_seconds() if latest_chat else None
+        return dict(row, decision_id=decision_id, automatic=automatic, claimed_at=stamp(at),
+                    model_options={field: c[field] for field in MODEL_FIELDS},
+                    capabilities=available if automatic else {row["action"]: available[row["action"]]},
+                    authorized=authorized if automatic else {row["action"]: authorized[row["action"]]},
+                    due_intents=due, intents=pending_intents(db, row["conversation_id"], c, at),
+                    capability_status=cap_status, global_status=global_status,
+                    recent_results=action_results(db, at, related_ids),
+                    conversation_activity={"timezone":c["timezone"], "current_local_time":current_local.isoformat(),
+                        "last_user_message_at":latest_chat["created_at"] if latest_chat else None,
+                        "seconds_since_last_user_message":max(0,int(last_chat_age)) if last_chat_age is not None else None,
+                        "user_message_since_intent_created":bool(latest_chat and dt(latest_chat["created_at"]) > dt(row["created_at"])),
+                        "user_message_since_last_judgement":bool(latest_chat and latest_decision and dt(latest_chat["created_at"]) > dt(latest_decision))},
+                    drive=model_drive_state(state, registry),
+                    last_user=latest_chat["id"] if latest_chat else None)
     def _finish(self, item, details, status, result, action=None, body=None, defer_minutes=None, intent_id=None):
         published = None
         with self.storage._database() as db:
@@ -606,6 +680,26 @@ class ActionService:
             if row is not None:
                 at = now()
                 c = config(db)
+                if item.get("appointment_id"):
+                    if not c["appointment_enabled"] or not background_state_from_db(db)["enabled"]:
+                        status, result = "cancelled", "预约授权已变化"
+                    if status == "execute":
+                        status, result = execute_intent(db, row, action, body, result, c, at,
+                            storage=self.storage, present_reply=self.present_reply, visual_service=self.visual_service,
+                            decision_id=item["decision_id"], appointment=True)
+                        receipt = db.execute("SELECT message_id FROM action_receipts WHERE source=?", (f"intent:{row['id']}",)).fetchone()
+                        if receipt and receipt[0]:
+                            published = dict(db.execute("SELECT * FROM messages WHERE id=?", (receipt[0],)).fetchone())
+                    elif status == "skipped":
+                        status = "succeeded"
+                    elif status not in {"failed","cancelled"}:
+                        status, result = "failed", "此预约已唤醒；后续预约请使用预约能力"
+                    db.execute("UPDATE action_intents SET status=?,updated_at=?,result=? WHERE id=?", (status,stamp(at),result,row["id"]))
+                    db.execute("UPDATE appointments SET status=?,result=?,message_id=? WHERE id=?",
+                               (status,result,published["id"] if published else None,item["appointment_id"]))
+                    details.update(status=status, reason=result)
+                    db.execute("UPDATE action_decision_details SET details=? WHERE decision_id=?",(json.dumps(details,ensure_ascii=False),item["decision_id"]))
+                    return published
                 if status in {"deferred", "scheduled", "cancelled_intent", "execute", "skipped"}:
                     background = background_state_from_db(db)
                     if (not c["enabled"] or not background["enabled"]
@@ -678,7 +772,13 @@ class ActionService:
             return
         async with self.lock:
             state = await asyncio.to_thread(DriveEngine(self.storage).snapshot)
-            item = await asyncio.to_thread(self._claim, state, now())
+            item = await asyncio.to_thread(self._claim_appointment, state, now())
+            if item and "delivery" in item:
+                if self.publish:
+                    await self.publish(item["delivery"])
+                return
+            if not item:
+                item = await asyncio.to_thread(self._claim, state, now())
             if not item:
                 return
             details = {}
@@ -701,10 +801,10 @@ class ActionService:
                 with self.storage._database() as db:
                     bound = db.execute("SELECT COALESCE(MAX(id),0) FROM messages WHERE role='user' OR reply_status='succeeded'").fetchone()[0]
                 hook_context = HookToolContext(item["conversation_id"], item["decision_id"], bound,
-                                               frozenset(item["capabilities"]), item["claimed_at"])
+                                               frozenset(item["capabilities"]), item["claimed_at"], bool(item.get("appointment_id")))
                 prompt = HOOK_DECISION_RULES + "\n" + json.dumps(payload, ensure_ascii=False)
                 async with asyncio.timeout(90) as timer:
-                    with call_scope("hook", item["conversation_id"], related_id=item["decision_id"],
+                    with call_scope("appointment" if item.get("appointment_id") else "hook", item["conversation_id"], related_id=item["decision_id"],
                                     automatic=True, deadline=timer.when(), eligible_at=item["claimed_at"],
                                     storage=self.storage):
                         answer = await self.generate(prompt, item["conversation_id"], {
@@ -734,7 +834,7 @@ class ActionService:
                         with self.storage._database() as db:
                             current = db.execute("SELECT max(id) FROM messages WHERE role='user' AND sender_id='sienna' AND conversation_id=?",
                                                  (item["conversation_id"],)).fetchone()[0]
-                        if not self.busy(item["conversation_id"]) and current == item["last_user"]:
+                        if item.get("appointment_id") or (not self.busy(item["conversation_id"]) and current == item["last_user"]):
                             body = await prepare_hook_text_actions(self.continuity, hook_context, body, send=True)
                         elif '<home-actions>' in body and '"capability"' in body:
                             details.update(status="cancelled", reason="目标会话已开始新一轮交流")
@@ -919,7 +1019,7 @@ def authorized_actions(settings):
 
 def available_actions(db, settings, at):
     cooling = {row[0] for row in db.execute(
-        "SELECT DISTINCT action FROM action_intents WHERE status='succeeded' AND updated_at>?",
+        "SELECT DISTINCT action FROM action_intents WHERE status='succeeded' AND source NOT LIKE 'appointment:%' AND updated_at>?",
         (stamp(at - timedelta(minutes=settings["action_cooldown"])),),
     )}
     return {key: description for key, description in authorized_actions(settings).items() if key not in cooling}
@@ -930,7 +1030,7 @@ def action_statuses(db, settings, at, *, exclude_intent_id=None):
     quota = decision_quota(db, settings, at)
     bg = background_state_from_db(db)
     cooling = {row[0]: row[1] for row in db.execute(
-        "SELECT action, max(updated_at) FROM action_intents WHERE status='succeeded' AND updated_at>? GROUP BY action",
+        "SELECT action, max(updated_at) FROM action_intents WHERE status='succeeded' AND source NOT LIKE 'appointment:%' AND updated_at>? GROUP BY action",
         (stamp(at - timedelta(minutes=settings["action_cooldown"])),),
     )}
     local = at.astimezone(ZoneInfo(settings["timezone"]))
@@ -969,6 +1069,7 @@ def action_statuses(db, settings, at, *, exclude_intent_id=None):
             "remaining_seconds": max(0, int((recovery-at).total_seconds())) if recovery else None,
         }
     return statuses, {
+        "appointment_enabled": settings["appointment_enabled"],
         "backend_enabled": bool(settings["enabled"] and bg["enabled"]),
         "action_service_enabled": bool(settings["enabled"]),
         "background_model_calls_enabled": bool(bg["enabled"]),
@@ -1182,8 +1283,8 @@ def defer_intent(db, row, action, reason, settings, at, defer_minutes):
     return stamp(next_at) if status == "pending" else None
 
 
-def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None, present_reply=None, visual_service=None, decision_id=None):
-    if action not in available_actions(db, settings, at):
+def execute_intent(db, row, action, body, reason, settings, at, message_id=None, *, storage=None, present_reply=None, visual_service=None, decision_id=None, appointment=False):
+    if action not in (authorized_actions(settings) if appointment else available_actions(db, settings, at)):
         status, result = "cancelled", "行动授权或冷却状态已变化"
     elif action == "write":
         db.execute("INSERT INTO inner_notes(intent_id,body,created_at) VALUES(?,?,?)",

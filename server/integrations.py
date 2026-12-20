@@ -1331,7 +1331,7 @@ class LocalExecutor:
             if hook_context:
                 from server.inner_actions import config, now
                 with self.storage._database() as db:
-                    remaining = hook_remaining(db, config(db), now(), hook_context.decision_id)
+                    remaining = hook_remaining(db, config(db), now(), hook_context.decision_id, source="appointment" if hook_context.appointment else "hook")
                 if remaining == 0:
                     raise BackgroundCallBlocked("自主行动模型请求预算已用完")
                 final_step = final_step or remaining == 1

@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from server import main
+from server.appointments import manage
 from server.attachments import AttachmentStore
 from server.capabilities import EXECUTE, READ_SKILL, call_chat_tool
 from server.events import EventHub
@@ -89,6 +90,48 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
 
     def extension(self, name, **args):
         return EXECUTE, {"capability": name, "arguments": args}
+
+    async def test_appointment_delivery_and_wake(self):
+        self.service.save_settings({"appointment_enabled": True, "enabled": False,
+                                    "daily_limit": 0, "appointment_daily_limit": 2,
+                                    "appointment_daily_request_limit": 1})
+        due = stamp(now()+timedelta(days=2))
+
+        async def create(kind, body=""):
+            answer = await call_chat_tool(self.continuity, EXECUTE, {
+                "capability": "appointment.create",
+                "arguments": {"kind": kind, "due_at": due, "context": "真实背景", "body": body}},
+                self.source["id"])
+            return json.loads(answer)["result"]["id"]
+
+        delivery = await create("delivery", "惊喜\n```html-work\n<b>光</b>\n```")
+        wake = await create("wake")
+        cancelled = await create("wake")
+        manage(self.storage, "cancel", {"id": cancelled})
+        manage(self.storage, "update", {"id": wake, "due_at": stamp(now()+timedelta(days=3))})
+        await self.service.tick()
+        self.assertFalse(self.requests)
+        with self.storage._database() as db:
+            db.execute("UPDATE appointments SET due_at=? WHERE status='pending'", (stamp(now()-timedelta(seconds=1)),))
+        # New service instance represents a restart with persisted pending work.
+        self.service = ActionService(self.storage, self.service.generate, busy=lambda _: True,
+                                     publish=self.publish, continuity=self.continuity)
+        await self.service.tick()
+        self.assertFalse(self.requests)
+        self.assertEqual(self.publish.await_count, 1)
+        self.responses = [self.final({"decision": "execute", "action": "send_message", "body": "预约唤醒"})]
+        await self.service.tick()
+        await self.service.tick()
+        self.assertEqual(len(self.requests), 1)
+        self.assertEqual(self.publish.await_count, 2)
+        rows = {row["id"]: row for row in manage(self.storage, "list", {})["items"]}
+        self.assertEqual(rows[delivery]["status"], "succeeded")
+        self.assertEqual(rows[wake]["status"], "succeeded")
+        self.assertEqual(rows[cancelled]["status"], "cancelled")
+        usage = self.service.list()
+        self.assertEqual(usage["quota"]["used"], 0)
+        self.assertEqual(usage["background_usage"]["hook"]["requests"], 0)
+        self.assertEqual(usage["background_usage"]["appointment"]["requests"], 1)
 
     async def test_plain_html_and_source_reference_take_one_request(self):
         body = "看看这个\n\n```html-work\n<title>灯塔</title><b>光</b>\n```\n\n<home-actions>" + json.dumps(

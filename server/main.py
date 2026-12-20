@@ -1329,6 +1329,23 @@ def get_inner_actions(before_intents: int | None = None, before_decisions: int |
                       before_notes: int | None = None, before_receipts: int | None = None):
     return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
 
+@app.get("/relay/app/memory-center/appointments")
+def list_appointments():
+    from server.appointments import manage
+    return manage(storage, "list", {})
+
+@app.post("/relay/app/memory-center/appointments/{appointment_id}/{operation}")
+def manage_appointment(appointment_id: int, operation: str, body: dict):
+    from server.appointments import manage
+    if operation not in {"cancel", "update"}:
+        raise HTTPException(status_code=404)
+    try:
+        result = manage(storage, operation, {**body, "id": appointment_id})
+        memory_organizer.wake()
+        return result
+    except (ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+
 @app.get("/relay/app/memory-center/actions/status")
 def get_inner_action_status():
     return action_service.status()

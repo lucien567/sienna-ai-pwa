@@ -811,7 +811,7 @@ class VisualService:
 
     def status(self, source, job_id, resume=False):
         row = self.job(job_id)
-        if not row or row['purpose'] not in ('chat', 'hook') or row['conversation'] != source['conversation_id']:
+        if not row or row['purpose'] not in ('chat', 'hook', 'appointment') or row['conversation'] != source['conversation_id']:
             return None
         if resume and self.can_resume(row):
             self.resume(row)
@@ -884,6 +884,8 @@ class VisualService:
             fingerprint_data = [source['id'], prompt, None, index]
         else:
             fingerprint_data = [source['id'], prompt, refs]
+        if source.get("for_appointment"):
+            fingerprint_data = ["appointment", *fingerprint_data]
         fingerprint = hashlib.sha256(json.dumps(fingerprint_data, ensure_ascii=False).encode()).hexdigest()
         return self.reserve(profile, prompt, resolved, source, fingerprint)
 
@@ -925,7 +927,7 @@ class VisualService:
                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """, (job_id, source.get('id') if source else None, source['conversation_id'] if source else '',
                   source.get('hook_decision_id') if source else None,
-                  fingerprint, 'queued', ('hook' if source.get('hook_decision_id') is not None else 'chat') if source else 'test', profile.get('id', ''), json.dumps(profile),
+                  fingerprint, 'queued', ('appointment' if source.get('for_appointment') else 'hook' if source.get('hook_decision_id') is not None else 'chat') if source else 'test', profile.get('id', ''), json.dumps(profile),
                   json.dumps({'prompt':prompt, 'references':references}), profile['protocol'], job_mode,
                   'not_submitted', job_id if profile['protocol'] == 'mj' and profile['resolved_mode'] == 'async' else '', now, now))
         self.publish(job_id)

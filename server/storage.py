@@ -3220,9 +3220,9 @@ class ChatStorage:
             # conversation owns the result until it is attached to a message.
             from server.visual_works import stored_attachments
             removed_job_urls = {item["url"] for job in db.execute(
-                "SELECT result FROM visual_jobs WHERE conversation=? AND purpose='hook'", (conversation_id,))
+                "SELECT result FROM visual_jobs WHERE conversation=? AND purpose IN ('hook','appointment')", (conversation_id,))
                 for item in stored_attachments(job["result"]) if isinstance(item.get("url"), str)}
-            db.execute("DELETE FROM visual_jobs WHERE conversation=? AND purpose='hook'", (conversation_id,))
+            db.execute("DELETE FROM visual_jobs WHERE conversation=? AND purpose IN ('hook','appointment')", (conversation_id,))
             db.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
             db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
             try:

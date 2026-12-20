@@ -5,7 +5,7 @@ import asyncio
 import json
 from datetime import datetime, timezone
 from dataclasses import asdict, dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -85,6 +85,9 @@ CAPABILITIES = (
     Capability("action_hooks", "后台自主判断", "按 Hook 和当前状态提供判断与行动机会。", "automatic",
                CHAT_CHANNELS, "ActionService.tick", "决策、意图和实际行动回执",
                "实时状态、静默、额度和后台开关由原执行器维护。", "memory:mind-settings"),
+    Capability("appointments", "自主预约", "创建、查询、改期或取消未来唤醒与定时交付。", "extension",
+               TOOL_CHANNELS, EXECUTE, "真实预约状态",
+               "wake 到期结合届时上下文判断；delivery 提前准备正文（可含 HTML 作品代码块）及已完成图片任务 ID，到期直接交付。image.generate/edit 可传 for_appointment=true，图片准备过程不会自动发送到聊天。due_at 使用带时区的 ISO 8601 时间。context 保存真实背景。查询返回本会话预约；update 修改时间，cancel 取消待执行预约。", tools=(EXECUTE, READ_SKILL)),
     Capability("reading_auto", "共读自动评论", "阅读进度与批注事件触发独立检查。", "automatic",
                CHAT_CHANNELS, "ReadingLibrary / reading_auto_comment", "跳过、评论或批注",
                "只使用当前已读材料和真实共读事件；模型可选择安静。", "reading"),
@@ -161,6 +164,7 @@ class ReadHistory(StrictArguments):
 
 class GenerateImage(StrictArguments):
     prompt: str = Field(min_length=1, max_length=4000)
+    for_appointment: bool = False
 
 
 class ReadVisual(StrictArguments):
@@ -205,7 +209,28 @@ class ImageStatus(StrictArguments):
     resume: bool = False
 
 
+class AppointmentCreate(StrictArguments):
+    kind: Literal["wake", "delivery"]
+    due_at: str
+    context: str = Field(min_length=1, max_length=10000)
+    body: str = Field(default="", max_length=100000)
+    image_jobs: list[str] = Field(default_factory=list, max_length=10)
+
+
+class AppointmentId(StrictArguments):
+    id: int
+
+
+class AppointmentUpdate(AppointmentId):
+    due_at: str
+
+
+
 EXTENSIONS = (
+    Operation("appointment.create", "创建预约", AppointmentCreate, None),
+    Operation("appointment.list", "查询预约", StrictArguments, None),
+    Operation("appointment.update", "修改预约时间", AppointmentUpdate, None),
+    Operation("appointment.cancel", "取消预约", AppointmentId, None),
     Operation("image.generate", "提交文生图任务", GenerateImage, None),
     Operation("image.edit", "引用附件提交修图任务", EditImage, None),
     Operation("image.status", "查询任务真实状态", ImageStatus, None),
@@ -222,6 +247,7 @@ OPERATION_BY_ID = {op.id: op for op in EXTENSIONS}
 
 
 CAPABILITY_OPERATIONS = {
+    "appointments": tuple("appointment."+op for op in ("create","list","update","cancel")),
     "memory_lookup": ("memory.search", "memory.read"),
     "history_lookup": ("history.search", "history.read"),
     "image_generation": ("image.generate", "image.edit", "image.status"),
@@ -393,13 +419,14 @@ class HookToolContext:
     max_message_id: int
     actions: frozenset[str]
     eligible_at: str = ""
+    appointment: bool = False
 
     def source(self):
         return {"conversation_id": self.conversation_id, "max_message_id": self.max_message_id,
                 "hook_decision_id": self.decision_id}
 
     def authorize(self, storage, operation, required_action=None):
-        from server.inner_actions import config, available_actions, now, has_intent_origin
+        from server.inner_actions import config, available_actions, authorized_actions, now, has_intent_origin
         from server.dreams import dt
         from server.model_calls import background_state_from_db
         with storage._database() as db:
@@ -409,11 +436,11 @@ class HookToolContext:
                 WHERE d.id=? AND i.status='running' AND i.conversation_id=?""",
                              (self.decision_id, self.conversation_id)).fetchone()
             at = now()
-            if (not row or not settings["enabled"] or not state["enabled"] or dt(row["expires_at"]) <= at
+            if (not row or not settings["appointment_enabled" if self.appointment else "enabled"] or not state["enabled"] or dt(row["expires_at"]) <= at
                     or not has_intent_origin(db, json.loads(row["trigger"]))
                     or (self.eligible_at and state["resumed_at"] and state["resumed_at"] > self.eligible_at)):
                 raise CapabilityError("unavailable", "自主行动机会已失效")
-            allowed = self.actions & available_actions(db, settings, at).keys()
+            allowed = self.actions & (authorized_actions(settings) if self.appointment else available_actions(db, settings, at)).keys()
             if not allowed or (required_action and required_action not in allowed):
                 raise CapabilityError("unavailable", "本轮自主行动权限已变化")
             if operation in {"home_write_core_memory", "image.describe"} and "write" not in allowed:
@@ -428,7 +455,7 @@ class HookToolContext:
         if operation == "image.status" and isinstance(arguments.get("arguments"), dict) and arguments["arguments"].get("resume"):
             operation += ".resume"
         pending = self._execute(continuity, name, arguments, operation, vision_available, required_action)
-        if operation not in {"home_write_core_memory", "image.generate", "image.edit", "image.describe", "image.status.resume"}:
+        if operation not in {"home_write_core_memory", "image.generate", "image.edit", "image.describe", "image.status.resume", "appointment.create", "appointment.update", "appointment.cancel"}:
             return await pending
         task = asyncio.create_task(pending)
         try:
@@ -532,6 +559,11 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
                     raise CapabilityError("unavailable", "本轮会话上下文不可用")
                 values = params.model_dump()
                 bound = source.get("max_message_id", source.get("id"))
+                if operation.id.startswith("appointment."):
+                    from server.appointments import manage
+                    origin = {key: source[key] for key in ("conversation_id", "id", "max_message_id", "hook_decision_id") if key in source}
+                    result = await asyncio.to_thread(manage, continuity.storage, operation.id.split(".")[1], values, origin, service)
+                    return json.dumps({"status": "succeeded", "result": result}, ensure_ascii=False)
                 if operation.id == "history.read":
                     row = continuity.storage.message_by_id(params.message_id)
                     if not row or row["id"] > bound or (row["role"] == "assistant" and row["reply_status"] != "succeeded"):
@@ -560,6 +592,13 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
                 if service is None:
                     raise CapabilityError("unavailable", "本轮视觉能力不可用")
                 if operation.id in {"image.generate", "image.edit"}:
+                    if values.pop("for_appointment", False):
+                        from server.inner_actions import config
+                        with continuity.storage._database() as db:
+                            settings = config(db)
+                        if not settings["appointment_enabled"] or not settings["proactive_enabled"]:
+                            raise CapabilityError("unavailable", "预约或主动消息权限未启用")
+                        source = {**source, "for_appointment": True}
                     try:
                         return json.dumps(await service.submit(source, **values), ensure_ascii=False)
                     except ValueError as error:
