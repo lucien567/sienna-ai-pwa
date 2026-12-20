@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "7973988998957557784";
-import { createSummaryUi } from "./summary-ui.js?v=7973988998957557784";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7973988998957557784";
-import { renderMarkdown } from "./markdown.js?v=7973988998957557784";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=7973988998957557784";
-import { createReadingRoom } from "./reading.js?v=7973988998957557784";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7973988998957557784";
-import { createVoiceSettings } from "./voice-settings.js?v=7973988998957557784";
-import { installSelectSheet } from "./select-sheet.js?v=7973988998957557784";
+const FRONTEND_BUILD = "11960668846280959607";
+import { createSummaryUi } from "./summary-ui.js?v=11960668846280959607";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=11960668846280959607";
+import { renderMarkdown } from "./markdown.js?v=11960668846280959607";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=11960668846280959607";
+import { createReadingRoom } from "./reading.js?v=11960668846280959607";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=11960668846280959607";
+import { createVoiceSettings } from "./voice-settings.js?v=11960668846280959607";
+import { installSelectSheet } from "./select-sheet.js?v=11960668846280959607";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -139,7 +139,6 @@ function updateStatusDot() {
 
 new MutationObserver(updateStatusDot).observe(status, { childList: true, characterData: true, subtree: true });
 updateStatusDot();
-
 function showMemoryToast(message, failed = false, duration = 3000) {
   clearTimeout(memoryToastTimer);
   memoryToast.textContent = message;
@@ -570,7 +569,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=7973988998957557784";
+import { createMindUI } from "./mind-ui.js?v=11960668846280959607";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -6790,6 +6789,82 @@ function appendAttachment(bubble, attachment, url) {
   bubble.append(button);
 }
 
+function htmlWorkTitle(source) {
+  const match = /<title[^>]*>([\s\S]{1,320}?)<\/title>/i.exec(source);
+  const title = match?.[1]?.replace(/<[^>]*>/g, "").replace(/\s+/g, " ").trim();
+  return title ? title.slice(0, 120) : "互动作品";
+}
+
+function openVisualWorkSheet(segment, title, source) {
+  const chatScrollTop = messages.scrollTop;
+  const dialog = document.createElement("dialog");
+  dialog.id = "visualWorkSheet";
+  dialog.className = "model-sheet visual-work-sheet";
+  dialog.setAttribute("aria-labelledby", "visualWorkSheetTitle");
+  const handleZone = document.createElement("div");
+  handleZone.className = "sheet-handle-zone";
+  handleZone.dataset.cp = "none";
+  const handle = document.createElement("span");
+  handle.className = "sheet-handle";
+  handle.setAttribute("aria-hidden", "true");
+  handleZone.append(handle);
+  const head = document.createElement("div");
+  head.className = "model-sheet-head visual-work-sheet-head";
+  const heading = document.createElement("h2");
+  heading.id = "visualWorkSheetTitle";
+  heading.textContent = title;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.setAttribute("aria-label", "关闭作品");
+  close.textContent = "×";
+  close.addEventListener("click", () => closeSurfaceDialog(dialog));
+  head.append(heading, close);
+  const body = document.createElement("div");
+  body.className = "visual-work-sheet-body";
+  body.append(createVisualWorkFrame(segment));
+  dialog.append(handleZone, head, body);
+  dialog.addEventListener("click", event => {
+    if (event.target === dialog) closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("cancel", event => {
+    event.preventDefault();
+    closeSurfaceDialog(dialog);
+  });
+  dialog.addEventListener("close", () => {
+    resetSurfaceDialog(dialog);
+    dialog.remove();
+    if (messages.scrollTop !== chatScrollTop) messages.scrollTop = chatScrollTop;
+  });
+  document.body.append(dialog);
+  bindSheetDrag(dialog, handleZone);
+  showSurfaceDialog(dialog, source);
+}
+
+function renderHtmlWorkCard(target, segment) {
+  if (segment.source.length > 200000) throw new Error("作品源码过大");
+  const title = htmlWorkTitle(segment.source);
+  const card = document.createElement("button");
+  card.type = "button";
+  card.className = "chat-visual-card";
+  card.setAttribute("aria-label", `打开互动作品：${title}`);
+  const icon = document.createElement("span");
+  icon.className = "chat-visual-card-icon";
+  icon.setAttribute("aria-hidden", "true");
+  icon.innerHTML = '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="16" height="14" rx="3"/><path d="m9.5 10-2 2 2 2m5-4 2 2-2 2"/></svg>';
+  const copy = document.createElement("span");
+  copy.className = "chat-visual-card-copy";
+  const name = document.createElement("span");
+  name.className = "chat-visual-card-name";
+  name.textContent = title;
+  const type = document.createElement("span");
+  type.className = "chat-visual-card-type";
+  type.textContent = "HTML 互动作品";
+  copy.append(name, type);
+  card.append(icon, copy);
+  card.addEventListener("click", () => openVisualWorkSheet(segment, title, card));
+  target.append(card);
+}
+
 function appendImageGallery(bubbles, attachments) {
   const images = attachments.filter(item => item.kind === "image");
   const files = attachments.filter(item => item.kind !== "image");
@@ -7128,10 +7203,19 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
     if (segment.type === "visual-work" && !isHuman && !isBridge) {
-      bubble.className = "chat-visual-work";
       bubble.replaceChildren();
-      try { renderVisualWork(bubble, segment); }
-      catch (error) { bubble.textContent = error.message; }
+      try {
+        if (segment.kind === "html-work") {
+          bubble.className = "chat-visual-card-message";
+          renderHtmlWorkCard(bubble, segment);
+        } else {
+          bubble.className = "chat-visual-work";
+          renderVisualWork(bubble, segment);
+        }
+      } catch (error) {
+        bubble.className = "chat-visual-work";
+        bubble.textContent = error.message;
+      }
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
       bubble.className = "chat-visual-image chat-generated-image";
       bubble.replaceChildren();
@@ -7321,7 +7405,6 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       : message.meta?.reply_status === "failed" ? "模型回复失败" : "模型响应正常";
   }
 }
-
 async function history(scrollAfterLoad = false, resetPage = false) {
   const requestedId = conversationId;
   const params = new URLSearchParams({ conversation_id: conversationId });

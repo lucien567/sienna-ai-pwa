@@ -194,6 +194,49 @@ export function suppressStreamingWorks(text) {
   return String(text).replace(/\[\[image:[a-f0-9]{32}\]\]/gi, "图片生成中…").replace(/^ {0,3}(?:`{3,}|~{3,})(?:svg|html-work)[ \t]*\n[\s\S]*$/im, "作品创作中…");
 }
 
+export function createVisualWorkFrame(segment) {
+  const source = segment.source;
+  if (source.length > 200000) throw new Error("作品源码过大");
+  const iframe = document.createElement("iframe");
+  iframe.title = "互动作品";
+  iframe.setAttribute("sandbox", "allow-scripts");
+  iframe.referrerPolicy = "no-referrer";
+  iframe.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'");
+  const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'";
+  const bootstrap = `<script>
+    for (const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","WebTransport"]) {
+      try { Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false}); } catch {}
+    }
+    addEventListener("DOMContentLoaded", () => {
+      let lastHeight = 0;
+      let pending = false;
+      const report = () => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => {
+          pending = false;
+          const body = document.body;
+          const top = Math.max(0, body.getBoundingClientRect().top + window.scrollY);
+          const height = Math.ceil(top + Math.max(1, body.scrollHeight, body.offsetHeight));
+          if (height === lastHeight) return;
+          lastHeight = height;
+          parent.postMessage({homeVisualHeight:height}, "*");
+        });
+      };
+      new ResizeObserver(report).observe(document.body);
+      new MutationObserver(report).observe(document.body, {subtree:true, childList:true, attributes:true, characterData:true});
+      addEventListener("resize", report);
+      addEventListener("load", report, true);
+      report();
+    });
+  <\/script>`;
+  const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + source;
+  const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
+  iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
+  iframe.src = url;
+  return iframe;
+}
+
 export function renderVisualWork(target, segment) {
   const source = segment.source;
   if (source.length > 200000) throw new Error("作品源码过大");
@@ -215,44 +258,7 @@ export function renderVisualWork(target, segment) {
     image.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(new XMLSerializer().serializeToString(documentSVG));
     target.append(image);
   } else {
-    const iframe = document.createElement("iframe");
-    iframe.title = "互动作品";
-    iframe.setAttribute("sandbox", "allow-scripts");
-    iframe.referrerPolicy = "no-referrer";
-    iframe.setAttribute("allow", "camera 'none'; microphone 'none'; geolocation 'none'; payment 'none'; clipboard-read 'none'; clipboard-write 'none'; fullscreen 'none'");
-    const policy = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'; worker-src 'none'; object-src 'none'";
-    const bootstrap = `<script>
-      for (const name of ["RTCPeerConnection","webkitRTCPeerConnection","RTCDataChannel","WebTransport"]) {
-        try { Object.defineProperty(window,name,{value:undefined,writable:false,configurable:false}); } catch {}
-      }
-      addEventListener("DOMContentLoaded", () => {
-        let lastHeight = 0;
-        let pending = false;
-        const report = () => {
-          if (pending) return;
-          pending = true;
-          requestAnimationFrame(() => {
-            pending = false;
-            const body = document.body;
-            const top = Math.max(0, body.getBoundingClientRect().top + window.scrollY);
-            const height = Math.ceil(top + Math.max(1, body.scrollHeight, body.offsetHeight));
-            if (height === lastHeight) return;
-            lastHeight = height;
-            parent.postMessage({homeVisualHeight:height}, "*");
-          });
-        };
-        new ResizeObserver(report).observe(document.body);
-        new MutationObserver(report).observe(document.body, {subtree:true, childList:true, attributes:true, characterData:true});
-        addEventListener("resize", report);
-        addEventListener("load", report, true);
-        report();
-      });
-    <\/script>`;
-    const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + source;
-    const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
-    iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
-    iframe.src = url;
-    target.append(iframe);
+    target.append(createVisualWorkFrame(segment));
   }
 }
 

@@ -105,7 +105,7 @@ test("completed works preserve expression order while ordinary HTML stays inert"
 });
 
 test("interactive works get an opaque sandbox and network-denying CSP", async () => {
-  const {renderVisualWork} = await import("./chat-markdown.js");
+  const {renderVisualWork, createVisualWorkFrame} = await import("./chat-markdown.js");
   const saved = globalThis.document;
   const attributes = {};
   const iframe = {setAttribute:(key,value)=>attributes[key]=value, addEventListener(){}};
@@ -120,6 +120,7 @@ test("interactive works get an opaque sandbox and network-denying CSP", async ()
     assert.match(html, /form-action 'none'/);
     assert.match(html, /<button>Play<\/button>/);
     URL.revokeObjectURL(iframe.src);
+    URL.revokeObjectURL(createVisualWorkFrame({kind:"html-work",source:"<p>Card</p>"}).src);
   } finally {
     globalThis.document = saved;
   }
