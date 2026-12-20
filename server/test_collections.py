@@ -2,6 +2,7 @@
 import io
 import json
 import sqlite3
+from contextlib import closing
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,7 +55,7 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(manage(self.storage,"detail",{"id":item["id"]})["source_available"])
         self.assertEqual(image_bytes(self.storage,item["id"])[0],self.data)
         backup=ChatStorage(self.root/"backup.db")
-        with sqlite3.connect(self.storage.path) as db, sqlite3.connect(backup.path) as dest:
+        with closing(sqlite3.connect(self.storage.path)) as db, closing(sqlite3.connect(backup.path)) as dest:
             db.backup(dest)
         self.assertEqual(image_bytes(backup,item["id"])[0],self.data)
         archive=io.BytesIO()
@@ -68,3 +69,38 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(image_bytes(restored,restored_item["id"])[0],self.data)
         manage(self.storage,"remove",{"id":item["id"]})
         self.assertEqual(manage(self.storage,"list",{})["items"],[])
+
+    async def test_chat_share_survives_source_and_collection_deletion(self):
+        from server.replies import ReplyCoordinator
+        from server.test_replies import FakeExecutor
+        from server.inner_actions import reply_receipts
+        from unittest.mock import AsyncMock
+        item=await self.tool("add",reference=f"{self.source['id']}:1")
+        self.assertEqual(self.continuity._message_source(self.source,allow_image=True)["text"],"[图片消息]")
+        marker=f"[[collection:{item['id']}]]"
+        self.visual.attachments.delete_urls([self.image["url"]])
+        with self.storage._database() as db:
+            db.execute("DELETE FROM messages WHERE id=?",(self.source["id"],))
+        executor=FakeExecutor()
+        executor.space_continuity=self.continuity
+        deferred={"type":"capability","capability":"collection.update","arguments":{"id":item["id"],"thought":"同一轮整理"}}
+        generate=AsyncMock(return_value={"text":"之前\n"+marker+"\n之后\n"+marker+"\n[[collection:99999]]\n<home-actions>"+json.dumps([deferred])+"</home-actions>"})
+        coordinator=ReplyCoordinator(self.storage,self.visual.attachments,EventHub(),executor,generate,
+                                     present_reply=self.continuity.present_reply)
+        await coordinator.submit("main","sienna","codex","codex","看看收藏",[])
+        await coordinator.wait_idle("main")
+        generate.assert_awaited_once()
+        with self.storage._database() as db:
+            row=dict(db.execute("SELECT * FROM messages WHERE role='assistant' ORDER BY id DESC LIMIT 1").fetchone())
+        images=json.loads(row["attachments"])
+        self.assertEqual(len(images),1)
+        self.assertNotEqual(images[0]["url"],self.image["url"])
+        self.assertFalse(images[0]["collection_source_available"])
+        self.assertIn("暂不可用",row["text"])
+        receipt=json.loads(row["presentation"])["collection_shares"]
+        self.assertEqual([r["status"] for r in receipt],["succeeded","failed"])
+        self.assertTrue(any(r["action"]=="collection.share" for r in reply_receipts(self.storage,row["id"])))
+        self.assertEqual(manage(self.storage,"detail",{"id":item["id"]})["thought"],"同一轮整理")
+        self.assertTrue(any(r["action"]=="collection.manage" for r in reply_receipts(self.storage,row["id"])))
+        manage(self.storage,"remove",{"id":item["id"]})
+        self.assertEqual(Path(self.visual.attachments.resolve(images)[0]["path"]).read_bytes(),self.data)

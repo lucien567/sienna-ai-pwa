@@ -458,7 +458,8 @@ class ActionService:
                 if row["kind"] == "delivery":
                     if not c["proactive_enabled"]:
                         continue
-                    attachments = json.loads(row["attachments"])
+                    from server.collections import refresh_share_sources
+                    attachments = refresh_share_sources(db,json.loads(row["attachments"]))
                     from server.memory_tags import strip_memory_tags
                     body = strip_memory_tags(row["body"]).strip()
                     try:
@@ -469,6 +470,9 @@ class ActionService:
                             body, presentation = self.present_reply(body, row["conversation_id"])
                         if not body and not attachments:
                             raise ValueError("正文为空")
+                        shared = [{"id":item["collection_id"],"status":"succeeded"} for item in attachments if item.get("source")=="collection"]
+                        if shared:
+                            presentation["collection_shares"] = shared
                     except Exception as error:
                         db.execute("UPDATE appointments SET status='failed',started_at=?,result=? WHERE id=?",
                                    (stamp(at), type(error).__name__, row["id"]))
@@ -478,7 +482,7 @@ class ActionService:
                     db.execute("UPDATE appointments SET status='succeeded',started_at=?,message_id=?,result='已交付' WHERE id=?",
                                (stamp(at), message["id"], row["id"]))
                     db.execute("INSERT INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
-                               (f"appointment:{row['id']}",message["id"],"send_message",'{"result":"已交付"}',stamp(at)))
+                               (f"appointment:{row['id']}",message["id"],"send_message",json.dumps({"result":"已交付","collection_shares":shared},ensure_ascii=False),stamp(at)))
                     return {"delivery":message}
                 if not background_state_from_db(db)["enabled"] or not authorized_actions(c):
                     continue
@@ -827,6 +831,11 @@ class ActionService:
                     raise ValueError("安排未列出")
                 if intent_id is not None and decision not in {"schedule", "defer", "cancel"}:
                     raise ValueError("目标安排仅用于安排、延后或取消")
+                if self.continuity and decision=="none" and isinstance(obj.get("body"),str) and len(obj["body"])<=100000:
+                    from server.capabilities import prepare_chat_collection_actions
+                    _, receipts = await prepare_chat_collection_actions(self.continuity,obj["body"],hook_context=hook_context)
+                    if receipts:
+                        details["collection_actions"] = receipts
                 if self.continuity and decision == "execute" and body:
                     from server.capabilities import prepare_hook_text_actions
                     # Recheck the original destination before submitting any deferred image.
@@ -1302,8 +1311,13 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
                 body, presentation = present_reply(body, row["conversation_id"])
             if not body:
                 raise ValueError("主动消息没有可交付正文")
+            from server.collections import prepare_shares
+            body, collection_attachments, collection_results = prepare_shares(
+                db, body, visual_service.attachments if visual_service else None, strict=True)
+            if collection_results:
+                presentation["collection_shares"] = collection_results
             message = storage.save_message(
-                row["conversation_id"], "lucien", conversation["agent_id"], "assistant", body, [],
+                row["conversation_id"], "lucien", conversation["agent_id"], "assistant", body, collection_attachments,
                 presentation={**presentation, "source_type": "autonomous_action"}, db=db, created_at=stamp(at),
             )
             if visual_service:
@@ -1315,7 +1329,7 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
     if status == "succeeded":
         source = f"intent:{row['id']}"
         db.execute("INSERT INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
-                   (source, message_id, action, json.dumps({"result":result}, ensure_ascii=False), stamp(at)))
+                   (source, message_id, action, json.dumps({"result":result, **({"collection_shares":collection_results} if action=="send_message" and collection_results else {})}, ensure_ascii=False), stamp(at)))
         complete_action(db, action, source, at)
     db.execute("UPDATE action_intents SET action=?,status=?,updated_at=?,result=? WHERE id=?",
                (action, status, stamp(at), result, row["id"]))

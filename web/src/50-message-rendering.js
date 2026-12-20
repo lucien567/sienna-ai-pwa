@@ -476,6 +476,33 @@ function presentationCard(action) {
   return null;
 }
 
+function appendCollectionSource(bubble,message,attachment){
+  const origin=attachment.collection_source||{};
+  const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
+  if(!origin.message_id){
+    bubble.append(collectionNode("small","收藏图片 · 暂无聊天来源","collection-share-origin"));
+    return;
+  }
+  if(!attachment.collection_source_available){
+    bubble.append(collectionNode("small","收藏图片 · 原始聊天不可用","collection-share-origin"));
+    return;
+  }
+  const card=presentationCard({type:"source_quote",space:"chat",conversation_id:origin.conversation_id,
+    source_id:origin.message_id,created_at:origin.message_created_at,text:"图片消息"});
+  card.querySelector("summary").textContent="收藏图片 · 原始聊天";
+  const open=card.querySelector("button");
+  open.replaceWith(collectionButton("定位原始聊天",async()=>{
+    const response=await fetch(API+"/app/collections/share-source/"+message.id+"/"+index,{headers:auth()});
+    const result=await response.json();
+    if(!response.ok||!result.available){
+      card.replaceWith(collectionNode("small","收藏图片 · 原始聊天不可用","collection-share-origin"));
+      return;
+    }
+    await openChatSource({source_id:origin.message_id,conversation_id:origin.conversation_id});
+  },"plain-button"));
+  bubble.append(card);
+}
+
 function appendCollectionButton(bubble,message,attachment){
   if(!Number.isInteger(message.id))return;
   const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
@@ -534,6 +561,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         bubble.className = "chat-visual-work";
         bubble.textContent = error.message;
       }
+    } else if(segment.type==="collection-work" && !isHuman && !isBridge){
+      const attachment=(message.meta?.attachments||[]).find(item=>item.source==="collection"&&String(item.collection_id)===segment.id);
+      bubble.replaceChildren();
+      if(attachment){
+        bubble.className="chat-visual-image chat-collection-image";
+        appendAttachment(bubble,attachment,attachment.url);
+        appendCollectionSource(bubble,message,attachment);
+        displayedImages.add(attachment.url);
+      }else bubble.textContent="收藏图片暂不可用";
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
       bubble.className = "chat-visual-image chat-generated-image";
       bubble.replaceChildren();
@@ -558,7 +594,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.className = "chat-visual-image";
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
-    appendCollectionButton(bubble,message,item);
+    if(item.source==="collection")appendCollectionSource(bubble,message,item);
+    else appendCollectionButton(bubble,message,item);
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));

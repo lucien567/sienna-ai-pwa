@@ -3900,3 +3900,6 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .collection-source p { margin:0; overflow-wrap:anywhere; }
 .chat-collect-button { font-size:.76rem; padding:3px 9px; display:block; margin:4px 0 0 auto; }
 @media(min-width:660px){.collection-grid{grid-template-columns:repeat(3,minmax(0,1fr));}}
+.chat-collection-image .source-quote-card { margin:4px 0 0; border-radius:12px; padding:6px 9px; max-width:100%; }
+.chat-collection-image .source-quote-card summary { font-size:.78rem; }
+.collection-share-origin { display:block; margin-top:4px; opacity:.75; font-size:.76rem; }

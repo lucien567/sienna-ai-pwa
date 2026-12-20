@@ -125,3 +125,12 @@ test("interactive works get an opaque sandbox and network-denying CSP", async ()
     globalThis.document = saved;
   }
 });
+
+test("collection pictures are separate ordered bubbles and code is inert", async () => {
+  const {visualSegments,suppressStreamingWorks}=await import("./chat-markdown.js");
+  const marker="[[collection:42]]";
+  assert.deepEqual(visualSegments("前文\n"+marker+"\n后文").map(x=>x.type),["paragraph","collection-work","paragraph"]);
+  assert.equal(visualSegments(marker)[0].id,"42");
+  assert.ok(!visualSegments("```text\n"+marker+"\n```").some(x=>x.type==="collection-work"));
+  assert.doesNotMatch(suppressStreamingWorks(marker),/collection:42/);
+});

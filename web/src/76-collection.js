@@ -110,7 +110,7 @@ async function renderCollection(entry){
         if(loading)return;
         loading=true;
         try{
-          const result=await collectionRequest("list",{album_id:album.id,before_id:before});
+          const result=await collectionRequest("list",{album_id:album.id,before_id:before,limit:50});
           if(serial!==collectionRenderId)return;
           for(const item of result.items){
             const day=new Date(item.created_at).toLocaleDateString("zh-CN");

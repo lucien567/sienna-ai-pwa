@@ -1339,6 +1339,17 @@ def get_collection_image(image_id: int, thumbnail: bool = False):
         raise HTTPException(404,str(error)) from error
 
 
+@app.get("/relay/app/collections/share-source/{message_id}/{index}")
+def get_collection_share_source(message_id: int, index: int):
+    from server.collections import source_available
+    row=storage.message_by_id(message_id)
+    items=json.loads(row["attachments"]) if row else []
+    if not 1<=index<=len(items) or items[index-1].get("source")!="collection":
+        raise HTTPException(404,"收藏分享不存在")
+    with storage._database() as db:
+        return {"available":source_available(db,items[index-1].get("collection_source") or {})}
+
+
 @app.post("/relay/app/collections/manage/{operation}")
 def manage_collection(operation: str, body: dict):
     from server.capabilities import OPERATION_BY_ID
@@ -1393,15 +1404,19 @@ async def import_collection(request: Request):
     from server.collections import MAX_ARCHIVE,import_zip
     import zipfile
     import sqlite3
-    content=bytearray()
-    async for chunk in request.stream():
-        content.extend(chunk)
-        if len(content)>MAX_ARCHIVE:
-            raise HTTPException(413,"收藏档案过大")
-    try:
-        return await asyncio.to_thread(import_zip,storage,content)
-    except (ValueError,KeyError,TypeError,zipfile.BadZipFile,sqlite3.IntegrityError,OverflowError,RuntimeError) as error:
-        raise HTTPException(422,"收藏档案无效") from error
+    import tempfile
+    with tempfile.SpooledTemporaryFile(max_size=8*1024*1024) as content:
+        size=0
+        async for chunk in request.stream():
+            size+=len(chunk)
+            if size>MAX_ARCHIVE:
+                raise HTTPException(413,"收藏档案过大")
+            content.write(chunk)
+        content.seek(0)
+        try:
+            return await asyncio.to_thread(import_zip,storage,content)
+        except (ValueError,KeyError,TypeError,zipfile.BadZipFile,sqlite3.IntegrityError,OverflowError,RuntimeError) as error:
+            raise HTTPException(422,"收藏档案无效") from error
 
 
 @app.get("/relay/app/memory-center/appointments")

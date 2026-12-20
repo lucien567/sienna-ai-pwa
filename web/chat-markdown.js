@@ -184,6 +184,10 @@ export function visualSegments(value, style) {
       for (let line = start; line < end; line++) {
         const match = /^\s*\[\[image:([a-f0-9]{32})\]\]\s*$/.exec(lines[line]);
         if (match) appendPart(line, line + 1, {type:"image-work", id:match[1], text:lines[line]});
+        else {
+          const collection=/^\s*\[\[collection:([1-9][0-9]{0,18})\]\]\s*$/.exec(lines[line]);
+          if(collection)appendPart(line,line+1,{type:"collection-work",id:collection[1],text:lines[line]});
+        }
       }
     }
   }
@@ -191,7 +195,7 @@ export function visualSegments(value, style) {
   return parts.length ? parts : chatMessageSegments(text, style);
 }
 export function suppressStreamingWorks(text) {
-  return String(text).replace(/\[\[image:[a-f0-9]{32}\]\]/gi, "图片生成中…").replace(/^ {0,3}(?:`{3,}|~{3,})(?:svg|html-work)[ \t]*\n[\s\S]*$/im, "作品创作中…");
+  return String(text).replace(/\[\[collection:[0-9]+\]\]/g,"收藏图片…").replace(/\[\[image:[a-f0-9]{32}\]\]/gi, "图片生成中…").replace(/^ {0,3}(?:`{3,}|~{3,})(?:svg|html-work)[ \t]*\n[\s\S]*$/im, "作品创作中…");
 }
 
 export function createVisualWorkFrame(segment) {

@@ -2353,6 +2353,7 @@ class ChatStorage:
         reply_status: str,
         reply_to_message_id: int | None = None,
         presentation: dict[str, object] | None = None,
+        collection_attachments: list[dict] | None = None,
     ) -> dict[str, object]:
         self.initialize()
         completed_at = (
@@ -2375,6 +2376,11 @@ class ChatStorage:
             )
             if cursor.rowcount == 0:
                 raise LookupError("assistant message not found")
+            if collection_attachments is not None:
+                previous = db.execute("SELECT attachments FROM messages WHERE id=?", (message_id,)).fetchone()
+                retained = [item for item in json.loads(previous[0]) if item.get("source") != "collection"]
+                db.execute("UPDATE messages SET attachments=? WHERE id=?",
+                           (json.dumps(retained+collection_attachments,ensure_ascii=False),message_id))
             db.execute("DELETE FROM completed_interactions WHERE assistant_message_id=?", (message_id,))
             row = db.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
         return dict(row)

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "13582261274043225619";
-import { createSummaryUi } from "./summary-ui.js?v=13582261274043225619";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13582261274043225619";
-import { renderMarkdown } from "./markdown.js?v=13582261274043225619";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=13582261274043225619";
-import { createReadingRoom } from "./reading.js?v=13582261274043225619";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13582261274043225619";
-import { createVoiceSettings } from "./voice-settings.js?v=13582261274043225619";
-import { installSelectSheet } from "./select-sheet.js?v=13582261274043225619";
+const FRONTEND_BUILD = "10906102986634740765";
+import { createSummaryUi } from "./summary-ui.js?v=10906102986634740765";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10906102986634740765";
+import { renderMarkdown } from "./markdown.js?v=10906102986634740765";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=10906102986634740765";
+import { createReadingRoom } from "./reading.js?v=10906102986634740765";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10906102986634740765";
+import { createVoiceSettings } from "./voice-settings.js?v=10906102986634740765";
+import { installSelectSheet } from "./select-sheet.js?v=10906102986634740765";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -572,7 +572,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=13582261274043225619";
+import { createMindUI } from "./mind-ui.js?v=10906102986634740765";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7167,6 +7167,33 @@ function presentationCard(action) {
   return null;
 }
 
+function appendCollectionSource(bubble,message,attachment){
+  const origin=attachment.collection_source||{};
+  const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
+  if(!origin.message_id){
+    bubble.append(collectionNode("small","收藏图片 · 暂无聊天来源","collection-share-origin"));
+    return;
+  }
+  if(!attachment.collection_source_available){
+    bubble.append(collectionNode("small","收藏图片 · 原始聊天不可用","collection-share-origin"));
+    return;
+  }
+  const card=presentationCard({type:"source_quote",space:"chat",conversation_id:origin.conversation_id,
+    source_id:origin.message_id,created_at:origin.message_created_at,text:"图片消息"});
+  card.querySelector("summary").textContent="收藏图片 · 原始聊天";
+  const open=card.querySelector("button");
+  open.replaceWith(collectionButton("定位原始聊天",async()=>{
+    const response=await fetch(API+"/app/collections/share-source/"+message.id+"/"+index,{headers:auth()});
+    const result=await response.json();
+    if(!response.ok||!result.available){
+      card.replaceWith(collectionNode("small","收藏图片 · 原始聊天不可用","collection-share-origin"));
+      return;
+    }
+    await openChatSource({source_id:origin.message_id,conversation_id:origin.conversation_id});
+  },"plain-button"));
+  bubble.append(card);
+}
+
 function appendCollectionButton(bubble,message,attachment){
   if(!Number.isInteger(message.id))return;
   const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
@@ -7225,6 +7252,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         bubble.className = "chat-visual-work";
         bubble.textContent = error.message;
       }
+    } else if(segment.type==="collection-work" && !isHuman && !isBridge){
+      const attachment=(message.meta?.attachments||[]).find(item=>item.source==="collection"&&String(item.collection_id)===segment.id);
+      bubble.replaceChildren();
+      if(attachment){
+        bubble.className="chat-visual-image chat-collection-image";
+        appendAttachment(bubble,attachment,attachment.url);
+        appendCollectionSource(bubble,message,attachment);
+        displayedImages.add(attachment.url);
+      }else bubble.textContent="收藏图片暂不可用";
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
       bubble.className = "chat-visual-image chat-generated-image";
       bubble.replaceChildren();
@@ -7249,7 +7285,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubble.className = "chat-visual-image";
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
-    appendCollectionButton(bubble,message,item);
+    if(item.source==="collection")appendCollectionSource(bubble,message,item);
+    else appendCollectionButton(bubble,message,item);
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
@@ -8393,7 +8430,7 @@ async function renderCollection(entry){
         if(loading)return;
         loading=true;
         try{
-          const result=await collectionRequest("list",{album_id:album.id,before_id:before});
+          const result=await collectionRequest("list",{album_id:album.id,before_id:before,limit:50});
           if(serial!==collectionRenderId)return;
           for(const item of result.items){
             const day=new Date(item.created_at).toLocaleDateString("zh-CN");

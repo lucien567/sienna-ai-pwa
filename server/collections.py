@@ -147,11 +147,12 @@ def manage(storage, operation, values, source=None, visual=None):
                 FROM collection_albums a LEFT JOIN collection_images i ON i.album_id=a.id GROUP BY a.id ORDER BY a.id""")]
         if operation == "list":
             query = valid_text(values.get("query", ""), 200)
+            limit=values.get("limit",50)
             rows = db.execute("SELECT "+FIELDS+""" FROM collection_images WHERE (? IS NULL OR album_id=?)
                 AND id<? AND (?='' OR instr(lower(tags || ' ' || thought || ' ' || name || ' ' || source),lower(?))>0)
-                ORDER BY id DESC LIMIT 51""",
-                (values.get("album_id"), values.get("album_id"), values.get("before_id") or 2**63-1, query, query)).fetchall()
-            return {"items": [view(db,row) for row in rows[:50]], "next_before_id": rows[49]["id"] if len(rows)>50 else None}
+                ORDER BY id DESC LIMIT ?""",
+                (values.get("album_id"), values.get("album_id"), values.get("before_id") or 2**63-1, query, query,limit+1)).fetchall()
+            return {"items": [view(db,row) for row in rows[:limit]], "next_before_id": rows[limit-1]["id"] if len(rows)>limit else None}
         if operation in {"detail", "read"}:
             row = image_row(db, values["id"], include_data=operation=="read")
             result = view(db, {key:row[key] for key in row.keys() if key!="data"})
@@ -230,7 +231,7 @@ def export_zip(storage, output):
 
 def import_zip(storage, content):
     storage.initialize()
-    with zipfile.ZipFile(io.BytesIO(content)) as archive:
+    with zipfile.ZipFile(io.BytesIO(content) if isinstance(content,(bytes,bytearray)) else content) as archive:
         if sum(item.file_size for item in archive.infolist()) > MAX_ARCHIVE or len(archive.infolist())>10001:
             raise ValueError("收藏档案过大")
         manifest=json.loads(archive.read("manifest.json"))
@@ -268,3 +269,80 @@ def import_zip(storage, content):
                     mime,item["created_at"],tags,thought,json.dumps(origin,ensure_ascii=False,sort_keys=True),digest,data))
                 added+=1
             return {"added":added}
+
+
+def share_lines(text):
+    """Match collection markers outside Markdown fenced code, on their own line."""
+    import re
+    fence = None
+    for index,line in enumerate(text.splitlines(keepends=True)):
+        match = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$",line)
+        if match:
+            token, suffix = match.groups()
+            if fence is None:
+                fence = token
+            elif token[0]==fence[0] and len(token)>=len(fence) and not suffix.strip():
+                fence=None
+            continue
+        if fence is None:
+            marker=re.fullmatch(r" {0,3}\[\[collection:([1-9][0-9]{0,18})\]\]\s*",line)
+            if marker:
+                yield index,int(marker[1])
+
+
+def prepare_shares(db, text, attachment_store, *, strict=False, capacity=16):
+    """Copy original BLOBs to independent chat attachments once per collection ID."""
+    markers=list(share_lines(text))
+    if not markers:
+        return text, [], []
+    ids=list(dict.fromkeys(ident for _,ident in markers))
+    if strict and len(ids)>capacity:
+        raise ValueError("分享图片数量超过消息容量")
+    images={}
+    results=[]
+    try:
+        for ident in ids:
+            try:
+                if len(images)>=capacity or ident>2**63-1:
+                    raise ValueError("收藏图片不可用或超过消息容量")
+                row=image_row(db,ident,include_data=True)
+                item=view(db,{key:row[key] for key in row.keys() if key!="data"})
+                if attachment_store is None:
+                    raise ValueError("图片交付能力不可用")
+                attachment=attachment_store.upload(row["name"],row["mime"],row["data"])
+                attachment.update(source="collection",collection_id=ident,collection_source=item["source"],
+                                  collection_source_available=item["source_available"])
+                images[ident]=attachment
+                results.append({"id":ident,"status":"succeeded"})
+            except (ValueError,OSError) as error:
+                if strict:
+                    raise ValueError(f"收藏图片 #{ident} 无法交付") from error
+                results.append({"id":ident,"status":"failed","reason":"收藏图片不可用或超过消息容量"})
+            except Exception as error:
+                from fastapi import HTTPException
+                if not isinstance(error,HTTPException):
+                    raise
+                if strict:
+                    raise ValueError(f"收藏图片 #{ident} 无法交付") from error
+                results.append({"id":ident,"status":"failed","reason":"图片保存失败"})
+        return replace_failed_markers(text,results), list(images.values()), results
+    except BaseException:
+        if images:
+            attachment_store.delete_urls([item["url"] for item in images.values()])
+        raise
+
+
+def replace_failed_markers(text, results):
+    failed={item["id"] for item in results if item["status"]=="failed"}
+    lines=text.splitlines(keepends=True)
+    for index,ident in share_lines(text):
+        if ident in failed:
+            lines[index]=f"（收藏图片 #{ident} 暂不可用）"+("\n" if lines[index].endswith("\n") else "")
+    return "".join(lines)
+
+
+def refresh_share_sources(db, attachments):
+    for item in attachments:
+        if item.get("source")=="collection":
+            item["collection_source_available"]=source_available(db,item.get("collection_source") or {})
+    return attachments
