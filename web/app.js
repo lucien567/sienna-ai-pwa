@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "6858770974040651178";
-import { createSummaryUi } from "./summary-ui.js?v=6858770974040651178";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=6858770974040651178";
-import { renderMarkdown } from "./markdown.js?v=6858770974040651178";
-import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=6858770974040651178";
-import { createReadingRoom } from "./reading.js?v=6858770974040651178";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6858770974040651178";
-import { createVoiceSettings } from "./voice-settings.js?v=6858770974040651178";
-import { installSelectSheet } from "./select-sheet.js?v=6858770974040651178";
+const FRONTEND_BUILD = "674915971138383960";
+import { createSummaryUi } from "./summary-ui.js?v=674915971138383960";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=674915971138383960";
+import { renderMarkdown } from "./markdown.js?v=674915971138383960";
+import { renderChatMarkdown, chatMessageSegments } from "./chat-markdown.js?v=674915971138383960";
+import { createReadingRoom } from "./reading.js?v=674915971138383960";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=674915971138383960";
+import { createVoiceSettings } from "./voice-settings.js?v=674915971138383960";
+import { installSelectSheet } from "./select-sheet.js?v=674915971138383960";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=6858770974040651178";
+import { createMindUI } from "./mind-ui.js?v=674915971138383960";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2818,6 +2818,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   capabilities: "能力中心",
+  "capability-input": "模型输入结构",
   model: "模型管理",
   memory: "记忆与摘要",
   personalization: "个性化",
@@ -3279,7 +3280,8 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
-  if (category === "capabilities") loadCapabilityCenter();
+  if (category === "capabilities" && !capabilityData) loadCapabilityCenter();
+  if (category === "capability-input") renderCapabilityInput();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
@@ -3292,7 +3294,7 @@ function showSettingsCategory(category = "") {
   if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
-  const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
+  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
   const update = () => {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
@@ -3301,7 +3303,7 @@ function showSettingsCategory(category = "") {
         || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
     view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
   if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});
@@ -5375,6 +5377,7 @@ function capabilityField(body, title, content) {
 
 function showCapabilityTab(tab, skill = "") {
   capabilityTab = tab;
+  document.querySelector("#capabilityInputEntry").hidden = tab !== "capabilities";
   if (skill) document.querySelector("#capabilitySearch").value = "";
   capabilityCenter.querySelectorAll("[data-capability-tab]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.capabilityTab === tab));
@@ -5515,7 +5518,6 @@ function renderCapabilityCenter(selected = "") {
 }
 
 async function loadCapabilityCenter() {
-  for (const child of capabilityCenter.children) child.hidden = child.id === "capabilityInputPage";
   const loadId = ++capabilityLoadId;
   const status = document.querySelector("#capabilityStatus");
   status.textContent = "读取能力状态…";
@@ -5553,17 +5555,11 @@ function capabilitySkillGroup(id) {
 }
 // UI explanation only: never read by model request construction.
 function openCapabilityInput() {
+  showSettingsCategory("capability-input");
+}
+function renderCapabilityInput() {
   const page = document.querySelector("#capabilityInputPage");
-  const scrollView = document.querySelector("#settingsView") || capabilityCenter.parentElement;
-  const scroll = scrollView.scrollTop;
-  const children = [...capabilityCenter.children].filter(child => child !== page);
-  children.forEach(child => { child.hidden = true; });
-  page.hidden = false;
-  page.replaceChildren(capabilityAction("返回能力中心", () => {
-    page.hidden = true;
-    children.forEach(child => { child.hidden = false; });
-    scrollView.scrollTop = scroll;
-  }), capabilityElement("h3", "", "模型输入结构"));
+  page.replaceChildren();
   const profile = typeof activeExternalProfile === "function" ? activeExternalProfile(providerId) : null;
   const protocol = profile?.protocol || providerId;
   const cli = providerId === "claude_code_cli", codex = providerId === "codex", anthropic = protocol === "anthropic_compatible";
@@ -5587,7 +5583,6 @@ function openCapabilityInput() {
   block("用户当前消息", "动态", "当前正文及渠道支持的图片附件；CLI / Codex 使用各自序列化与附件适配。");
   block("按需技能说明及工具执行结果", cli ? "独立使用" : "按需", cli ? "尚未接入 home_read_skill 与 home_execute_capability，不注入这些工具结果。" : "调用后技能说明与真实执行结果进入当前工具续轮上下文。");
   block("后台任务与用户功能", "独立使用", "摘要、记忆整理、梦境与后台判断等使用独立任务，不在每次聊天加载详细说明。");
-  page.scrollIntoView({ block: "start" });
 }
 document.querySelector("#capabilityInputEntry").addEventListener("click", openCapabilityInput);
 /* Local-only usage analytics: query lightweight metrics aggregates, never message text. */
@@ -8028,6 +8023,7 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   }
   navigationBack(()=>{
     if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
+    else if(activeSettingsCategory==="capability-input")showSettingsCategory("capabilities");
     else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
     else go(settingsReturnView||"home");
   });

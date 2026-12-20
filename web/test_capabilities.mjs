@@ -58,6 +58,7 @@ test("show channel limitations and load or edit a skill only on demand", async (
     "#capabilitySearch": search, "#capabilityStatus": status, "#capabilityRefresh": element("button"), "#capabilityInputEntry": element("button"), "#capabilityInputPage": element() };
   const context = vm.createContext({
     API: "/relay", providerId: "claude_code_cli", auth: () => ({}),
+    showSettingsCategory(category) { assert.equal(category, "capability-input"); context.renderCapabilityInput(); },
     document: { createElement: element, querySelector: key => nodes[key] },
     fetch: async (path, options) => {
       calls.push({ path, options });
@@ -72,8 +73,10 @@ test("show channel limitations and load or edit a skill only on demand", async (
   assert.ok(find(list, item => item.textContent === "当前通道不支持"));
   assert.equal(calls.length, 1);
   tabs[1].onclick();
+  assert.equal(nodes["#capabilityInputEntry"].hidden, true);
   assert.ok(find(list, item => item.tag === "pre" && item.textContent.includes("object")));
   tabs[2].onclick();
+  assert.equal(nodes["#capabilityInputEntry"].hidden, true);
   assert.equal(calls.length, 1);
   assert.equal(list.children[0].open, false);
   const disclosure = find(list, node => !!node.ontoggle);
@@ -96,13 +99,9 @@ test("show channel limitations and load or edit a skill only on demand", async (
     context.providerId = channel;
     nodes["#capabilityInputEntry"].onclick();
     const page = nodes["#capabilityInputPage"];
-    assert.equal(page.hidden, false);
-    assert.equal(list.hidden, true);
+    assert.equal(find(page, node => node.textContent === "返回能力中心"), null);
     assert.equal(!!find(page, node => node.textContent === "显式缓存断点"), channel === "anthropic_compatible");
     assert.equal(calls.length, 3, "read-only structure makes no requests");
-    find(page, node => node.textContent === "返回能力中心").onclick();
-    assert.equal(list.hidden, false);
-    assert.equal(page.hidden, true);
-    assert.equal(center.parentElement.scrollTop, 120);
+
   }
 });

@@ -28,6 +28,7 @@ const REASONING_LABELS = {
 const SETTINGS_TITLES = {
   connections: "连接与服务",
   capabilities: "能力中心",
+  "capability-input": "模型输入结构",
   model: "模型管理",
   memory: "记忆与摘要",
   personalization: "个性化",
@@ -489,7 +490,8 @@ async function openModelSheet() {
 }
 
 function showSettingsCategory(category = "") {
-  if (category === "capabilities") loadCapabilityCenter();
+  if (category === "capabilities" && !capabilityData) loadCapabilityCenter();
+  if (category === "capability-input") renderCapabilityInput();
   if (category === "voice") voiceSettings.load();
   if (category === "advanced") {
     loadUsageSettings();
@@ -502,7 +504,7 @@ function showSettingsCategory(category = "") {
   if(currentView()==="settings"&&category!==previous)navigateSubpage({...captureHomePage("settings"),category});
   const view = document.querySelector("#settingsView");
   settingsScrollPositions.set(previous, view.scrollTop);
-  const direction = !category || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
+  const direction = !category || (category === "capabilities" && previous === "capability-input") || (category==="connections"&&["model","voice"].includes(previous)) ? "back" : "forward";
   const update = () => {
     activeSettingsCategory = category;
     document.querySelector("#settingsCategories").classList.toggle("hidden", Boolean(category));
@@ -511,7 +513,7 @@ function showSettingsCategory(category = "") {
         || (section.id==="summaryModelSettings"&&(modelManagerKind!=="llm"||modelManagerMode!=="use")));
     });
     document.querySelector("#settingsTitle").textContent = SETTINGS_TITLES[category] || "设置";
-    document.querySelector("#settingsHome").setAttribute("aria-label", category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
+    document.querySelector("#settingsHome").setAttribute("aria-label", category === "capability-input" ? "返回能力中心" : category === "model" && settingsReturnView === "memory" ? "返回记忆配置" : ["model", "voice"].includes(category) ? "返回连接与服务" : category ? "返回设置" : settingsReturnView === "chat" ? "返回聊天" : "回家");
     view.scrollTop = settingsScrollPositions.get(category) || 0;
   };
   if (currentView() === "settings" && previous!==category && !view.classList.contains("hidden")) transitionSurface(update,{direction,target:view});

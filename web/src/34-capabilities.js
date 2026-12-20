@@ -76,6 +76,7 @@ function capabilityField(body, title, content) {
 
 function showCapabilityTab(tab, skill = "") {
   capabilityTab = tab;
+  document.querySelector("#capabilityInputEntry").hidden = tab !== "capabilities";
   if (skill) document.querySelector("#capabilitySearch").value = "";
   capabilityCenter.querySelectorAll("[data-capability-tab]").forEach(button => {
     button.setAttribute("aria-pressed", String(button.dataset.capabilityTab === tab));
@@ -216,7 +217,6 @@ function renderCapabilityCenter(selected = "") {
 }
 
 async function loadCapabilityCenter() {
-  for (const child of capabilityCenter.children) child.hidden = child.id === "capabilityInputPage";
   const loadId = ++capabilityLoadId;
   const status = document.querySelector("#capabilityStatus");
   status.textContent = "读取能力状态…";
@@ -254,17 +254,11 @@ function capabilitySkillGroup(id) {
 }
 // UI explanation only: never read by model request construction.
 function openCapabilityInput() {
+  showSettingsCategory("capability-input");
+}
+function renderCapabilityInput() {
   const page = document.querySelector("#capabilityInputPage");
-  const scrollView = document.querySelector("#settingsView") || capabilityCenter.parentElement;
-  const scroll = scrollView.scrollTop;
-  const children = [...capabilityCenter.children].filter(child => child !== page);
-  children.forEach(child => { child.hidden = true; });
-  page.hidden = false;
-  page.replaceChildren(capabilityAction("返回能力中心", () => {
-    page.hidden = true;
-    children.forEach(child => { child.hidden = false; });
-    scrollView.scrollTop = scroll;
-  }), capabilityElement("h3", "", "模型输入结构"));
+  page.replaceChildren();
   const profile = typeof activeExternalProfile === "function" ? activeExternalProfile(providerId) : null;
   const protocol = profile?.protocol || providerId;
   const cli = providerId === "claude_code_cli", codex = providerId === "codex", anthropic = protocol === "anthropic_compatible";
@@ -288,6 +282,5 @@ function openCapabilityInput() {
   block("用户当前消息", "动态", "当前正文及渠道支持的图片附件；CLI / Codex 使用各自序列化与附件适配。");
   block("按需技能说明及工具执行结果", cli ? "独立使用" : "按需", cli ? "尚未接入 home_read_skill 与 home_execute_capability，不注入这些工具结果。" : "调用后技能说明与真实执行结果进入当前工具续轮上下文。");
   block("后台任务与用户功能", "独立使用", "摘要、记忆整理、梦境与后台判断等使用独立任务，不在每次聊天加载详细说明。");
-  page.scrollIntoView({ block: "start" });
 }
 document.querySelector("#capabilityInputEntry").addEventListener("click", openCapabilityInput);
