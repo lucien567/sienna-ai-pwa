@@ -769,7 +769,9 @@ class VisualService:
 
     def reference(self, source, message_id, index):
         row = self.storage.message_by_id(message_id)
-        if not row or not source or row['conversation_id'] != source['conversation_id'] or message_id > source['id']:
+        if (not row or not source or row['conversation_id'] != source['conversation_id']
+                or message_id > source.get('max_message_id', source.get('id', 0))
+                or (source.get('hook_decision_id') and row['role'] == 'assistant' and row['reply_status'] != 'succeeded')):
             raise ValueError('图片或作品引用不可用')
         items = json.loads(row['attachments'])
         if not 1 <= index <= len(items):
@@ -809,7 +811,7 @@ class VisualService:
 
     def status(self, source, job_id, resume=False):
         row = self.job(job_id)
-        if not row or row['purpose'] != 'chat' or row['conversation'] != source['conversation_id']:
+        if not row or row['purpose'] not in ('chat', 'hook', 'appointment') or row['conversation'] != source['conversation_id']:
             return None
         if resume and self.can_resume(row):
             self.resume(row)
@@ -874,12 +876,16 @@ class VisualService:
         except ValueError as error:
             raise ValueError(redact_image_error(error, profile)) from None
         # Preserve the legacy single-image fingerprint for existing paid jobs.
-        if len(refs) == 1:
+        if source.get('hook_decision_id') is not None:
+            fingerprint_data = ['hook', source['hook_decision_id'], prompt, refs, index]
+        elif len(refs) == 1:
             fingerprint_data = [source['id'], prompt, refs[0]['message_id'], refs[0].get('index', 1)]
         elif not refs:
             fingerprint_data = [source['id'], prompt, None, index]
         else:
             fingerprint_data = [source['id'], prompt, refs]
+        if source.get("for_appointment"):
+            fingerprint_data = ["appointment", *fingerprint_data]
         fingerprint = hashlib.sha256(json.dumps(fingerprint_data, ensure_ascii=False).encode()).hexdigest()
         return self.reserve(profile, prompt, resolved, source, fingerprint)
 
@@ -909,18 +915,19 @@ class VisualService:
         with self.storage._database() as db:
             db.execute('BEGIN IMMEDIATE')
             old = db.execute('SELECT * FROM visual_jobs WHERE fingerprint=?', (fingerprint,)).fetchone()
-            if not source and not old:
+            if source is None and not old:
                 old = db.execute("SELECT * FROM visual_jobs WHERE purpose='test' AND status IN ('queued','submitting','processing','delivering') ORDER BY created_at DESC LIMIT 1").fetchone()
             if old:
                 return self.public_job(dict(old))
             job_id = uuid4().hex
             now = time.time()
             db.execute("""
-                INSERT INTO visual_jobs(id,source,conversation,fingerprint,status,purpose,profile_id,profile_snapshot,
+                INSERT INTO visual_jobs(id,source,conversation,hook_decision_id,fingerprint,status,purpose,profile_id,profile_snapshot,
                     request_data,protocol,task_mode,submission_state,idempotency_key,created_at,updated_at)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
-            """, (job_id, source['id'] if source else None, source['conversation_id'] if source else '',
-                  fingerprint, 'queued', 'chat' if source else 'test', profile.get('id', ''), json.dumps(profile),
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """, (job_id, source.get('id') if source else None, source['conversation_id'] if source else '',
+                  source.get('hook_decision_id') if source else None,
+                  fingerprint, 'queued', ('appointment' if source.get('for_appointment') else 'hook' if source.get('hook_decision_id') is not None else 'chat') if source else 'test', profile.get('id', ''), json.dumps(profile),
                   json.dumps({'prompt':prompt, 'references':references}), profile['protocol'], job_mode,
                   'not_submitted', job_id if profile['protocol'] == 'mj' and profile['resolved_mode'] == 'async' else '', now, now))
         self.publish(job_id)
@@ -969,10 +976,17 @@ class VisualService:
     def publish(self, job_id):
         try:
             row = self.job(job_id)
-            if not row or row['purpose'] != 'chat':
+            if not row or row['purpose'] not in ('chat', 'hook'):
                 return
             from server.replies import public_message
-            reply = self.attach_ready(row['source'])
+            if row['purpose'] == 'hook':
+                if not row['delivery_message_id']:
+                    return
+                with self.storage._database() as db:
+                    db.execute('BEGIN IMMEDIATE')
+                    reply = self.attach_hook_ready(row['delivery_message_id'], db)
+            else:
+                reply = self.attach_ready(row['source'])
             if reply:
                 self.events.publish_message(row['conversation'], public_message(reply))
             self.events.publish_event(row['conversation'], 'visual_job', {key: row[key] for key in ('id', 'status', 'error', 'http_status', 'upstream_status')})
@@ -990,6 +1004,27 @@ class VisualService:
         if not row:
             return None
         jobs = db.execute("SELECT * FROM visual_jobs WHERE source=? AND purpose='chat' ORDER BY rowid", (source_id,)).fetchall()
+        return self._attach_jobs(row, jobs, db)
+
+    def attach_hook_ready(self, message_id, db):
+        row = db.execute("SELECT * FROM messages WHERE id=?", (message_id,)).fetchone()
+        if not row:
+            return None
+        jobs = db.execute("SELECT * FROM visual_jobs WHERE delivery_message_id=? AND purpose='hook' ORDER BY rowid",
+                          (message_id,)).fetchall()
+        return self._attach_jobs(row, jobs, db)
+
+    def bind_hook_delivery(self, message, decision_id, db):
+        ids = set(re.findall(r"^\s*\[\[image:([a-f0-9]{32})\]\]\s*$", WORK.sub("", message["text"]), re.M))
+        for job_id in ids:
+            if not db.execute("""UPDATE visual_jobs SET delivery_message_id=? WHERE id=? AND purpose='hook'
+                AND conversation=? AND hook_decision_id<=? AND delivery_message_id IS NULL""",
+                (message["id"], job_id, message["conversation_id"], decision_id)).rowcount:
+                raise ValueError("生成图片引用不可用")
+        return self.attach_hook_ready(message["id"], db) or message
+
+    @staticmethod
+    def _attach_jobs(row, jobs, db):
         if not jobs:
             return None
         attachments = json.loads(row['attachments'])
@@ -1209,3 +1244,4 @@ class VisualService:
 class VisualRead:
     attachment: dict
     text: str
+    prepared_source: dict | None = None

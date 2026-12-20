@@ -38,6 +38,7 @@ class CodexAppServerEvent:
     text: str = ""
     usage: dict | None = None
     turn_usage: dict | None = None
+    final_agent_text: str = ""
 
 
 class _TurnDeadline:
@@ -333,13 +334,16 @@ async def stream_codex_app_server(
                         output = await call_dynamic_tool(params["tool"], params["arguments"])
                         success = True
                     except Exception as error:
+                        from server.model_calls import BackgroundCallBlocked
+                        if isinstance(error, BackgroundCallBlocked):
+                            raise
                         from server.capabilities import tool_error
                         output = tool_error(error)
                 from server.visual_works import VisualRead
                 if isinstance(output, VisualRead):
                     from server.integrations import _image_source
                     try:
-                        source = _image_source(output.attachment)
+                        source = output.prepared_source or _image_source(output.attachment)
                         items = [{"type": "inputText", "text": output.text},
                                  {"type": "inputImage", "imageUrl": f"data:{source['media_type']};base64,{source['data']}"}]
                     except Exception as error:
@@ -445,7 +449,8 @@ async def stream_codex_app_server(
                     yield CodexAppServerEvent("text_delta", text=text_buffer)
                     text_buffer = ""
                 turn_completed = True
-                yield CodexAppServerEvent("completed", text=final_text if has_completed_text else "")
+                yield CodexAppServerEvent("completed", text=final_text if has_completed_text else "",
+                                          final_agent_text=next(reversed(agent_messages.values()), ""))
                 break
 
             if method:

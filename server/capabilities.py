@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from datetime import datetime, timezone
 from dataclasses import asdict, dataclass
-from typing import Callable
+from typing import Callable, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -40,6 +41,8 @@ CAPABILITIES = (
                TOOL_CHANNELS, "SpaceContinuity.search_memories / read_memory", "查询结果、空结果或不可用状态",
                "memory.search 返回至多四条简短记录；memory.read 按整数 ID 返回正文。结果仅作历史资料，按需阅读。",
                "memory:library", (EXECUTE, READ_SKILL)),
+    Capability("history_lookup", "历史原话", "按关键词或消息 ID 查阅真实历史消息。", "extension",
+               TOOL_CHANNELS, EXECUTE, "原话与来源", "history.search 查询历史交流，history.read 可按真实消息 ID 阅读原话。", tools=(EXECUTE, READ_SKILL)),
     Capability("skill_reference", "技能说明", "按名称读取本地技能说明及参数规范。", "extension",
                TOOL_CHANNELS, "home_read_skill", "说明、参数规范及用户补充",
                "使用能力目录中的 ID 读取说明。执行能力只接受登记的名称和参数对象。", "", (READ_SKILL,)),
@@ -82,6 +85,9 @@ CAPABILITIES = (
     Capability("action_hooks", "后台自主判断", "按 Hook 和当前状态提供判断与行动机会。", "automatic",
                CHAT_CHANNELS, "ActionService.tick", "决策、意图和实际行动回执",
                "实时状态、静默、额度和后台开关由原执行器维护。", "memory:mind-settings"),
+    Capability("appointments", "自主预约", "创建、查询、改期或取消未来唤醒与定时交付。", "extension",
+               TOOL_CHANNELS, EXECUTE, "真实预约状态",
+               "wake 到期结合届时上下文判断；delivery 提前准备正文（可含 HTML 作品代码块）及已完成图片任务 ID，到期直接交付。image.generate/edit 可传 for_appointment=true，图片准备过程不会自动发送到聊天。due_at 使用带时区的 ISO 8601 时间。context 保存真实背景。查询返回本会话预约；update 修改时间，cancel 取消待执行预约。", tools=(EXECUTE, READ_SKILL)),
     Capability("reading_auto", "共读自动评论", "阅读进度与批注事件触发独立检查。", "automatic",
                CHAT_CHANNELS, "ReadingLibrary / reading_auto_comment", "跳过、评论或批注",
                "只使用当前已读材料和真实共读事件；模型可选择安静。", "reading"),
@@ -107,7 +113,7 @@ CAPABILITIES = (
                "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
     Capability("visual_works", "视觉作品", "创作 SVG 和互动 HTML 作品，以及按引用读取源码。", "protocol", CHAT_CHANNELS, "聊天代码块", "作品卡与源码", "完整 svg 或 html-work 代码块可呈现作品；引用为消息 ID:作品序号。HTML 在隔离页面执行。文本输出协议适用于四个聊天渠道；work.read 和 visual.list 通过扩展工具调用，Claude CLI 不支持。" + VISUAL_WORK_SIZE_GUIDE, tools=(EXECUTE, READ_SKILL)),
     Capability("image_generation", "生图与修图", "按提示创作图片或引用已有图片修改。", "extension", TOOL_CHANNELS, EXECUTE, "异步任务与聊天图片", "使用 image.generate 或 image.edit；修图可用 message_id/index 引用单图，或 references 引用模型允许的多图。提交返回本地任务 ID 与状态；image.status 查询真实结果，可用 resume 恢复原任务查询或交付。可用独占一行的 [[image:任务ID]] 在回复中安排生成图的位置。不要把提交当成完成。当前默认服务的正向、负向提示词可按需参考，自主组织或覆盖为最终 prompt；各协议均使用最终文本提示，不另传负向提示词参数。", "settings:imagen", (EXECUTE, READ_SKILL)),
-    Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；image.read 需要当轮视觉支持；visual.list、image.describe 和 work.read 只需要扩展工具支持。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
+    Capability("image_read", "按需看图", "读取本会话历史图片的视觉内容。", "extension", TOOL_CHANNELS, EXECUTE, "真实图像", "使用消息 ID 与从 1 开始的附件序号；image.read 也接受生成任务 ID 与图片序号，需要当轮视觉支持；visual.list、image.describe 和 work.read 只需要扩展工具支持。image.describe 可保存已有的真实视觉描述，无需为每张图片额外描述。", tools=(EXECUTE, READ_SKILL)),
 )
 BY_ID = {item.id: item for item in CAPABILITIES}
 MODEL_KINDS = {"native", "extension", "protocol"}
@@ -152,13 +158,30 @@ def _read_memory(continuity, memory_id):
     return _memory_view(row, 6000) if row and not row.get("archived") else None
 
 
+class ReadHistory(StrictArguments):
+    message_id: int = Field(ge=1, le=2**63 - 1)
+
+
 class GenerateImage(StrictArguments):
     prompt: str = Field(min_length=1, max_length=4000)
+    for_appointment: bool = False
 
 
 class ReadVisual(StrictArguments):
     message_id: int = Field(ge=1)
     index: int = Field(default=1, ge=1, le=16)
+
+
+class ReadImage(StrictArguments):
+    message_id: int | None = Field(default=None, ge=1)
+    job_id: str | None = Field(default=None, min_length=1, max_length=64)
+    index: int = Field(default=1, ge=1, le=16)
+
+    @model_validator(mode="after")
+    def require_reference(self):
+        if bool(self.message_id) == bool(self.job_id):
+            raise ValueError("需要消息 ID 或生成任务 ID")
+        return self
 
 
 class EditImage(GenerateImage):
@@ -186,14 +209,37 @@ class ImageStatus(StrictArguments):
     resume: bool = False
 
 
+class AppointmentCreate(StrictArguments):
+    kind: Literal["wake", "delivery"]
+    due_at: str
+    context: str = Field(min_length=1, max_length=10000)
+    body: str = Field(default="", max_length=100000)
+    image_jobs: list[str] = Field(default_factory=list, max_length=10)
+
+
+class AppointmentId(StrictArguments):
+    id: int
+
+
+class AppointmentUpdate(AppointmentId):
+    due_at: str
+
+
+
 EXTENSIONS = (
+    Operation("appointment.create", "创建预约", AppointmentCreate, None),
+    Operation("appointment.list", "查询预约", StrictArguments, None),
+    Operation("appointment.update", "修改预约时间", AppointmentUpdate, None),
+    Operation("appointment.cancel", "取消预约", AppointmentId, None),
     Operation("image.generate", "提交文生图任务", GenerateImage, None),
     Operation("image.edit", "引用附件提交修图任务", EditImage, None),
     Operation("image.status", "查询任务真实状态", ImageStatus, None),
     Operation("visual.list", "分页查看本会话的图片和作品引用", VisualList, None),
     Operation("image.describe", "保存已有的真实视觉描述", DescribeImage, None),
-    Operation("image.read", "读取历史附件图像", ReadVisual, None),
+    Operation("image.read", "读取历史附件或已交付到本地的生成任务图像", ReadImage, None),
     Operation("work.read", "读取历史作品完整源码", ReadVisual, None),
+    Operation("history.search", "按关键词查询历史原话。", SearchMemory, None),
+    Operation("history.read", "按消息 ID 阅读历史原话。", ReadHistory, None),
     Operation("memory.search", "按关键词查询未归档记忆，最多四项。", SearchMemory, _search_memory),
     Operation("memory.read", "按 ID 阅读未归档记忆，正文最多 6000 字。", ReadMemory, _read_memory),
 )
@@ -201,7 +247,9 @@ OPERATION_BY_ID = {op.id: op for op in EXTENSIONS}
 
 
 CAPABILITY_OPERATIONS = {
+    "appointments": tuple("appointment."+op for op in ("create","list","update","cancel")),
     "memory_lookup": ("memory.search", "memory.read"),
+    "history_lookup": ("history.search", "history.read"),
     "image_generation": ("image.generate", "image.edit", "image.status"),
     "image_read": ("image.read", "image.describe", "visual.list"),
     "visual_works": ("work.read", "visual.list"),
@@ -364,7 +412,130 @@ def tool_error(error):
     return CapabilityError("failed", "工具执行失败").response()
 
 
-async def call_chat_tool(continuity, name, arguments, current_message_id=None):
+@dataclass(frozen=True)
+class HookToolContext:
+    conversation_id: str
+    decision_id: int
+    max_message_id: int
+    actions: frozenset[str]
+    eligible_at: str = ""
+    appointment: bool = False
+
+    def source(self):
+        return {"conversation_id": self.conversation_id, "max_message_id": self.max_message_id,
+                "hook_decision_id": self.decision_id}
+
+    def authorize(self, storage, operation, required_action=None):
+        from server.inner_actions import config, available_actions, authorized_actions, now, has_intent_origin
+        from server.dreams import dt
+        from server.model_calls import background_state_from_db
+        with storage._database() as db:
+            settings = config(db)
+            state = background_state_from_db(db)
+            row = db.execute("""SELECT i.* FROM action_intents i JOIN action_decisions d ON d.intent_id=i.id
+                WHERE d.id=? AND i.status='running' AND i.conversation_id=?""",
+                             (self.decision_id, self.conversation_id)).fetchone()
+            at = now()
+            if (not row or not settings["appointment_enabled" if self.appointment else "enabled"] or not state["enabled"] or dt(row["expires_at"]) <= at
+                    or not has_intent_origin(db, json.loads(row["trigger"]))
+                    or (self.eligible_at and state["resumed_at"] and state["resumed_at"] > self.eligible_at)):
+                raise CapabilityError("unavailable", "自主行动机会已失效")
+            allowed = self.actions & (authorized_actions(settings) if self.appointment else available_actions(db, settings, at)).keys()
+            if not allowed or (required_action and required_action not in allowed):
+                raise CapabilityError("unavailable", "本轮自主行动权限已变化")
+            if operation in {"home_write_core_memory", "image.describe"} and "write" not in allowed:
+                raise CapabilityError("unavailable", "本轮未启用其他自主行动")
+            if operation in {"image.generate", "image.edit", "image.status.resume"} and not allowed & {"write", "send_message"}:
+                raise CapabilityError("unavailable", "本轮视觉行动未授权")
+
+    async def call(self, continuity, name, arguments, *, vision_available=True, required_action=None):
+        storage = continuity.storage
+        operation = arguments.get("capability") if name == EXECUTE and isinstance(arguments, dict) else name
+        operation = operation if isinstance(operation, str) else name
+        if operation == "image.status" and isinstance(arguments.get("arguments"), dict) and arguments["arguments"].get("resume"):
+            operation += ".resume"
+        pending = self._execute(continuity, name, arguments, operation, vision_available, required_action)
+        if operation not in {"home_write_core_memory", "image.generate", "image.edit", "image.describe", "image.status.resume", "appointment.create", "appointment.update", "appointment.cancel"}:
+            return await pending
+        task = asyncio.create_task(pending)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            # A local write or paid job reservation may already be completing.
+            # Keep its real receipt and let the cancelled Hook end without another model request.
+            try:
+                await task
+            except Exception:
+                pass
+            raise
+
+    async def _execute(self, continuity, name, arguments, operation, vision_available, required_action):
+        storage = continuity.storage
+        with storage._database() as db:
+            receipt = db.execute("INSERT INTO hook_capability_calls(decision_id,operation,status) VALUES(?,?,'running')",
+                                 (self.decision_id, operation)).lastrowid
+        status, result = "interrupted", {}
+        try:
+            self.authorize(storage, operation, required_action)
+            if operation == "image.read" and not vision_available:
+                raise CapabilityError("unavailable", "本轮图片容量已满或模型未启用视觉")
+            if name == "home_write_core_memory" and isinstance(arguments, dict):
+                ids = arguments.get("source_message_ids")
+                if not isinstance(ids, list) or any(type(i) is not int or i > self.max_message_id for i in ids):
+                    raise CapabilityError("unavailable", "来源消息超出本轮历史范围")
+            answer = await call_chat_tool(continuity, name, arguments, hook_context=self)
+            if isinstance(answer, VisualRead):
+                from server.integrations import _image_source
+                from dataclasses import replace
+                answer = replace(answer, prepared_source=await asyncio.to_thread(_image_source, answer.attachment))
+                result = {"message": answer.text}
+            else:
+                result = json.loads(answer)
+            status = result.get("status", "succeeded") if isinstance(result, dict) else "succeeded"
+            return answer
+        except Exception as error:
+            result = json.loads(tool_error(error))
+            status = result["status"]
+            raise
+        finally:
+            with storage._database() as db:
+                db.execute("UPDATE hook_capability_calls SET status=?,result=? WHERE id=?",
+                           (status, json.dumps(result, ensure_ascii=False), receipt))
+
+
+async def prepare_hook_text_actions(continuity, context, body, *, send):
+    """Execute deferred image operations from the existing presentation envelope."""
+    from server.space_context import split_reply_actions
+    clean, actions = split_reply_actions(body)
+    deferred = [action for action in actions[:3] if isinstance(action, dict) and action.get("type") == "capability"]
+    if not deferred:
+        return body
+    other = [action for action in actions[:3] if not isinstance(action, dict) or action.get("type") != "capability"]
+    for action in deferred:
+        name = action.get("capability")
+        if name not in {"image.generate", "image.edit"}:
+            raise CapabilityError("unavailable", "该能力需使用工具入口")
+        OPERATION_BY_ID[name].arguments.model_validate(action.get("arguments"))
+    if not send and not clean:
+        raise CapabilityError("failed", "随记正文为空")
+    markers = []
+    for action in deferred:
+        name = action["capability"]
+        answer = await context.call(continuity, EXECUTE, {"capability": name, "arguments": action.get("arguments")},
+                                    required_action="send_message" if send else "write")
+        job = json.loads(answer)
+        if send:
+            marker = "[[image:" + job["id"] + "]]"
+            if marker not in markers:
+                markers.append(marker)
+    if markers:
+        clean = "\n\n".join(filter(None, (clean, *markers)))
+    if other:
+        clean += "\n<home-actions>" + json.dumps(other, ensure_ascii=False) + "</home-actions>"
+    return clean
+
+
+async def call_chat_tool(continuity, name, arguments, current_message_id=None, *, hook_context=None):
     if continuity is None:
         raise CapabilityError("unavailable", "本轮工具不可用")
     if name in OPERATIONS:
@@ -383,11 +554,51 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None):
                 result = await asyncio.to_thread(operation.handler, continuity, **params.model_dump())
             else:
                 service = getattr(continuity, "visual_service", None)
-                source = continuity.storage.message_by_id(current_message_id) if current_message_id else None
-                if service is None or source is None:
-                    raise CapabilityError("unavailable", "本轮视觉能力不可用")
+                source = hook_context.source() if hook_context else (continuity.storage.message_by_id(current_message_id) if current_message_id else None)
+                if source is None:
+                    raise CapabilityError("unavailable", "本轮会话上下文不可用")
                 values = params.model_dump()
+                bound = source.get("max_message_id", source.get("id"))
+                if operation.id.startswith("appointment."):
+                    from server.appointments import manage
+                    origin = {key: source[key] for key in ("conversation_id", "id", "max_message_id", "hook_decision_id") if key in source}
+                    result = await asyncio.to_thread(manage, continuity.storage, operation.id.split(".")[1], values, origin, service)
+                    return json.dumps({"status": "succeeded", "result": result}, ensure_ascii=False)
+                if operation.id == "history.read":
+                    row = continuity.storage.message_by_id(params.message_id)
+                    if not row or row["id"] > bound or (row["role"] == "assistant" and row["reply_status"] != "succeeded"):
+                        raise CapabilityError("unavailable", "历史消息不可用")
+                    return json.dumps({"status": "succeeded", "result": {**(continuity._message_source(row) or {}),
+                        "message_id": row["id"], "conversation_id": row["conversation_id"],
+                        "text": continuity.visible_text(row)[:6000]}}, ensure_ascii=False)
+                if operation.id == "history.search":
+                    from server.space_context import _search_terms
+                    if hook_context:
+                        # Use the actual latest history boundary, including its message.
+                        entries = await asyncio.to_thread(continuity.storage.search_history_exchanges, None, _search_terms(params.query),
+                            as_of=datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), conversation_id=source["conversation_id"])
+                    else:
+                        entries = await asyncio.to_thread(continuity.storage.search_history_exchanges, bound, _search_terms(params.query))
+                    items = []
+                    for row in sorted(entries, key=lambda item: item["id"], reverse=True):
+                        if row["id"] > bound:
+                            continue
+                        for item in (row["source_message"], row):
+                            if detail := continuity._message_source(item):
+                                items.append(detail)
+                        if len(items) >= 8:
+                            break
+                    return json.dumps({"status": "succeeded", "result": items}, ensure_ascii=False)
+                if service is None:
+                    raise CapabilityError("unavailable", "本轮视觉能力不可用")
                 if operation.id in {"image.generate", "image.edit"}:
+                    if values.pop("for_appointment", False):
+                        from server.inner_actions import config
+                        with continuity.storage._database() as db:
+                            settings = config(db)
+                        if not settings["appointment_enabled"] or not settings["proactive_enabled"]:
+                            raise CapabilityError("unavailable", "预约或主动消息权限未启用")
+                        source = {**source, "for_appointment": True}
                     try:
                         return json.dumps(await service.submit(source, **values), ensure_ascii=False)
                     except ValueError as error:
@@ -395,7 +606,7 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None):
                 if operation.id == "image.status":
                     result = service.status(source, **values)
                 elif operation.id == "visual.list":
-                    rows, more = continuity.storage.history_page(source["conversation_id"], min(params.before_id or source["id"] + 1, source["id"] + 1), 50)
+                    rows, more = continuity.storage.history_page(source["conversation_id"], min(params.before_id or bound + 1, bound + 1), 50)
                     items = []
                     for row in rows:
                         for index, attachment in enumerate(json.loads(row["attachments"]), 1):
@@ -405,6 +616,12 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None):
                         for index, (kind, _) in enumerate(works(row["text"]), 1):
                             items.append({"message_id":row["id"], "index":index, "kind":kind})
                     result = {"items":items, "next_before_id":rows[0]["id"] if more else None}
+                    if hook_context:
+                        with continuity.storage._database() as db:
+                            result["undelivered_jobs"] = [dict(job) for job in db.execute(
+                                """SELECT id,status,error FROM visual_jobs WHERE purpose='hook' AND conversation=?
+                                AND delivery_message_id IS NULL AND hook_decision_id<=? ORDER BY rowid DESC LIMIT 20""",
+                                (source["conversation_id"], hook_context.decision_id))]
                 elif operation.id == "image.describe":
                     service.reference(source, params.message_id, params.index)
                     with continuity.storage._database() as db:
@@ -416,12 +633,22 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None):
                         db.execute("UPDATE messages SET attachments=? WHERE id=?", (json.dumps(attachments, ensure_ascii=False), params.message_id))
                     result = {"message_id":params.message_id, "index":params.index, "description":params.description}
                 elif operation.id == "image.read":
-                    attachment = service.reference(source, **values)
+                    if params.job_id:
+                        job = service.status(source, params.job_id)
+                        attachments = (job or {}).get("result", {}).get("attachments", [])
+                        item = next((item for item in attachments if item.get("visual_index", 1) == params.index), None)
+                        if not item:
+                            raise CapabilityError("unavailable", "生成图片尚不可用")
+                        attachment = service.attachments.resolve([item])[0]
+                        reference = params.job_id
+                    else:
+                        attachment = service.reference(source, params.message_id, params.index)
+                        reference = params.message_id
                     attachment["path"] = str(attachment["path"])
-                    return VisualRead(attachment, f"图片引用 {params.message_id}:{params.index}")
+                    return VisualRead(attachment, f"图片引用 {reference}:{params.index}")
                 elif operation.id == "work.read":
                     row = continuity.storage.message_by_id(params.message_id)
-                    if not row or row["conversation_id"] != source["conversation_id"] or row["id"] > source["id"]:
+                    if not row or row["conversation_id"] != source["conversation_id"] or row["id"] > bound:
                         raise CapabilityError("unavailable", "作品不可用")
                     entries = works(row["text"])
                     result = {"kind": entries[params.index-1][0], "source": entries[params.index-1][1]} if params.index <= len(entries) else None

@@ -26,10 +26,11 @@ CREATE TABLE IF NOT EXISTS model_call_attempts (
     status TEXT NOT NULL, error_reason TEXT, transport_retries INTEGER NOT NULL DEFAULT 0,
     raw_usage TEXT, input_tokens INTEGER, cached_input_tokens INTEGER,
     cache_creation_input_tokens INTEGER, output_tokens INTEGER, total_tokens INTEGER,
-    elapsed_ms INTEGER
+    elapsed_ms INTEGER, automatic INTEGER NOT NULL DEFAULT 0, continuation_reservations INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS model_call_attempts_by_time ON model_call_attempts(started_at);
 CREATE INDEX IF NOT EXISTS model_call_attempts_by_task ON model_call_attempts(task_id, source);
+CREATE INDEX IF NOT EXISTS model_call_attempts_by_related ON model_call_attempts(source, related_id);
 CREATE TABLE IF NOT EXISTS model_call_metric_links (
     assistant_message_id INTEGER PRIMARY KEY REFERENCES reply_metrics(assistant_message_id) ON DELETE CASCADE,
     task_id TEXT NOT NULL
@@ -181,6 +182,8 @@ def error_details(error):
 def _error_details(error):
     """Store error classifications without storing response bodies or credentials."""
     while error is not None:
+        if isinstance(error, BackgroundCallBlocked):
+            return str(error), False
         if isinstance(error, UpstreamModelError):
             return error.reason, error.hard_pause
         if isinstance(error, HTTPError):
@@ -221,6 +224,78 @@ def _error_details(error):
         error = error.__cause__
 
 
+def hook_request_usage(db, settings, at, decision_id=None, *, source="hook"):
+    from zoneinfo import ZoneInfo
+    cutoff = at.astimezone(ZoneInfo(settings["timezone"])).replace(hour=0, minute=0, second=0, microsecond=0)
+    where = "source=? AND submission_status!='not_submitted'"
+    if decision_id is None:
+        where += " AND started_at>=? AND started_at<?"
+        args = [source] + [x.astimezone(timezone.utc).isoformat().replace("+00:00", "Z") for x in (cutoff, cutoff+timedelta(days=1))]
+    else:
+        where += " AND related_id=?"
+        args = [source, str(decision_id)]
+    return dict(db.execute(f"""SELECT count(*) AS requests,
+        COALESCE(sum(continuation_reservations),0) AS continuation_reservations,
+        count(CASE WHEN provider_id IN ('codex','claude_code_cli') THEN 1 END) AS cli_turns,
+        sum(input_tokens) AS input_tokens, sum(cached_input_tokens) AS cached_input_tokens,
+        sum(cache_creation_input_tokens) AS cache_creation_input_tokens, sum(output_tokens) AS output_tokens,
+        sum(total_tokens) AS total_tokens
+        FROM model_call_attempts WHERE {where}""", args).fetchone())
+
+
+def hook_remaining(db, settings, at, decision_id, *, source="hook"):
+    limits = []
+    for key, target in (("request_limit", decision_id), ("daily_request_limit", None)):
+        if source == "appointment":
+            key = "appointment_" + key
+        if settings[key] and (target is not None or key == "daily_request_limit"):
+            usage = hook_request_usage(db, settings, at, target, source=source)
+            limits.append(settings[key] - usage["requests"] - usage["continuation_reservations"])
+    return max(0, min(limits)) if limits else None
+
+
+def reserve_hook_continuation(storage, scope, *, reserve=True):
+    # Codex owns its internal request loop. Reserve a unit before releasing a
+    # tool result; reservations are separate from measured API requests.
+    from server.inner_actions import config, authorized_actions
+    with storage._database() as db:
+        db.execute("BEGIN IMMEDIATE")
+        settings = config(db)
+        state = background_state_from_db(db)
+        if not settings["appointment_enabled" if scope.source == "appointment" else "enabled"] or not state["enabled"] or not authorized_actions(settings):
+            raise BackgroundCallBlocked("自主行动已关闭")
+        if state["resumed_at"] and scope.eligible_at and state["resumed_at"] > scope.eligible_at:
+            raise BackgroundCallBlocked("后台已重新开启，跳过此前领取的任务")
+        if db.execute("""SELECT 1 FROM model_call_attempts a JOIN model_call_pauses p
+            ON a.provider_id=p.provider_id AND a.connection_id=p.connection_id AND a.destination_fingerprint=p.destination_fingerprint
+            WHERE a.task_id=? AND a.status='running'""", (scope.task_id,)).fetchone():
+            raise BackgroundCallBlocked("后台模型连接已暂停")
+        if not reserve:
+            return
+        if hook_remaining(db, settings, datetime.now(timezone.utc), scope.related_id, source=scope.source) == 0:
+            raise BackgroundCallBlocked("自主行动模型请求预算已用完")
+        db.execute("""UPDATE model_call_attempts SET continuation_reservations=continuation_reservations+1
+            WHERE task_id=? AND source=? AND status='running'""", (scope.task_id, scope.source))
+
+
+def background_usage(db, settings, at):
+    from zoneinfo import ZoneInfo
+    start = at.astimezone(ZoneInfo(settings["timezone"])).replace(hour=0, minute=0, second=0, microsecond=0)
+    cutoff = start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    rows = db.execute("""SELECT provider_id,raw_usage FROM model_call_attempts
+        WHERE started_at>=? AND submission_status!='not_submitted' AND
+        (automatic=1 OR source IN ('hook','dream_auto','memory_auto','reading_auto','reading_reconcile','embedding_index'))""", (cutoff,)).fetchall()
+    costs = []
+    for row in rows:
+        raw = json.loads(row['raw_usage'] or '{}')
+        cost = raw.get('total_cost_usd', raw.get('cost_usd'))
+        if type(cost) in (float, int) and 0 <= cost < float('inf'):
+            costs.append(cost)
+    return {"requests": len(rows), "cli_turns": sum(row['provider_id'] in ('codex','claude_code_cli') for row in rows),
+            "reported_cost_usd": sum(costs) if costs else None, "cost_reported": len(costs),
+            "hook": hook_request_usage(db, settings, at), "appointment": hook_request_usage(db, settings, at, source="appointment")}
+
+
 class ModelAttempt:
     def __init__(self, storage, route):
         self.storage = storage
@@ -250,13 +325,13 @@ class ModelAttempt:
                 self.id = db.execute("""
                     INSERT INTO model_call_attempts(task_id, source, conversation_id, message_id, related_id,
                         provider_id, model_id, profile_id, connection_id, connection_name, destination_fingerprint,
-                        started_at, submission_status, status)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running')
+                        started_at, submission_status, status, automatic)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', ?)
                 """, (self.scope.task_id, self.scope.source, self.scope.conversation_id,
                       self.scope.message_id, self.scope.related_id, self.connection[0], self.model,
                       self.route.get("profile_id", ""), self.connection[1],
                       self.route.get("connection_name", ""), self.connection[2],
-                      utc_stamp(), self.submission)).lastrowid
+                      utc_stamp(), self.submission, int(self.scope.automatic))).lastrowid
         except Exception:
             _LOG.warning("Could not start model attempt record", exc_info=True)
         return self
@@ -267,10 +342,10 @@ class ModelAttempt:
                 state = background_state_from_db(db)
                 if not state["enabled"]:
                     raise BackgroundCallBlocked("后台模型调用已关闭")
-                if self.scope.source == "hook":
+                if self.scope.source in {"hook", "appointment"}:
                     from server.inner_actions import authorized_actions, config
                     settings = config(db)
-                    if not settings["enabled"] or not authorized_actions(settings):
+                    if not settings["appointment_enabled" if self.scope.source == "appointment" else "enabled"] or not authorized_actions(settings):
                         raise BackgroundCallBlocked("自主行动已关闭")
                 if state["resumed_at"] and self.scope.eligible_at and state["resumed_at"] > self.scope.eligible_at:
                     raise BackgroundCallBlocked("后台已重新开启，跳过此前领取的任务")
@@ -280,6 +355,13 @@ class ModelAttempt:
 
     def submitted(self, status="attempted"):
         self.check_background()
+        if self.scope and self.scope.source in {"hook", "appointment"} and self.submission == "not_submitted":
+            from server.inner_actions import config
+            with self.storage._database() as db:
+                db.execute("BEGIN IMMEDIATE")
+                if self.id is None or hook_remaining(db, config(db), datetime.now(timezone.utc), self.scope.related_id, source=self.scope.source) == 0:
+                    raise BackgroundCallBlocked("自主行动模型请求预算已用完或无法记录请求")
+                db.execute("UPDATE model_call_attempts SET submission_status=? WHERE id=?", (status, self.id))
         self.submission = status
         self._checkpoint()
 

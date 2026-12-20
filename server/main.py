@@ -30,7 +30,7 @@ from starlette.staticfiles import StaticFiles
 
 from server.attachments import AttachmentStore
 from server.visual_works import VisualService, Profile as ImageProfile, ImageTestError, ImageUpstreamError, redact_image_error
-from server.capabilities import CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
+from server.capabilities import tool_instructions, CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
 from server.codex_chat import (
@@ -602,12 +602,16 @@ async def _generate_isolated_text(
                "model_input": options.get("model_input"), "personalization": options.get("personalization"),
                "hook_turn_data": options.get("hook_turn_data")}
         policy = _system_prompt(job)
+        hook_context = options.get("hook_context")
+        if hook_context:
+            policy += "\n\n" + tool_instructions()
         if isinstance(job["model_input"], ModelInput):
             prompt = serialize_model_input(job["model_input"], include_application=False, include_turn_data=True)
         async for event in _codex_events(
             prompt, command=build_policy_command(
                 policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
             ), model=selected,
+            **({"space_continuity": options["continuity"], "hook_context": hook_context} if hook_context else {}),
         ):
             if event.kind == "text_delta":
                 parts.append(event.text)
@@ -615,7 +619,7 @@ async def _generate_isolated_text(
                     raise ValueError("memory action output exceeded the limit")
             elif event.kind == "completed":
                 completed = True
-                final_text = event.text
+                final_text = (event.final_agent_text if hook_context else "") or event.text
             elif action_observer is not None and event.kind == "usage" and event.usage is not None:
                 action_observer({"usage": event.usage})
             elif action_observer is not None and event.kind == "reconnect_started":
@@ -627,7 +631,7 @@ async def _generate_isolated_text(
             if not final_text.strip():
                 raise ProviderError("梦境模型未返回完整正文")
             return final_text
-        return "".join(parts)
+        return (final_text or "".join(parts)) if hook_context else "".join(parts)
     if provider not in {"claude_code_cli", "anthropic_compatible", "openai_compatible"}:
         raise ProviderError("unsupported summary provider")
     api_hook = options.get("hook_turn_data") if provider in {"anthropic_compatible", "openai_compatible"} else None
@@ -644,6 +648,8 @@ async def _generate_isolated_text(
         "personalization": options.get("personalization"),
         "history": [],
         "attachments": [],
+        "_hook_context": options.get("hook_context"),
+        "_hook_continuity": options.get("continuity"),
         "_usage_observer": usage_observer,
         **({"_action_call_observer": action_observer} if action_observer is not None else {}),
     })
@@ -945,6 +951,11 @@ async def _generate_action_decision(prompt: str, conversation_id: str, options: 
             if continuity.storage is not storage or continuity.reading is not reading_library:
                 continuity = SpaceContinuity(storage, reading_library, memory_recall=MemoryRecall(storage))
 
+            hook_context = options.get("hook_context")
+            if hook_context:
+                options = {**options, "continuity": continuity}
+                payload["tool_scope"] = {"conversation_id": conversation_id, "history_through": hook_context.max_message_id,
+                    "other_actions": "write" in hook_context.actions, "send_message": "send_message" in hook_context.actions}
             projected = await continuity.prepare_context(
                 conversation_id, None, {
                     "turn_data": json.dumps(payload, ensure_ascii=False),
@@ -973,6 +984,9 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
 
 dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
 async def _publish_autonomous_message(row):
+    row = storage.message_by_id(row["id"])
+    if row is None:
+        return
     message = public_message(row)
     conversation_id = row["conversation_id"]
     publication = event_hub.publish_message(conversation_id, message)
@@ -983,8 +997,14 @@ async def _publish_autonomous_message(row):
         await local_executor.notify_reply(int(row["id"]))
 
 
+def _present_autonomous_reply(text, conversation_id):
+    text, presentation = space_continuity.present_reply(text)
+    return voice_service.decorate_reply(text, presentation, conversation_id)
+
+
 action_service = ActionService(storage, _generate_action_decision, busy=reply_coordinator.is_busy,
-                               route_paused=_background_route_paused, publish=_publish_autonomous_message)
+                               route_paused=_background_route_paused, publish=_publish_autonomous_message,
+                               present_reply=_present_autonomous_reply, visual_service=visual_service, continuity=space_continuity)
 
 memory_organizer = MemoryOrganizer(
     storage, space_continuity, _generate_memory_plan, dream_service=dream_service, action_service=action_service,
@@ -1308,6 +1328,23 @@ def get_reply_actions(message_id: int):
 def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,
                       before_notes: int | None = None, before_receipts: int | None = None):
     return action_service.list(before_intents, before_decisions, before_notes, before_receipts)
+
+@app.get("/relay/app/memory-center/appointments")
+def list_appointments():
+    from server.appointments import manage
+    return manage(storage, "list", {})
+
+@app.post("/relay/app/memory-center/appointments/{appointment_id}/{operation}")
+def manage_appointment(appointment_id: int, operation: str, body: dict):
+    from server.appointments import manage
+    if operation not in {"cancel", "update"}:
+        raise HTTPException(status_code=404)
+    try:
+        result = manage(storage, operation, {**body, "id": appointment_id})
+        memory_organizer.wake()
+        return result
+    except (ValueError, KeyError, TypeError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 @app.get("/relay/app/memory-center/actions/status")
 def get_inner_action_status():
