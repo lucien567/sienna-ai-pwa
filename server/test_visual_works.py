@@ -151,6 +151,8 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(json.loads(calls[0].data), {"model":"model","prompt":"draw","size":"1024x1024",
                                                        "aspect_ratio":"1:1","response_format":"url"})
             self.assertTrue(all(request.get_header("Authorization") == "Bearer private-key" for request in calls))
+            self.assertTrue(all(request.get_header("User-agent") == "Sienna-Home/1.0" for request in calls))
+            self.assertTrue(all(request.get_header("Accept") == "application/json" for request in calls))
             self.assertTrue(all(request.full_url.endswith("/v1/images/tasks/imgtask_gpt") for request in calls[1:]))
             self.assertIsNone(calls[0].get_header("Idempotency-key"))
         result = self.service.status(source, job["id"])
@@ -177,6 +179,8 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             await wait_jobs(self.service)
             request = opener.return_value.open.call_args_list[0].args[0]
             self.assertTrue(request.full_url.endswith("/v1/images/edits/async"))
+            self.assertEqual(request.get_header("User-agent"), "Sienna-Home/1.0")
+            self.assertEqual(request.get_header("Accept"), "application/json")
             body = json.loads(request.data)
             self.assertEqual(set(body), {"model","contents","generationConfig"})
             self.assertEqual(body["generationConfig"], {"responseModalities":["TEXT","IMAGE"],
@@ -196,6 +200,8 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             await wait_jobs(self.service)
             request = opener.return_value.open.call_args_list[0].args[0]
             self.assertTrue(request.full_url.endswith("/v1/images/edits"))
+            self.assertEqual(request.get_header("User-agent"), "Sienna-Home/1.0")
+            self.assertEqual(request.get_header("Accept"), "application/json")
             self.assertEqual(request.get_header("Prefer"), "respond-async")
             self.assertEqual(request.get_header("Idempotency-key"), self.service.job(job["id"])["idempotency_key"])
             self.assertEqual(request.data.count(b'name="image[]"'), 2)

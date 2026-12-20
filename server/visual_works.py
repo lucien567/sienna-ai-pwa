@@ -379,6 +379,9 @@ class UpstreamResponse:
 
 
 def request_image_json(url, headers, limit, body=None, timeout=30):
+    from server.integrations import _PROVIDER_USER_AGENT
+
+    headers = {**headers, 'User-Agent': _PROVIDER_USER_AGENT, 'Accept': 'application/json'}
     validate_endpoint(url)
     try:
         with build_opener(NoRedirect()).open(Request(url, data=body, headers=headers), timeout=timeout) as response:
@@ -626,9 +629,6 @@ class VisualService:
         return self.profiles()
 
     def model_catalog(self, profile):
-        # Match the established identification used for ordinary API model lists.
-        from server.integrations import _PROVIDER_USER_AGENT
-
         item = normalize_profile(profile)
         old = next((p for p in self.profiles(True)['items'] if p['id'] == item.get('id')), None)
         item['models_url'] = model_directory_url(item)
@@ -638,7 +638,7 @@ class VisualService:
             item['key'] = old['key']
         if item['provider'] == 'huanling' and not item['key']:
             raise ValueError('请填写 API Key 或选择已保存密钥的配置')
-        headers = {**auth_headers(item), 'User-Agent': _PROVIDER_USER_AGENT, 'Accept': 'application/json'}
+        headers = auth_headers(item)
         try:
             response = request_image_json(item['models_url'], headers, 4 * 1024 * 1024)
         except (ImageUpstreamError, OSError) as error:
