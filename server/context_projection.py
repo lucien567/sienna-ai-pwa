@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from server.model_calls import model_timeout
-from server.xinchao_bridge import is_user_originated_sender
+from server.message_sources import is_user_originated_sender
 from server.summary_settings import DEFAULT_SUMMARY_SETTINGS, normalize_summary_settings
 
 

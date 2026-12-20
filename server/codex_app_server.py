@@ -322,7 +322,7 @@ async def stream_codex_app_server(
 
             if method == "item/tool/call" and "id" in message:
                 success = False
-                output = "此轮无法使用该工具。"
+                output = '{"status":"unavailable","message":"此轮无法使用该工具。"}'
                 if (
                     call_dynamic_tool is not None and dynamic_tools
                     and params.get("threadId") == thread_id and params.get("turnId") == turn_id
@@ -332,10 +332,9 @@ async def stream_codex_app_server(
                     try:
                         output = await call_dynamic_tool(params["tool"], params["arguments"])
                         success = True
-                    except (TypeError, ValueError):
-                        output = "记忆工具参数无效，或指定的原始消息不存在。"
-                    except Exception:
-                        output = "记忆工具执行失败。"
+                    except Exception as error:
+                        from server.capabilities import tool_error
+                        output = tool_error(error)
                 await _write_json(process.stdin, {"id": message["id"], "result": {
                     "success": success, "contentItems": [{"type": "inputText", "text": output}],
                 }})
@@ -402,29 +401,7 @@ async def stream_codex_app_server(
                 yield CodexAppServerEvent("activity")
                 continue
 
-            # Diagnostic only: never record board arguments, contents, or raw errors.
-            if method in {"item/started", "item/completed"}:
-                item = params.get("item") or {}
-                if (
-                    item.get("type") == "mcpToolCall"
-                    and item.get("server") == "xinchao"
-                    and item.get("tool") == "board_post"
-                ):
-                    if method == "item/started":
-                        outcome = "started"
-                    else:
-                        raw_error = item.get("error") or {}
-                        detail = str(raw_error.get("message") or "") if isinstance(raw_error, dict) else ""
-                        if "approval policy is never" in detail.lower():
-                            outcome = "approval_denied"
-                        elif raw_error:
-                            outcome = "other_error"
-                        elif item.get("status") == "failed":
-                            outcome = "failed_without_error"
-                        else:
-                            outcome = "completed"
-                    yield CodexAppServerEvent("mcp_board_post", text=outcome)
-
+            item = params.get("item") or {}
             if method == "item/completed" and item.get("type") == "agentMessage":
                 item_text = item.get("text")
                 if isinstance(item_text, str) and item_text:

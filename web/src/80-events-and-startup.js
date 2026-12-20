@@ -322,6 +322,7 @@ document.querySelector("#settingsHome").addEventListener("click",()=>{
   }
   navigationBack(()=>{
     if(activeSettingsCategory==="updates")location.href="/workroom/?tools=1&return=home";
+    else if(activeSettingsCategory==="capability-input")showSettingsCategory("capabilities");
     else if(activeSettingsCategory)showSettingsCategory(["model","voice"].includes(activeSettingsCategory)?"connections":"");
     else go(settingsReturnView||"home");
   });

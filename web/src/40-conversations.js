@@ -139,7 +139,7 @@ function renderConversationList() {
       const action = document.createElement("button");
       action.type = "button";
       action.textContent = label;
-      action.disabled = method === "DELETE" && (item.id === "main" || item.xinchao_cabin_target);
+      action.disabled = method === "DELETE" && (item.id === "main");
       action.addEventListener("click", () => manageConversation(item, method));
       menu.append(action);
     }
@@ -196,9 +196,7 @@ async function manageConversation(item, method) {
       const reason = result.error || result.detail;
       throw new Error(reason === "conversation is busy"
         ? "正在回复，请等回复结束后再删除。"
-        : reason === "xinchao cabin target cannot be deleted"
-          ? "请先把小屋收件窗口切换到其他对话。"
-          : "操作失败，请检查名称或刷新后重试。");
+        : "操作失败，请检查名称或刷新后重试。");
     }
     if (method === "DELETE") {
       ++conversationRefreshId;

@@ -43,7 +43,7 @@ class CoreMemoryFoundationTests(unittest.TestCase):
             self.assertNotIn("operation", storage.core_memory_history(other["id"])[0])
 
     def test_core_context_is_separate_from_recall(self):
-        value = ModelInput(None, (), None, None, "", "", "", (), None, (
+        value = ModelInput(None, "", "", "", (), None, (
             {"classification": "core_memory", "selection_status": "selected",
              "injected_text": "我重视坦诚。"},
             {"classification": "native_long_term_memory", "selection_status": "selected",

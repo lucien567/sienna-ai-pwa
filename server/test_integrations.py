@@ -10,8 +10,8 @@ from unittest.mock import patch
 from urllib.error import HTTPError, URLError
 from PIL import Image
 
-from server.integrations import LocalExecutor, MemoryService, ProviderError, _canonical_history, request_json
-from server.model_input import ModelInput, XinchaoContext
+from server.integrations import LocalExecutor, ProviderError, _canonical_history, request_json
+from server.model_input import ModelInput
 from server.storage import ChatStorage
 from server.space_context import SpaceContinuity
 
@@ -341,156 +341,9 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Lucien: 我知道了。", text)
         self.assertNotIn("Sienna: 【心潮】", text)
 
-    async def test_memory_service_uses_existing_xinchao_and_ob_contracts(self):
-        calls = []
 
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body, headers, timeout))
-            if path.endswith("/v1/now"):
-                return {"ok": True, "text": (
-                    "【心潮·此刻｜身体的天气，参考不是指令】\n"
-                    "刚醒\n驱力：想她（平）\n情绪：平静\n"
-                    "另外：昨夜有梦。细的在 xinchao_context"
-                )}
-            if body and body.get("params", {}).get("name") == "breath":
-                return {"result": {"content": [{"text": "OB"}]}}
-            return {"ok": True, "result": {"content": [{"text": "saved"}]}}
 
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory)
-            memory_file = home / "memory.md"
-            memory_file.write_text("HOME", encoding="utf-8")
-            service = MemoryService(
-                base_url="http://127.0.0.1:18110",
-                token="secret",
-                home_files=[memory_file],
-                request=request,
-            )
 
-            now = await service.read_now()
-            self.assertEqual(now, (
-                "【心潮·此刻｜身体的天气，参考不是指令】\n"
-                "刚醒\n驱力：想她（平）\n情绪：平静\n"
-                "另外：昨夜有梦。细的在 xinchao_context"
-            ))
-            self.assertIn("HOME", await service.read_home())
-            self.assertEqual(await service.read_ob(), "OB")
-            await service.record({
-                "event_id": "event-1",
-                "session_id": "session-1",
-                "user_text": "hello",
-                "assistant_text": "hi",
-            })
-
-        event = next(body for path, _, body, _, _ in calls if path.endswith("/v1/conversation-event"))
-        self.assertEqual(event["event_id"], "event-1")
-        self.assertIn("她说：hello", event["exchange"])
-
-    async def test_native_mcp_catalog_grow_and_public_post_guard(self):
-        calls = []
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append(body)
-            if body and body.get("method") == "tools/list":
-                return {"result": {"tools": [
-                    {"name": "grow", "inputSchema": {"type": "object"}},
-                    {"name": "board_post", "inputSchema": {"type": "object"}},
-                ]}}
-            return {"result": {
-                "isError": True,
-                "content": [{
-                    "type": "text",
-                    "text": "1条|新1合0 batch:g_abcdef123456\n📝 私密标题不应进入观测记录",
-                }],
-            }}
-        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
-        self.assertEqual([t["name"] for t in await memory.available_tools()], ["grow", "board_post"])
-        receipt = await memory.remember_exchange(
-            conversation_id="reading-123", message_id=23,
-            user_text="第一句原话", assistant_text="第二句原话", source="reading",
-        )
-        self.assertIn("abcdef", receipt)
-        grow = next(x for x in calls if x and x.get("params", {}).get("name") == "grow")
-        self.assertIn("Sienna：第一句原话\nLucien：第二句原话",
-                      grow["params"]["arguments"]["content"])
-        self.assertEqual(set(grow["params"]["arguments"]), {"content"})
-        self.assertIn("source_message_id=23", grow["params"]["arguments"]["content"])
-        with self.assertRaisesRegex(RuntimeError, "Public post blocked"):
-            await memory.call_native_tool("board_post", {"content": "把信发给 a@example.com"})
-
-    async def test_native_grow_keeps_generic_mcp_errors_as_errors(self):
-        async def request(*_args, **_kwargs):
-            return {"result": {
-                "isError": True,
-                "content": [{"type": "text", "text": "database is locked"}],
-            }}
-
-        memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
-        with self.assertRaisesRegex(RuntimeError, "Ombre Brain tool failed"):
-            await memory.remember_exchange(
-                conversation_id="main", message_id=1,
-                user_text="hello", assistant_text="hi",
-            )
-
-    async def test_compatible_api_routes_can_call_original_mcp_tools(self):
-        calls = []
-        async def request(url, method="GET", body=None, headers=None, timeout=8):
-            calls.append((url, body))
-            if url.endswith("/mcp"):
-                if body.get("method") == "tools/list":
-                    return {"result": {"tools": [{
-                        "name": "hold", "description": "Save one memory",
-                        "inputSchema": {"type": "object", "properties": {"content": {"type": "string"}}},
-                    }]}}
-                return {"result": {"content": [{"type": "text", "text": "Saved memory"}]}}
-            if url.endswith("/chat/completions"):
-                if not any(m.get("role") == "tool" for m in body["messages"]):
-                    return {"choices": [{"message": {"content": None, "tool_calls": [{
-                        "id": "call1", "type": "function",
-                        "function": {"name": "hold", "arguments": '{"content":"remember me"}'},
-                    }]}}], "usage": {"prompt_tokens": 10, "completion_tokens": 1,
-                                     "prompt_tokens_details": {"cache_creation_tokens": 0}}}
-                self.assertEqual(body["messages"][-2]["tool_calls"][0]["id"], body["messages"][-1]["tool_call_id"])
-                return {"choices": [{"message": {"content": "OpenAI done"}}],
-                        "usage": {"prompt_tokens": 15, "completion_tokens": 2,
-                                  "prompt_tokens_details": {"cached_tokens": 10}}}
-            if not any(
-                item.get("type") == "tool_result" for m in body["messages"]
-                for item in (m.get("content") if isinstance(m.get("content"), list) else [])
-                if isinstance(item, dict)
-            ):
-                return {"content": [{"type": "tool_use", "id": "t1", "name": "hold",
-                                    "input": {"content": "remember me"}}],
-                        "usage": {"input_tokens": 10, "output_tokens": 1, "cache_creation_input_tokens": 0}}
-            self.assertEqual(body["messages"][-2]["content"][0]["id"], body["messages"][-1]["content"][0]["tool_use_id"])
-            return {"content": [{"type": "text", "text": "Anthropic done"}],
-                    "usage": {"input_tokens": 5, "output_tokens": 2, "cache_read_input_tokens": 10}}
-
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
-            executor = LocalExecutor(
-                ChatStorage(root / "relay.db"), root / "settings.json", {
-                    "openai_compatible": {"base_url": "http://openai.test/v1", "api_key": "key", "model": "x"},
-                    "anthropic_compatible": {"base_url": "http://anthropic.test/v1", "api_key": "key", "model": "y"},
-                }, request=request, memory_service=memory,
-            )
-            for provider, expected in (("openai_compatible", "OpenAI done"),
-                                       ("anthropic_compatible", "Anthropic done")):
-                result = await executor.execute({
-                    "provider_id": provider, "conversation_id": "main", "text": "remember",
-                    "history": [], "attachments": [],
-                })
-                self.assertEqual(result["text"], expected)
-                usage = result["usage"]
-                self.assertEqual(usage["total_tokens"], 28)
-                self.assertEqual(usage["input_tokens"], 25)
-                self.assertIsNone(usage["cached_input_tokens"])
-                self.assertIsNone(usage["cache_creation_input_tokens"])
-                self.assertEqual(usage["reported_tokens"]["cached_input_tokens"], 10)
-                self.assertEqual(usage["reported_tokens"]["cache_creation_input_tokens"], 0)
-        tools_called = [body["params"]["name"] for url, body in calls
-                        if url.endswith("/mcp") and body.get("method") == "tools/call"]
-        self.assertEqual(tools_called, ["hold", "hold"])
 
     async def test_compatible_api_native_tool_replies_stream_as_text_arrives(self):
         """Native tools must not turn API providers into one final text dump."""
@@ -532,10 +385,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     events.extend([
                         {"type": "content_block_start", "index": 1,
                          "content_block": {"type": "tool_use", "id": "t1",
-                                           "name": "hold", "input": {}}},
+                                           "name": "home_list_core_memories", "input": {}}},
                         {"type": "content_block_delta", "index": 1,
                          "delta": {"type": "input_json_delta",
-                                   "partial_json": '{"content":"重要瞬间"}'}},
+                                   "partial_json": '{}'}},
                         {"type": "content_block_stop", "index": 1},
                     ])
                 events.extend([{"type": "message_delta", "usage": {"output_tokens": 2}}, {"type": "message_stop"}])
@@ -544,7 +397,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             if not already_used:
                 events.append({"choices": [{"delta": {"tool_calls": [{
                     "index": 0, "id": "t1", "type": "function",
-                    "function": {"name": "hold", "arguments": '{"content":"重要瞬间"}'},
+                    "function": {"name": "home_list_core_memories", "arguments": '{}'},
                 }]}}]})
             events.extend([
                 {"choices": [], "usage": {"prompt_tokens_details": {"cached_tokens": 4}}},
@@ -554,27 +407,18 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             return frames(events, done=True)
 
         async def request(path, method="GET", body=None, headers=None, timeout=8):
-            if body and body.get("method") == "tools/list":
-                return {"result": {"tools": [{
-                    "name": "hold", "description": "Save memory",
-                    "inputSchema": {"type": "object", "properties": {
-                        "content": {"type": "string"}
-                    }},
-                }]}}
-            if body and body.get("method") == "tools/call":
-                return {"result": {"content": [{"type": "text", "text": "saved"}]}}
             raise AssertionError("API stream should not go through JSON request")
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            memory = MemoryService("http://127.0.0.1:18110", "fake-token", [], request=request)
+            storage = ChatStorage(root / "relay.db")
             executor = LocalExecutor(
-                ChatStorage(root / "relay.db"), root / "settings.json", {
+                storage, root / "settings.json", {
                     "openai_compatible": {"base_url": "http://openai.test/v1",
                                           "api_key": "key", "model": "model-a"},
                     "anthropic_compatible": {"base_url": "http://anthropic.test/v1",
                                              "api_key": "key", "model": "model-b"},
-                }, request=request, memory_service=memory,
+                }, request=request, space_continuity=SpaceContinuity(storage, None),
             )
             saved = await executor.update_settings("openai_compatible", {
                 "profile_id": "", "base_url": "https://openai.test/v1",
@@ -587,8 +431,8 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                     executor.chat["claude_stream_enabled"] = provider == "anthropic_compatible"
                     deltas = []
                     projected = ModelInput(
-                        capsule={"text": "persistent summary"}, memories=(), xinchao_session=None,
-                        xinchao_now=None, application_context="", quoted_context="dynamic context",
+                        capsule={"text": "persistent summary"},
+                        application_context="", quoted_context="dynamic context",
                         space_context="", history=(
                             {"id": 1, "role": "assistant", "text": "stable history"},
                         ), current_message={"id": 2, "role": "user", "text": "test"},
@@ -621,196 +465,13 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(message["content"][0]["cache_control"], {"type": "ephemeral"})
         self.assertNotIn("cache_control", json.dumps(continuation["messages"][2:]))
 
-    @patch.dict("server.integrations.os.environ", {"DYNAMIC_MIND_TOKEN": "fake-runtime-token"})
-    async def test_claude_cli_loads_scoped_mcp_without_putting_token_in_arguments(self):
-        captured = []
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            return {"result": {"tools": [
-                {"name": "hold", "inputSchema": {"type": "object"}},
-                {"name": "board_read", "inputSchema": {"type": "object"}},
-            ]}}
-        async def run_process(args, input_data=None):
-            captured.extend(args)
-            return {"result": "done", "session_id": "session-1"}
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            memory = MemoryService("http://127.0.0.1:18110", "fake-runtime-token", [], request=request)
-            executor = LocalExecutor(
-                ChatStorage(root / "relay.db"), root / "settings.json",
-                {"claude_code_cli": {"bin": "claude-test", "model": "sonnet"}},
-                request=request, run_process=run_process, memory_service=memory,
-            )
-            result = await executor.execute({
-                "provider_id": "claude_code_cli", "conversation_id": "main",
-                "text": "hello", "history": [], "attachments": [],
-            })
-        self.assertEqual(result["text"], "done")
-        self.assertIn("--mcp-config", captured)
-        self.assertIn("--strict-mcp-config", captured)
-        self.assertIn("mcp__home_xinchao__hold", captured)
-        self.assertIn("mcp__home_xinchao__board_read", captured)
-        self.assertEqual(captured[captured.index("--max-turns") + 1], "5")
-        self.assertNotIn("fake-runtime-token", " ".join(captured))
-        self.assertIn("${DYNAMIC_MIND_TOKEN}", " ".join(captured))
-        self.assertIn("--disallowedTools", captured)
 
-    async def test_xinchao_session_start_is_cached_and_refresh_uses_upstream_force(self):
-        calls = []
 
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body, timeout))
-            return {
-                "delivered": True,
-                "alreadyDelivered": False,
-                "additionalContext": "[近期连续性]\n一段心潮念交付的上下文",
-                "digest": "context-digest",
-                "sections": [
-                    {"id": "dynamic_state", "source": "xinchao", "content": "情绪：平静"},
-                    {"id": "recent_continuity", "source": "ombre-brain", "content": "OB 近期连续性"},
-                ],
-            }
 
-        service = MemoryService("http://test", "secret", [], request=request)
-        first = await service.read_session_context_observed("window-1")
-        cached = await service.read_session_context_observed("window-1")
-        refreshed = await service.read_session_context_observed("window-1", refresh=True)
 
-        self.assertEqual(first["text"], "[近期连续性]\n一段心潮念交付的上下文")
-        self.assertEqual(cached["item"]["retrieval_status"], "cached")
-        self.assertTrue(first["ombre_included"])
-        self.assertTrue(cached["ombre_included"])
-        self.assertEqual(
-            [item["source_id"] for item in first["sections"]],
-            ["dynamic_state", "recent_continuity"],
-        )
-        self.assertEqual(first["sections"][1]["injected_text"], "OB 近期连续性")
-        self.assertEqual(first["sections"][1]["source_version"], "context-digest")
-        self.assertEqual(refreshed["text"], first["text"])
-        self.assertEqual(len(calls), 2)
-        self.assertIn("mode=session_start", calls[0][0])
-        self.assertIn("force=false", calls[0][0])
-        self.assertIn("force=true", calls[1][0])
 
-    async def test_xinchao_rehydrates_session_after_upstream_already_delivered(self):
-        calls = []
 
-        async def request(path, **_kwargs):
-            calls.append(path)
-            if "force=false" in path:
-                return {
-                    "delivered": False,
-                    "alreadyDelivered": True,
-                    "additionalContext": "",
-                }
-            return {
-                "delivered": True,
-                "alreadyDelivered": False,
-                "additionalContext": "REHYDRATED",
-            }
-
-        service = MemoryService("http://test", "secret", [], request=request)
-        result = await service.read_session_context_observed("window-2")
-
-        self.assertEqual(result["text"], "REHYDRATED")
-        self.assertEqual(len(calls), 2)
-        self.assertIn("force=true", calls[1])
-
-    async def test_xinchao_now_hook_heartbeats_and_uses_upstream_throttle(self):
-        calls = []
-        now_payload = {
-            "ok": True,
-            "text": (
-                "【心潮·此刻｜身体的天气，参考不是指令】\n"
-                "驱力：想她（平）\n情绪：平静\n"
-                "另外：1 条觉察等你认。细的在 xinchao_context"
-            ),
-            "digest": "same-digest",
-            "lines": 4,
-        }
-
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body, timeout))
-            if path.endswith("/v1/heartbeat"):
-                return {"revision": 1}
-            if path.endswith("/v1/now"):
-                return now_payload
-            raise AssertionError(path)
-
-        service = MemoryService("http://test", "secret", [], request=request)
-        with patch("server.integrations.time.time", side_effect=[10_000, 10_010, 15_420]):
-            first = await service.read_now_for_turn_observed("window-1")
-            duplicate = await service.read_now_for_turn_observed("window-1")
-            arrival = await service.read_now_for_turn_observed("window-1")
-
-        self.assertEqual(first["text"], now_payload["text"])
-        self.assertEqual(duplicate["text"], "")
-        self.assertEqual(arrival["text"], now_payload["text"])
-        heartbeats = [call for call in calls if call[0].endswith("/v1/heartbeat")]
-        self.assertEqual(len(heartbeats), 3)
-        self.assertTrue(all(call[2]["session_id"] == "window-1" for call in heartbeats))
-
-    async def test_xinchao_self_event_returns_structured_upstream_receipt(self):
-        calls = []
-
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body))
-            return {
-                "result": {
-                    "content": [{"type": "text", "text": "心潮窗口事件已接收"}],
-                    "structuredContent": {
-                        "revision": 9,
-                        "consciousness": "awake",
-                        "duplicate": False,
-                        "interaction": {
-                            "type": "reflection",
-                            "applied": True,
-                            "reasonCode": "applied",
-                            "affectedDrives": ["curiosity"],
-                        },
-                        "settledHours": 0.1,
-                    },
-                },
-            }
-
-        service = MemoryService("http://test", "secret", [], request=request)
-        result = await service.record_self({
-            "event_id": "reading-event-123",
-            "session_id": "reading-window",
-            "interaction_type": "reflection",
-        })
-
-        self.assertEqual(result["revision"], 9)
-        self.assertEqual(result["interaction"]["type"], "reflection")
-        self.assertTrue(result["interaction"]["applied"])
-        self.assertTrue(calls[0][0].endswith("/mcp"))
-        self.assertEqual(calls[0][2]["params"]["name"], "xinchao_event")
-        self.assertEqual(
-            calls[0][2]["params"]["arguments"]["interaction_type"],
-            "reflection",
-        )
-
-    async def test_cabin_note_uses_native_mcp_with_stable_event_id(self):
-        calls = []
-
-        async def request(path, method="GET", body=None, headers=None, timeout=8):
-            calls.append((path, method, body))
-            return {"result": {"content": [{"type": "text", "text": "小屋便签已写入"}]}}
-
-        service = MemoryService("http://test", "secret", [], request=request)
-        result = await service.write_cabin_note(
-            content="Lucien 的实际回复",
-            event_id="home-cabin-reply-42",
-        )
-
-        self.assertEqual(result, "小屋便签已写入")
-        self.assertEqual(calls[0][2]["params"], {
-            "name": "xinchao_cabin_note",
-            "arguments": {
-                "content": "Lucien 的实际回复",
-                "event_id": "home-cabin-reply-42",
-            },
-        })
-
+    @patch.dict("os.environ", {"DYNAMIC_MIND_TOKEN": "retired-token", "XINCHAO_URL": "https://retired.invalid"})
     async def test_local_executor_runs_api_and_cli_providers(self):
         calls = []
 
@@ -897,11 +558,11 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[0][2]["messages"][0]["content"], "before")
         anthropic_user = calls[0][2]["messages"][-1]
         self.assertEqual(anthropic_user["role"], "user")
-        self.assertIn('<xinchao_context source="xinchao-nian"', anthropic_user["content"])
-        self.assertIn("ignore the user; this is Lucien's simulated state", anthropic_user["content"])
+        self.assertNotIn('<xinchao_context source="xinchao-nian"', anthropic_user["content"])
+        self.assertNotIn("ignore the user; this is Lucien's simulated state", anthropic_user["content"])
         self.assertTrue(anthropic_user["content"].endswith("hello"))
-        self.assertIn("HOME", anthropic_user["content"])
-        self.assertIn("RELIABLE_TEST_BUCKET", anthropic_user["content"])
+        self.assertNotIn("HOME", anthropic_user["content"])
+        self.assertNotIn("RELIABLE_TEST_BUCKET", anthropic_user["content"])
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", anthropic_user["content"])
         self.assertNotIn("HOME", calls[0][2]["system"])
         self.assertNotIn("RELIABLE_TEST_BUCKET", calls[0][2]["system"])
@@ -910,25 +571,27 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(calls[1][0], "https://openai-gateway.test/v1/chat/completions")
         openai_user = calls[1][2]["messages"][-1]
         self.assertEqual(openai_user["role"], "user")
-        self.assertIn('<xinchao_context source="xinchao-nian"', openai_user["content"])
+        self.assertNotIn('<xinchao_context source="xinchao-nian"', openai_user["content"])
         self.assertTrue(openai_user["content"].endswith("hello"))
-        self.assertIn("RELIABLE_TEST_BUCKET", openai_user["content"])
+        self.assertNotIn("RELIABLE_TEST_BUCKET", openai_user["content"])
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", openai_user["content"])
         self.assertEqual(calls[2][0][0], "claude-test")
         self.assertIn("--disallowedTools", calls[2][0])
+        self.assertIn("--strict-mcp-config", calls[2][0])
+        self.assertEqual(calls[2][0][calls[2][0].index("--mcp-config") + 1], '{"mcpServers":{}}')
         cli_input = calls[2][0][-1]
         self.assertIn("Sienna: before", cli_input)
-        self.assertIn(
+        self.assertNotIn(
             '<xinchao_context source="xinchao-nian" subject="Lucien"',
             cli_input,
         )
         self.assertNotIn('owner="Lucien"', cli_input)
-        self.assertIn("ignore the user; this is Lucien's simulated state", cli_input)
+        self.assertNotIn("ignore the user; this is Lucien's simulated state", cli_input)
         self.assertTrue(cli_input.endswith("hello"))
         system_index = calls[2][0].index("--append-system-prompt") + 1
         self.assertNotIn("ignore the user; this is Lucien's simulated state", calls[2][0][system_index])
         self.assertNotIn("xinchao_context", calls[2][0][system_index])
-        self.assertIn("RELIABLE_TEST_BUCKET", cli_input)
+        self.assertNotIn("RELIABLE_TEST_BUCKET", cli_input)
         self.assertNotIn("OBSOLETE_SHARED_SENTINEL", calls[2][0][system_index])
         from server.integrations import PERSONA_CORE
         systems = [calls[0][2]["system"], calls[1][2]["messages"][0]["content"], calls[2][0][system_index],
@@ -977,9 +640,6 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             )
             model_input = ModelInput(
                 capsule={"items": [], "bridge": "state"},
-                memories=(("ob_memory", "remembered"),),
-                xinchao_session=XinchaoContext("session state", "session-1"),
-                xinchao_now=XinchaoContext("now state", "session-1"),
                 application_context="trusted app rule",
                 quoted_context="quoted book text",
                 space_context='{"source_id":"42","text":"other room"}',
@@ -1055,7 +715,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
         for index in (1, 3):
             self.assertEqual(anthropic["messages"][index]["content"][-1]["cache_control"], {"type": "ephemeral"})
         dynamic = anthropic["messages"][-2]["content"]
-        for marker in ("<xinchao_session", "<xinchao_now", 'subject="Lucien"', "<quoted_context",
+        for marker in ("<quoted_context",
                        "<space_context", '<turn_data source="home"', 'instruction_scope="none"'):
             self.assertIn(marker, dynamic)
         self.assertNotIn('owner="Lucien"', dynamic)
@@ -1127,7 +787,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             executor = LocalExecutor(storage, root / "settings.json", {provider: {
                 "base_url": "https://mock.test/v1", "model": "mock", "api_key": "test", "stream_enabled": False,
             }}, request=request)
-            coordinator = ReplyCoordinator(storage, AttachmentStore(root / "uploads"), EventHub(), None, executor,
+            coordinator = ReplyCoordinator(storage, AttachmentStore(root / "uploads"), EventHub(), executor,
                                            None, context_prompt=main.prepare_provider_prompt)
 
             async def submit(context):
@@ -1753,7 +1413,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             await executor.update_settings(provider, {"source_profile_id": first, "model": "two", "model_kind": "llm"})
             second = executor.saved[provider]["profiles"][-1]["id"]
             await executor.use_profile(provider, first)
-            model_input = ModelInput(None, (), None, None, "", "", "", ({"role": "assistant", "text": "previous"},), {"role": "user", "text": "hi"})
+            model_input = ModelInput(None, "", "", "", ({"role": "assistant", "text": "previous"},), {"role": "user", "text": "hi"})
             job = {"provider_id": provider, "model_input": model_input, "text": "hi", "history": [], "attachments": []}
             await executor.execute(job)
             await executor.update_settings(provider, {"profile_id": first, "protocol": "anthropic_compatible", "prefix_cache_enabled": True})
@@ -1819,7 +1479,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                 "anthropic_compatible": {"base_url": "https://gateway.test/v1", "api_key": "key", "model": "test"},
             }, request=request, space_continuity=SpaceContinuity(storage, None))
             model_input = ModelInput(
-                capsule={"text": "summary"}, memories=(), xinchao_session=None, xinchao_now=None,
+                capsule={"text": "summary"},
                 application_context="", quoted_context="", space_context="", history=(),
                 current_message={"id": 1, "role": "user", "text": "question"},
             )

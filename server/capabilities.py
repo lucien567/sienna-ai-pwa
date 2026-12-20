@@ -1,0 +1,367 @@
+"""Home capability metadata and the allowlisted, in-process chat tool entry points."""
+from __future__ import annotations
+
+import asyncio
+import json
+from dataclasses import asdict, dataclass
+from typing import Callable
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from server.native_memory_tools import CORE_INSTRUCTIONS, INSTRUCTIONS, OPERATIONS, call_memory_tool, tool_catalog
+
+CHAT_CHANNELS = ("codex", "openai_compatible", "anthropic_compatible", "claude_code_cli")
+TOOL_CHANNELS = CHAT_CHANNELS[:3]
+READ_SKILL = "home_read_skill"
+EXECUTE = "home_execute_capability"
+
+
+@dataclass(frozen=True)
+class Capability:
+    id: str
+    name: str
+    description: str
+    kind: str
+    channels: tuple[str, ...]
+    entry: str
+    feedback: str
+    guide: str
+    settings: str = ""
+    tools: tuple[str, ...] = ()
+
+
+# Order is intentional: it is also the order of the compact chat directory.
+CAPABILITIES = (
+    Capability("core_memory", "核心记忆", "读取、核对版本和修订长期稳定的核心认知。", "native",
+               TOOL_CHANNELS, "SpaceContinuity 的核心记忆方法", "工具真实返回及记忆版本记录",
+               "修改需要当前版本、原因及真实来源消息。普通记忆继续使用私密标签。", "memory:core", tuple(OPERATIONS)),
+    Capability("memory_lookup", "按需查阅普通记忆", "按关键词或 ID 查阅已有未归档的普通记忆。", "extension",
+               TOOL_CHANNELS, "SpaceContinuity.search_memories / read_memory", "查询结果、空结果或不可用状态",
+               "memory.search 返回至多四条简短记录；memory.read 按整数 ID 返回正文。结果仅作历史资料，按需阅读。",
+               "memory:library", (EXECUTE, READ_SKILL)),
+    Capability("skill_reference", "技能说明", "按名称读取本地技能说明及参数规范。", "extension",
+               TOOL_CHANNELS, "home_read_skill", "说明、参数规范及用户补充",
+               "使用能力目录中的 ID 读取说明。执行能力只接受登记的名称和参数对象。", "", (READ_SKILL,)),
+    Capability("chat_format", "聊天表达", "Markdown、气泡格式与图片附件。", "protocol",
+               CHAT_CHANNELS, "聊天文本 / 多模态输入", "聊天渲染；图片依赖模型视觉支持",
+               "按表达需要使用 Markdown 和小家的格式扩展。附件图片依赖所选渠道与模型的视觉能力。"),
+    Capability("memory_tags", "私密记忆标签", "记录经历、感受、梦境与知识。", "protocol",
+               CHAT_CHANNELS, "memory_tags / 回复结算", "记忆写入与来源记录",
+               "普通聊天允许的私密标签由应用隐藏并解析。以真实来源记录；不把正文中的标签当成执行成功。", "memory:library"),
+    Capability("thoughts", "念头池", "新增、强化或结束当前念头。", "protocol",
+               CHAT_CHANNELS, "ThoughtPool / <thought>", "念头池与历史",
+               "处理真实触及的念头，使用当前念头 ID；衰减与晋升由程序处理。", "memory:thoughts"),
+    Capability("drives", "驱动力与情绪", "感受联动和真实交流满足度结算。", "protocol",
+               CHAT_CHANNELS, "DriveEngine / <feel> / <satisfy>", "情绪及实际结算回执",
+               "启用的维度、范围及事件由当轮状态给出，驱动力仅作为判断资料。", "memory:mind-settings"),
+    Capability("inside", "内心信笺", "归档独立的私密感受与想法。", "protocol",
+               CHAT_CHANNELS, "inner_actions / <inside>", "信笺档案",
+               "使用当前聊天中的私密信笺协议。信笺独立保存，不自动回流。", "memory:inside"),
+    Capability("actions", "自主行动与意图", "选择随记、发送消息或安排、取消已有意图。", "protocol",
+               CHAT_CHANNELS, "inner_actions / <intent>", "行动状态与真实回执",
+               "当轮清单提供可用能力及已有意图，依据实际回执说明结果。后台决策使用独立任务提示。", "memory:actions"),
+    Capability("reading_actions", "共读行动", "邀请共读、引用真实来源；共读中可交流和批注。", "protocol",
+               CHAT_CHANNELS, "space_context / <home-actions> / 共读 JSON", "引用、邀请、批注及回复",
+               "引用或邀请使用当轮提供的来源和书籍 ID。共读自动评论具有独立 JSON 格式。", "reading"),
+    Capability("voice", "语音", "附加语音气泡或由用户播放回复。", "protocol",
+               CHAT_CHANNELS, "VoiceService / <home-actions>", "用户点击后实际合成与播放",
+               "仅在当轮语音协议可用时附语音气泡；合成由用户点击触发。", "settings:voice"),
+    Capability("breath", "Breath 自动召回", "按相关性自动召回已有长期记忆和历史证据。", "automatic",
+               CHAT_CHANNELS, "memory_recall / model_input", "注入记录及索引状态",
+               "程序按检索配置、预算与去重策略提供当轮背景。", "memory:recall-settings"),
+    Capability("summary", "会话摘要", "压缩历史并保留原始消息。", "automatic",
+               CHAT_CHANNELS, "context_projection", "摘要版本与上下文诊断",
+               "摘要模型使用隔离证据及独立提示词，按现有摘要设置处理。", "summary"),
+    Capability("organizer", "记忆整理", "后台或手动整理、补记与修订记忆。", "automatic",
+               CHAT_CHANNELS, "MemoryOrganizer", "整理运行记录与版本",
+               "隔离任务按真实互动和记忆整理规则生成结果，用户可手动运行。", "memory:organizer"),
+    Capability("dreams", "梦境生成", "按设置生成梦境及可选念头，并维护衰减。", "automatic",
+               CHAT_CHANNELS, "DreamService", "梦境记录、生成结果",
+               "独立任务按梦境配置运行；梦境是想象资料。", "memory:mind-settings"),
+    Capability("action_hooks", "后台自主判断", "按 Hook 和当前状态提供判断与行动机会。", "automatic",
+               CHAT_CHANNELS, "ActionService.tick", "决策、意图和实际行动回执",
+               "实时状态、静默、额度和后台开关由原执行器维护。", "memory:mind-settings"),
+    Capability("reading_auto", "共读自动评论", "阅读进度与批注事件触发独立检查。", "automatic",
+               CHAT_CHANNELS, "ReadingLibrary / reading_auto_comment", "跳过、评论或批注",
+               "只使用当前已读材料和真实共读事件；模型可选择安静。", "reading"),
+    Capability("conversation", "对话管理", "会话、重发、重新生成、流式状态与历史。", "user",
+               ("application",), "ReplyCoordinator / ChatStorage", "消息和回复状态",
+               "由用户操作会话与历史，保留实际回复及失败记录。"),
+    Capability("personalization", "个人指令", "编辑现有个性化偏好。", "user",
+               ("application",), "ChatStorage.get_custom_instructions", "保存后的个人指令",
+               "在个性化设置编辑，普通聊天沿用现有加载位置。", "settings:personalization"),
+    Capability("memory_transfer", "记忆档案与迁移", "管理、查看来源及历史，导入或导出已有记忆。", "user",
+               ("application",), "memory_transfer / ChatStorage", "导入预览、备份及实际记录",
+               "支持小家 JSON、OB ZIP 与 Serein SQLite，所有导入先预览。", "memory:transfer"),
+    Capability("reading_mcp", "共读 MCP", "本地授权客户端的七项书房工具。", "user",
+               ("reading_mcp",), "server.reading_mcp.create_app", "MCP 实际执行结果",
+               "需手机本地共读 MCP 地址及独立令牌；聊天模型使用自己的共读协议。", "reading",
+               ("bookshelf", "reading_progress", "table_of_contents", "read_text", "search_books", "read_annotations", "write_annotation")),
+    Capability("workroom", "开发工作间", "独立 Codex 项目会话、文件操作和受审批准的命令。", "user",
+               ("workroom_codex",), "workroom / workroom_tools", "项目范围内的执行结果及审批",
+               "仅工作间的工具开关与逐条批准可授予操作；聊天工具入口没有命令执行权限。", "",
+               ("workroom_file", "workroom_command")),
+    Capability("providers", "连接与模型", "模型配置、视觉能力、后台开关、用量与熔断。", "user",
+               ("application",), "LocalExecutor / model_calls", "真实模型请求状态及用量",
+               "使用现有连接及诊断设置，不在技能中保存凭据。", "settings:model"),
+)
+BY_ID = {item.id: item for item in CAPABILITIES}
+MODEL_KINDS = {"native", "extension", "protocol"}
+EDITABLE_SETTINGS_SKILLS = {"personalization", "summary", "organizer"}
+
+
+class StrictArguments(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class SearchMemory(StrictArguments):
+    query: str = Field(min_length=1, max_length=200)
+
+
+class ReadMemory(StrictArguments):
+    memory_id: int = Field(ge=1, le=2**63 - 1)
+
+
+@dataclass(frozen=True)
+class Operation:
+    id: str
+    description: str
+    arguments: type[StrictArguments]
+    handler: Callable
+
+
+def _memory_view(row: dict, limit: int) -> dict:
+    text = str(row.get("content") or "")
+    return {
+        "id": row["id"], "type": row.get("memory_type") or row.get("kind"),
+        "title": row.get("title"), "content": text[:limit], "truncated": len(text) > limit,
+        "occurred_at": row.get("occurred_at"), "source_message_id": row.get("source_message_id"),
+    }
+
+
+def _search_memory(continuity, query):
+    return [_memory_view(row, 1200) for row in continuity.search_memories(query, include_archived=False)]
+
+
+def _read_memory(continuity, memory_id):
+    row = continuity.read_memory(memory_id)
+    return _memory_view(row, 6000) if row and not row.get("archived") else None
+
+
+EXTENSIONS = (
+    Operation("memory.search", "按关键词查询未归档记忆，最多四项。", SearchMemory, _search_memory),
+    Operation("memory.read", "按 ID 阅读未归档记忆，正文最多 6000 字。", ReadMemory, _read_memory),
+)
+OPERATION_BY_ID = {op.id: op for op in EXTENSIONS}
+
+
+class ReadSkill(StrictArguments):
+    skill: str = Field(min_length=1, max_length=100)
+
+
+class ExecuteCapability(StrictArguments):
+    capability: str = Field(min_length=1, max_length=100)
+    arguments: dict[str, object]
+
+
+def _definition(name, description, arguments):
+    return {"name": name, "description": description, "inputSchema": arguments.model_json_schema()}
+
+
+def chat_tools(continuity):
+    # Core schemas and order are preserved byte-for-byte. Append only stable, generic entry points.
+    return [
+        *tool_catalog(continuity),
+        _definition(READ_SKILL, "读取本地能力的详细说明和参数规范；提供目录中的技能 ID。", ReadSkill),
+        _definition(EXECUTE, "执行已登记的本地扩展能力；参数按技能说明填写。", ExecuteCapability),
+    ]
+
+
+def compact_directory() -> str:
+    items = [f"{item.id}：{item.description}" for item in CAPABILITIES if item.kind in MODEL_KINDS]
+    return (
+        "小家能力目录（具体可用性以本轮应用规则和工具为准）。"
+        "可用 " + READ_SKILL + " 按 ID 查看详细说明；"
+        + EXECUTE + " 只执行说明中的登记操作。核心记忆原生工具正常返回记录或列表；失败或不可用会明确反馈。\n" + "\n".join(items)
+    )
+
+
+def tool_instructions() -> str:
+    # Ordinary eligible turns already carry MEMORY_WRITING_RULES with the tag protocol.
+    return CORE_INSTRUCTIONS + "\n\n" + compact_directory()
+
+
+def protocol_directory() -> str:
+    return "小家输出能力（使用以本轮应用规则为准）： " + "；".join(
+        item.name for item in CAPABILITIES if item.kind == "protocol"
+    )
+
+
+def _operation_public(operation):
+    return {"id": operation.id, "description": operation.description,
+            "parameters": operation.arguments.model_json_schema(), "entry": EXECUTE}
+
+
+def _skill_note(storage, skill_id):
+    storage.initialize()
+    with storage._database() as db:
+        row = db.execute("SELECT value FROM app_preferences WHERE key=?", ("skill_note:" + skill_id,)).fetchone()
+    return str(row["value"]) if row else ""
+
+
+def save_skill_note(storage, skill_id, note):
+    item = BY_ID.get(skill_id)
+    if item is None or item.kind not in MODEL_KINDS:
+        raise ValueError("该技能不可编辑")
+    if not isinstance(note, str) or len(note) > 4000:
+        raise ValueError("补充说明最多 4000 字")
+    storage.initialize()
+    with storage._database() as db:
+        db.execute("INSERT INTO app_preferences(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                   ("skill_note:" + skill_id, note))
+    return note
+
+
+def read_skill(storage, skill_id, *, model_only=False):
+    item = BY_ID.get(skill_id)
+    if item is None or (model_only and item.kind not in MODEL_KINDS):
+        raise CapabilityError("unavailable", "该技能在当前入口不可用")
+    editable = item.kind in MODEL_KINDS
+    detail = {
+        "id": item.id, "name": item.name, "description": item.description,
+        "guide": item.guide, "loading": {"native": "常驻核心规则 / 按需读取", "protocol": "当轮协议 / 按需读取",
+                    "extension": "按需读取"}.get(item.kind, "设置 / 独立任务"),
+        "builtin": True, "editable_note": editable,
+        "availability": "说明不改变本轮权限或实际可用状态。",
+        "user_note": _skill_note(storage, item.id) if editable else "",
+        "tools": item.tools, "operations": [_operation_public(op) for op in EXTENSIONS] if item.id == "memory_lookup" else [],
+    }
+    # Reuse the exact existing protocols rather than keeping a second copy of their instructions.
+    if item.id == "core_memory":
+        from server.space_context import SpaceContinuity
+        detail["guide"] = INSTRUCTIONS
+        detail["tool_definitions"] = tool_catalog(SpaceContinuity)
+    elif item.id in {"memory_lookup", "skill_reference"}:
+        from server.space_context import SpaceContinuity
+        detail["tool_definitions"] = [tool for tool in chat_tools(SpaceContinuity) if tool["name"] in item.tools]
+    elif item.id == "memory_tags":
+        from server.memory_tags import emit_instructions
+        detail["guide"] = emit_instructions(chat=True, include_moods=False)
+    elif item.id == "thoughts":
+        from server.thoughts import thought_instructions
+        detail["guide"] = thought_instructions(include_drives=False)
+    elif item.id == "inside":
+        from server.inner_actions import INSIDE_INSTRUCTIONS
+        detail["guide"] = INSIDE_INSTRUCTIONS
+    elif item.id == "actions":
+        from server.inner_actions import chat_action_rules
+        detail["guide"] = chat_action_rules(availability_required=True)
+    elif item.id == "chat_format":
+        from server.integrations import _CHAT_FORMAT_NOTE
+        detail["guide"] = _CHAT_FORMAT_NOTE + "\n" + item.guide
+    elif item.id == "drives":
+        from server.drives import DriveEngine
+        detail["guide"] = DriveEngine(storage).instructions(chat=True)
+    elif item.id == "summary":
+        from server.summary_settings import DEFAULT_SUMMARY_RULES
+        detail["guide"] = DEFAULT_SUMMARY_RULES
+        current = storage.get_summary_settings()["base_rules"]
+        detail["configured_instructions"] = current if current != DEFAULT_SUMMARY_RULES else ""
+    elif item.id == "organizer":
+        from server.memory_organizer import DEFAULT_ORGANIZER_RULES, organizer_settings
+        detail["guide"] = DEFAULT_ORGANIZER_RULES
+        current = organizer_settings(storage)["rules"]
+        detail["configured_instructions"] = current if current != DEFAULT_ORGANIZER_RULES else ""
+    elif item.id == "personalization":
+        detail["configured_instructions"] = storage.get_custom_instructions()
+    elif item.id == "voice":
+        from server.voice import VOICE_INSTRUCTIONS
+        detail["guide"] = VOICE_INSTRUCTIONS
+    elif item.id == "reading_actions":
+        from server.space_context import SPACE_ACTION_RULES
+        detail["guide"] = SPACE_ACTION_RULES + "\n" + item.guide
+    return detail
+
+
+class CapabilityError(ValueError):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+
+    def response(self):
+        return json.dumps({"status": self.status, "message": str(self)}, ensure_ascii=False)
+
+
+def tool_error(error):
+    if isinstance(error, CapabilityError):
+        return error.response()
+    if isinstance(error, (ValueError, TypeError)):
+        return CapabilityError("failed", "工具参数无效或指定记录不可用").response()
+    return CapabilityError("failed", "工具执行失败").response()
+
+
+async def call_chat_tool(continuity, name, arguments, current_message_id=None):
+    if continuity is None:
+        raise CapabilityError("unavailable", "本轮工具不可用")
+    if name in OPERATIONS:
+        return await call_memory_tool(continuity, name, arguments, current_message_id)
+    try:
+        if name == READ_SKILL:
+            request = ReadSkill.model_validate(arguments)
+            result = await asyncio.to_thread(read_skill, continuity.storage, request.skill, model_only=True)
+        elif name == EXECUTE:
+            request = ExecuteCapability.model_validate(arguments)
+            operation = OPERATION_BY_ID.get(request.capability)
+            if operation is None:
+                raise CapabilityError("unavailable", "该扩展能力未登记或不可用")
+            params = operation.arguments.model_validate(request.arguments)
+            result = await asyncio.to_thread(operation.handler, continuity, **params.model_dump())
+        else:
+            raise CapabilityError("unavailable", "本轮工具不可用")
+    except ValidationError:
+        raise CapabilityError("failed", "参数不符合本地技能说明中的 Schema") from None
+    if result is None:
+        raise CapabilityError("unavailable", "指定记录不存在或已归档")
+    return json.dumps({"status": "succeeded", "result": result}, ensure_ascii=False)
+
+
+def reading_mcp_tools():
+    # External MCP tools are documented here with their existing interface;
+    # the MCP service remains responsible for execution and authentication.
+    book = {"type": "string"}
+    offset = {"type": "integer", "minimum": 0}
+    specs = (
+        ("bookshelf", "列出书架与进度。", {}, []),
+        ("reading_progress", "查询阅读位置和长度。", {"book_id": book}, ["book_id"]),
+        ("table_of_contents", "读取目录和字符偏移。", {"book_id": book}, ["book_id"]),
+        ("read_text", "从字符偏移读取正文，每次最多 4000 字。", {
+            "book_id": book, "start": offset, "length": {"type": "integer", "minimum": 1, "maximum": 4000, "default": 2000},
+        }, ["book_id", "start"]),
+        ("search_books", "跨书搜索已读资料。", {"query": {"type": "string"}}, ["query"]),
+        ("read_annotations", "读取批注及回复。", {"book_id": book}, ["book_id"]),
+        ("write_annotation", "按准确原文及偏移保存批注。", {
+            "book_id": book, "start": offset, "end": offset, "quote": {"type": "string"},
+            "note": {"type": "string"}, "color": {"type": "string", "default": "blue"},
+        }, ["book_id", "start", "end", "quote", "note"]),
+    )
+    return [{"scope": "reading_mcp", "channels": ("reading_mcp",), "name": name,
+             "description": description, "inputSchema": {"type": "object", "properties": properties, "required": required}}
+            for name, description, properties, required in specs]
+
+
+def center_catalog(continuity, states):
+    tools = [{"scope": "chat", "channels": TOOL_CHANNELS, **tool} for tool in chat_tools(continuity)]
+    # Workroom tools are documented from their actual definitions; never included in chat_tools.
+    from server.workroom_tools import TOOLS as WORKROOM_TOOLS
+    tools.extend({"scope": "extension", "channels": TOOL_CHANNELS, "name": op.id,
+                  "description": op.description, "inputSchema": op.arguments.model_json_schema()} for op in EXTENSIONS)
+    tools.extend({"scope": "workroom", "channels": ("workroom_codex",), **tool} for tool in WORKROOM_TOOLS)
+    tools.extend(reading_mcp_tools())
+    return {
+        "capabilities": [{**asdict(item), "status": states.get(item.id, "available"),
+                          "skill": item.id} for item in CAPABILITIES],
+        "tools": tools,
+        "skills": [{"id": item.id, "name": item.name, "description": item.description,
+                    "editable_note": item.kind in MODEL_KINDS,
+                    "editable_existing": item.id in EDITABLE_SETTINGS_SKILLS} for item in CAPABILITIES],
+    }

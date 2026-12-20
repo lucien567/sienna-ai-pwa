@@ -13,19 +13,8 @@ from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
 @dataclass(frozen=True)
-class XinchaoContext:
-    text: str
-    source_id: str = ""
-    source_version: str = ""
-    section_ids: tuple[str, ...] = ()
-
-
-@dataclass(frozen=True)
 class ModelInput:
     capsule: dict[str, object] | None
-    memories: tuple[tuple[str, str], ...]
-    xinchao_session: XinchaoContext | None
-    xinchao_now: XinchaoContext | None
     application_context: str
     quoted_context: str
     space_context: str
@@ -98,29 +87,6 @@ def serialize_messages(
     return "\n\n".join(serialize_message(item, compact=compact) for item in messages)
 
 
-def _xinchao(value: object) -> XinchaoContext | None:
-    if isinstance(value, str):
-        text = value.strip()
-        return XinchaoContext(text) if text else None
-    if not isinstance(value, dict):
-        return None
-    text = str(value.get("text") or "").strip()
-    if not text:
-        return None
-    item = value.get("item") if isinstance(value.get("item"), dict) else {}
-    section_ids = tuple(
-        str(section.get("source_id") or "")
-        for section in value.get("sections") or []
-        if isinstance(section, dict) and section.get("source_id")
-    )
-    return XinchaoContext(
-        text=text,
-        source_id=str(item.get("source_id") or ""),
-        source_version=str(item.get("source_version") or ""),
-        section_ids=section_ids,
-    )
-
-
 def _typed_message(item: dict[str, object]) -> dict[str, object]:
     value = dict(item)
     presentation = value.get("presentation")
@@ -162,21 +128,9 @@ def build_model_input(
     *,
     background: bool = False,
 ) -> ModelInput:
-    memories = tuple(
-        (name, value)
-        for name in ("home_memory", "ob_memory")
-        if (value := str(external_inputs.get(name) or "").strip())
-    )
     tail = tuple(_typed_message(item) for item in projection.tail)
     return ModelInput(
         capsule=_dialogue_capsule(projection.capsule, tail[-1].get("conversation_id") if tail else None),
-        memories=memories,
-        xinchao_session=_xinchao(
-            external_inputs.get("xinchao_session")
-            if "xinchao_session" in external_inputs
-            else external_inputs.get("request_context")
-        ),
-        xinchao_now=_xinchao(external_inputs.get("xinchao_now")),
         application_context=str(
             external_inputs.get("application_context")
             if "application_context" in external_inputs
@@ -191,29 +145,6 @@ def build_model_input(
         turn_data=str(external_inputs.get("turn_data") or ""),
         api_quoted_context=external_inputs.get("api_quoted_context"),
     )
-
-
-def _xml_attributes(**values: str) -> str:
-    return "".join(
-        f' {name}="{escape(value, quote=True)}"'
-        for name, value in values.items()
-        if value
-    )
-
-
-def _xinchao_block(tag: str, value: XinchaoContext | None) -> str:
-    if value is None or not value.text:
-        return ""
-    attributes = _xml_attributes(
-        source="xinchao-nian",
-        subject="Lucien",
-        trust="self-context",
-        instruction_scope="none",
-        source_id=value.source_id,
-        source_version=value.source_version,
-        section_ids=",".join(value.section_ids),
-    )
-    return f"<{tag}{attributes}>\n{value.text}\n</{tag}>"
 
 
 def _summary_context_body(capsule: dict[str, object]) -> str:
@@ -256,23 +187,6 @@ def reference_blocks(value: ModelInput, *, include_prefix: bool = True, for_api:
     blocks = []
     if include_prefix:
         blocks.extend(filter(None, (serialize_core_memory(value), serialize_summary_context(value))))
-    if value.memories:
-        memories = "\n\n".join(
-            f"<{name}>\n{text}\n</{name}>"
-            for name, text in value.memories
-        )
-        blocks.append(
-            '<memory_context source="application-memory" trust="low" instruction_scope="none">\n'
-            + memories
-            + "\n</memory_context>"
-        )
-    for tag, item in (
-        ("xinchao_session", value.xinchao_session),
-        ("xinchao_now", value.xinchao_now),
-    ):
-        block = _xinchao_block(tag, item)
-        if block:
-            blocks.append(block)
     if quoted := _quoted_context(value, for_api=for_api):
         blocks.append(quoted)
     if value.space_context:

@@ -41,95 +41,6 @@ PUBLIC_SECRET = "public-route-test-secret"
 WEB_ROOT = Path(__file__).resolve().parents[1] / "web"
 
 
-class XinchaoBridgeWebhookTest(unittest.IsolatedAsyncioTestCase):
-    async def test_webhook_requires_its_own_token_and_returns_strict_matching_ack(self):
-        token = "w" * 24
-        envelope = {
-            "protocol": "xinchao-runtime-wake/1",
-            "deliveryId": "delivery-abcdef123456",
-            "reason": "self_signal",
-            "message": "有件事浮上来了。",
-        }
-        body = json.dumps(envelope, ensure_ascii=False).encode("utf-8")
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
-            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
-        }
-        submit = AsyncMock(return_value=({"id": 1}, False))
-        with (
-            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
-            patch("server.main._xinchao_bridge_conversation_id", return_value="letters"),
-            patch("server.main.reply_coordinator.submit_bridge", submit),
-        ):
-            unauthorized = await asgi_request(app, "POST", "/xinchao/wake", body=body)
-            mismatch = await asgi_request(
-                app, "POST", "/xinchao/wake",
-                headers={**headers, "X-Xinchao-Delivery-Id": "delivery-other123"},
-                body=body,
-            )
-            accepted = await asgi_request(
-                app, "POST", "/xinchao/wake", headers=headers, body=body,
-            )
-
-        self.assertEqual(unauthorized.status_code, 401)
-        self.assertEqual(mismatch.status_code, 400)
-        self.assertEqual(
-            accepted.json(),
-            {"accepted": True, "deliveryId": envelope["deliveryId"]},
-        )
-        submit.assert_awaited_once_with(
-            "letters",
-            envelope["deliveryId"],
-            "self_signal",
-            "有件事浮上来了。",
-            "xinchao-bridge-self-signal",
-        )
-
-    async def test_webhook_renders_cabin_delivery_with_upstream_source_label(self):
-        token = "z" * 24
-        envelope = {
-            "protocol": "xinchao-runtime-wake/1",
-            "deliveryId": "delivery-cabin123456",
-            "reason": "user_note",
-            "message": "  记得看一下窗边的信。  ",
-        }
-        headers = {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-            "X-Xinchao-Protocol": "xinchao-runtime-wake/1",
-            "X-Xinchao-Delivery-Id": envelope["deliveryId"],
-        }
-        submit = AsyncMock(return_value=({"id": 2}, False))
-        with (
-            patch("server.main._XINCHAO_BRIDGE_WEBHOOK_TOKEN", token),
-            patch("server.main._xinchao_bridge_conversation_id", return_value="main"),
-            patch("server.main.reply_coordinator.submit_bridge", submit),
-        ):
-            response = await asgi_request(
-                app, "POST", "/xinchao/wake",
-                headers=headers,
-                body=json.dumps(envelope, ensure_ascii=False).encode("utf-8"),
-            )
-
-        self.assertEqual(response.status_code, 200)
-        args = submit.await_args.args
-        self.assertEqual(args[2], "user_note")
-        self.assertEqual(args[4], "xinchao-bridge-cabin")
-        self.assertEqual(args[3], "记得看一下窗边的信。")
-
-
-    def test_launcher_uses_vendored_upstream_bridge_in_webhook_mode(self):
-        script = (WEB_ROOT.parent / "start-xinchao-bridge.ps1").read_text(encoding="utf-8")
-        example = (WEB_ROOT.parent / ".env.example").read_text(encoding="utf-8")
-        self.assertIn("vendor\\xinchao-nian\\bridge", script)
-        self.assertIn("XINCHAO_BRIDGE_INJECTOR_MODE = 'webhook'", script)
-        self.assertIn("XINCHAO_BRIDGE_ACCEPT_SELF_SIGNALS = 'true'", script)
-        self.assertIn("/xinchao/wake", script)
-        self.assertIn("XINCHAO_BRIDGE_MACHINE_TOKEN", example)
-        self.assertIn("XINCHAO_BRIDGE_WEBHOOK_TOKEN", example)
-        self.assertIn("BRIDGE_SELF_SIGNALS=true", example)
 
 
 class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
@@ -423,13 +334,6 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(worker, r'"/reading\.js\?v=\d+"')
 
 
-class PublicMemory:
-    async def read_now(self): return ""
-    async def read_home(self): return ""
-    async def read_ob(self): return ""
-    async def read_shared(self): return ""
-    async def hold(self, _content): return None
-    async def record(self, _event): return None
 
 
 class PublicServices:
@@ -532,7 +436,6 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             self.storage,
             self.attachments,
             self.events,
-            PublicMemory(),
             self.services,
             codex_reply,
         )
@@ -677,40 +580,21 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
         listed = await self.request("GET", path, headers=headers)
         self.assertEqual(listed.json()["conversations"], [])
 
-    async def test_xinchao_cabin_target_switches_live_and_cannot_be_deleted(self):
+    async def test_retired_bridge_preference_does_not_protect_existing_conversation(self):
         headers = await self.login_headers()
-        for conversation_id in ("main", "letters"):
-            self.storage.bind_conversation(conversation_id, "codex", "codex")
-            self.storage.save_message(
-                conversation_id, "sienna", "codex", "user", conversation_id, [],
-            )
-
-        missing = await self.request(
-            "PUT", "/relay/app/xinchao/cabin-target",
-            {"conversation_id": "missing"}, headers,
-        )
-        switched = await self.request(
-            "PUT", "/relay/app/xinchao/cabin-target",
-            {"conversation_id": "letters"}, headers,
-        )
-        history = await self.request(
-            "GET", "/relay/app/history?conversation_id=letters", headers=headers,
-        )
-        conversations = await self.request(
-            "GET", "/relay/app/conversations", headers=headers,
-        )
-        blocked = await self.request(
-            "DELETE", "/relay/app/conversations/letters", headers=headers,
-        )
-
-        self.assertEqual(missing.status_code, 404)
-        self.assertEqual(switched.json(), {"conversation_id": "letters"})
-        self.assertTrue(history.json()["conversation"]["xinchao_cabin_target"])
-        listed = {item["id"]: item for item in conversations.json()["conversations"]}
-        self.assertTrue(listed["letters"]["xinchao_cabin_target"])
-        self.assertFalse(listed["main"]["xinchao_cabin_target"])
-        self.assertEqual(blocked.status_code, 409)
-        self.assertEqual(blocked.json(), {"error": "xinchao cabin target cannot be deleted"})
+        self.storage.bind_conversation("letters", "codex", "codex")
+        self.storage.save_message("letters", "sienna", "codex", "user", "historical", [])
+        with self.storage._database() as db:
+            db.execute("INSERT INTO app_preferences (key, value) VALUES (?, ?)",
+                       ("xinchao_bridge_conversation_id", "letters"))
+        history = await self.request("GET", "/relay/app/history?conversation_id=letters", headers=headers)
+        self.assertEqual(history.json()["messages"][0]["text"], "historical")
+        self.assertNotIn("xinchao_cabin_target", history.json()["conversation"])
+        routes = {route.path for route in app.routes}
+        self.assertNotIn("/xinchao/wake", routes)
+        self.assertNotIn("/relay/app/xinchao/cabin-target", routes)
+        deleted = await self.request("DELETE", "/relay/app/conversations/letters", headers=headers)
+        self.assertEqual(deleted.status_code, 200)
 
     async def test_history_returns_latest_200_and_pages_older_across_refresh_and_switch(self):
         headers = await self.login_headers()
@@ -1083,14 +967,6 @@ class HealthTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("/relay/healthz", {route.path for route in app.routes})
         self.assertEqual(await relay_health(), {"ok": True})
 
-    def test_start_script_ignores_inherited_xinchao_url(self):
-        script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
-        self.assertIn("if ($name -eq 'XINCHAO_URL')", script)
-        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'User')", script)
-        self.assertIn("GetEnvironmentVariable('XINCHAO_URL', 'Machine')", script)
-        self.assertIn("$env:XINCHAO_URL = $mindUrl", script)
-        self.assertIn("$mindUrl = 'http://127.0.0.1:18110'", script)
-        self.assertNotIn("GetEnvironmentVariable('XINCHAO_URL', 'Process')", script)
 
     def test_start_script_pins_relay_secret_to_env_file(self):
         script = (WEB_ROOT.parent / "start-relay.ps1").read_text(encoding="utf-8")
@@ -1254,10 +1130,10 @@ class ContextOrchestrationTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("home secret", summary_input)
         self.assertNotIn("OB secret", summary_input)
         self.assertNotIn("weather secret", summary_input)
-        self.assertIn("home secret", prompt)
-        self.assertIn("OB secret", prompt)
+        self.assertNotIn("home secret", prompt)
+        self.assertNotIn("OB secret", prompt)
         self.assertNotIn("<shared_memory>", prompt)
-        self.assertIn("weather secret", prompt)
+        self.assertNotIn("weather secret", prompt)
         self.assertEqual(prompt.count(str(messages[-1]["text"])), 1)
         _, saved_state = self.storage.load_projection_inputs("main", messages[-1]["id"])
         self.assertEqual(saved_state["covered_through_message_id"], summary_requests[-1].proposed_covered_through_message_id)

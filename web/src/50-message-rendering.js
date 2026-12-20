@@ -250,7 +250,7 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
   const count = Number(preview.later_message_count || 0);
   const confirmed = window.confirm(
     `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
-    "只截断当前会话；Ombre Brain、心潮等长期记忆不会自动删除。是否继续？",
+    "只截断当前会话；长期记忆不会自动删除。是否继续？",
   );
   if (!confirmed) return false;
 

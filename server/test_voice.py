@@ -16,7 +16,7 @@ from server.replies import ReplyCoordinator, public_message
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
 from server.test_auth import asgi_request
-from server.test_replies import FakeExecutor, FakeMemory
+from server.test_replies import FakeExecutor
 from server.tts_providers import Speech, TTSError, _cosyvoice, _http_speech
 from server.voice import VOICE_INSTRUCTIONS, VoiceService, voice_router
 
@@ -202,9 +202,8 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
         async def codex_reply(conversation, message, external, attachments=()):
             calls.append(external)
             return {"text": '我在。<home-actions>[{"type":"voice","text":"过来坐一会儿。"}]</home-actions>'}
-        memory = FakeMemory()
         coordinator = ReplyCoordinator(self.storage, AttachmentStore(Path(self.temp.name) / "uploads", 1024), EventHub(),
-            memory, FakeExecutor(), codex_reply, present_reply=self.space.present_reply, voice_service=self.service)
+            FakeExecutor(), codex_reply, present_reply=self.space.present_reply, voice_service=self.service)
         await coordinator.submit("main", "sienna", "codex", "codex", "你好", [])
         await asyncio.wait_for(coordinator.wait_idle("main"), 3)
         self.assertIn("Optional extra voice actions", calls[0]["application_context"])
@@ -212,7 +211,7 @@ class VoiceTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(rows[-1]["text"], "我在。\n\n过来坐一会儿。")
         self.assertEqual(public_message(rows[-1])["text"], "我在。")
-        self.assertEqual(memory.interactions[-1]["assistant_text"], rows[-1]["text"])
+        self.assertEqual(rows[-1]["reply_status"], "succeeded")
         self.assertEqual(self.service.settings()["used_today"], 0)
 
     async def test_voice_endpoints_require_auth_and_support_byte_ranges(self):

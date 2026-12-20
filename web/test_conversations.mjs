@@ -61,7 +61,6 @@ function fixture(responses) {
     auth: () => ({}),
     conversationId: "one",
     conversationBound: true,
-    cabinTargetButton: node("button"),
     conversationList: scroll,
     conversationDialog: {}, settingsDrawer: {}, conversationsButton: {}, chatSettingsButton: {},
     setRoute() {},
@@ -119,22 +118,12 @@ test("an older refresh cannot replace a newer conversation list", async () => {
   assert.equal(ui.list.children[0].children[0].children[0].textContent, "Newer");
 });
 
-test("cabin target button changes state only after the server confirms", async () => {
-  const ui = fixture([]);
-  let finish;
-  ui.context.fetch = async (_url, options) => {
-    assert.equal(options.method, "PUT");
-    assert.equal(JSON.parse(options.body).conversation_id, "one");
-    return await new Promise(resolve => { finish = resolve; });
-  };
-
-  const switching = ui.context.selectCurrentConversationForCabin();
-  assert.equal(ui.context.cabinTargetButton.attributes["aria-pressed"], undefined);
-  finish({ ok: true, json: async () => ({ conversation_id: "one" }) });
-  await switching;
-
-  assert.equal(ui.context.cabinTargetButton.attributes["aria-pressed"], "true");
-  assert.equal(ui.context.cabinTargetButton.disabled, false);
+test("historical cabin target flag no longer disables conversation deletion", async () => {
+  const ui = fixture([[{ ...item("Letters"), xinchao_cabin_target: true }]]);
+  await ui.context.openConversations();
+  const actions = ui.list.children[0].children[1].children[1].children;
+  const remove = actions.find(action => action.textContent === "删除对话");
+  assert.equal(remove.disabled, false);
 });
 
 test("the archive section follows active conversations and is collapsed by default", () => {

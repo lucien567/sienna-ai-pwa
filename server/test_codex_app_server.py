@@ -14,6 +14,7 @@ from server.codex_app_server import (
 )
 
 from server.native_memory_tools import call_memory_tool, tool_catalog
+from server.capabilities import EXECUTE, READ_SKILL, call_chat_tool, chat_tools
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
 
@@ -209,6 +210,37 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(storage.history("reading-other", 0, 10), [])
             self.assertEqual(events[-1].kind, "completed")
 
+    async def test_capability_tool_results_distinguish_failed_and_unavailable(self):
+        with TemporaryDirectory() as directory:
+            continuity = SpaceContinuity(ChatStorage(Path(directory) / "home.db"), None)
+            messages = _happy_messages()
+            requests = (
+                (READ_SKILL, {"skill": "memory_lookup"}, "turn_1"),
+                (EXECUTE, {"capability": "memory.read", "arguments": {"memory_id": "wrong"}}, "turn_1"),
+                (EXECUTE, {"capability": "shell", "arguments": {}}, "turn_1"),
+                (READ_SKILL, {"skill": "memory_lookup"}, "other_turn"),
+            )
+            for index, (name, arguments, turn) in enumerate(requests, start=10):
+                messages.insert(index - 7, {
+                    "id": index, "method": "item/tool/call",
+                    "params": {"threadId": "thr_1", "turnId": turn, "tool": name, "arguments": arguments},
+                })
+            process = _FakeProcess(messages)
+            async def spawn(*_args, **_kwargs):
+                return process
+            async def call(name, arguments):
+                return await call_chat_tool(continuity, name, arguments)
+            events = [event async for event in stream_codex_app_server(
+                ["codex", "app-server", "--stdio"], env={}, cwd="workspace", model="",
+                prompt="test", image_paths=[], reasoning_summary="auto", spawn=spawn,
+                dynamic_tools=chat_tools(continuity), call_dynamic_tool=call,
+            )]
+            results = [item["result"] for item in process.stdin.messages if "result" in item]
+            self.assertEqual([result["success"] for result in results], [True, False, False, False])
+            self.assertEqual([json.loads(result["contentItems"][0]["text"])["status"] for result in results],
+                             ["succeeded", "failed", "unavailable", "unavailable"])
+            self.assertEqual(events[-1].kind, "completed")
+
     async def test_streams_text_reasoning_usage_and_sends_safe_params(self):
         process = _FakeProcess(_happy_messages())
 
@@ -270,41 +302,6 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
         )
         self.assertTrue(process.stdin.closed)
 
-    async def test_board_post_approval_denied_diagnostic_omits_private_arguments(self):
-        messages = _happy_messages()
-        messages[3:3] = [
-            {
-                "method": "item/started",
-                "params": {"item": {
-                    "type": "mcpToolCall", "server": "xinchao", "tool": "board_post",
-                    "arguments": {"text": "PRIVATE DRAFT"},
-                }},
-            },
-            {
-                "method": "item/completed",
-                "params": {"item": {
-                    "type": "mcpToolCall", "server": "xinchao", "tool": "board_post",
-                    "arguments": {"text": "PRIVATE DRAFT"},
-                    "status": "failed",
-                    "error": {"message": "MCP tool call requires approval, but approval policy is never"},
-                }},
-            },
-        ]
-        process = _FakeProcess(messages)
-
-        async def spawn(*_args, **_kwargs):
-            return process
-
-        events = [
-            event async for event in stream_codex_app_server(
-                ["codex", "app-server"], env={}, cwd="workspace",
-                model="model", prompt="prompt", image_paths=[],
-                reasoning_summary="auto", spawn=spawn,
-            )
-        ]
-        diagnostics = [e.text for e in events if e.kind == "mcp_board_post"]
-        self.assertEqual(diagnostics, ["started", "approval_denied"])
-        self.assertNotIn("PRIVATE DRAFT", repr(diagnostics))
 
     async def test_completed_snapshot_only_yields_missing_suffix(self):
         process = _FakeProcess(_happy_messages("你好，宝宝。尾巴"))

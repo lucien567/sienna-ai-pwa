@@ -22,7 +22,7 @@ from server import history_search
 
 from server.reading import _search_terms, _term_score
 from server.reply_headers import dialogue_text
-from server.xinchao_bridge import is_user_originated_sender
+from server.message_sources import is_user_originated_sender
 
 
 _LOG = logging.getLogger("uvicorn.error.space_context")
@@ -241,11 +241,11 @@ class SpaceContinuity:
         """读取长期记忆最近 20 个历史版本和修改来源。"""
         return self.storage.memory_history(self._memory_id(memory_id))
 
-    def search_memories(self, query: str) -> list[dict]:
+    def search_memories(self, query: str, *, include_archived: bool = True) -> list[dict]:
         """按关键词搜索小家长期记忆，返回最近更新的至多四条记录。"""
         if not isinstance(query, str) or not 1 <= len(query.strip()) <= 200:
             raise ValueError("搜索词须包含 1 到 200 个字符")
-        return self.storage.search_memories(query.strip(), 4)
+        return self.storage.search_memories(query.strip(), 4, include_archived=include_archived)
 
     def update_memory(self, memory_id: int, content: str) -> dict | None:
         """按用户要求更正指定 ID 的长期记忆。记录不存在时返回空值。"""

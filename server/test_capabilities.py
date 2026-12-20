@@ -1,0 +1,205 @@
+import copy
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+from server.capabilities import (
+    BY_ID, EXECUTE, READ_SKILL, CapabilityError, call_chat_tool,
+    center_catalog, chat_tools, compact_directory, read_skill, save_skill_note,
+)
+from server.codex_chat import _codex_events, build_codex_command
+from server.integrations import LocalExecutor
+from server.model_input import ModelInput
+from server.memory_tags import MEMORY_WRITING_RULES
+from server.native_memory_tools import tool_catalog
+from server.space_context import SpaceContinuity
+from server.storage import ChatStorage
+
+
+class CapabilityTests(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.storage = ChatStorage(self.root / "test.db")
+        self.continuity = SpaceContinuity(self.storage, None)
+
+    def test_registry_reuses_native_definitions_and_keeps_external_tools_scoped(self):
+        tools = chat_tools(self.continuity)
+        self.assertEqual(tools[:3], tool_catalog(self.continuity))
+        self.assertEqual([tool["name"] for tool in tools[3:]], [READ_SKILL, EXECUTE])
+        self.assertEqual(chat_tools(self.continuity), tools)
+        self.assertNotIn("workroom_command", compact_directory())
+        self.assertNotIn("reading_mcp", compact_directory())
+        catalog = center_catalog(self.continuity, {"voice": "disabled"})
+        self.assertEqual(next(c for c in catalog["capabilities"] if c["id"] == "voice")["status"], "disabled")
+        self.assertEqual({item["id"] for item in catalog["skills"]}, set(BY_ID))
+        self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "reading_mcp"]), 7)
+        self.assertEqual(len([item for item in catalog["tools"] if item["scope"] == "workroom"]), 2)
+
+    async def test_permission_validation_and_editable_notes(self):
+        original = self.continuity.create_memory("灯塔依然明亮")
+        archived = self.continuity.create_memory("灯塔的归档记录")
+        self.storage.set_memory_management(archived["id"], archived=True)
+        prefix = compact_directory()
+        save_skill_note(self.storage, "memory_lookup", "仅按需查看测试记录")
+        self.assertEqual(compact_directory(), prefix)
+        skill = json.loads(await call_chat_tool(self.continuity, READ_SKILL, {"skill": "memory_lookup"}))
+        self.assertEqual(skill["status"], "succeeded")
+        self.assertEqual(skill["result"]["user_note"], "仅按需查看测试记录")
+        self.assertEqual([op["id"] for op in skill["result"]["operations"]], ["memory.search", "memory.read"])
+        result = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
+            "capability": "memory.search", "arguments": {"query": "灯塔"},
+        }))
+        self.assertEqual([item["id"] for item in result["result"]], [original["id"]])
+        for args, status in (
+            ({"capability": "shell", "arguments": {"command": "echo bad"}}, "unavailable"),
+            ({"capability": "memory.read", "arguments": {"memory_id": True}}, "failed"),
+            ({"capability": "memory.read", "arguments": {"memory_id": archived["id"]}}, "unavailable"),
+            ({"capability": "memory.read", "arguments": {"memory_id": original["id"], "extra": 1}}, "failed"),
+        ):
+            with self.assertRaises(CapabilityError) as caught:
+                await call_chat_tool(self.continuity, EXECUTE, args)
+            self.assertEqual(caught.exception.status, status)
+        with self.assertRaises(CapabilityError):
+            await call_chat_tool(self.continuity, READ_SKILL, {"skill": "workroom"})
+        with self.assertRaises(CapabilityError):
+            await call_chat_tool(None, READ_SKILL, {"skill": "memory_lookup"})
+        with self.assertRaises(ValueError):
+            save_skill_note(self.storage, "workroom", "not permitted")
+        # Reopen the database and verify the editable part is persisted separately.
+        self.assertEqual(read_skill(ChatStorage(self.storage.path), "memory_lookup")["user_note"], "仅按需查看测试记录")
+
+    async def test_api_requests_keep_tools_prefix_and_results_in_the_current_loop(self):
+        self.continuity.create_memory("灯塔")
+        for provider in ("anthropic_compatible", "openai_compatible"):
+            with self.subTest(provider=provider):
+                anthropic = provider == "anthropic_compatible"
+                requests = []
+
+                async def request(_url, *, body, **_kwargs):
+                    requests.append(copy.deepcopy(body))
+                    index = len(requests)
+                    if index in (1, 2, 3):
+                        name, arguments = [
+                            (READ_SKILL, {"skill": "memory_lookup"}),
+                            (EXECUTE, {"capability": "memory.read", "arguments": {"memory_id": "wrong"}}),
+                            (EXECUTE, {"capability": "memory.search", "arguments": {"query": "灯塔"}}),
+                        ][index - 1]
+                        if anthropic:
+                            return {"content": [{"type": "tool_use", "id": str(index), "name": name, "input": arguments}],
+                                    "stop_reason": "end_turn"}
+                        return {"choices": [{"message": {"tool_calls": [{
+                            "id": str(index), "type": "function",
+                            "function": {"name": name, "arguments": json.dumps(arguments)},
+                        }]}}]}
+                    return ({"content": [{"type": "text", "text": "完成"}]} if anthropic else
+                            {"choices": [{"message": {"content": "完成"}}]})
+
+                executor = LocalExecutor(self.storage, self.root / (provider + ".json"), {provider: {
+                    "base_url": "https://mock.test/v1", "api_key": "mock", "model": "mock", "stream_enabled": False,
+                }}, request=request, space_continuity=self.continuity)
+                fingerprints = []
+                def job(dynamic):
+                    return {"provider_id": provider, "_projection_observer": fingerprints.append,
+                            "model_input": ModelInput(capsule={"text": "stable summary"}, application_context="stable rule " + MEMORY_WRITING_RULES,
+                                quoted_context="", space_context="", history=({"id": 1, "role": "assistant", "text": "stable history"},),
+                                current_message={"id": 2, "role": "user", "text": "hello"}, turn_data=dynamic)}
+                save_skill_note(self.storage, "memory_lookup", "DETAIL_ONLY_SENTINEL")
+                self.assertEqual((await executor.execute(job("time A")))["text"], "完成")
+                save_skill_note(self.storage, "memory_lookup", "NEW_NOTE_SENTINEL")
+                self.assertEqual((await executor.execute(job("time B")))["text"], "完成")
+                initial, skill_result, failed_result, search_result, next_turn = requests
+                self.assertEqual(initial["tools"], next_turn["tools"])
+                system = initial["system"] if anthropic else initial["messages"][0]["content"]
+                self.assertEqual(system.count(MEMORY_WRITING_RULES), 1)
+                self.assertEqual([tool["name"] if anthropic else tool["function"]["name"] for tool in initial["tools"]],
+                                 [tool["name"] for tool in chat_tools(self.continuity)])
+                self.assertNotIn("DETAIL_ONLY_SENTINEL", json.dumps(initial))
+                self.assertIn("DETAIL_ONLY_SENTINEL", json.dumps(skill_result))
+                self.assertNotIn("DETAIL_ONLY_SENTINEL", json.dumps(next_turn))
+                self.assertNotIn("NEW_NOTE_SENTINEL", json.dumps(next_turn))
+                result = failed_result["messages"][-1]["content"]
+                if anthropic:
+                    self.assertTrue(result[0]["is_error"])
+                    result = result[0]["content"]
+                self.assertEqual(json.loads(result)["status"], "failed")
+                self.assertIn("succeeded", json.dumps(search_result))
+                keys = ("instructions", "tools", "summary", "history")
+                for key in keys:
+                    self.assertEqual(fingerprints[0]["context_fingerprints"][key], fingerprints[1]["context_fingerprints"][key])
+                self.assertNotEqual(fingerprints[0]["context_fingerprints"]["turn_context"], fingerprints[1]["context_fingerprints"]["turn_context"])
+                if anthropic:
+                    for continuation in requests[1:4]:
+                        self.assertEqual(initial["messages"], continuation["messages"][:len(initial["messages"])])
+                    self.assertEqual(
+                        [i for i, message in enumerate(initial["messages"]) if isinstance(message["content"], list) and message["content"][-1].get("cache_control")],
+                        [0, 1],
+                    )
+
+    async def test_authenticated_center_and_skill_note_endpoint(self):
+        from server import main
+        from server.test_auth import asgi_request
+
+        headers = {"Authorization": "Bearer test-capability-secret", "Content-Type": "application/json"}
+        root = "/relay/app/capabilities"
+        with (
+            patch.object(main.relay_auth, "_secret", "test-capability-secret"),
+            patch.object(main, "storage", self.storage),
+            patch.object(main, "space_continuity", self.continuity),
+            patch.object(main, "codex_cli_status", AsyncMock(return_value="ready")),
+            patch.object(main.local_executor, "claude_cli_status", AsyncMock(return_value="unavailable")),
+            patch.object(main.local_executor, "available_providers", AsyncMock(return_value={"openai_compatible"})),
+            patch.object(main.action_service, "settings", return_value={
+                "enabled": True, "other_actions_enabled": True, "proactive_enabled": False,
+            }),
+            patch.object(main.dream_service, "settings", return_value={"enabled": False}),
+            patch.object(main.voice_service, "settings", return_value={"enabled": False, "default_id": "", "daily_limit": 0}),
+        ):
+            self.assertEqual((await asgi_request(main.app, "GET", root)).status_code, 401)
+            center = await asgi_request(main.app, "GET", root, headers)
+            self.assertEqual(center.status_code, 200)
+            self.assertEqual(center.json()["channels"]["claude_code_cli"], "unavailable")
+            self.assertEqual(next(c for c in center.json()["capabilities"] if c["id"] == "dreams")["status"], "disabled")
+            path = root + "/skills/memory_lookup"
+            self.assertEqual((await asgi_request(main.app, "PUT", path, body=b'{"note":"test"}')).status_code, 401)
+            saved = await asgi_request(main.app, "PUT", path, headers, b'{"note":"test"}')
+            self.assertEqual(saved.status_code, 200)
+            detail = await asgi_request(main.app, "GET", path, headers)
+            self.assertEqual(detail.json()["user_note"], "test")
+            rejected = await asgi_request(main.app, "PUT", root + "/skills/workroom", headers, b'{"note":"test"}')
+            self.assertEqual(rejected.status_code, 422)
+
+    async def test_codex_and_claude_cli_advertise_only_supported_entries(self):
+        captured = {}
+        async def stream(command, **kwargs):
+            captured.update(command=command, **kwargs)
+            if False:
+                yield
+        with patch("server.codex_chat.stream_codex_app_server", stream), patch.dict("os.environ", {"CODEX_BIN": "codex-test"}):
+            _ = [event async for event in _codex_events("prompt", space_continuity=self.continuity)]
+            self.assertEqual(captured["dynamic_tools"], chat_tools(self.continuity))
+            self.assertIn("mcp_servers={}", captured["command"])
+            self.assertIn(READ_SKILL, " ".join(captured["command"]))
+            value = json.loads(await captured["call_dynamic_tool"](READ_SKILL, {"skill": "memory_lookup"}))
+            self.assertEqual(value["status"], "succeeded")
+            self.assertNotIn(READ_SKILL, " ".join(build_codex_command()))
+        calls = []
+        async def process(args, *_):
+            calls.append(args)
+            return {"result": "ok", "session_id": "stub"}
+        executor = LocalExecutor(self.storage, self.root / "cli.json", {"claude_code_cli": {"bin": "claude-test", "model": "mock"}},
+                                 run_process=process, space_continuity=self.continuity)
+        await executor.execute({"provider_id": "claude_code_cli", "text": "hello"})
+        args = calls[0]
+        self.assertIn("--strict-mcp-config", args)
+        prompt = args[args.index("--append-system-prompt") + 1]
+        self.assertNotIn(READ_SKILL, prompt)
+        self.assertNotIn(EXECUTE, prompt)
+        self.assertIn("小家输出能力", prompt)
+
+
+if __name__ == "__main__":
+    unittest.main()
