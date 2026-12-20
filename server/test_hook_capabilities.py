@@ -133,6 +133,32 @@ class HookCapabilityTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(usage["background_usage"]["hook"]["requests"], 0)
         self.assertEqual(usage["background_usage"]["appointment"]["requests"], 1)
 
+    async def test_appointment_prepared_image_is_not_delivered_early(self):
+        self.service.save_settings({"appointment_enabled": True})
+        self.visual.configure(profile=Profile(label="mock", url="https://mock.test/images/generations", model="mock", key="fake"))
+        with patch("server.visual_works.build_opener") as opener:
+            opener.return_value.open.return_value = response({"data": [image_item()]})
+            job = json.loads(await call_chat_tool(self.continuity, EXECUTE, {
+                "capability": "image.generate",
+                "arguments": {"prompt": "blue", "for_appointment": True}}, self.source["id"]))
+            await wait_jobs(self.visual)
+        self.assertEqual(self.visual.job(job["id"])["purpose"], "appointment")
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT attachments FROM messages WHERE role='assistant'").fetchone()[0], "[]")
+        self.responses = [self.tools(self.extension("appointment.create", kind="delivery",
+            due_at=stamp(now()+timedelta(days=1)), context="图片惊喜", image_jobs=[job["id"]])),
+            self.final({"decision": "none"})]
+        self.queue()
+        await self.service.tick()
+        self.assertEqual(self.publish.await_count, 0)
+        self.assertEqual(len(self.requests), 2)
+        with self.storage._database() as db:
+            db.execute("UPDATE appointments SET due_at=?", (stamp(now()-timedelta(seconds=1)),))
+        await self.service.tick()
+        self.assertEqual(len(self.requests), 2)
+        self.publish.assert_awaited_once()
+        self.assertEqual(len(json.loads(self.publish.call_args.args[0]["attachments"])), 1)
+
     async def test_plain_html_and_source_reference_take_one_request(self):
         body = "看看这个\n\n```html-work\n<title>灯塔</title><b>光</b>\n```\n\n<home-actions>" + json.dumps(
             [{"type": "source_quote", "source_id": str(self.source["id"])}]) + "</home-actions>"
