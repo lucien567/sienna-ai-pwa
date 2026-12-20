@@ -1276,6 +1276,21 @@ dialog::backdrop {
 #imagenSettings .imagen-test { border-top:1px solid var(--home-line); padding-top:14px; }
 #imagenSettings .imagen-test h3 { margin:0; font-size:1rem; }
 #imagenTestStatus { white-space:pre-wrap; overflow-wrap:anywhere; }
+#imagenSettings .imagen-test-reference-field { display:grid; gap:8px; min-width:0; }
+#imagenSettings .imagen-test-reference-head { display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; min-width:0; }
+#imagenSettings .imagen-test-reference-head > span { font-size:.88rem; color:var(--home-ink); }
+#imagenSettings .imagen-test-reference-head button { min-height:36px; padding:6px 12px; font-size:.82rem; border:1px solid var(--home-line); border-radius:999px; background:color-mix(in srgb, var(--home-surface) 70.2%, transparent); color:var(--home-ink); }
+#imagenSettings #imagenTestReferenceHint, #imagenSettings #imagenTestReferenceStatus { margin:0; }
+#imagenSettings #imagenTestReferenceHint.is-warning, #imagenSettings #imagenTestReferenceStatus { color:#a35c5c; }
+#imagenSettings #imagenTestReferenceStatus:empty, #imagenTestReferences:empty { display:none; }
+#imagenTestReferences { display:grid; gap:8px; min-width:0; }
+.imagen-test-reference { display:grid; grid-template-columns:56px minmax(0,1fr) auto; align-items:center; gap:10px; min-width:0; padding:8px; border:1px solid var(--home-line); border-radius:12px; background:color-mix(in srgb, var(--home-surface) 70.2%, transparent); }
+.imagen-test-reference-preview { width:56px; height:56px; padding:0; border:1px solid var(--home-line); border-radius:9px; overflow:hidden; background:transparent; }
+.imagen-test-reference-preview img { display:block; width:100%; height:100%; object-fit:cover; }
+.imagen-test-reference-info { display:grid; gap:2px; min-width:0; font-size:.82rem; }
+.imagen-test-reference-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.imagen-test-reference-remove { min-width:34px; min-height:34px; padding:0; border:1px solid var(--home-line); border-radius:50%; background:color-mix(in srgb, var(--home-surface) 70.2%, transparent); color:var(--home-muted); font-size:1.1rem; line-height:1; }
+.imagen-test-reference-remove:disabled { opacity:.45; cursor:default; }
 #imagenSettings .imagen-mode { display:flex; align-items:center; justify-content:space-between; gap:10px; min-width:0; }
 #imagenSettings .imagen-mode .capability-badge { white-space:normal; text-align:right; }
 #imagenSettings .imagen-advanced[open] { display:grid; gap:10px; min-width:0; }

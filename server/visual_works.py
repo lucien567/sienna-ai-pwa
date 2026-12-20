@@ -19,6 +19,7 @@ from email.utils import parsedate_to_datetime
 from urllib.request import Request, build_opener, HTTPRedirectHandler
 from uuid import uuid4
 
+import requests
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -396,6 +397,10 @@ def request_image_json(url, headers, limit, body=None, timeout=30):
         finally:
             error.close()
         raise ImageUpstreamError(error.code, detail, error.headers.get('Retry-After') if error.headers else None) from None
+    return image_response(status, raw, response_headers)
+
+
+def image_response(status, raw, response_headers):
     try:
         payload = json.loads(raw)
         if not isinstance(payload, dict):
@@ -403,6 +408,45 @@ def request_image_json(url, headers, limit, body=None, timeout=30):
     except (ValueError, UnicodeError):
         raise ImageUpstreamError(status, '上游返回无效 JSON：' + raw[:8192].decode('utf-8', errors='replace')) from None
     return UpstreamResponse(status, payload, response_headers)
+
+
+def read_limited(response, limit):
+    chunks = []
+    size = 0
+    for chunk in response.iter_content(chunk_size=65536):
+        if not chunk:
+            continue
+        remaining = limit - size
+        if len(chunk) >= remaining:
+            chunks.append(chunk[:remaining])
+            break
+        chunks.append(chunk)
+        size += len(chunk)
+    return b''.join(chunks)
+
+
+def request_image_multipart(url, headers, limit, fields, files, timeout=60):
+    """Upload multipart fields/files with the mature HTTP client's encoder."""
+    from server.integrations import _PROVIDER_USER_AGENT
+
+    headers = {**headers, 'User-Agent': _PROVIDER_USER_AGENT, 'Accept': 'application/json'}
+    validate_endpoint(url)
+    try:
+        response = requests.post(url, headers=headers, data=fields, files=files,
+                                 timeout=timeout, allow_redirects=False, stream=True)
+    except requests.RequestException as error:
+        raise OSError(str(error)) from None
+    try:
+        status = response.status_code
+        response_headers = getattr(response, 'headers', {}) or {}
+        if not 200 <= status < 300:
+            raw = read_limited(response, 8192)
+            detail = raw.decode('utf-8', errors='replace') or f'HTTP {status}'
+            raise ImageUpstreamError(status, detail, response_headers.get('Retry-After'))
+        raw = read_limited(response, limit * 2 + 1)
+    finally:
+        response.close()
+    return image_response(status, raw, response_headers)
 
 
 def auth_headers(profile):
@@ -455,17 +499,13 @@ def generate(profile, prompt, references, limit, idempotency_key=''):
         if protocol == 'mj' and profile['resolved_mode'] == 'async':
             headers.update({'Prefer': 'respond-async', 'Idempotency-Key': idempotency_key})
     if references and protocol in ('images', 'mj'):
-        boundary = uuid4().hex
-        chunks = [f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode()
-                  for key, value in params.items()]
         field = 'image[]' if len(references) > 1 else 'image'
-        for reference in references:
-            chunks.extend([f'--{boundary}\r\nContent-Disposition: form-data; name="{field}"; filename="image"\r\n'
-                           f'Content-Type: {reference["mime"]}\r\n\r\n'.encode(),
-                           Path(reference['path']).read_bytes(), b'\r\n'])
-        chunks.append(f'--{boundary}--\r\n'.encode())
-        body = b''.join(chunks)
-        headers['Content-Type'] = 'multipart/form-data; boundary=' + boundary
+        extensions = {'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif'}
+        files = [(field, (f"image.{extensions.get(reference['mime'], 'img')}",
+                          Path(reference['path']).read_bytes(), reference['mime']))
+                 for reference in references]
+        return request_image_multipart(url, headers, limit, params, files,
+                                       timeout=1200 if profile['resolved_mode'] == 'sync' else 60)
     else:
         body = json.dumps(params).encode()
         headers['Content-Type'] = 'application/json'
@@ -741,9 +781,10 @@ class VisualService:
             name = 'Gemini 原生图片协议' if expected == 'gemini' else 'Midjourney'
             raise ValueError(f'当前模型需要使用 {name}，请在服务配置中选择对应协议')
         if references and not profile['edit_url']:
-            raise ValueError('请配置修图接口')
-        if len(references) > reference_limit(profile):
-            raise ValueError(f'当前模型最多支持 {reference_limit(profile)} 张参考图')
+            raise ValueError('当前配置未启用修图' if not profile.get('edit_enabled', True) else '请配置修图接口')
+        limit = reference_limit(profile)
+        if len(references) > limit:
+            raise ValueError('当前模型不支持修图' if limit == 0 else f'当前模型最多支持 {limit} 张参考图')
         request_parameters(profile)
         if profile['resolved_mode'] == 'async':
             submission_url = profile['edit_url'] if references else profile['url']
@@ -776,22 +817,25 @@ class VisualService:
         fingerprint = hashlib.sha256(json.dumps(fingerprint_data, ensure_ascii=False).encode()).hexdigest()
         return self.reserve(profile, prompt, resolved, source, fingerprint)
 
-    async def test_generate(self, profile, prompt, request_id=None):
+    async def test_generate(self, profile, prompt, request_id=None, references=None):
+        references = references or []
         item = normalize_profile(profile.model_dump())
         old = next((p for p in self.profiles(True)['items'] if p['id'] == item['id']), None)
         if item['id'] and not old and not item['key']:
             raise ImageTestError('已保存的配置不存在', status=400)
+        if any(reference.get('kind') != 'image' or not reference.get('path') for reference in references):
+            raise ImageTestError('参考文件必须是图片', status=400)
         try:
             self.retain_key(item, old)
             item = endpoints(item)
-            self.validate_request(item, [])
+            self.validate_request(item, references)
         except ValueError as error:
             raise ImageTestError(redact_image_error(error, item), status=400) from None
         parts = [prompt.strip()]
         for name, label in (('positive_prompt','正向提示词'), ('negative_prompt','负向提示词（请避免）')):
             if item.get(name, '').strip():
                 parts.append(label + '：' + item[name].strip())
-        return self.reserve(item, '\n'.join(parts), [], None, 'test:' + (request_id or uuid4().hex))
+        return self.reserve(item, '\n'.join(parts), references, None, 'test:' + (request_id or uuid4().hex))
 
     def reserve(self, profile, prompt, references, source, fingerprint):
         self.initialize()
@@ -925,7 +969,9 @@ class VisualService:
                 attachment.update(source='generated', generation_prompt=request['prompt'], visual_job=row['id'], visual_index=index)
                 refs = request['references']
                 if refs:
-                    attachment['reference_image'] = ', '.join(ref['reference'] for ref in refs)
+                    labels = [ref.get('reference') or ref.get('name') or '' for ref in refs]
+                    if any(labels):
+                        attachment['reference_image'] = ', '.join(label for label in labels if label)
                 with self.storage._database() as db:
                     db.execute('BEGIN IMMEDIATE')
                     if not db.execute('SELECT 1 FROM visual_jobs WHERE id=?', (row['id'],)).fetchone():

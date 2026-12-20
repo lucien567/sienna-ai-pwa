@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="18258724219404058182">
+  <meta name="sienna-frontend" content="7973988998957557784">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=18258724219404058182">
+  <link rel="manifest" href="manifest.webmanifest?v=7973988998957557784">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=18258724219404058182">
-  <script src="workroom-navigation.js?v=18258724219404058182"></script>
-  <link rel="stylesheet" href="app.css?v=18258724219404058182">
+  <link rel="stylesheet" href="workroom-navigation.css?v=7973988998957557784">
+  <script src="workroom-navigation.js?v=7973988998957557784"></script>
+  <link rel="stylesheet" href="app.css?v=7973988998957557784">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -258,9 +258,19 @@
           </form>
           <p id="imagenStatus" role="status" class="muted"></p>
           <form id="imagenTestForm" class="imagen-test">
-            <h3>生图服务测试</h3>
-            <p class="muted">使用当前表单配置（含未保存的修改）生成图片，测试可能产生费用。</p>
+            <h3>图像服务测试</h3>
+            <p class="muted">使用当前表单配置（含未保存的修改）测试生图或修图，测试可能产生费用。</p>
             <label>测试提示词<textarea name="prompt" rows="3" required maxlength="4000">奶油色背景，一只可爱的棕色小熊，柔和的手绘插画</textarea></label>
+            <div class="imagen-test-reference-field">
+              <div class="imagen-test-reference-head">
+                <span>参考图片（可选）</span>
+                <button id="imagenTestReferencePick" class="secondary-button" type="button" disabled>添加图片</button>
+                <input id="imagenTestReferenceInput" type="file" accept="image/png,image/jpeg,image/webp,image/gif" multiple hidden>
+              </div>
+              <p id="imagenTestReferenceHint" class="muted">不添加参考图片时调用生图接口。</p>
+              <p id="imagenTestReferenceStatus" role="status" class="muted"></p>
+              <div id="imagenTestReferences" class="imagen-test-references"></div>
+            </div>
             <button class="primary-button" type="submit" disabled>测试生成图片</button>
             <p id="imagenTestStatus" role="status" class="muted"></p>
             <button id="imagenTestResume" class="secondary-button hidden" type="button">恢复原任务</button>
@@ -1115,8 +1125,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=18258724219404058182" defer></script>
-  <script src="caramel-home.js?v=18258724219404058182" defer></script>
-  <script type="module" src="app.js?v=18258724219404058182"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=7973988998957557784" defer></script>
+  <script src="caramel-home.js?v=7973988998957557784" defer></script>
+  <script type="module" src="app.js?v=7973988998957557784"></script>
 </body>
 </html>

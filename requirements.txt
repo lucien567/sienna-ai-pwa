@@ -1,6 +1,7 @@
 fastapi==0.141.1
 uvicorn==0.53.0
 pywebpush==2.5.0
+requests>=2.32,<3
 websockets>=14,<17
 tzdata>=2025.2
 Pillow>=13,<14

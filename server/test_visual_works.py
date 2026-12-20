@@ -12,7 +12,7 @@ from PIL import Image
 from server.attachments import AttachmentStore
 from server.events import EventHub
 from server.storage import ChatStorage
-from server.visual_works import Profile, VisualService, project_works, works, endpoints, retry_delay
+from server.visual_works import ImageTestError, Profile, VisualService, project_works, works, endpoints, retry_delay
 from server.model_input import provider_message_text
 
 
@@ -31,6 +31,21 @@ def response(payload, status=200, headers=None):
     result.status = status
     result.headers = headers or {}
     return result
+
+
+def upload_response(payload, status=202, headers=None):
+    encoded = json.dumps(payload).encode()
+    class Result:
+        def __init__(self):
+            self.status_code = status
+            self.reason = "OK"
+            self.headers = headers or {}
+        def iter_content(self, chunk_size=65536):
+            for offset in range(0, len(encoded), chunk_size):
+                yield encoded[offset:offset + chunk_size]
+        def close(self):
+            pass
+    return Result()
 
 
 async def wait_jobs(service):
@@ -131,6 +146,43 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("echoed-secret", result["error"])
             opener.return_value.open.assert_called_once()
 
+    async def test_image_test_uses_multipart_edit_and_rejects_unavailable_edit(self):
+        uploaded = self.service.attachments.upload("ref.png", "image/png", picture_bytes())
+        reference = self.service.attachments.resolve([uploaded])[0]
+        profile = self.huanling()
+        with patch("server.visual_works.requests.post") as post, patch("server.visual_works.build_opener") as opener:
+            post.return_value = upload_response(
+                {"id":"imgtask_test_edit","status":"processing","poll_url":"/v1/images/tasks/imgtask_test_edit"},
+                202, {"Retry-After":"0"})
+            opener.return_value.open.return_value = response(
+                {"status":"completed","result":{"data":[image_item()]}}, 200, {"Retry-After":"0"})
+            job = await self.service.test_generate(profile, "change scarf", "a" * 32, references=[reference])
+            await wait_jobs(self.service)
+            self.assertEqual(post.call_args.args[0], "https://api.huanling.icu/v1/images/edits/async")
+            call = post.call_args.kwargs
+            self.assertEqual(call["headers"]["Authorization"], "Bearer private-key")
+            self.assertEqual(call["headers"]["User-Agent"], "Sienna-Home/1.0")
+            self.assertEqual(call["headers"]["Accept"], "application/json")
+            self.assertEqual(call["data"], {"model":"model","prompt":"change scarf","response_format":"url"})
+            self.assertEqual(call["files"], [("image", ("image.png", picture_bytes(), "image/png"))])
+            self.assertEqual(call["timeout"], 60)
+            self.assertTrue(opener.return_value.open.call_args.args[0].full_url.endswith("/v1/images/tasks/imgtask_test_edit"))
+        result = self.service.test_status(job["id"])
+        self.assertEqual(result["status"], "succeeded")
+        self.assertEqual(result["result"]["attachments"][0]["reference_image"], "ref.png")
+        self.assertIsNone(self.service.job(job["id"])["source"])
+        with self.storage._database() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM messages").fetchone()[0], 0)
+        with patch("server.visual_works.requests.post") as post:
+            for blocked in (
+                profile.model_copy(update={"edit_enabled": False}),
+                profile.model_copy(update={"image_capability": {"max_reference_images": 0}}),
+            ):
+                with self.assertRaises(ImageTestError) as caught:
+                    await self.service.test_generate(blocked, "edit", "b" * 32, references=[reference])
+                self.assertIn("修图", str(caught.exception))
+            post.assert_not_called()
+
     async def test_huanling_images_async_polls_and_delivers_all_images(self):
         source, reply = self.chat_source()
         profile = self.huanling(image_capability={"supported_sizes":["1024x1024"], "supported_aspect_ratios":["1:1"]},
@@ -191,21 +243,22 @@ class VisualWorkTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(base64.b64decode(parts[1]["inlineData"]["data"]), picture_bytes())
             self.assertEqual(self.service.status(source, job["id"])["status"],"succeeded")
         self.service.configure(profile=self.huanling(protocol="mj", image_capability={"max_reference_images":2}))
-        with patch("server.visual_works.build_opener") as opener:
-            opener.return_value.open.side_effect = [
-                response({"id":"mj_task","status":"in_progress"}, 200, {"Location":"/v1/images/tasks/mj_task","Retry-After":"0"}),
-                response({"status":"completed","result":{"data":[image_item() for _ in range(4)]}}),
-            ]
+        with patch("server.visual_works.requests.post") as post, patch("server.visual_works.build_opener") as opener:
+            post.return_value = upload_response(
+                {"id":"mj_task","status":"in_progress"}, 200,
+                {"Location":"/v1/images/tasks/mj_task","Retry-After":"0"})
+            opener.return_value.open.return_value = response(
+                {"status":"completed","result":{"data":[image_item() for _ in range(4)]}}, 200, {"Retry-After":"0"})
             job = await self.service.submit(source,"mj edit",references=refs)
             await wait_jobs(self.service)
-            request = opener.return_value.open.call_args_list[0].args[0]
-            self.assertTrue(request.full_url.endswith("/v1/images/edits"))
-            self.assertEqual(request.get_header("User-agent"), "Sienna-Home/1.0")
-            self.assertEqual(request.get_header("Accept"), "application/json")
-            self.assertEqual(request.get_header("Prefer"), "respond-async")
-            self.assertEqual(request.get_header("Idempotency-key"), self.service.job(job["id"])["idempotency_key"])
-            self.assertEqual(request.data.count(b'name="image[]"'), 2)
-            self.assertIn(request.get_header("Content-type").split("boundary=")[1].encode(), request.data)
+            self.assertTrue(post.call_args.args[0].endswith("/v1/images/edits"))
+            call = post.call_args.kwargs
+            self.assertEqual(call["headers"]["User-Agent"], "Sienna-Home/1.0")
+            self.assertEqual(call["headers"]["Accept"], "application/json")
+            self.assertEqual(call["headers"]["Prefer"], "respond-async")
+            self.assertEqual(call["headers"]["Idempotency-Key"], self.service.job(job["id"])["idempotency_key"])
+            self.assertEqual([item[0] for item in call["files"]], ["image[]", "image[]"])
+            self.assertEqual([item[1][2] for item in call["files"]], ["image/png", "image/png"])
             self.assertEqual(len(self.service.status(source, job["id"])["result"]["attachments"]),4)
 
     async def test_resume_after_restart_uses_original_key_and_only_get(self):

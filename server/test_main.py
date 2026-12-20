@@ -731,6 +731,29 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             downloaded = await self.request("GET", large.json()["url"], headers=headers)
             self.assertEqual(downloaded.body, data)
 
+    async def test_image_test_route_passes_uploaded_reference_image(self):
+        headers = await self.login_headers()
+        store = AttachmentStore(Path(self.temporary_directory.name) / "image-test-uploads")
+        uploaded = store.upload("ref.png", "image/png", b"1234")
+        text = store.upload("note.txt", "text/plain", b"notes")
+        profile = {"label": "test", "base_url": "https://example.test/v1", "model": "model", "key": "private"}
+        body = {"profile": profile, "prompt": "改色", "references": [uploaded], "request_id": "a" * 32}
+        with patch("server.main.attachment_store", store), patch("server.main.visual_service") as service:
+            service.test_generate = AsyncMock(return_value={"id": "job", "status": "queued"})
+            response = await self.request("POST", "/relay/app/imagen/config/test", body, headers=headers)
+            self.assertEqual(response.status_code, 200)
+            call = service.test_generate.await_args
+            self.assertEqual(call.args[1], "改色")
+            self.assertEqual(call.args[2], "a" * 32)
+            self.assertEqual(call.kwargs["references"][0]["url"], uploaded["url"])
+            self.assertEqual(call.kwargs["references"][0]["reference"], "ref.png")
+            service.test_generate.reset_mock()
+            rejected = await self.request("POST", "/relay/app/imagen/config/test",
+                                          {**body, "references": [text]}, headers=headers)
+            self.assertEqual(rejected.status_code, 400)
+            self.assertEqual(rejected.json()["error"], "参考文件必须是图片")
+            service.test_generate.assert_not_awaited()
+
     async def test_memory_observability_routes_are_authenticated_and_read_only(self):
         unauthorized = await self.request("GET", "/relay/app/memory-center/injections")
         self.assertEqual(unauthorized.status_code, 401)

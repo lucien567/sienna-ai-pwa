@@ -216,9 +216,18 @@ async def image_models(body: ImageModelsRequest):
         raise HTTPException(400, redact_image_error(error, body.model_dump())) from None
 
 
+class ImageTestReference(BaseModel):
+    url: str = Field(min_length=1, max_length=300)
+    name: str = Field(default="", max_length=120)
+    size: int | None = Field(default=None, ge=0)
+    mime: str = Field(default="", max_length=100)
+    kind: str = Field(default="image", max_length=20)
+
+
 class ImageTestRequest(BaseModel):
     profile: ImageProfile
     prompt: str = Field(min_length=1, max_length=4000)
+    references: list[ImageTestReference] = Field(default_factory=list, max_length=16)
     request_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
 
 
@@ -229,7 +238,16 @@ async def test_image_generation(body: ImageTestRequest):
             raise ImageTestError("测试页面版本已更新，请刷新后再测试", status=409)
         if not body.prompt.strip():
             raise ImageTestError("请输入测试提示词", status=400)
-        return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id),
+        try:
+            references = attachment_store.resolve([reference.model_dump() for reference in body.references])
+        except HTTPException as error:
+            raise ImageTestError(str(error.detail), status=error.status_code) from None
+        if any(reference["kind"] != "image" for reference in references):
+            raise ImageTestError("参考文件必须是图片", status=400)
+        for index, reference in enumerate(references, 1):
+            reference['reference'] = reference.get('name') or f'测试参考图 {index}'
+        return JSONResponse(await visual_service.test_generate(body.profile, body.prompt, body.request_id,
+                                                              references=references),
                             headers={"Cache-Control": "no-store"})
     except ImageTestError as error:
         return JSONResponse({"error": str(error), "upstream_status": error.upstream_status},

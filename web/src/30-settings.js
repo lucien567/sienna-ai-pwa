@@ -2558,6 +2558,7 @@ function updateImageParameters() {
     ? `已获取模型能力 · 最多 ${info.reference_limit ?? 1} 张参考图`
     : imageModelRows.has(imageForm.elements.model.value) ? "当前模型没有返回能力信息。"
     : provider.value === "huanling" && protocol.value !== "gemini" ? "获取模型后可选择上游支持的尺寸等参数。" : "";
+  if (typeof updateImageTestReferenceState === "function") updateImageTestReferenceState();
 }
 function clearImageModelRows() {
   imageModelRows = new Map();
@@ -2708,14 +2709,156 @@ let imageTestTimer = 0;
 let imageTestVersion = 0;
 let imageTestSubmitting = false;
 let imageTestResultUrls = "";
+const imageTestReferenceInput = document.querySelector("#imagenTestReferenceInput");
+const imageTestReferencePick = document.querySelector("#imagenTestReferencePick");
+const imageTestReferenceList = document.querySelector("#imagenTestReferences");
+const imageTestReferenceHint = document.querySelector("#imagenTestReferenceHint");
+const imageTestReferenceStatus = document.querySelector("#imagenTestReferenceStatus");
+let imageTestReferences = [];
+let imageTestUploading = 0;
+
+function formatImageTestSize(bytes) {
+  const value = Number(bytes);
+  if (!Number.isFinite(value) || value <= 0) return "大小未知";
+  if (value >= 1024 * 1024) return `${(value / 1024 / 1024).toFixed(2)} MB`;
+  if (value >= 1024) return `${Math.round(value / 1024)} KB`;
+  return `${value} B`;
+}
+function imageTestEditCapability() {
+  if (!imageForm.elements.edit_enabled.checked) {
+    return {ok: false, limit: 0, reason: "当前配置未启用修图，请先在高级接口设置中开启「支持修图」。"};
+  }
+  const rawLimit = currentImageModelInfo().reference_limit;
+  const limit = Number.isInteger(rawLimit) ? rawLimit : 1;
+  if (limit <= 0) return {ok: false, limit: 0, reason: "当前模型不支持修图。"};
+  return {ok: true, limit, reason: ""};
+}
+function updateImageTestControls() {
+  const active = !!imageTestJob && activeImageJobs.has(imageTestJob.status);
+  const uploading = imageTestUploading > 0;
+  const capability = imageTestEditCapability();
+  const unsupported = imageTestReferences.length > 0 && !capability.ok;
+  imageTestButton.disabled = active || imageTestSubmitting || uploading || unsupported;
+  imageTestButton.textContent = active ? "任务进行中…" : uploading ? "参考图片上传中…" : imageTestReferences.length ? "测试修图" : "测试生成图片";
+  imageTestResume.disabled = active || imageTestSubmitting || uploading;
+  imageTestReferencePick.disabled = active || imageTestSubmitting || uploading;
+  imageTestReferenceHint.classList.toggle("is-warning", unsupported);
+  imageTestReferenceHint.textContent = !imageTestReferences.length
+    ? "不添加参考图片时调用生图接口。"
+    : !capability.ok ? `修图不可用：${capability.reason}`
+    : `已选择 ${imageTestReferences.length} / ${capability.limit} 张参考图片，测试将调用修图接口。`;
+  for (const button of imageTestReferenceList.querySelectorAll("button[data-reference-remove]")) {
+    button.disabled = active || imageTestSubmitting || uploading;
+  }
+}
+function renderImageTestReferences() {
+  imageTestReferenceList.replaceChildren(...imageTestReferences.map((item, index) => {
+    const row = document.createElement("div");
+    row.className = "imagen-test-reference";
+    const preview = document.createElement("button");
+    preview.type = "button";
+    preview.className = "imagen-test-reference-preview";
+    preview.setAttribute("aria-label", `查看参考图片 ${item.name || index + 1}`);
+    const image = document.createElement("img");
+    image.src = item.previewUrl;
+    image.alt = item.name || `参考图片 ${index + 1}`;
+    preview.append(image);
+    preview.onclick = () => openImageViewer(item.url || item.previewUrl, image.alt);
+    const info = document.createElement("div");
+    info.className = "imagen-test-reference-info";
+    const name = document.createElement("span");
+    name.className = "imagen-test-reference-name";
+    name.textContent = item.name || `参考图片 ${index + 1}`;
+    const meta = document.createElement("span");
+    meta.className = "muted";
+    meta.textContent = `${formatImageTestSize(item.size)}${item.uploading ? " · 正在上传…" : ""}`;
+    info.append(name, meta);
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "imagen-test-reference-remove";
+    remove.dataset.referenceRemove = "1";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", `移除 ${item.name || "参考图片"}`);
+    remove.onclick = () => removeImageTestReference(item);
+    row.append(preview, info, remove);
+    return row;
+  }));
+  updateImageTestControls();
+}
+function updateImageTestReferenceState() {
+  if (!imageTestReferences.length) imageTestReferenceStatus.textContent = "";
+  updateImageTestControls();
+}
+function removeImageTestReference(item) {
+  const index = imageTestReferences.indexOf(item);
+  if (index < 0 || item.uploading) return;
+  imageTestReferences.splice(index, 1);
+  URL.revokeObjectURL(item.previewUrl);
+  imageTestReferenceStatus.textContent = "";
+  renderImageTestReferences();
+}
+async function addImageTestReferenceFiles(input) {
+  const files = Array.from(input.files || []);
+  input.value = "";
+  if (!files.length) return;
+  const capability = imageTestEditCapability();
+  if (!capability.ok) {
+    imageTestReferenceStatus.textContent = `无法添加参考图片：${capability.reason}`;
+    updateImageTestControls();
+    return;
+  }
+  const remaining = capability.limit - imageTestReferences.length;
+  if (remaining <= 0) {
+    imageTestReferenceStatus.textContent = `当前模型最多支持 ${capability.limit} 张参考图片。`;
+    return;
+  }
+  imageTestReferenceStatus.textContent = files.length > remaining
+    ? `当前模型最多支持 ${capability.limit} 张参考图片，已忽略多出的 ${files.length - remaining} 张。` : "";
+  let accepted = 0;
+  for (const file of files) {
+    if (accepted >= remaining) break;
+    const mime = imageType(file);
+    if (!["image/png", "image/jpeg", "image/webp", "image/gif"].includes(mime)) {
+      imageTestReferenceStatus.textContent = `已跳过 ${file.name}：仅支持 PNG、JPEG、WebP 或 GIF 图片。`;
+      continue;
+    }
+    if (!file.size || file.size > 50 * 1024 * 1024) {
+      imageTestReferenceStatus.textContent = `已跳过 ${file.name}：图片大小需在 50 MB 以内。`;
+      continue;
+    }
+    accepted += 1;
+    const entry = {
+      name: file.name, size: file.size, mime, kind: "image", url: "",
+      previewUrl: URL.createObjectURL(file), uploading: true,
+    };
+    imageTestReferences.push(entry);
+    imageTestUploading += 1;
+    renderImageTestReferences();
+    void upload(file).then(result => {
+      if (!imageTestReferences.includes(entry)) return;
+      entry.url = result.url;
+      entry.name = result.name || entry.name;
+      entry.size = result.size || entry.size;
+      entry.mime = result.mime || entry.mime;
+      entry.uploading = false;
+    }).catch(error => {
+      const index = imageTestReferences.indexOf(entry);
+      if (index >= 0) imageTestReferences.splice(index, 1);
+      URL.revokeObjectURL(entry.previewUrl);
+      imageTestReferenceStatus.textContent = `参考图片上传失败：${error.message}`;
+    }).finally(() => {
+      imageTestUploading -= 1;
+      renderImageTestReferences();
+    });
+  }
+  updateImageTestControls();
+}
 
 function renderImageTest(job) {
   imageTestJob = job;
   const active = !!job && activeImageJobs.has(job.status);
-  imageTestButton.disabled = active || imageTestSubmitting;
-  imageTestButton.textContent = active ? "任务进行中…" : "测试生成图片";
   imageTestResume.classList.toggle("hidden", !job?.can_resume);
-  imageTestResume.disabled = active || imageTestSubmitting;
+  updateImageTestControls();
   if (job) {
     const elapsed = (job.elapsed_ms / 1000).toFixed(1);
     imageTestStatus.textContent = `${imageJobText(job)} · ${elapsed} 秒` + (job.upstream_status ? ` · 上游 ${job.upstream_status}` : "") + (job.upstream_id ? `
@@ -2766,7 +2909,7 @@ async function submitImageTest(path, body) {
   imageTestSubmitting = true;
   ++imageTestVersion;
   clearTimeout(imageTestTimer);
-  imageTestButton.disabled = imageTestResume.disabled = true;
+  updateImageTestControls();
   imageTestStatus.textContent = path ? "正在恢复原任务…" : "正在提交测试…";
   try {
     const response = await fetch(API + "/app/imagen/config/test" + path, {
@@ -2784,6 +2927,7 @@ async function submitImageTest(path, body) {
   } catch (error) {
     imageTestSubmitting = false;
     imageTestStatus.textContent = "请求结果未知，正在查询原测试任务…";
+    updateImageTestControls();
     scheduleImageTest();
   }
 }
@@ -2798,8 +2942,31 @@ imageTestForm.addEventListener("submit", event => {
     imageTestStatus.textContent = "请输入测试提示词";
     return;
   }
-  void submitImageTest("", {profile, prompt, request_id: crypto.randomUUID().replaceAll("-", "")});
+  if (imageTestUploading || imageTestReferences.some(item => item.uploading)) {
+    imageTestStatus.textContent = "参考图片仍在上传，请稍候";
+    return;
+  }
+  const references = imageTestReferences.map(({url, name, size, mime}) => ({url, name, size, mime, kind: "image"}));
+  if (references.some(item => !item.url)) {
+    imageTestStatus.textContent = "参考图片未上传完成，请稍候";
+    return;
+  }
+  if (references.length) {
+    const capability = imageTestEditCapability();
+    if (!capability.ok) {
+      imageTestStatus.textContent = `修图不可用：${capability.reason}`;
+      return;
+    }
+    if (references.length > capability.limit) {
+      imageTestStatus.textContent = `当前模型最多支持 ${capability.limit} 张参考图片`;
+      return;
+    }
+  }
+  void submitImageTest("", {profile, prompt, references, request_id: crypto.randomUUID().replaceAll("-", "")});
 });
 imageTestResume.onclick = () => {
   if (imageTestJob?.can_resume && !imageTestResume.disabled) void submitImageTest("/" + encodeURIComponent(imageTestJob.id) + "/resume");
 };
+imageTestReferencePick.onclick = () => imageTestReferenceInput.click();
+imageTestReferenceInput.addEventListener("change", () => { void addImageTestReferenceFiles(imageTestReferenceInput); });
+imageForm.elements.edit_enabled.addEventListener("change", updateImageTestReferenceState);
