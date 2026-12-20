@@ -126,7 +126,7 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertRegex(settings_back, r"navigationBack\(\(\)\s*=>\s*\{")
         self.assertRegex(
             settings_back,
-            r'\["model",\s*"voice"\]\.includes\(activeSettingsCategory\)\s*\?\s*"connections"\s*:\s*""',
+            r'\["model",\s*"voice",\s*"imagen"\]\.includes\(activeSettingsCategory\)\s*\?\s*"connections"\s*:\s*""',
         )
         self.assertIn('else go(settingsReturnView||"home");', settings_back)
         self.assertNotIn('/app/settings/memory-writer', script)

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "2073734377415429555";
-import { createSummaryUi } from "./summary-ui.js?v=2073734377415429555";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2073734377415429555";
-import { renderMarkdown } from "./markdown.js?v=2073734377415429555";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=2073734377415429555";
-import { createReadingRoom } from "./reading.js?v=2073734377415429555";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2073734377415429555";
-import { createVoiceSettings } from "./voice-settings.js?v=2073734377415429555";
-import { installSelectSheet } from "./select-sheet.js?v=2073734377415429555";
+const FRONTEND_BUILD = "2360507067215589412";
+import { createSummaryUi } from "./summary-ui.js?v=2360507067215589412";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2360507067215589412";
+import { renderMarkdown } from "./markdown.js?v=2360507067215589412";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork } from "./chat-markdown.js?v=2360507067215589412";
+import { createReadingRoom } from "./reading.js?v=2360507067215589412";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2360507067215589412";
+import { createVoiceSettings } from "./voice-settings.js?v=2360507067215589412";
+import { installSelectSheet } from "./select-sheet.js?v=2360507067215589412";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -570,7 +570,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2073734377415429555";
+import { createMindUI } from "./mind-ui.js?v=2360507067215589412";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
