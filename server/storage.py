@@ -568,6 +568,75 @@ class ChatStorage:
                   AND (? IS NULL OR s.conversation_id<>? OR s.reading_position<=?)
             """, (index_key, current_message_id, as_of, position, conversation_id, position))]
 
+    def record_space_transition(self, source, target, invitation_id=None):
+        self.initialize()
+        if source == target:
+            return
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            for room in (source, target):
+                if room.startswith("reading-"):
+                    exists = db.execute("SELECT 1 FROM reading_books WHERE id=?", (room[8:],)).fetchone()
+                else:
+                    exists = db.execute("SELECT 1 FROM conversations WHERE id=?", (room,)).fetchone()
+                if not exists and room != "main":
+                    raise LookupError("会话不存在")
+            if invitation_id is not None:
+                row = db.execute("SELECT presentation FROM messages WHERE id=? AND conversation_id=? AND role='assistant' AND reply_status='succeeded'", (invitation_id, source)).fetchone()
+                if not row or not any(action.get("type") == "reading_invite" and target == "reading-" + str(action.get("book_id"))
+                                      for action in json.loads(row["presentation"]).get("actions", [])):
+                    raise ValueError("邀请来源无效")
+            last = db.execute("SELECT * FROM space_transitions ORDER BY id DESC LIMIT 1").fetchone()
+            if last and last["source_conversation"] == source and last["target_conversation"] == target and last["invitation_message_id"] == invitation_id:
+                return
+            db.execute("INSERT INTO space_transitions(source_conversation,target_conversation,invitation_message_id,created_at) VALUES (?,?,?,?)",
+                       (source, target, invitation_id, datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")))
+
+    def space_visits(self, conversation_id, cutoff):
+        """Walk the actual connected navigation path as of the requesting message."""
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute("SELECT * FROM space_transitions WHERE created_at<=? ORDER BY id DESC", (cutoff,))
+            invitation = None
+            visited = False
+            for row in rows:
+                if row["target_conversation"] != conversation_id or not (
+                    row["source_conversation"].startswith("reading-") or conversation_id.startswith("reading-")
+                ):
+                    if visited:
+                        yield conversation_id, row["created_at"], cutoff, invitation
+                    return
+                yield conversation_id, row["created_at"], cutoff, invitation
+                visited = True
+                invitation = (row["invitation_message_id"], row["target_conversation"]) if row["invitation_message_id"] else None
+                conversation_id, cutoff = row["source_conversation"], row["created_at"]
+            if visited:
+                yield conversation_id, None, cutoff, invitation
+
+    def space_visit_exchanges(self, conversation_id, start, end, current_message_id, cutoff):
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute(history_search.EXCHANGES + """
+                AND reply.conversation_id=? AND reply.id<? AND source.id<?
+                AND max(COALESCE(completed.completed_at,reply.created_at),COALESCE(reply.reply_completed_at,reply.created_at))<=?
+                AND source.created_at<=? AND (? IS NULL OR source.created_at>=?)
+                ORDER BY completed_at DESC,reply.id DESC
+            """, (conversation_id, current_message_id, current_message_id, cutoff, end, start, start))
+            for row in rows:
+                yield history_search.exchange(row)
+
+    def space_visit_standalone(self, conversation_id, start, end, current_message_id, cutoff):
+        self.initialize()
+        with self._database() as db:
+            return [dict(row) for row in db.execute("""SELECT source.* FROM messages source
+                WHERE source.conversation_id=? AND source.id<?
+                AND source.created_at<=? AND (? IS NULL OR source.created_at>=?)
+                AND ((source.sender_id='sienna' AND source.role='user'
+                  AND NOT EXISTS (SELECT 1 FROM messages reply WHERE reply.reply_to_message_id=source.id
+                    AND reply.reply_status='succeeded' AND reply.id<? AND COALESCE(reply.reply_completed_at,reply.created_at)<=?))
+                  OR (source.role='assistant' AND source.reply_status='succeeded' AND source.reply_to_message_id IS NULL))
+                ORDER BY source.created_at DESC,source.id DESC""", (conversation_id, current_message_id, end, start, start, current_message_id, cutoff))]
+
     def search_history_exchanges(self, current_message_id, terms, semantic_ids=(), *, recent_cutoff=None, as_of=None,
                                  conversation_id=""):
         self.initialize()
@@ -842,6 +911,13 @@ class ChatStorage:
                     );
                     CREATE INDEX IF NOT EXISTS messages_conversation_id_id
                       ON messages (conversation_id, id);
+                    CREATE TABLE IF NOT EXISTS space_transitions (
+                      id INTEGER PRIMARY KEY AUTOINCREMENT,
+                      source_conversation TEXT NOT NULL,
+                      target_conversation TEXT NOT NULL,
+                      invitation_message_id INTEGER,
+                      created_at TEXT NOT NULL
+                    );
                     CREATE TABLE IF NOT EXISTS completed_interactions (
                       assistant_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                       space TEXT NOT NULL,
@@ -866,6 +942,10 @@ class ChatStorage:
                       ON memory_organizer_runs(conversation_id, id DESC);
                     CREATE TABLE IF NOT EXISTS memory_organized_interactions (
                       assistant_message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+                      run_id INTEGER NOT NULL REFERENCES memory_organizer_runs(id)
+                    );
+                    CREATE TABLE IF NOT EXISTS memory_organized_reading_notes (
+                      message_id INTEGER PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
                       run_id INTEGER NOT NULL REFERENCES memory_organizer_runs(id)
                     );
                     CREATE TABLE IF NOT EXISTS memory_catchup_targets (
@@ -2628,6 +2708,15 @@ class ChatStorage:
                 source = db.execute("SELECT * FROM messages WHERE id=?", (row["reply_to_message_id"],)).fetchone()
                 yield dict(row, source_message=dict(source))
 
+    def pending_reading_note_evidence(self):
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute("""SELECT m.* FROM messages m
+                LEFT JOIN memory_organized_reading_notes done ON done.message_id=m.id
+                WHERE m.sender_id='reading-note' AND m.role='user' AND done.message_id IS NULL
+                ORDER BY m.created_at,m.id""")
+            return [dict(row) for row in rows]
+
     def memory_organizer_settings(self) -> dict:
         self.initialize()
         with self._database() as db:
@@ -2772,7 +2861,7 @@ class ChatStorage:
                 (status, now, error, run["id"], run["started_at"]),
             )
 
-    def finish_memory_organizer_run(self, run: dict, replies: list[dict], actions: list[dict]) -> list[int]:
+    def finish_memory_organizer_run(self, run: dict, replies: list[dict], actions: list[dict], note_ids=()) -> list[int]:
         self.initialize()
         now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
         changed = set()
@@ -2894,6 +2983,8 @@ class ChatStorage:
                 "INSERT INTO memory_organized_interactions VALUES (?, ?)",
                 [(reply["id"], run["id"]) for reply in replies],
             )
+            db.executemany("INSERT OR IGNORE INTO memory_organized_reading_notes(message_id,run_id) SELECT id,? FROM messages WHERE id=? AND sender_id='reading-note'",
+                           [(run["id"], message_id) for message_id in note_ids])
             db.execute(
                 "UPDATE memory_organizer_runs SET status='succeeded', finished_at=?, processed_count=?, changed_count=? "
                 "WHERE id=?",

@@ -3903,3 +3903,20 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .chat-collection-image .source-quote-card { margin:4px 0 0; border-radius:12px; padding:6px 9px; max-width:100%; }
 .chat-collection-image .source-quote-card summary { font-size:.78rem; }
 .collection-share-origin { display:block; margin-top:4px; opacity:.75; font-size:.76rem; }
+
+/* Successful collection receipts in chat. */
+.collection-feedback-card {
+  display:flex; align-items:center; gap:12px; width:min(100%, 306px); min-height:82px;
+  padding:10px 12px; border:1px solid color-mix(in srgb,var(--home-line) 75%,transparent);
+  border-radius:15px; background:var(--home-surface); color:var(--home-ink); text-align:left;
+  box-shadow:0 2px 5px color-mix(in srgb,var(--home-ink) 8%,transparent),0 7px 18px color-mix(in srgb,var(--home-ink) 5%,transparent);
+}
+.collection-feedback-thumb { position:relative; flex:0 0 58px; width:58px; height:58px; }
+.collection-feedback-thumb img { display:block; width:100%; height:100%; object-fit:cover; border-radius:11px; }
+.collection-feedback-badge { display:grid; place-items:center; position:absolute; bottom:-3px; right:-3px; width:20px; height:20px; border:1px solid #fff6e8; border-radius:50%; background:#d88e58; color:#fff5de; }
+.collection-feedback-badge svg { width:13px; height:13px; }
+.collection-feedback-copy { display:grid; gap:2px; min-width:0; flex:1; }
+.collection-feedback-copy small { font-size:.68rem; letter-spacing:.035em; opacity:.72; }
+.collection-feedback-copy strong { font-size:.95rem; font-weight:600; }
+.collection-feedback-copy strong,.collection-feedback-thought { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.collection-feedback-thought { font-size:.78rem; opacity:.78; min-height:1em; }

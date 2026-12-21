@@ -633,7 +633,11 @@ class ReadingRouteTest(unittest.IsolatedAsyncioTestCase):
             {"id": 2, "role": "assistant", "sender_id": "lucien", "text": '{"action":"annotate","text":"留在页边"}'},
             {"id": 3, "role": "user", "sender_id": "sienna", "text": "当前消息"},
         ]
-        projected = main._reading_projection_messages("reading-" + "a" * 32, 3, messages)
+        room = "reading-" + self.book["id"]
+        with patch.object(main, "reading_library", self.library):
+            self.assertEqual([item["id"] for item in main._reading_projection_messages(room, 3, messages)], [3])
+            self.library.save_annotation(self.book["id"], 0, 1, "x", "留在页边", author="lucien", source_message_id=2)
+            projected = main._reading_projection_messages(room, 3, messages)
         self.assertEqual([item["id"] for item in projected], [2, 3])
         self.assertEqual(projected[0]["text"], "【Lucien 的页边批注】\n留在页边")
         self.assertIsNone(await main.reconcile_reading_auto_comment(

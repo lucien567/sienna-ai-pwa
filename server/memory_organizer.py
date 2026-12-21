@@ -166,8 +166,9 @@ class MemoryOrganizer:
                 "id": row["id"], "speaker": "Sienna" if row["role"] == "user" else "Lucien",
                 "occurred_at": row["created_at"], "space": reply["organizer_space"],
                 "text": self.continuity.original_message_text(row),
+                **({"source_type": "reading_note"} if row["sender_id"] == "reading-note" else {}),
             }
-            for row in (reply["source_message"], reply)
+            for row in (self.continuity.reading_event_source(reply["source_message"]), reply)
         ]
 
     def _batch(self, conversation_id: str, catchup: bool = False, *, completed_after=None) -> tuple[list[dict], list[list[dict]]]:
@@ -181,6 +182,20 @@ class MemoryOrganizer:
                 replies.append(reply)
                 evidence.append(exchange)
                 total += tokens
+        if replies and not catchup:
+            if self.continuity.reading and total < 8000:
+                self.continuity.reading.link_existing_sienna_note_sources()
+            included = {item["id"] for exchange in evidence for item in exchange}
+            for row in self.storage.pending_reading_note_evidence():
+                if row["id"] in included:
+                    continue
+                text = self.continuity.original_message_text(row)
+                size = estimate_text_tokens(text)
+                if total + size > 8000:
+                    break
+                evidence.append([{"id": row["id"], "speaker": "Sienna", "occurred_at": row["created_at"],
+                                  "space": "reading", "text": text, "source_type": "reading_note"}])
+                total += size
         return replies, evidence
 
     def progress(self, conversation_id: str) -> dict:
@@ -390,11 +405,12 @@ class MemoryOrganizer:
         if not records and not core_json:
             raise OrganizerPlanError("整理模型未返回记忆标签或空操作")
         actions.extend(dict(record, action="rock_write") for record in records)
-        await self._finish(run, replies, actions)
+        note_ids = {item["id"] for exchange in evidence for item in exchange if item.get("source_type") == "reading_note"}
+        await self._finish(run, replies, actions, note_ids)
 
-    async def _finish(self, run, replies, actions) -> None:
+    async def _finish(self, run, replies, actions, note_ids=()) -> None:
         try:
-            await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions)
+            await asyncio.to_thread(self.storage.finish_memory_organizer_run, run, replies, actions, note_ids)
         except Exception as error:
             code = getattr(error, "sqlite_errorname", type(error).__name__)
             raise OrganizerPlanError(f"写入记忆失败（{code}）") from error

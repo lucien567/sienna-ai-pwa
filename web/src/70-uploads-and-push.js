@@ -385,7 +385,39 @@ function showLocalNotificationSettings(settings) {
   localNotificationStatus.textContent = settings.error || "";
 }
 
+let lastSpaceConversation = sessionStorage.getItem("home-last-space") || "";
+let pendingReadingInvitation = null;
+let spaceTransitionChain = Promise.resolve();
+const pendingSpaceTransitions = [];
+
+function reportSpaceTransition() {
+  const view = currentView();
+  const target = view === "chat" ? conversationId : view === "reading" ? readingRoom.activeConversationId() : "";
+  if (target && target !== lastSpaceConversation) {
+    const source = lastSpaceConversation;
+    lastSpaceConversation = target;
+    sessionStorage.setItem("home-last-space", target);
+    const invitation = pendingReadingInvitation;
+    const invitationId = invitation?.source === source && invitation?.target === target ? invitation.id : null;
+    if (target.startsWith("reading-")) pendingReadingInvitation = null;
+    if (source) pendingSpaceTransitions.push({ source, target, invitation_message_id: invitationId });
+  }
+  if (!pendingSpaceTransitions.length) return spaceTransitionChain;
+  spaceTransitionChain = spaceTransitionChain.then(async () => {
+    while (pendingSpaceTransitions.length) {
+      const response = await fetch(`${API}/app/space-transition`, {
+        method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+        body: JSON.stringify(pendingSpaceTransitions[0]), keepalive: true,
+      });
+      if (!response.ok && response.status !== 422) throw new Error("空间切换记录失败");
+      pendingSpaceTransitions.shift();
+    }
+  }).catch(error => console.warn(error.message));
+  return spaceTransitionChain;
+}
+
 function reportNotificationPresence(leaving = false) {
+  if (!leaving && document.visibilityState === "visible") reportSpaceTransition();
   if (!notificationPresenceClient) return;
   let conversation = "";
   if (!leaving && document.visibilityState === "visible") {
@@ -394,7 +426,7 @@ function reportNotificationPresence(leaving = false) {
     if (view === "reading") conversation = readingRoom.activeConversationId() || "";
   }
   const url = `${API}/app/local-notifications/presence`;
-  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
+  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence, bubble_style: chatBubbleStyle });
   const leftConversation = lastReportedNotificationConversation && lastReportedNotificationConversation !== conversation;
   lastReportedNotificationConversation = conversation;
   if ((!conversation || leftConversation) && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;

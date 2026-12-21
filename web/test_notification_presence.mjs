@@ -13,6 +13,7 @@ test("reports conversation switches and background promptly and restores presenc
   const document = { visibilityState: "visible", addEventListener: listen };
   let queued = true;
   const context = {
+    chatBubbleStyle: "paragraph", reportSpaceTransition: () => {},
     API: "/relay", auth: () => ({}), document, conversationId: "first",
     currentView: () => "chat", crypto: { randomUUID: () => "tab" }, Blob,
     navigator: { sendBeacon: (_, body) => { requests.push({ body, transport: "beacon" }); return queued; } },
@@ -33,11 +34,11 @@ test("reports conversation switches and background promptly and restores presenc
   return Promise.all(requests.map(async ({ body, transport, keepalive }) => [
     JSON.parse(typeof body === "string" ? body : await body.text()), transport, keepalive,
   ])).then(result => assert.deepEqual(result, [
-    [{ client: "tab", conversation: "first", sequence: 1 }, "fetch", true],
-    [{ client: "tab", conversation: "other", sequence: 2 }, "beacon", undefined],
-    [{ client: "tab", conversation: "", sequence: 3 }, "beacon", undefined],
-    [{ client: "tab", conversation: "", sequence: 4 }, "beacon", undefined],
-    [{ client: "tab", conversation: "", sequence: 4 }, "fetch", true],
-    [{ client: "tab", conversation: "second", sequence: 5 }, "fetch", true],
+    [{ client: "tab", conversation: "first", sequence: 1, bubble_style: "paragraph" }, "fetch", true],
+    [{ client: "tab", conversation: "other", sequence: 2, bubble_style: "paragraph" }, "beacon", undefined],
+    [{ client: "tab", conversation: "", sequence: 3, bubble_style: "paragraph" }, "beacon", undefined],
+    [{ client: "tab", conversation: "", sequence: 4, bubble_style: "paragraph" }, "beacon", undefined],
+    [{ client: "tab", conversation: "", sequence: 4, bubble_style: "paragraph" }, "fetch", true],
+    [{ client: "tab", conversation: "second", sequence: 5, bubble_style: "paragraph" }, "fetch", true],
   ]));
 });
