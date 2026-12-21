@@ -11,6 +11,7 @@ const HELP={appointment_enabled:"开启后允许创建和执行预约。关闭�
 export function createMindUI({
  api, headers, formatTime, openLibrary, reloadLibrary,
  refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+ showDialog = dialog => dialog.showModal(), closeDialog = dialog => dialog.close(),
 }){
  let registry=null, category="",layer="",section="drives",seq=0,overviewSeq=0,thoughtsSeq=0,actionSection="intents", actionTab="records", feedbackAction="";
  const label=k=>registry?.drives?.[k]?.label||registry?.moods?.[k]?.label||registry?.actions?.[k]?.label||names[k]||k||"想";
@@ -323,9 +324,39 @@ export function createMindUI({
     i=j;
    }
   }
+  let notesReader=null, loadingNotes=false, notesError="";
+  async function loadOlderNotes(){
+   if(loadingNotes||!records.next_cursors?.notes)return;
+   loadingNotes=true;notesError="";
+   notesReader.update(records.notes||[],{loading:true});
+   try{
+    while(requestId===actionSeq&&actionSection==="notes"&&records.next_cursors.notes){
+     const more=await center("actions?"+new URLSearchParams({before_intents:0,before_decisions:0,before_receipts:0,before_notes:records.next_cursors.notes}));
+     if(requestId!==actionSeq)return;
+     const seen=new Set(records.notes.map(note=>note.id));
+     records.notes.push(...more.notes.filter(note=>!seen.has(note.id)));
+     records.next_cursors.notes=more.next_cursors.notes;
+    }
+   }catch(error){notesError="读取失败："+error.message;}
+   finally{
+    loadingNotes=false;
+    if(requestId===actionSeq&&actionSection==="notes")render();
+   }
+  }
   function render(){
    categoryButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.section===actionSection)));
-   filterButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===actionFilter)));list.replaceChildren();
+   filterButtons.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.kind===actionFilter)));
+   filters.hidden=runtime.hidden=actionSection==="notes";
+   if(actionSection==="notes"){
+    notesReader ||= createNotesReader({showDialog,closeDialog});
+    if(notesReader.root.parentNode!==list)list.replaceChildren(notesReader.root);
+    list.querySelector(".notes-load-retry")?.remove();
+    notesReader.update(records.notes||[],{loading:loadingNotes,error:notesError||loadError});
+    if(!notesError)loadOlderNotes();
+    else list.append(button("继续读取更早随记",loadOlderNotes,"secondary-button notes-load-retry"));
+    return;
+   }
+   list.replaceChildren();
    const today=dayLabel(new Date());
    for(const [type,title,dateField] of sections){
     if(type!==actionSection)continue;
@@ -657,4 +688,172 @@ export function createMindUI({
  function navigationState(){return {category,layer,section,actionSection,actionFilter,actionTab};}
  function restoreNavigationState(s){if(!s)return;category=s.category??category;layer=s.layer??layer;section=s.section==="inner-actions"?"drives":s.section??section;actionSection=s.actionSection??actionSection;actionFilter=s.actionFilter??actionFilter;actionTab=s.actionTab??actionTab;}
  return {overview,thoughts,inside,actions,settingsPage,insideCard,actionFooter,libraryFilters,loadRegistry,label,dayLabel,moodColor,navigationState,restoreNavigationState,get category(){return category;},get layer(){return layer;},get registry(){return registry;}};
+}
+
+// The action journal supplies the real note bodies; only bookmark IDs are saved locally.
+function createNotesReader({showDialog, closeDialog}) {
+ const bookmarkKey = "sienna_notes_bookmarks_v2";
+ let marks = new Set();
+ try {
+  const value = JSON.parse(localStorage.getItem(bookmarkKey) || "[]");
+  if (Array.isArray(value)) marks = new Set(value.map(String));
+ } catch { /* Reading remains available if browser storage is inaccessible. */ }
+ const dateKey = value => {
+  const date = new Date(value);
+  return [date.getFullYear(), String(date.getMonth()+1).padStart(2,"0"), String(date.getDate()).padStart(2,"0")].join("-");
+ };
+ const dateLabel = key => {
+  const [year,month,day] = key.split("-").map(Number);
+  return `${year}年${month}月${day}日`;
+ };
+ const timeLabel = value => new Intl.DateTimeFormat("zh-CN", {hour:"2-digit", minute:"2-digit", hour12:false}).format(new Date(value));
+ const idOf = note => String(note.id), dateOf = note => dateKey(note.created_at);
+ let notes=[], selectedDay="", onlySaved=false, activeId=null, progress=null, loading=false, error="";
+ let scrollFrame=0;
+ const root = el("section", "notes-v2");
+ const heading = el("div", "notes-heading"), title = el("div");
+ title.append(el("small","notes-kicker","FIELD NOTES"),el("h2","notes-title","随记"),el("small","notes-muted","把日子轻轻收好"));
+ const artwork = el("span","notes-artwork");
+ artwork.setAttribute("aria-hidden","true");
+ artwork.innerHTML='<svg viewBox="0 0 86 82"><rect x="22" y="13" width="47" height="57" rx="3" class="notes-svg-back" transform="rotate(12 45 42)"/><rect x="13" y="9" width="47" height="57" rx="3" class="notes-svg-front" transform="rotate(-8 36 37)"/><path d="M25 25l25 -3M26 34l25 -3M27 43l20 -2" class="notes-svg-lines"/><path d="M63 8v27l-6 -5 -6 5V8" class="notes-svg-marker"/></svg>';
+ const monthButton = button("",openCalendar,"notes-pill notes-month");
+ const headingAside=el("div","notes-heading-aside");headingAside.append(monthButton,artwork);heading.append(title,headingAside);
+ const days=el("div","notes-days");days.setAttribute("aria-label","随记日期");
+ const row=el("div","notes-row"),label=el("span","notes-muted"),count=el("span","notes-muted");row.append(label,count);
+ const deck=el("div","notes-deck"),dots=el("div","notes-dots");deck.setAttribute("aria-label","随记纸页");
+ const tools=el("div","notes-tools");
+ const randomButton=button("◇ 随机拾页",()=>{
+  if(notes.length)openNote(notes[Math.floor(Math.random()*notes.length)],notes,randomButton);
+ },"notes-pill");
+ const savedButton=button("♧ 书签",()=>{onlySaved=!onlySaved;activeId=null;render();},"notes-pill");tools.append(randomButton,savedButton);
+ const status=el("p","notes-status");status.setAttribute("role","status");
+ const dialog=el("dialog","notes-sheet");dialog.setAttribute("aria-label","随记阅读");
+ dialog.addEventListener("cancel",event=>{event.preventDefault();closeDialog(dialog);});
+ dialog.addEventListener("click",event=>{
+  if(event.target!==dialog)return;
+  const r=dialog.getBoundingClientRect();
+  if(event.clientX<r.left||event.clientX>r.right||event.clientY<r.top||event.clientY>r.bottom)closeDialog(dialog);
+ });
+ root.append(heading,days,row,deck,dots,tools,status,dialog);
+ const dayKeys=()=>[...new Set(notes.map(dateOf))];
+ const visibleNotes=()=>notes.filter(note=>onlySaved?marks.has(idOf(note)):dateOf(note)===selectedDay);
+ function toggleBookmark(note) {
+  const next=new Set(marks),id=idOf(note);
+  if(next.has(id))next.delete(id);else next.add(id);
+  try {localStorage.setItem(bookmarkKey,JSON.stringify([...next]));marks=next;error="";}
+  catch {error="书签保存失败，请检查浏览器存储。";}
+  render();
+ }
+ function updateBookmark(control,note) {
+  const saved=marks.has(idOf(note));
+  control.classList.toggle("saved",saved);
+  control.setAttribute("aria-pressed",String(saved));
+  control.setAttribute("aria-label",saved?"移除书签":"夹上书签");
+  control.title=saved?"移除书签":"夹上书签";
+ }
+ function paintDots(index) {
+  Array.from(dots.children).forEach((dot,i)=>dot.setAttribute("aria-current",String(i===index)));
+ }
+ function goToCard(index,behavior="smooth") {
+  const card=deck.children[index];
+  if(!card?.dataset.noteId)return;
+  activeId=card.dataset.noteId;
+  deck.scrollTo({left:card.offsetLeft-(deck.clientWidth-card.offsetWidth)/2,behavior});
+  paintDots(index);
+ }
+ deck.addEventListener("scroll",()=>{
+  if(scrollFrame)return;
+  scrollFrame=requestAnimationFrame(()=>{
+   scrollFrame=0;
+   const cards=Array.from(deck.children).filter(card=>card.dataset.noteId);
+   if(!cards.length)return;
+   const center=deck.scrollLeft+deck.clientWidth/2;
+   const index=cards.reduce((nearest,card,i)=>Math.abs(card.offsetLeft+card.offsetWidth/2-center)<Math.abs(cards[nearest].offsetLeft+cards[nearest].offsetWidth/2-center)?i:nearest,0);
+   activeId=cards[index].dataset.noteId;paintDots(index);
+  });
+ },{passive:true});
+ function chooseDay(key) {selectedDay=key;onlySaved=false;activeId=null;render();}
+ function paper(note,list) {
+  const card=el("article","notes-paper");card.dataset.noteId=idOf(note);
+  const flag=button("",()=>toggleBookmark(note),"notes-flag");updateBookmark(flag,note);
+  const open=button("",()=>openNote(note,onlySaved?list:notes,open),"notes-paper-open");
+  const stamp=new Intl.DateTimeFormat("en-US",{month:"short",day:"numeric"}).format(new Date(note.created_at)).toUpperCase();
+  open.append(el("small","notes-muted",`${stamp} / ${timeLabel(note.created_at)}`),el("span","notes-preview",note.body),el("span","notes-read-link","展开阅读 ↗"));
+  card.append(open,flag);return card;
+ }
+ function render() {
+  const keys=dayKeys();
+  if(!keys.includes(selectedDay))selectedDay=keys[0]||dateKey(new Date());
+  const [year,month]=selectedDay.split("-");monthButton.textContent=`${year} · ${Number(month)} ▾`;monthButton.disabled=!notes.length;
+  days.replaceChildren(...keys.map(key=>{
+   const [,m,d]=key.split("-").map(Number);const b=button("",()=>chooseDay(key),"notes-day");
+   b.setAttribute("aria-label",dateLabel(key));b.setAttribute("aria-pressed",String(!onlySaved&&key===selectedDay));
+   b.append(el("small","",`${m}月`),el("strong","",String(d)),el("span","","·"));return b;
+  }));
+  const list=visibleNotes();label.textContent=onlySaved?"书签收藏":dateLabel(selectedDay);count.textContent=`${list.length} 篇`;
+  savedButton.setAttribute("aria-pressed",String(onlySaved));randomButton.disabled=!notes.length;
+  deck.replaceChildren(...list.map(note=>paper(note,list)));
+  if(!list.length)deck.append(el("p","notes-empty",onlySaved?"还没有收藏的随记。":"暂无随记。"));
+  dots.replaceChildren(...list.map((_,i)=>{const dot=button("",()=>goToCard(i),"notes-dot");dot.setAttribute("aria-label",`第 ${i+1} 篇`);return dot;}));
+  const index=Math.max(0,list.findIndex(note=>idOf(note)===activeId));paintDots(index);
+  status.textContent=error||(loading?"正在读取更早的随记…":"");
+  requestAnimationFrame(()=>{
+   if(!root.isConnected)return;
+   if(list.length)goToCard(index,"instant");
+   const selected=days.querySelector('[aria-pressed="true"]');
+   if(selected)days.scrollLeft=selected.offsetLeft-(days.clientWidth-selected.offsetWidth)/2;
+  });
+ }
+ function openSheet(content,source,name) {
+  progress=null;dialog.setAttribute("aria-label",name);dialog.replaceChildren(...content);
+  if(!dialog.open)showDialog(dialog,source);
+  dialog.scrollTop=0;
+ }
+ function updateProgress() {
+  if(!progress)return;
+  const distance=dialog.scrollHeight-dialog.clientHeight;
+  progress.value=distance>0?Math.max(0,Math.min(100,100*dialog.scrollTop/distance)):100;
+ }
+ dialog.addEventListener("scroll",updateProgress,{passive:true});
+ dialog.addEventListener("close",()=>{progress=null;render();});
+ function openNote(note,sequence,source) {
+  const index=sequence.findIndex(item=>idOf(item)===idOf(note));
+  if(index<0)return;
+  if(!onlySaved){selectedDay=dateOf(note);activeId=idOf(note);}
+  else if(marks.has(idOf(note)))activeId=idOf(note);
+  const bar=el("progress","notes-reading-progress");bar.max=100;bar.value=0;bar.setAttribute("aria-label","阅读进度");
+  const head=el("div","notes-row notes-sheet-head");head.append(el("small","notes-muted",`${dateLabel(dateOf(note))} · ${timeLabel(note.created_at)}`),button("关闭 ×",()=>closeDialog(dialog),"notes-close"));
+  const footer=el("div","notes-reader-tools");
+  const prev=button("上一篇",()=>openNote(sequence[index-1],sequence),"notes-pill");prev.disabled=index===0;
+  const next=button("下一篇",()=>openNote(sequence[index+1],sequence),"notes-pill");next.disabled=index===sequence.length-1;
+  const saveStatus=el("p","notes-status");saveStatus.setAttribute("role","status");
+  const mark=button("",()=>{toggleBookmark(note);syncMark();saveStatus.textContent=error;},"notes-pill");
+  function syncMark(){updateBookmark(mark,note);mark.textContent=marks.has(idOf(note))?"移除书签":"夹上书签";}
+  syncMark();footer.append(prev,mark,next);
+  openSheet([bar,head,el("h2","notes-reading-title","随记"),el("p","notes-full-text",note.body),el("p","notes-page-count",`${index+1} / ${sequence.length}`),footer,saveStatus],source,"阅读随记");
+  progress=bar;requestAnimationFrame(updateProgress);
+ }
+ function openCalendar() {
+  if(!notes.length)return;
+  const keys=dayKeys(),available=new Set(keys),earliest=keys.at(-1).slice(0,7),latest=keys[0].slice(0,7);
+  function draw(monthKey) {
+   const [year,month]=monthKey.split("-").map(Number);
+   const header=el("div","notes-row notes-sheet-head");header.append(el("strong","",`${year}年${month}月`),button("关闭 ×",()=>closeDialog(dialog),"notes-close"));
+   const nav=el("div","notes-calendar-nav"),change=delta=>draw(dateKey(new Date(year,month-1+delta,1)).slice(0,7));
+   const prev=button("‹ 上个月",()=>change(-1),"notes-pill"),next=button("下个月 ›",()=>change(1),"notes-pill");prev.disabled=monthKey<=earliest;next.disabled=monthKey>=latest;nav.append(prev,next);
+   const calendar=el("div","notes-calendar");
+   for(const day of ["日","一","二","三","四","五","六"])calendar.append(el("small","notes-muted",day));
+   for(let i=0;i<new Date(year,month-1,1).getDay();i++)calendar.append(el("span"));
+   for(let day=1;day<=new Date(year,month,0).getDate();day++){
+    const key=`${monthKey}-${String(day).padStart(2,"0")}`,b=button(String(day),()=>{chooseDay(key);closeDialog(dialog);},"notes-calendar-day");
+    b.disabled=!available.has(key);b.classList.toggle("has-notes",!b.disabled);b.setAttribute("aria-label",dateLabel(key));b.setAttribute("aria-pressed",String(key===selectedDay&&!onlySaved));calendar.append(b);
+   }
+   openSheet([header,nav,calendar,el("p","notes-status","浅色标记为有随记的日期")],monthButton,"选择随记日期");
+  }
+  draw(selectedDay.slice(0,7));
+ }
+ return {root,update(items,options={}){
+  notes=[...items].sort((a,b)=>Date.parse(b.created_at)-Date.parse(a.created_at)||b.id-a.id);
+  loading=Boolean(options.loading);error=options.error||"";render();
+ }};
 }
