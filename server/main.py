@@ -38,6 +38,7 @@ from server.codex_chat import (
     _generate_context_capsule,
     build_policy_command,
     codex_cli_status,
+    codex_rate_limits,
     codex_route,
     list_codex_model_capabilities,
     list_codex_models,
@@ -601,12 +602,12 @@ async def _generate_isolated_text(
         job = {"_summary_only": True, "_organizer_only": organizer, "_dream_only": dream,
                "model_input": options.get("model_input"), "personalization": options.get("personalization"),
                "hook_turn_data": options.get("hook_turn_data")}
-        policy = _system_prompt(job)
+        policy = _system_prompt(job, for_api=True)
         hook_context = options.get("hook_context")
         if hook_context:
             policy += "\n\n" + tool_instructions()
         if isinstance(job["model_input"], ModelInput):
-            prompt = serialize_model_input(job["model_input"], include_application=False, include_turn_data=True)
+            prompt = serialize_model_input(job["model_input"], include_application=False, layered=True)
         async for event in _codex_events(
             prompt, command=build_policy_command(
                 policy, disable_mcp=True, bounded_connection_retries=bool(current_call.get() and current_call.get().automatic) or action_observer is not None,
@@ -740,10 +741,10 @@ async def collect_codex_reply(
     model_input = external.get("_projected_input")
     if not isinstance(model_input, ModelInput):
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
-    prompt = serialize_model_input(model_input)
+    prompt = serialize_model_input(model_input, layered=True)
     if any(item.get("visual_reference") for item in attachments):
         prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
-    context_items = model_input_context_items(model_input)
+    context_items = model_input_context_items(model_input, for_api=True, layered=True)
     streamed_reply = ""
     completed_reply = ""
     succeeded = False
@@ -2134,6 +2135,14 @@ def download_avatar(avatar_id: str) -> FileResponse:
 @app.get("/relay/app/reply-diagnostics")
 async def get_reply_diagnostics():
     return {"items": storage.recent_reply_metrics()}
+
+
+@app.get("/relay/app/codex-rate-limits")
+async def get_codex_rate_limits():
+    try:
+        return await codex_rate_limits()
+    except (OSError, RuntimeError, TimeoutError, EOFError):
+        raise HTTPException(503, "Codex 额度接口暂不可用")
 
 
 @app.get("/relay/app/usage-stats")

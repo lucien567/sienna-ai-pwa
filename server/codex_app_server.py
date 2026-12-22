@@ -204,6 +204,24 @@ async def _close_process(process, *, interrupt_turn: tuple[str, str] | None) -> 
             await process.wait()
 
 
+async def read_account_rate_limits(command: list[str], *, env: dict, cwd: str) -> dict:
+    """Read subscription windows without starting a thread or turn."""
+    process = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, cwd=cwd, env=env, limit=8 * 1024 * 1024,
+    )
+    pending = []
+    deadline = _TurnDeadline(30, 30)
+    try:
+        await _request(process, 1, "initialize", {
+            "clientInfo": {"name": "aionshome_chat", "title": "AionsHome Chat", "version": "1.0.0"},
+        }, pending, deadline)
+        await _write_json(process.stdin, {"method": "initialized", "params": {}})
+        return await _request(process, 2, "account/rateLimits/read", {}, pending, deadline)
+    finally:
+        await _close_process(process, interrupt_turn=None)
+
+
 async def stream_codex_app_server(
     command: list[str],
     *,

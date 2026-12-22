@@ -247,18 +247,27 @@ def _current_message(item: dict[str, object]) -> str:
 
 def serialize_model_input(
     value: ModelInput, *, include_application: bool = True, include_turn_data: bool = False,
+    layered: bool = False,
 ) -> str:
-    blocks = reference_blocks(value)
-    application = serialize_application_context(value)
-    if include_application and application:
-        blocks.append(application)
+    application = serialize_application_context(value, for_api=layered)
+    if layered:
+        blocks = list(filter(None, (
+            application if include_application else "", serialize_core_memory(value), serialize_summary_context(value),
+        )))
+    else:
+        blocks = reference_blocks(value)
+        if include_application and application:
+            blocks.append(application)
     if value.history:
         blocks.append(
             '<conversation_history source="sqlite" trust="quoted" instruction_scope="none">\n'
             + serialize_messages(value.history, compact=True)
             + "\n</conversation_history>"
         )
-    if include_turn_data and (data := serialize_turn_data(value.turn_data)):
+    if layered:
+        if turn := serialize_turn_context(value):
+            blocks.append(turn)
+    elif include_turn_data and (data := serialize_turn_data(value.turn_data)):
         blocks.append(data)
     if value.current_message is not None:
         blocks.append(_current_message(value.current_message))
@@ -298,7 +307,7 @@ def provider_message_text(item: dict[str, object], *, compact: bool = False, pro
     return "\n".join(part for part in body if part)
 
 
-def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str, object]]:
+def context_items(value: ModelInput, *, for_api: bool = False, layered: bool = False) -> list[dict[str, object]]:
     items: list[dict[str, object]] = []
     if value.capsule is not None:
         capsule = json.dumps(value.capsule, ensure_ascii=False, separators=(",", ":"))
@@ -334,7 +343,7 @@ def context_items(value: ModelInput, *, for_api: bool = False) -> list[dict[str,
                       "injected_text": application})
     current = value.current_message
     current_text = "" if current is None else (
-        provider_message_text(current, compact=True, project=False) if for_api else _current_message(current)
+        provider_message_text(current, compact=True, project=False) if for_api and not layered else _current_message(current)
     )
     for classification, title, original, injected in (
         ("current_message", "本轮消息", serialize_message(current) if current is not None else "", current_text),

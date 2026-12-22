@@ -37,6 +37,60 @@ function usageTile(name, value) {
   tile.append(label, number);
   return tile;
 }
+let codexQuotaRequested = false;
+const codexQuotaButton = document.querySelector("#refreshCodexQuota");
+async function refreshCodexQuota() {
+  if (codexQuotaButton.disabled) return;
+  codexQuotaRequested = true;
+  codexQuotaButton.disabled = true;
+  const target = document.querySelector("#codexQuotaWindows");
+  const status = document.querySelector("#codexQuotaStatus");
+  status.textContent = "正在读取额度…";
+  try {
+    const response = await fetch(API + "/app/codex-rate-limits");
+    if (!response.ok) throw new Error("额度接口暂不可用");
+    const result = await response.json();
+    target.replaceChildren();
+    for (const window of result.windows || []) {
+      const row = document.createElement("div");
+      row.className = "stats-model-row";
+      const head = document.createElement("div");
+      head.className = "stats-model-head";
+      const title = document.createElement("strong");
+      const mins = window.duration_minutes;
+      const duration = Number.isFinite(mins) && mins > 0
+        ? (mins % 1440 === 0 ? mins / 1440 + " 天" : mins % 60 === 0 ? mins / 60 + " 小时" : mins + " 分钟")
+        : (window.kind === "primary" ? "主要窗口" : "次要窗口");
+      title.textContent = window.name + " · " + duration;
+      const amount = document.createElement("span");
+      amount.textContent = "已用 " + usagePercent(window.used_percent) + " · 剩余 " + usagePercent(window.remaining_percent);
+      head.append(title, amount);
+      row.append(head);
+      if (Number.isFinite(window.used_percent)) {
+        const track = document.createElement("div");
+        track.className = "stats-bar";
+        const fill = document.createElement("i");
+        fill.style.width = window.used_percent + "%";
+        track.append(fill);
+        row.append(track);
+      }
+      const reset = document.createElement("small");
+      reset.className = "stats-model-detail";
+      reset.textContent = "重置时间 " + (Number.isFinite(window.resets_at)
+        ? usageTime(new Date(window.resets_at * 1000).toISOString(), true) : "未提供");
+      row.append(reset);
+      target.append(row);
+    }
+    status.textContent = (target.childElementCount ? "" : "渠道未提供额度窗口 · ") + "更新于 " + usageTime(result.updated_at, true);
+  } catch (error) {
+    target.replaceChildren();
+    status.textContent = "读取失败：" + error.message;
+  } finally {
+    codexQuotaButton.disabled = false;
+  }
+}
+codexQuotaButton.addEventListener("click", refreshCodexQuota);
+
 function usageModelName(provider, model) {
   const label = ROUTES.find(([id]) => id === provider)?.[1] || provider || "未知通道";
   return model ? label + " · " + model : label + " · 未报告模型名";
@@ -294,6 +348,8 @@ async function loadUsageCallDetails(page) {
       usage.className = "stats-model-detail";
       const tokens = value => Number.isFinite(value) ? usageNumber(value) : "未提供";
       usage.textContent = "输入 " + tokens(item.input_tokens) + " · 输出 " + tokens(item.output_tokens)
+        + " · 缓存读取 " + tokens(item.cached_input_tokens) + " · 命中 " + usageCacheRate(item)
+        + " · 推理 " + tokens(item.reasoning_tokens)
         + " · " + usageSeconds(item.elapsed_ms)
         + (item.transport_retries ? " · 渠道重试 " + usageNumber(item.transport_retries) : "");
       row.append(head, context, usage);
@@ -323,6 +379,7 @@ usageCallsNext.addEventListener("click", () => void loadUsageCallDetails(usageCa
 
 async function loadUsageStats() {
   if (currentView() !== "stats") return;
+  if (!codexQuotaRequested) void refreshCodexQuota();
   const token = ++usageStatsRequest;
   usageCallParams = null;
   usageCallPage = 1;

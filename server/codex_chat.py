@@ -14,6 +14,7 @@ from server.codex_app_server import (
     CodexTurnTimeout,
     build_codex_app_server_command,
     stream_codex_app_server,
+    read_account_rate_limits,
 )
 from server.context_projection import (
     ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
@@ -139,6 +140,37 @@ def build_chat_environment() -> dict[str, str]:
         USERPROFILE=profile_root,
     )
     return environment
+
+
+async def codex_rate_limits() -> dict:
+    from datetime import datetime, timezone
+
+    result = await read_account_rate_limits(
+        build_codex_command(), env=build_chat_environment(), cwd=str(_PROJECT_ROOT),
+    )
+    buckets = result.get("rateLimitsByLimitId") or {}
+    if not buckets and isinstance(result.get("rateLimits"), dict):
+        snapshot = result["rateLimits"]
+        buckets = {snapshot.get("limitId") or "codex": snapshot}
+    windows = []
+    for key, snapshot in buckets.items():
+        if not isinstance(snapshot, dict):
+            continue
+        for kind in ("primary", "secondary"):
+            window = snapshot.get(kind)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                used = None
+            windows.append({
+                "name": snapshot.get("limitName") or key,
+                "kind": kind, "used_percent": used,
+                "remaining_percent": 100 - used if used is not None else None,
+                "duration_minutes": window.get("windowDurationMins"),
+                "resets_at": window.get("resetsAt"),
+            })
+    return {"windows": windows, "updated_at": datetime.now(timezone.utc).isoformat()}
 
 
 async def codex_cli_status() -> str:
