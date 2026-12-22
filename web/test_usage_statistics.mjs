@@ -33,6 +33,7 @@ test("usage failures and paged call records use the selected filters", async () 
       },
     },
     fetch: async url => {
+      if (url.endsWith("/codex-rate-limits")) return { ok: true, json: async () => ({}) };
       const query = new URL(url, "http://localhost").searchParams;
       requests.push(query);
       const page = Number(query.get("detail_page"));
@@ -40,6 +41,7 @@ test("usage failures and paged call records use the selected filters", async () 
       const data = page ? {
         page, has_more: page === 1,
         items: [{ provider_id: "codex", model_id: query.get("source") || "newest", status: "timeout",
+                  thread: { conversation: "home", state: "复用", id: "abcd1234" }, cache_hit_percent: 99.91,
                   source: "chat", recorded_at: "2026-06-01T00:00:00Z", input_tokens: null, output_tokens: 0 }],
       } : { summary: { failed_attempts: 5 } };
       return { ok: true, json: async () => data };
@@ -55,6 +57,9 @@ test("usage failures and paged call records use the selected filters", async () 
   const failure = node("statsSummary").children.find(tile => tile.children[0].textContent === "失败调用");
   assert.equal(failure.children[1].textContent, "5");
   assert.equal(node("statsCallsNext").disabled, false);
+  const [, contextRow, usageRow] = node("statsCalls").children[0].children;
+  assert.match(contextRow.textContent, /对话 home · Thread 复用 abcd1234/);
+  assert.match(usageRow.textContent, /99\.91%/);
   node("statsCallsNext").listeners.click();
   assert.deepEqual(requests.map(query => query.get("detail_page")), [null, "1", "2"]);
 

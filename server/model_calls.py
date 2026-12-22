@@ -407,6 +407,30 @@ class ModelAttempt:
             finally:
                 transport_attempt.reset(token)
 
+    def previous_thread(self):
+        if not self.id:
+            return ""
+        try:
+            with self.storage._database() as db:
+                row = db.execute("""SELECT json_extract(raw_usage, '$.home_thread.id')
+                    FROM model_call_attempts WHERE conversation_id=? AND provider_id='codex'
+                    AND source='chat' AND json_extract(raw_usage, '$.home_thread.id') IS NOT NULL
+                    ORDER BY id DESC LIMIT 1""", (self.scope.conversation_id,)).fetchone()
+                return row[0] if row else ""
+        except Exception:
+            _LOG.warning("Could not read previous Codex thread")
+            return ""
+
+    def record_thread(self, trace):
+        self.thread_trace = trace
+        if self.id:
+            try:
+                with self.storage._database() as db:
+                    db.execute("UPDATE model_call_attempts SET raw_usage=? WHERE id=?",
+                               (json.dumps({"home_thread": trace}), self.id))
+            except Exception:
+                _LOG.warning("Could not record Codex thread")
+
     def observe_usage(self, raw=None, model=None):
         if isinstance(raw, dict) and (raw or self.raw is None):
             self.raw = dict(raw)
@@ -434,6 +458,8 @@ class ModelAttempt:
         elif error is not None:
             status = "failed"
         provider = self.connection[0]
+        if trace := getattr(self, "thread_trace", None):
+            self.raw = {**(self.raw or {}), "home_thread": trace}
         usage = (normalize_codex_usage(self.raw or {}) if provider == "codex" else
                  normalize_usage(self.raw, anthropic=provider in {"anthropic_compatible", "claude_code_cli"}))
         try:

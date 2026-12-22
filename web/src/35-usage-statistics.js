@@ -96,7 +96,7 @@ function usageModelName(provider, model) {
   return model ? label + " · " + model : label + " · 未报告模型名";
 }
 function usageCacheRate(row) {
-  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
+  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(row.thread ? 2 : 1) + "%" : "未提供";
 }
 // Date-only values are local calendar dates from the server. Use UTC arithmetic
 // here only to advance YYYY-MM-DD keys without browser DST shifts.
@@ -343,6 +343,10 @@ async function loadUsageCallDetails(page) {
         new Date(item.recorded_at).toLocaleString(),
         usageSources[item.source] || item.source,
         item.connection_name,
+        item.thread && "对话 " + item.thread.conversation,
+        item.thread && "Thread " + item.thread.state + " "
+          + (item.thread.previous ? item.thread.previous + " → " : "") + item.thread.id,
+        item.thread?.reason,
       ].filter(Boolean).join(" · ");
       const usage = document.createElement("small");
       usage.className = "stats-model-detail";

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "8885651548741059557";
-import { createSummaryUi } from "./summary-ui.js?v=8885651548741059557";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=8885651548741059557";
-import { renderMarkdown } from "./markdown.js?v=8885651548741059557";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=8885651548741059557";
-import { createReadingRoom } from "./reading.js?v=8885651548741059557";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=8885651548741059557";
-import { createVoiceSettings } from "./voice-settings.js?v=8885651548741059557";
-import { installSelectSheet } from "./select-sheet.js?v=8885651548741059557";
+const FRONTEND_BUILD = "14972499707620675579";
+import { createSummaryUi } from "./summary-ui.js?v=14972499707620675579";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14972499707620675579";
+import { renderMarkdown } from "./markdown.js?v=14972499707620675579";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14972499707620675579";
+import { createReadingRoom } from "./reading.js?v=14972499707620675579";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14972499707620675579";
+import { createVoiceSettings } from "./voice-settings.js?v=14972499707620675579";
+import { installSelectSheet } from "./select-sheet.js?v=14972499707620675579";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -572,7 +572,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=8885651548741059557";
+import { createMindUI } from "./mind-ui.js?v=14972499707620675579";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -6154,7 +6154,7 @@ function usageModelName(provider, model) {
   return model ? label + " · " + model : label + " · 未报告模型名";
 }
 function usageCacheRate(row) {
-  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
+  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(row.thread ? 2 : 1) + "%" : "未提供";
 }
 // Date-only values are local calendar dates from the server. Use UTC arithmetic
 // here only to advance YYYY-MM-DD keys without browser DST shifts.
@@ -6401,6 +6401,10 @@ async function loadUsageCallDetails(page) {
         new Date(item.recorded_at).toLocaleString(),
         usageSources[item.source] || item.source,
         item.connection_name,
+        item.thread && "对话 " + item.thread.conversation,
+        item.thread && "Thread " + item.thread.state + " "
+          + (item.thread.previous ? item.thread.previous + " → " : "") + item.thread.id,
+        item.thread?.reason,
       ].filter(Boolean).join(" · ");
       const usage = document.createElement("small");
       usage.className = "stats-model-detail";

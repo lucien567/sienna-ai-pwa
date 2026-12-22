@@ -2059,7 +2059,7 @@ class ChatStorage:
             if detail_page is not None:
                 page_size = 20
                 rows = db.execute(
-                    calls + "SELECT recorded_at, source, provider_id, model_id, connection_name, status, "
+                    calls + "SELECT conversation_id, recorded_at, source, provider_id, model_id, connection_name, status, "
                     "elapsed_ms, input_tokens, cached_input_tokens, output_tokens, transport_retries, raw_usage "
                     f"FROM calls{where} ORDER BY recorded_at DESC, source, call_id DESC LIMIT ? OFFSET ?",
                     [*args, page_size + 1, (detail_page - 1) * page_size],
@@ -2069,10 +2069,16 @@ class ChatStorage:
                 for row in rows[:page_size]:
                     item = dict(row)
                     raw = json.loads(item.pop("raw_usage") or "{}")
+                    conversation = item.pop("conversation_id")
+                    if item["provider_id"] == "codex" and raw.get("home_thread"):
+                        trace = raw["home_thread"]
+                        item["thread"] = {"conversation": conversation[-8:], "id": trace["id"][-8:],
+                                          "state": trace["state"], "previous": trace.get("previous", "")[-8:],
+                                          "reason": trace.get("reason", "")}
                     item["reasoning_tokens"] = reasoning_token_count(raw, codex=item["provider_id"] == "codex")
                     tokens, cached = item["input_tokens"], item["cached_input_tokens"]
                     item["cache_hit_percent"] = (
-                        round(100 * cached / tokens, 1)
+                        round(100 * cached / tokens, 2 if item.get("thread") else 1)
                         if tokens and cached is not None and 0 <= cached <= tokens else None
                     )
                     items.append(item)

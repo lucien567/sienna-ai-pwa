@@ -33,6 +33,7 @@ from server.visual_works import VisualService, Profile as ImageProfile, ImageTes
 from server.capabilities import tool_instructions, CapabilityError, center_catalog, read_skill, save_skill_note, TOOL_CHANNELS
 from server.avatars import AvatarStore
 from server.auth import RelayAuth, RelayAuthMiddleware
+from server.codex_threads import ChatTurn, chat_server
 from server.codex_chat import (
     _codex_events,
     _generate_context_capsule,
@@ -742,8 +743,6 @@ async def collect_codex_reply(
     if not isinstance(model_input, ModelInput):
         model_input = await prepare_provider_prompt(conversation_id, message_id, external)
     prompt = serialize_model_input(model_input, layered=True)
-    if any(item.get("visual_reference") for item in attachments):
-        prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
     context_items = model_input_context_items(model_input, for_api=True, layered=True)
     streamed_reply = ""
     completed_reply = ""
@@ -777,6 +776,17 @@ async def collect_codex_reply(
         if external.get("_allow_local_memory", not external.get("_auto_draft")):
             options["space_continuity"] = space_continuity
             options["current_message_id"] = message_id
+        scope = current_call.get()
+        chat = None
+        if (scope and scope.source == "chat" and not scope.automatic and daily_chat(conversation_id)
+                and external.get("_allow_local_memory") and model_input.current_message
+                and model_input.current_message.get("id") == message_id):
+            chat = ChatTurn(scope.storage, conversation_id, model_input, [
+                item.get("visual_reference") for item in attachments if item.get("kind") == "image" and item.get("path")
+            ])
+            options["chat"] = chat
+        elif any(item.get("visual_reference") for item in attachments):
+            prompt += "\n图片输入顺序：" + "、".join(item.get("visual_reference", "当前消息附件") for item in attachments)
         events = stream_chat_events(prompt, image_paths, selected_model, selected_effort, **options)
         try:
             async for event in events:
@@ -796,6 +806,7 @@ async def collect_codex_reply(
                     succeeded = event.get("ok") is True
                     completed_reply = str(event.get("text") or "")
         finally:
+            await events.aclose()
             observer = external.get("_usage_observer")
             if callable(observer):
                 observer(normalize_codex_usage(usage))
@@ -812,7 +823,7 @@ async def collect_codex_reply(
         "drive_effects_keys": final_reply.count('"drive_effects"'),
     }
     return {"text": final_reply, "route": codex_route(selected_model),
-            "usage": normalize_codex_usage(usage), "capture": capture}
+            "usage": normalize_codex_usage(usage), "capture": capture, **({"_chat_turn": chat} if chat else {})}
 
 
 async def prepare_provider_prompt(
@@ -1015,6 +1026,7 @@ memory_organizer = MemoryOrganizer(
 space_continuity.on_memory_change = memory_organizer.wake
 app.router.add_event_handler("startup", memory_organizer.start)
 app.router.add_event_handler("shutdown", memory_organizer.stop)
+app.router.add_event_handler("shutdown", chat_server.close)
 
 
 @app.get("/relay/app/stream")
