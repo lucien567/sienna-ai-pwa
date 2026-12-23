@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "3849673365773486507";
-import { createSummaryUi } from "./summary-ui.js?v=3849673365773486507";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=3849673365773486507";
-import { renderMarkdown } from "./markdown.js?v=3849673365773486507";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=3849673365773486507";
-import { createReadingRoom } from "./reading.js?v=3849673365773486507";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=3849673365773486507";
-import { createVoiceSettings } from "./voice-settings.js?v=3849673365773486507";
-import { installSelectSheet } from "./select-sheet.js?v=3849673365773486507";
+const FRONTEND_BUILD = "4365536823905189187";
+import { createSummaryUi } from "./summary-ui.js?v=4365536823905189187";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4365536823905189187";
+import { renderMarkdown } from "./markdown.js?v=4365536823905189187";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4365536823905189187";
+import { createReadingRoom } from "./reading.js?v=4365536823905189187";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4365536823905189187";
+import { createVoiceSettings } from "./voice-settings.js?v=4365536823905189187";
+import { installSelectSheet } from "./select-sheet.js?v=4365536823905189187";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -572,7 +572,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=3849673365773486507";
+import { createMindUI } from "./mind-ui.js?v=4365536823905189187";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2774,6 +2774,8 @@ const mind = createMindUI({
   api: API, headers: auth, formatTime: formatMemoryTime,
   openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(),
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+  showDialog: (dialog, source) => showSurfaceDialog(dialog, source),
+  closeDialog: dialog => closeSurfaceDialog(dialog),
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{query:e.currentTarget.elements.query.value.trim()});});
 
