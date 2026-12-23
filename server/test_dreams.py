@@ -84,6 +84,44 @@ class DreamTests(unittest.TestCase):
             self.assertEqual(asyncio.run(reopened.tick())["status"], "failed")
         self.assertEqual(calls, [1, 1, 1])
 
+    def test_daily_retry_and_after_window_recovery(self):
+        now = datetime(2026, 1, 1, 6, tzinfo=timezone.utc)  # 14:00 Shanghai
+        calls = []
+
+        async def generate(*args):
+            calls.append(1)
+            if len(calls) < 3:
+                raise ValueError("explicit failure")
+            return '<dream>{"title":"梦","body":"走进图书馆。第%d次"} </dream>' % len(calls)
+
+        service = DreamService(self.storage, generate)
+        with self.storage._database() as db:
+            db.execute("INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES('main','sienna','user','你好',?)",
+                       (stamp(now - timedelta(minutes=31)),))
+        for offset, expected in [(0,"failed"), (59,"not_eligible"), (60,"failed"),
+                                 (120,"succeeded"), (180,"not_eligible")]:
+            with patch("server.dreams.now_utc", return_value=now + timedelta(minutes=offset)):
+                self.assertEqual(asyncio.run(service.tick())["status"], expected)
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(next(day for day in service.daily_history() if day["local_day"] == "2026-01-01")["attempts"], 3)
+        self.assertEqual(next(day for day in service.daily_history() if day["local_day"] == "2026-01-01")["status"], "succeeded")
+        with patch("server.dreams.now_utc", return_value=now + timedelta(hours=13)):
+            self.assertEqual(asyncio.run(service.tick())["status"], "succeeded")
+
+    def test_three_explicit_failures_stop_for_the_day(self):
+        now = datetime(2026, 1, 1, 0, tzinfo=timezone.utc)
+        async def generate(*args):
+            raise ValueError("explicit failure")
+        service = DreamService(self.storage, generate)
+        with self.storage._database() as db:
+            db.execute("INSERT INTO messages(conversation_id,sender_id,role,text,created_at) VALUES('main','sienna','user','你好',?)",
+                       (stamp(now - timedelta(hours=1)),))
+        for hours in range(4):
+            with patch("server.dreams.now_utc", return_value=now + timedelta(hours=hours)):
+                self.assertEqual(asyncio.run(service.tick())["status"], "failed" if hours < 3 else "not_eligible")
+        self.assertEqual(len(service.history()), 3)
+        self.assertEqual(next(day for day in service.daily_history() if day["local_day"] == "2026-01-01")["attempts"], 3)
+
     def test_malformed_dream_is_not_recovered_and_saved(self):
         async def generate(*args):
             return '<dream>{"title":"图书馆","body":"我在图书馆。",</dream>'

@@ -14,7 +14,7 @@ from server.thoughts import ThoughtPool, THOUGHT_BODY_RULE
 
 LOG=logging.getLogger(__name__)
 DEFAULTS=dict(enabled=True, timezone="Asia/Shanghai", start_hour=2, end_hour=13,
-              idle_hours=3, interval_hours=20,
+              idle_hours=.5,
               decay_enabled=True, decay_hours=12, floor=.15, initial_weight=.5,
               conversation_id="", model_provider="follow", profile_id="", model="",
               themes={"intimacy":"亲昵与靠近","possess":"寻找与专属相处",
@@ -28,16 +28,18 @@ def dt(s):
 def settings_from_db(db):
     row=db.execute("SELECT value FROM app_preferences WHERE key='dream_settings'").fetchone()
     saved = json.loads(row[0]) if row else {}
+    if "interval_hours" in saved and saved.get("idle_hours") == 3:
+        saved["idle_hours"] = .5
     return {key: saved.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
 def validate_settings(raw,drives):
-    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS) - {"retry_minutes", "daily_limit"}:
+    if not isinstance(raw, dict) or set(raw) - set(DEFAULTS) - {"retry_minutes", "daily_limit", "interval_hours"}:
         raise ValueError("未知梦境设置")
     c = {key: raw.get(key, value) for key, value in copy.deepcopy(DEFAULTS).items()}
     for k in ("enabled","decay_enabled"):
         if type(c[k]) is not bool: raise ValueError("开关无效")
     for k,a,b in [("start_hour",0,23),("end_hour",0,23)]:
         if type(c[k]) is not int or not a<=c[k]<=b: raise ValueError("整数参数越界")
-    for k,a,b in [("idle_hours",0,72),("interval_hours",0,168),("decay_hours",.1,720),("floor",0,1),("initial_weight",0,1)]:
+    for k,a,b in [("idle_hours",0,72),("decay_hours",.1,720),("floor",0,1),("initial_weight",0,1)]:
         if type(c[k]) not in (int,float) or not math.isfinite(c[k]) or not a<=c[k]<=b: raise ValueError("数值参数越界")
     if c["floor"]>c["initial_weight"]: raise ValueError("最低权重不能高于初始权重")
     for k in ("timezone","conversation_id","model_provider","profile_id","model"):
@@ -114,7 +116,51 @@ class DreamService:
         self.storage.initialize()
         with self.storage._database() as db:
             schema(db)
-            return [dict(r) for r in db.execute("SELECT * FROM dream_runs ORDER BY id DESC LIMIT 50")]
+            return [dict(r) for r in db.execute("""SELECT dream_runs.*,
+                (SELECT error_reason FROM model_call_attempts WHERE related_id=CAST(dream_runs.id AS TEXT)
+                 AND source IN ('dream_auto','dream_manual') AND error_reason IS NOT NULL
+                 ORDER BY id DESC LIMIT 1) AS model_error
+                FROM dream_runs ORDER BY id DESC LIMIT 50""")]
+    @staticmethod
+    def _record_day(db, day, status, reason=None, next_at=None):
+        row = db.execute("SELECT value FROM app_preferences WHERE key='dream_daily_status'").fetchone()
+        days = json.loads(row[0]) if row else {}
+        value = {"local_day": day, "status": status, "reason": reason,
+                 "next_attempt_at": stamp(next_at) if next_at else None}
+        if days.get(day) != value:
+            days[day] = value
+            db.execute("INSERT INTO app_preferences VALUES('dream_daily_status',?) "
+                       "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+                       (json.dumps(dict(sorted(days.items())[-50:])),))
+
+    def daily_history(self):
+        self.storage.initialize()
+        with self.storage._database() as db:
+            schema(db)
+            row = db.execute("SELECT value FROM app_preferences WHERE key='dream_daily_status'").fetchone()
+            days = json.loads(row[0]) if row else {}
+            for run in db.execute("SELECT local_day, count(*) AS attempts, "
+                                  "sum(status='succeeded') AS successes FROM dream_runs "
+                                  "WHERE manual=0 GROUP BY local_day ORDER BY local_day DESC LIMIT 50"):
+                item = days.setdefault(run["local_day"], {"local_day": run["local_day"]})
+                item.update(attempts=run["attempts"], successes=run["successes"])
+            today = now_utc().astimezone(ZoneInfo(settings_from_db(db)["timezone"])).date()
+            for offset in range(14):
+                day = (today-timedelta(days=offset)).isoformat()
+                days.setdefault(day, {"local_day": day, "status": "waiting", "reason": "无调度记录"})
+            return [dict(item, attempts=item.get("attempts", 0), successes=item.get("successes", 0))
+                    for _, item in sorted(days.items(), reverse=True)[:50]]
+
+    @staticmethod
+    def _unknown_outcome(db, run):
+        attempts = db.execute("SELECT submission_status,status,error_reason FROM model_call_attempts "
+                              "WHERE source='dream_auto' AND related_id=?", (str(run["id"]),)).fetchall()
+        if run["error"] in {"TimeoutError", "生成取消", "生成中断", "CodexTurnTimeout"}:
+            return not attempts or any(row["submission_status"] != "not_submitted" for row in attempts)
+        return any(row["submission_status"] != "not_submitted" and (
+            row["status"] in {"timeout", "interrupted", "running"} or
+            row["error_reason"] in {"TimeoutError", "CancelledError"}) for row in attempts)
+
     def decay(self):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -126,42 +172,70 @@ class DreamService:
             db.execute("BEGIN IMMEDIATE")
             schema(db)
             c=settings_from_db(db)
-            if not manual and (not c["enabled"] or not window(now,c)): return None
+            local = now.astimezone(ZoneInfo(c["timezone"]))
+            day = local.date().isoformat()
+
+            def skip(reason, next_at=None, status="waiting"):
+                if not manual:
+                    self._record_day(db, day, status, reason, next_at)
+                return None
+
+            # The existing lease also covers manual generation.
+            db.execute("UPDATE dream_runs SET status='failed',finished_at=?,error='生成中断' "
+                       "WHERE status='running' AND started_at<?", (stamp(now), stamp(now-timedelta(minutes=5))))
+            if db.execute("SELECT 1 FROM dream_runs WHERE status='running'").fetchone():
+                return skip("生成中", status="running")
+            if not manual:
+                midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+                if db.execute("SELECT 1 FROM dream_runs WHERE status='succeeded' AND "
+                              "(local_day=? OR julianday(finished_at)>=julianday(?))",
+                              (day, stamp(midnight))).fetchone():
+                    return skip("今日已完成", status="succeeded")
+                runs = db.execute("SELECT * FROM dream_runs WHERE manual=0 AND local_day=? ORDER BY id DESC",
+                                  (day,)).fetchall()
+                if any(self._unknown_outcome(db, run) for run in runs):
+                    return skip("请求结果未知，停止当日自动重试", status="blocked")
+                if len(runs) >= 3:
+                    return skip("今日自动尝试已达3次", status="failed")
+                if not c["enabled"]:
+                    return skip("自动梦境关闭")
+                start = midnight.replace(hour=c["start_hour"])
+                if local < start:
+                    return skip("等待优先生成窗口", start.astimezone(timezone.utc))
+                if runs:
+                    retry_at = dt(runs[0]["finished_at"] or runs[0]["started_at"]) + timedelta(hours=1)
+                    if now < retry_at:
+                        return skip("失败后等待重试", retry_at)
             last_user=db.execute("SELECT id,created_at,conversation_id FROM messages WHERE role='user' AND sender_id='sienna' ORDER BY id DESC LIMIT 1").fetchone()
-            if not last_user: return None
+            if not last_user: return skip("没有用户交流记录")
             if not manual:
                 background = background_state_from_db(db)
                 if not background["enabled"] or (
                     background["resumed_at"] and dt(last_user["created_at"]) <= dt(background["resumed_at"])
                 ):
-                    return None
-            if not manual and (now-dt(last_user["created_at"])).total_seconds()<c["idle_hours"]*3600: return None
+                    return skip("后台调用关闭或恢复后尚无新交流")
+                idle_until = dt(last_user["created_at"]) + timedelta(hours=c["idle_hours"])
+                if now < idle_until:
+                    return skip("用户尚未空闲", idle_until)
             conv=c["conversation_id"]
             if not conv:
                 row=db.execute("SELECT conversation_id FROM messages WHERE role='user' AND sender_id='sienna' AND conversation_id NOT LIKE 'reading-%' ORDER BY id DESC LIMIT 1").fetchone()
-                if not row: return None
+                if not row: return skip("没有主会话")
                 conv=row[0]
-            if self.busy(conv): return None
-            if not manual and self.route_paused and self.route_paused(conv, c): return None
-            # A crashed lease is treated as failed; a live lease prevents duplicates.
-            db.execute("UPDATE dream_runs SET status='failed',finished_at=?,error='生成中断' WHERE status='running' AND started_at<?",(stamp(now),stamp(now-timedelta(minutes=5))))
-            if db.execute("SELECT 1 FROM dream_runs WHERE status='running'").fetchone(): return None
-            day=now.astimezone(ZoneInfo(c["timezone"])).date().isoformat()
-            if not manual:
-                # The persisted claim spends the local day's automatic attempt.
-                if db.execute("SELECT 1 FROM dream_runs WHERE manual=0 AND local_day=? LIMIT 1", (day,)).fetchone():
-                    return None
-                success=db.execute("SELECT finished_at FROM dream_runs WHERE status='succeeded' ORDER BY id DESC LIMIT 1").fetchone()
-                if success and (now-dt(success[0])).total_seconds()<c["interval_hours"]*3600: return None
+            if self.busy(conv): return skip("聊天正在处理")
+            if not manual and self.route_paused and self.route_paused(conv, c):
+                return skip("模型连接已暂停")
             messages=list(reversed(db.execute("""SELECT id,role,text,created_at FROM messages
                 WHERE conversation_id=? AND ((role='user' AND sender_id='sienna') OR (role='assistant' AND reply_status='succeeded'))
                 AND trim(text)!='' ORDER BY id DESC LIMIT 20""",(conv,)).fetchall()))
-            if not messages: return None
+            if not messages: return skip("主会话没有可用消息")
             feels=db.execute("""SELECT id,content,mood,intensity FROM long_term_memories WHERE memory_type='feel'
                 AND archived=0 AND created_at>=? ORDER BY intensity DESC,id DESC LIMIT 12""",(stamp(now-timedelta(days=7)),)).fetchall()
             memories=db.execute("""SELECT id,content,weight,pinned FROM long_term_memories WHERE memory_type='memory'
                 AND archived=0 AND (pinned=1 OR weight>=.5) ORDER BY pinned DESC,weight DESC,id DESC LIMIT 12""").fetchall()
             run=db.execute("INSERT INTO dream_runs(conversation_id,status,started_at,local_day,manual) VALUES(?,'running',?,?,?)",(conv,stamp(now),day,int(manual))).lastrowid
+            if not manual:
+                self._record_day(db, day, "running", "优先窗口" if window(now,c) else "当日补梦")
             return dict(id=run,conversation_id=conv,settings=c,last_user=last_user["id"],started_at=stamp(now),
                         messages=[dict(r,text=r["text"][-1500:]) for r in messages],
                         feels=[dict(r,content=r["content"][:800]) for r in feels],
@@ -170,6 +244,12 @@ class DreamService:
         with self.storage._database() as db:
             db.execute("UPDATE dream_runs SET status='failed',finished_at=?,error=? WHERE id=? AND status='running'",
                        (stamp(now_utc()),error,run["id"]))
+            row = db.execute("SELECT * FROM dream_runs WHERE id=?", (run["id"],)).fetchone()
+            if row and not row["manual"]:
+                unknown = self._unknown_outcome(db, row)
+                count = db.execute("SELECT count(*) FROM dream_runs WHERE manual=0 AND local_day=?", (row["local_day"],)).fetchone()[0]
+                self._record_day(db, row["local_day"], "blocked" if unknown else "failed", error,
+                                 dt(row["finished_at"]) + timedelta(hours=1) if not unknown and count < 3 else None)
     def _finish(self,run,record):
         now=stamp(now_utc())
         with self.storage._database() as db:
@@ -185,6 +265,8 @@ class DreamService:
                        (run["conversation_id"],now,row["id"]))
             db.execute("INSERT OR REPLACE INTO dream_decay_clock VALUES(?,?)",(row["id"],now))
             db.execute("UPDATE dream_runs SET status='succeeded',finished_at=?,memory_id=? WHERE id=?",(now,row["id"],run["id"]))
+            day = dt(now).astimezone(ZoneInfo(run["settings"]["timezone"])).date().isoformat()
+            self._record_day(db, day, "succeeded", "今日已完成")
             return row["id"]
     async def tick(self,manual=False):
         if self.lock.locked(): return {"status":"not_eligible"}
@@ -206,7 +288,7 @@ class DreamService:
                     '可选 <topics>[{"body":"醒后想继续思考的方向","keywords":["关键词"],"drive":"explore"}]</topics>，最多三个，'
                     + THOUGHT_BODY_RULE + "drive 只选当前启用项："+", ".join(drives)+"。没有就省略。"
                     "不生成聊天消息、不执行工具、不编造实际发生的事情。\n")+json.dumps(payload,ensure_ascii=False)
-                async with asyncio.timeout(90) as timer:
+                async with asyncio.timeout(180) as timer:
                     with call_scope("dream_manual" if manual else "dream_auto", run["conversation_id"], run["last_user"],
                                     related_id=run["id"], automatic=not manual, deadline=timer.when(),
                                     eligible_at=run["started_at"], storage=self.storage):
