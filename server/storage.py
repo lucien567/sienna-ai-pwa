@@ -311,7 +311,7 @@ class ChatStorage:
                 receipt = db.execute("INSERT OR IGNORE INTO memory_surface_receipts SELECT ?,id FROM long_term_memories WHERE id=?", (assistant_id, memory_id))
                 if receipt.rowcount:
                     decay_dreams(db, datetime.fromisoformat(now), memory_id=memory_id)
-                    db.execute("UPDATE long_term_memories SET surface_count=surface_count+1, last_surfaced_at=?, weight=MIN(1.0,COALESCE(weight,0.5)+0.05) WHERE id=?", (now,memory_id))
+                    db.execute("UPDATE long_term_memories SET surface_count=surface_count+1, last_surfaced_at=?, weight=CASE WHEN memory_type='dream' THEN weight ELSE MIN(1.0,COALESCE(weight,0.5)+0.05) END WHERE id=?", (now,memory_id))
 
     @staticmethod
     def _memory_index_generation(db) -> int:

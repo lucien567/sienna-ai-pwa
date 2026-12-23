@@ -1,5 +1,5 @@
 // Shared inner-system UI: no model output is inserted as HTML.
-const names={"collection.share":"收藏分享","collection.manage":"收藏整理",appointment_enabled:"自主预约",appointment_daily_limit:"每日预约执行次数",appointment_request_limit:"单次唤醒模型请求预算",appointment_daily_request_limit:"每日预约模型请求预算",drives:"驱动力",moods:"情绪",actions:"行动",cross:"交叉促进/抑制",thought_links:"念头反哺",fatigue_links:"疲劳联动",satisfaction_levels:"满足等级",label:"名称",enabled:"启用",initial:"初始值",growth:"每小时增长",retreat:"每小时回落",freeze:"夜间冻结",thought_rate:"反哺系数",color:"颜色",hot:"高情绪过滤",links:"推荐联动",fallback:"兜底方向",stimulus:"兜底幅度",satisfy:"满足系数",inhibit:"抑制系数",stimulate:"刺激量",timezone:"时区",night_start:"夜间开始",night_end:"夜间结束",fatigue_growth:"疲劳增长",fatigue_recovery:"疲劳恢复",high:"高位阈值",low:"回落阈值",max_elapsed_hours:"离线补偿小时",max_effect:"单维刺激上限",round_effect:"整轮刺激上限",max_dimensions:"联动维度上限",max_feels:"每轮感受上限",distill_recent_hours:"补充刺激有效小时",decay_per_hour:"闪念消散/小时",reinforcement:"强化增量",promotion:"晋升阈值",obsession_growth:"执念增长/小时",disappear:"消散阈值",drive_per_hour:"反哺全局系数",capacity:"念头容量",start_hour:"做梦开始",end_hour:"做梦结束",end_hour:"做梦结束",idle_hours:"静默小时",interval_hours:"梦境间隔小时",daily_limit:"每日上限",decay_enabled:"梦境衰减",decay_hours:"衰减周期小时",floor:"最低权重",initial_weight:"初始权重",conversation_id:"主会话 ID（空为自动）",model_provider:"模型服务商",profile_id:"连接 ID",model:"模型 ID",themes:"梦境基调",decision_interval:"决策间隔分钟",action_cooldown:"行动冷却分钟",request_limit:"单次模型请求预算",daily_request_limit:"每日模型请求预算",allow_night:"夜间行动",proactive_enabled:"主动消息",other_actions_enabled:"其他自主行动",silence_enabled:"静默兜底",enabled_actions:"启用执行器",hooks:"Hook 触发规则",id:"标识",type:"类型",drive:"驱动力",threshold:"状态阈值",action:"行动",delay_minutes:"等待分钟",silence_minutes:"静默分钟",after_silence:"静默触发",expires_minutes:"过期分钟",cooldown_minutes:"冷却分钟",hour:"小时",minute:"分钟",event:"事件",light:"轻度",medium:"中度",full:"充分",chat:"实际交流",read:"阅读",write:"写随记",send_message:"主动消息",schedule:"安排唤醒",reschedule:"修改安排",cancel:"取消安排",silence:"静默兜底",browse:"探索",share:"分享",call:"通话",rest:"休息",breath:"浮现",memory:"记忆关联",thought:"念头变化",fatigue:"疲劳",auto:"模型自主判断",state:"状态",time:"时间",event:"事件",reply:"回复",dream:"梦境",pending:"待触发",running:"执行中",succeeded:"完成",cancelled:"取消",expired:"过期",failed:"失败",empty:"未找到",skipped:"未行动",coalesced:"已合并",flash:"闪念",obsession:"执念",ended:"结束"};
+const names={"collection.share":"收藏分享","collection.manage":"收藏整理",appointment_enabled:"自主预约",appointment_daily_limit:"每日预约执行次数",appointment_request_limit:"单次唤醒模型请求预算",appointment_daily_request_limit:"每日预约模型请求预算",drives:"驱动力",moods:"情绪",actions:"行动",cross:"交叉促进/抑制",thought_links:"念头反哺",fatigue_links:"疲劳联动",satisfaction_levels:"满足等级",label:"名称",enabled:"启用",initial:"初始值",growth:"每小时增长",retreat:"每小时回落",freeze:"夜间冻结",thought_rate:"反哺系数",color:"颜色",hot:"高情绪过滤",links:"推荐联动",fallback:"兜底方向",stimulus:"兜底幅度",satisfy:"满足系数",inhibit:"抑制系数",stimulate:"刺激量",timezone:"时区",night_start:"夜间开始",night_end:"夜间结束",fatigue_growth:"疲劳增长",fatigue_recovery:"疲劳恢复",high:"高位阈值",low:"回落阈值",max_elapsed_hours:"离线补偿小时",max_effect:"单维刺激上限",round_effect:"整轮刺激上限",max_dimensions:"联动维度上限",max_feels:"每轮感受上限",distill_recent_hours:"补充刺激有效小时",decay_per_hour:"闪念消散/小时",reinforcement:"强化增量",promotion:"晋升阈值",obsession_growth:"执念增长/小时",disappear:"消散阈值",drive_per_hour:"反哺全局系数",capacity:"念头容量",start_hour:"优先窗口开始",end_hour:"优先窗口结束",idle_hours:"静默小时",interval_hours:"梦境间隔小时",daily_limit:"每日上限",decay_enabled:"梦境衰减",decay_hours:"衰减周期小时",floor:"最低权重",initial_weight:"初始权重",conversation_id:"主会话 ID（空为自动）",model_provider:"模型服务商",profile_id:"连接 ID",model:"模型 ID",themes:"梦境基调",decision_interval:"决策间隔分钟",action_cooldown:"行动冷却分钟",request_limit:"单次模型请求预算",daily_request_limit:"每日模型请求预算",allow_night:"夜间行动",proactive_enabled:"主动消息",other_actions_enabled:"其他自主行动",silence_enabled:"静默兜底",enabled_actions:"启用执行器",hooks:"Hook 触发规则",id:"标识",type:"类型",drive:"驱动力",threshold:"状态阈值",action:"行动",delay_minutes:"等待分钟",silence_minutes:"静默分钟",after_silence:"静默触发",expires_minutes:"过期分钟",cooldown_minutes:"冷却分钟",hour:"小时",minute:"分钟",event:"事件",light:"轻度",medium:"中度",full:"充分",chat:"实际交流",read:"阅读",write:"写随记",send_message:"主动消息",schedule:"安排唤醒",reschedule:"修改安排",cancel:"取消安排",silence:"静默兜底",browse:"探索",share:"分享",call:"通话",rest:"休息",breath:"浮现",memory:"记忆关联",thought:"念头变化",fatigue:"疲劳",auto:"模型自主判断",state:"状态",time:"时间",event:"事件",reply:"回复",dream:"梦境",pending:"待触发",running:"执行中",succeeded:"完成",cancelled:"取消",expired:"过期",failed:"失败",empty:"未找到",skipped:"未行动",coalesced:"已合并",flash:"闪念",obsession:"执念",ended:"结束"};
 const el=(tag,cls="",text="")=>{const n=document.createElement(tag);if(cls)n.className=cls;if(text!==undefined)n.textContent=text;return n;};
 function button(text,fn,cls="secondary-button"){const b=el("button",cls,text);b.type="button";b.addEventListener("click",fn);return b;}
 function card(title,body,meta){const c=el("article","mind-card");if(title)c.append(el("h4","",title));if(body)c.append(el("div","mind-body",body));if(meta)c.append(el("p","mind-caption",meta));return c;}
@@ -542,7 +542,7 @@ export function createMindUI({
    ["limits", "容量与反哺", ["capacity", "drive_per_hour"]],
   ],
   dreams: [
-   ["schedule", "自动梦境", ["enabled", "timezone", "start_hour", "end_hour", "idle_hours", "interval_hours"]],
+   ["schedule", "自动梦境", ["enabled", "timezone", "start_hour", "end_hour", "idle_hours"]],
    ["model", "会话与模型", ["conversation_id", ...modelKeys]],
    ["growth", "梦境权重", ["decay_enabled", "decay_hours", "floor", "initial_weight"]],
    ["moods", "主题联动", ["themes"]],
@@ -602,6 +602,11 @@ export function createMindUI({
    const result = initial ?? await settings(selected);
    let data = editableSettings(selected, result.settings), notice = "";
    let numericDrafts = new WeakMap();
+   let dreamHistory = null;
+   if (selected === "dreams") {
+    try { dreamHistory = await center("dreams/runs"); }
+    catch (error) { notice = "梦境运行记录读取失败：" + error.message; }
+   }
    if (selected === "inner-actions") {
     try { await refreshModelPickerSettings(); }
     catch (error) { notice = "模型列表读取失败：" + error.message; }
@@ -611,7 +616,7 @@ export function createMindUI({
     const opened = [...area.querySelectorAll("details")].map(node => node.open);
     if (selected === "drives") registry = data;
     area.replaceChildren();
-    if (selected === "dreams") area.append(el("p", "mind-caption", "每天最多自动尝试一次。可手动生成梦境。"));
+    if (selected === "dreams") area.append(el("p", "mind-caption", "每天成功生成一次，最多自动尝试三次。优先窗口结束后当天仍可补梦。"));
     renderSettingsGroups(area, selected, data, render, numericDrafts);
     const status = el("p", "mind-caption", notice);
     status.setAttribute("role", "status");
@@ -650,12 +655,28 @@ export function createMindUI({
     row.append(save, reload, reset);
     area.append(row, resetNote);
     if (selected === "dreams") {
+     if (dreamHistory) {
+      const history = el("details", "mind-settings-group");
+      history.append(el("summary", "", "每日梦境运行记录"));
+      const states = { waiting:"等待", running:"生成中", succeeded:"已完成", failed:"失败", blocked:"已暂停" };
+      for (const day of dreamHistory.days || []) {
+       const runs = (dreamHistory.items || []).filter(run => run.local_day === day.local_day && !run.manual);
+       const next = day.next_attempt_at ? " · 下次最早 " + new Date(day.next_attempt_at).toLocaleString("zh-CN") : "";
+       history.append(el("p", "mind-caption", day.local_day + " · " + (states[day.status] || (day.successes ? "已完成" : "未完成")) +
+        " · " + day.attempts + "/3 次" + (day.reason ? " · " + day.reason : "") + next));
+       for (const run of runs.filter(run => run.error)) {
+        history.append(el("p", "mind-caption", new Date(run.started_at).toLocaleTimeString("zh-CN") + " · " + run.error + (run.model_error ? " · " + run.model_error : "")));
+       }
+      }
+      area.append(history);
+     }
      area.append(button("手动生成梦境", async event => {
       event.currentTarget.disabled = true;
       status.textContent = "正在生成…";
       try {
        const result = await center("dreams/generate", "POST");
        notice = result.status === "succeeded" ? "梦境已保存" : "未完成：" + result.status;
+       dreamHistory = await center("dreams/runs");
       } catch (error) { notice = error.message; }
       render();
      }, "secondary-button mind-settings-dream"));

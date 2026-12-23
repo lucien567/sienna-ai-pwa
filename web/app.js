@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "7180685182777510107";
-import { createSummaryUi } from "./summary-ui.js?v=7180685182777510107";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=7180685182777510107";
-import { renderMarkdown } from "./markdown.js?v=7180685182777510107";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=7180685182777510107";
-import { createReadingRoom } from "./reading.js?v=7180685182777510107";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=7180685182777510107";
-import { createVoiceSettings } from "./voice-settings.js?v=7180685182777510107";
-import { installSelectSheet } from "./select-sheet.js?v=7180685182777510107";
+const FRONTEND_BUILD = "6528605107566045025";
+import { createSummaryUi } from "./summary-ui.js?v=6528605107566045025";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=6528605107566045025";
+import { renderMarkdown } from "./markdown.js?v=6528605107566045025";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=6528605107566045025";
+import { createReadingRoom } from "./reading.js?v=6528605107566045025";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6528605107566045025";
+import { createVoiceSettings } from "./voice-settings.js?v=6528605107566045025";
+import { installSelectSheet } from "./select-sheet.js?v=6528605107566045025";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=7180685182777510107";
+import { createMindUI } from "./mind-ui.js?v=6528605107566045025";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";

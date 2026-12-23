@@ -1006,7 +1006,7 @@ async def _generate_dream_text(prompt: str, conversation_id: str, options: dict)
     return await _generate_isolated_text(prompt, conversation_id, options, dream=True)
 
 
-dream_service = DreamService(storage, _generate_dream_text, busy=reply_coordinator.is_busy, route_paused=_background_route_paused)
+dream_service = DreamService(storage, _generate_dream_text, busy=lambda _: reply_coordinator.any_busy, route_paused=_background_route_paused)
 async def _publish_autonomous_message(row):
     row = storage.message_by_id(row["id"])
     if row is None:
@@ -1533,7 +1533,7 @@ async def update_dream_settings(body: dict):
 
 @app.get("/relay/app/memory-center/dreams/runs")
 def dream_runs():
-    return {"items": dream_service.history()}
+    return {"items": dream_service.history(), "days": dream_service.daily_history()}
 
 @app.post("/relay/app/memory-center/dreams/generate")
 async def generate_dream():
