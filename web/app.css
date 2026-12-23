@@ -4005,7 +4005,14 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .typing-indicator[data-phase] { font-size:.82rem; color:var(--home-ink); opacity:.76; }
 
 .turn-line.unsent { margin:3px 0; }
+.turn-line.unsent + .turn-line.unsent { margin-top:7px; }
+.turn-line:not(.unsent):not(:has(small)) { margin-bottom:7px; }
 .turn-line.unsent .message { border-color:var(--home-line); opacity:.87; cursor:pointer; -webkit-touch-callout:none; user-select:none; }
-.human-group.turn-continuation, .typing-indicator.typing-continuation { margin-top:-9px; }
+/* Add to the 3px content gap, or offset the 12px timeline gap, only within a turn. */
+#messages .message-content > .message + .message { margin-top:4px; }
+.human-group.turn-continuation, .typing-indicator.typing-continuation { margin-top:-5px; }
+:where(#messages, #turnTray) .message:is(.human, .ai) {
+  box-shadow:0 3px 10px -3px color-mix(in srgb, var(--home-ink) 8%, transparent);
+}
 .human-group.turn-continuation > .message-avatar, .typing-continuation > .message-avatar { visibility:hidden; }
 .human-group.turn-before-last .message-tools, .retry-placeholder { display:none; }
