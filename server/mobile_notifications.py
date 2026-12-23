@@ -1,6 +1,7 @@
 """Android delivery for the phone's loopback server."""
 
 import asyncio
+from collections import deque
 import json
 import logging
 import os
@@ -39,6 +40,8 @@ class MobileNotifications:
         self.port = port
         self.preview = preview
         self.foreground: dict[str, tuple[float, str, int]] = {}
+        self.bubble_style = "paragraph"
+        self.notified = deque(maxlen=1024)
 
     def unavailable_reason(self) -> str:
         if self.preview:
@@ -90,22 +93,60 @@ class MobileNotifications:
             if deadline <= now:
                 del self.foreground[client]
 
-    def mark_presence(self, client: str, conversation: str, sequence: int = 0) -> None:
+    def mark_presence(self, client: str, conversation: str, sequence: int = 0, bubble_style: str | None = None) -> None:
         now = monotonic()
         self._expire_presence(now)
         previous = self.foreground.get(client)
         if previous and previous[2] and sequence <= previous[2]:
             return
         self.foreground[client] = (now + 8, conversation, sequence)
+        if bubble_style in {"paragraph", "whole", "plain"}:
+            self.bubble_style = bubble_style
         if (previous[1] if previous else "") != conversation:
             _LOG.info("notification_presence state=%s", "foreground" if conversation else "left")
 
-    async def notify(self, source: str, conversation: str, reply: str) -> None:
+    async def _chat_bubbles(self, reply: str, source: str) -> list[str]:
+        # Use the same Markdown and visual-work segmentation as the PWA.
+        module = (Path(__file__).resolve().parents[1] / "web/chat-markdown.js").as_uri()
+        reading_module = (Path(__file__).resolve().parents[1] / "web/markdown.js").as_uri()
+        script = f"""import {{ visualSegments }} from {json.dumps(module)};
+import {{ splitMarkdownBubbles }} from {json.dumps(reading_module)};
+import {{ readFileSync }} from 'node:fs';
+const text = readFileSync(0, 'utf8');
+const parts = visualSegments(text, process.argv[1]);
+const labels = {{'visual-work':'作品', 'image-work':'图片', 'collection-work':'收藏图片'}};
+console.log(JSON.stringify(process.argv[2] === 'reading_reply' ? splitMarkdownBubbles(text) : parts.map(part => labels[part.type] || part.text)));"""
+        try:
+            process = await asyncio.create_subprocess_exec(
+                "node", "--input-type=module", "-e", script, self.bubble_style, source,
+                stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            )
+            try:
+                output, _ = await asyncio.wait_for(process.communicate(reply.encode()), timeout=5)
+            except (TimeoutError, asyncio.CancelledError):
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.communicate()
+                raise
+            if process.returncode == 0:
+                return json.loads(output) or [reply]
+        except (OSError, TimeoutError, ValueError):
+            pass
+        _LOG.warning("notification_segmentation_failed")
+        return [reply]
+
+    async def notify(self, source: str, conversation: str, reply: str, message_id: int | None = None) -> None:
         """Notify for a message already committed and published by its originating module."""
         self._expire_presence(monotonic())
         preferences = self.preferences()
         if source not in NOTIFICATION_SOURCES:
             return
+        if message_id is not None:
+            if message_id in self.notified:
+                return
+            self.notified.append(message_id)
         reason = ""
         if not preferences["enabled"]:
             reason = "master_disabled"
@@ -117,9 +158,12 @@ class MobileNotifications:
             _LOG.info("notification_skipped source=%s reason=%s", source, reason)
             return
         _LOG.info("notification_triggered source=%s", source)
-        await self.send(conversation, content=notification_excerpt(reply) or "小家来消息啦。")
+        parts = await self._chat_bubbles(reply, source) if source in {"chat", "reading_reply"} and message_id is not None else [reply]
+        for index, part in enumerate(parts):
+            options = {"notification_id": f"sienna-reply-{message_id}-{index}"} if message_id is not None else {}
+            await self.send(conversation, content=notification_excerpt(part) or "小家来消息啦。", **options)
 
-    async def send(self, conversation: str = "", *, content: str = "", test: bool = False) -> str:
+    async def send(self, conversation: str = "", *, content: str = "", test: bool = False, notification_id: str = "sienna-reply") -> str:
         """Return a user-facing delivery error, or an empty string after submission."""
         kind = "test" if test else "reply"
         reason = self.unavailable_reason()
@@ -136,11 +180,12 @@ class MobileNotifications:
         try:
             process = await asyncio.create_subprocess_exec(
                 shutil.which("termux-notification"),
-                "--id", "sienna-test" if test else "sienna-reply",
+                "--id", "sienna-test" if test else notification_id,
                 "--title", "Lucien",
                 "--content", "乖乖，这是一条小家测试通知。" if test else content,
                 "--priority", "high",
                 "--sound",
+                *(["--alert-once"] if notification_id != "sienna-reply" else []),
                 "--action", action,
                 stdout=asyncio.subprocess.DEVNULL,
                 stderr=asyncio.subprocess.PIPE,

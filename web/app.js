@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "17230740843636408283";
-import { createSummaryUi } from "./summary-ui.js?v=17230740843636408283";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=17230740843636408283";
-import { renderMarkdown } from "./markdown.js?v=17230740843636408283";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=17230740843636408283";
-import { createReadingRoom } from "./reading.js?v=17230740843636408283";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=17230740843636408283";
-import { createVoiceSettings } from "./voice-settings.js?v=17230740843636408283";
-import { installSelectSheet } from "./select-sheet.js?v=17230740843636408283";
+const FRONTEND_BUILD = "4365536823905189187";
+import { createSummaryUi } from "./summary-ui.js?v=4365536823905189187";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4365536823905189187";
+import { renderMarkdown } from "./markdown.js?v=4365536823905189187";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4365536823905189187";
+import { createReadingRoom } from "./reading.js?v=4365536823905189187";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4365536823905189187";
+import { createVoiceSettings } from "./voice-settings.js?v=4365536823905189187";
+import { installSelectSheet } from "./select-sheet.js?v=4365536823905189187";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -115,7 +115,7 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({
-  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence,
+  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence, beforeExchange: reportSpaceTransition,
 });
 
 const summaryUi = createSummaryUi({
@@ -572,7 +572,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=17230740843636408283";
+import { createMindUI } from "./mind-ui.js?v=4365536823905189187";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -2843,6 +2843,7 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
   chatBubbleStyle = chatBubbleStyleSelect.value;
   localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  reportNotificationPresence();
   const scrollTop = messages.scrollTop;
   for (const { message } of messageCache.values()) {
     if (message.from === "human" || message.from === "ai") {
@@ -7127,6 +7128,10 @@ function presentationCard(action) {
     open.type = "button";
     open.textContent = "进入共读";
     open.addEventListener("click", () => {
+      pendingReadingInvitation = Number.isInteger(action.invitationMessageId) ? {
+        id: action.invitationMessageId, source: action.invitationConversation || conversationId,
+        target: "reading-" + action.book_id,
+      } : null;
       readingRoom.openFrom({ bookId: action.book_id, position: action.position, returnView: "chat" });
       go("reading");
     });
@@ -7194,6 +7199,25 @@ function appendCollectionSource(bubble,message,attachment){
     await openChatSource({source_id:origin.message_id,conversation_id:origin.conversation_id});
   },"plain-button"));
   bubble.append(card);
+}
+
+function collectionFeedbackCard(item) {
+  const card = collectionButton("", () => collectionGo(item.album_id, item.id), "collection-feedback-card");
+  const thumbnail = collectionNode("span", "", "collection-feedback-thumb");
+  const badge = collectionNode("span", "", "collection-feedback-badge");
+  badge.setAttribute("aria-hidden", "true");
+  badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 11V4.5Q4 3 5.3 3.8L10 7h4l4.7-3.2Q20 3 20 4.5V11q2 2 2 5c0 4-4.5 6-10 6S2 20 2 16q0-3 2-5Z"/></svg>';
+  thumbnail.append(collectionImage(item.id, item.name), badge);
+  const copy = collectionNode("span", "", "collection-feedback-copy");
+  const album = collectionNode("strong", item.album_id === 1 ? "未归类" : "收藏相册");
+  copy.append(collectionNode("small", "LUCIEN 收藏了"), album,
+    collectionNode("span", item.thought || "", "collection-feedback-thought"));
+  collectionRequest("albums").then(albums => {
+    const found = albums.find(value => value.id === item.album_id);
+    if (found) album.textContent = found.name;
+  }).catch(() => {});
+  card.append(thumbnail, copy);
+  return card;
 }
 
 function appendCollectionButton(bubble,message,attachment){
@@ -7392,7 +7416,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
-    .map(presentationCard).filter(Boolean);
+    .map(action => presentationCard({...action, invitationMessageId: message.id, invitationConversation: message.meta?.conversation_id})).filter(Boolean);
+  if (message.from === "ai") {
+    for (const receipt of message.meta?.presentation?.collection_actions || []) {
+      if (receipt.operation === "collection.add" && receipt.status === "succeeded" && receipt.result?.id) {
+        presentation.push(collectionFeedbackCard(receipt.result));
+      }
+    }
+  }
   const extraText = message.meta?.presentation?.voice?.text;
   reconcileMessagePlayers(message.id, message.text, extraText);
   const extraBubble = extraText ? document.createElement("div") : null;
@@ -8118,7 +8149,39 @@ function showLocalNotificationSettings(settings) {
   localNotificationStatus.textContent = settings.error || "";
 }
 
+let lastSpaceConversation = sessionStorage.getItem("home-last-space") || "";
+let pendingReadingInvitation = null;
+let spaceTransitionChain = Promise.resolve();
+const pendingSpaceTransitions = [];
+
+function reportSpaceTransition() {
+  const view = currentView();
+  const target = view === "chat" ? conversationId : view === "reading" ? readingRoom.activeConversationId() : "";
+  if (target && target !== lastSpaceConversation) {
+    const source = lastSpaceConversation;
+    lastSpaceConversation = target;
+    sessionStorage.setItem("home-last-space", target);
+    const invitation = pendingReadingInvitation;
+    const invitationId = invitation?.source === source && invitation?.target === target ? invitation.id : null;
+    if (target.startsWith("reading-")) pendingReadingInvitation = null;
+    if (source) pendingSpaceTransitions.push({ source, target, invitation_message_id: invitationId });
+  }
+  if (!pendingSpaceTransitions.length) return spaceTransitionChain;
+  spaceTransitionChain = spaceTransitionChain.then(async () => {
+    while (pendingSpaceTransitions.length) {
+      const response = await fetch(`${API}/app/space-transition`, {
+        method: "POST", headers: { ...auth(), "Content-Type": "application/json" },
+        body: JSON.stringify(pendingSpaceTransitions[0]), keepalive: true,
+      });
+      if (!response.ok && response.status !== 422) throw new Error("空间切换记录失败");
+      pendingSpaceTransitions.shift();
+    }
+  }).catch(error => console.warn(error.message));
+  return spaceTransitionChain;
+}
+
 function reportNotificationPresence(leaving = false) {
+  if (!leaving && document.visibilityState === "visible") reportSpaceTransition();
   if (!notificationPresenceClient) return;
   let conversation = "";
   if (!leaving && document.visibilityState === "visible") {
@@ -8127,7 +8190,7 @@ function reportNotificationPresence(leaving = false) {
     if (view === "reading") conversation = readingRoom.activeConversationId() || "";
   }
   const url = `${API}/app/local-notifications/presence`;
-  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence });
+  const body = JSON.stringify({ client: notificationPresenceClient, conversation, sequence: ++notificationPresenceSequence, bubble_style: chatBubbleStyle });
   const leftConversation = lastReportedNotificationConversation && lastReportedNotificationConversation !== conversation;
   lastReportedNotificationConversation = conversation;
   if ((!conversation || leftConversation) && navigator.sendBeacon?.(url, new Blob([body], { type: "application/json" }))) return;
@@ -8565,6 +8628,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";
+    await reportSpaceTransition();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },

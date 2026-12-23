@@ -555,11 +555,11 @@ class ReadingLibrary:
         self.get(book_id, include_content=False)
         with self._database() as db:
             rows = db.execute(
-                "SELECT id,start_offset,end_offset,quote,note,author,color,created_at,updated_at "
+                "SELECT id,start_offset,end_offset,quote,note,author,color,created_at,updated_at,source_message_id "
                 "FROM reading_annotations WHERE book_id=? ORDER BY start_offset LIMIT 1000", (book_id,)
             ).fetchall()
             replies = db.execute(
-                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at "
+                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at,r.source_message_id "
                 "FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id "
                 "WHERE a.book_id=? ORDER BY r.created_at,r.id", (book_id,)
             ).fetchall()
@@ -572,6 +572,17 @@ class ReadingLibrary:
             item["replies"] = by_annotation.get(str(row["id"]), [])
             result.append(item)
         return result
+
+    @staticmethod
+    def _save_sienna_note_source(db, book_id, text, position, annotation_id, event_id, created_at):
+        """Keep an immutable, real note event as an existing message-ID provenance source."""
+        if not text.strip() or not db.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone():
+            return None
+        book = db.execute("SELECT length(content) FROM reading_books WHERE id=?", (book_id,)).fetchone()
+        context = f"已读进度：{position}/{book[0]}\n批注ID={annotation_id}\n批注事件ID={event_id}"
+        return db.execute("""INSERT INTO messages(conversation_id,sender_id,agent_id,role,text,turn_context,created_at)
+                             VALUES (?,'reading-note','codex','user',?,?,?)""",
+                          ("reading-" + book_id, text.strip(), context, created_at)).lastrowid
 
     def save_annotation(
         self, book_id: str, start: int, end: int, quote: str, note: str, *,
@@ -589,6 +600,8 @@ class ReadingLibrary:
         annotation_id = uuid.uuid4().hex
         now = _now()
         with self._database() as db:
+            if author == "sienna" and source_message_id is None:
+                source_message_id = self._save_sienna_note_source(db, book_id, note, end, annotation_id, annotation_id, now)
             try:
                 db.execute(
                     "INSERT INTO reading_annotations(id,book_id,start_offset,end_offset,quote,note,author,color,source_message_id,created_at,updated_at)"
@@ -606,7 +619,7 @@ class ReadingLibrary:
                 return next(item for item in self.annotations(book_id) if item["id"] == row["id"])
         return {"id": annotation_id, "start_offset": start, "end_offset": end,
                 "quote": quote, "note": note, "author": author, "color": color,
-                "created_at": now, "updated_at": now, "replies": []}
+                "created_at": now, "updated_at": now, "source_message_id": source_message_id, "replies": []}
 
     def edit_annotation(self, book_id: str, annotation_id: str, note: str, color: str = "blue") -> dict[str, object]:
         self._valid_id(annotation_id)
@@ -614,10 +627,17 @@ class ReadingLibrary:
         if len(note) > 3000 or color not in _ANNOTATION_COLORS:
             raise ReadingError("批注内容或颜色无效")
         with self._database() as db:
+            prior = db.execute("SELECT note,end_offset,source_message_id FROM reading_annotations WHERE id=? AND book_id=? AND author='sienna'", (annotation_id, book_id)).fetchone()
+            if prior is None:
+                raise LookupError("批注不存在或不能编辑 Lucien 的批注")
+            now = _now()
+            source = prior["source_message_id"]
+            if note.strip() != prior["note"].strip():
+                source = self._save_sienna_note_source(db, book_id, note, prior["end_offset"], annotation_id, annotation_id + ":" + now, now)
             cursor = db.execute(
-                "UPDATE reading_annotations SET note=?,color=?,updated_at=? "
+                "UPDATE reading_annotations SET note=?,color=?,updated_at=?,source_message_id=? "
                 "WHERE id=? AND book_id=? AND author='sienna'",
-                (note, color, _now(), annotation_id, book_id)
+                (note, color, now, source, annotation_id, book_id)
             )
         if not cursor.rowcount:
             raise LookupError("批注不存在或不能编辑 Lucien 的批注")
@@ -635,10 +655,12 @@ class ReadingLibrary:
         reply_id, now = uuid.uuid4().hex, _now()
         with self._database() as db:
             exists = db.execute(
-                "SELECT 1 FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id)
+                "SELECT end_offset FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id)
             ).fetchone()
             if exists is None:
                 raise LookupError("批注不存在")
+            if author == "sienna" and source_message_id is None:
+                source_message_id = self._save_sienna_note_source(db, book_id, value, exists["end_offset"], annotation_id, reply_id, now)
             try:
                 db.execute(
                     "INSERT INTO reading_annotation_replies(id,annotation_id,author,text,source_message_id,created_at) "
@@ -655,7 +677,7 @@ class ReadingLibrary:
                     raise
                 return dict(row)
         return {"id": reply_id, "annotation_id": annotation_id, "author": author,
-                "text": value, "created_at": now}
+                "text": value, "created_at": now, "source_message_id": source_message_id}
 
     def remove_annotation(self, book_id: str, annotation_id: str) -> None:
         self._valid_id(annotation_id)
@@ -666,6 +688,10 @@ class ReadingLibrary:
             ).fetchone()
             if row is None or row["author"] != "sienna":
                 raise LookupError("批注不存在或不能删除 Lucien 的批注")
+            if db.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone():
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("DELETE FROM messages WHERE conversation_id=? AND sender_id='reading-note' AND instr(turn_context,?)>0",
+                           ("reading-"+book_id, "批注ID="+annotation_id+"\n"))
             db.execute("DELETE FROM reading_annotation_replies WHERE annotation_id=?", (annotation_id,))
             cursor = db.execute("DELETE FROM reading_annotations WHERE id=? AND book_id=?", (annotation_id, book_id))
         if not cursor.rowcount:
@@ -722,7 +748,7 @@ class ReadingLibrary:
             if existing:
                 return next(item for item in self.annotations(book_id) if item["id"] == existing["id"])
             reply = db.execute(
-                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at "
+                "SELECT r.id,r.annotation_id,r.author,r.text,r.created_at,r.source_message_id "
                 "FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id "
                 "WHERE a.book_id=? AND r.source_message_id=?", (book_id, source_message_id),
             ).fetchone()
@@ -782,6 +808,57 @@ class ReadingLibrary:
                 }
         return None
 
+    def link_existing_sienna_note_sources(self, limit=24):
+        """Older standalone notes acquire provenance only during an existing organizer batch."""
+        self.initialize()
+        with self._database() as db:
+            if not db.execute("SELECT 1 FROM sqlite_master WHERE name='messages'").fetchone():
+                return
+            rows = db.execute("""SELECT a.id,a.id AS annotation_id,a.book_id,a.end_offset,a.note AS text,
+                        a.updated_at AS created_at,'reading_annotations' AS owner
+                    FROM reading_annotations a WHERE a.author='sienna' AND a.source_message_id IS NULL AND trim(a.note)<>''
+                    UNION ALL SELECT r.id,a.id,a.book_id,a.end_offset,r.text,r.created_at,'reading_annotation_replies'
+                    FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id
+                    WHERE r.author='sienna' AND r.source_message_id IS NULL AND trim(r.text)<>''
+                    ORDER BY created_at LIMIT ?""", (limit,)).fetchall()
+            for row in rows:
+                marker = "【共读真实 Sienna 事件】"
+                prior = db.execute("""SELECT source.id FROM messages source JOIN messages reply ON reply.reply_to_message_id=source.id
+                    JOIN completed_interactions c ON c.assistant_message_id=reply.id
+                    WHERE source.conversation_id=? AND source.sender_id='co-reading' AND source.created_at>=?
+                      AND instr(source.turn_context,?)>0 AND instr(source.turn_context,?)>0
+                      AND trim(substr(source.turn_context,instr(source.turn_context,?)+length(?)),char(10)||char(13)||' ')=?
+                      AND reply.reply_status='succeeded' AND trim(reply.text) NOT IN ('','[SKIP]')
+                    ORDER BY source.id LIMIT 1""", ("reading-" + row["book_id"], row["created_at"],
+                    "批注ID=" + row["annotation_id"], marker, marker, marker, row["text"].strip())).fetchone()
+                owner = row["owner"]
+                source_id = prior["id"] if prior else None
+                if source_id and db.execute(f"SELECT 1 FROM {owner} WHERE source_message_id=?", (source_id,)).fetchone():
+                    source_id = None
+                if source_id is None:
+                    source_id = self._save_sienna_note_source(db, row["book_id"], row["text"], row["end_offset"], row["annotation_id"], row["id"], row["created_at"])
+                db.execute(f"UPDATE {owner} SET source_message_id=? WHERE id=? AND source_message_id IS NULL", (source_id, row["id"]))
+
+    def recent_note_sources(self, book_id, start, cutoff, position):
+        """Return saved notes and replies in the visit, bounded by the read position."""
+        self.initialize()
+        with self._database() as db:
+            rows = db.execute("""
+                SELECT a.id AS source_id,a.id AS annotation_id,'annotation' AS source_type,
+                       a.book_id,a.author,a.end_offset AS position,a.updated_at AS created_at,
+                       a.note AS text,a.quote,a.source_message_id
+                FROM reading_annotations a WHERE a.book_id=? AND a.end_offset<=?
+                  AND a.updated_at<=? AND (? IS NULL OR a.updated_at>=?) AND trim(a.note)<>''
+                UNION ALL
+                SELECT r.id,a.id,'annotation_reply',a.book_id,r.author,a.end_offset,r.created_at,
+                       r.text,a.quote,r.source_message_id
+                FROM reading_annotation_replies r JOIN reading_annotations a ON a.id=r.annotation_id
+                WHERE a.book_id=? AND a.end_offset<=? AND r.created_at<=? AND (? IS NULL OR r.created_at>=?)
+                ORDER BY created_at DESC
+            """, (book_id, position, cutoff, start, start, book_id, position, cutoff, start, start))
+            return [{**dict(row), "space": "reading", "conversation_id": "reading-" + book_id,
+                     "speaker": "Sienna" if row["author"] == "sienna" else "Lucien"} for row in rows]
+
     def related(
         self, current_book_id: str | None, query: str, *, limit: int = 6, include_discussion: bool = True,
         include_current_notes: bool = False, current_position: int | None = None,
@@ -805,7 +882,7 @@ class ReadingLibrary:
             scope = (excluded, excluded, include_current_notes, current_position, excluded, current_position)
             predicate, values = fts_filter(db, "reading_annotations", ("quote", "note"), "a", terms, read_only=read_only)
             annotation_rows = db.execute(
-                "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at "
+                "SELECT a.id,a.book_id,b.title,a.end_offset,a.quote,a.note,a.author,a.created_at,a.source_message_id "
                 "FROM reading_annotations a JOIN reading_books b ON b.id=a.book_id "
                 f"WHERE {note_scope} AND (? IS NULL OR a.updated_at<=?) "
                 f"AND ({predicate} OR a.id IN (SELECT value FROM json_each(?)))",
@@ -821,11 +898,12 @@ class ReadingLibrary:
                         "type": "annotation", "source_id": row["id"], "book_id": row["book_id"],
                         "book_title": row["title"], "position": row["end_offset"],
                         "speaker": row["author"], "created_at": row["created_at"],
+                        "annotation_id": row["id"], "source_message_id": row["source_message_id"],
                         "text": text[:700], "score": score + 2,
                     })
             predicate, values = fts_filter(db, "reading_annotation_replies", ("text",), "r", terms, read_only=read_only)
             reply_rows = db.execute(
-                "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at "
+                "SELECT r.id,r.annotation_id,a.book_id,b.title,a.end_offset,r.author,r.text,r.created_at,r.source_message_id "
                 "FROM reading_annotation_replies r "
                 "JOIN reading_annotations a ON a.id=r.annotation_id "
                 "JOIN reading_books b ON b.id=a.book_id "
@@ -842,6 +920,7 @@ class ReadingLibrary:
                         "type": "annotation_reply", "source_id": row["id"], "book_id": row["book_id"],
                         "book_title": row["title"], "position": row["end_offset"],
                         "annotation_id": row["annotation_id"], "speaker": row["author"],
+                        "source_message_id": row["source_message_id"],
                         "created_at": row["created_at"], "text": str(row["text"])[:700], "score": score + 1,
                     })
             tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
@@ -869,10 +948,10 @@ class ReadingLibrary:
                         continue
                     source_text = str(row["source_text"] or row["text"])
                     match = re.search(r"已读进度：(\d+)/", source_text)
-                    if match is None:
+                    if match is None and value.startswith("书名：") and "【已读原文开始】" in value:
                         continue
-                    position = int(match.group(1))
-                    if position > int(row["position"]):
+                    position = int(match.group(1)) if match else None
+                    if position is not None and position > int(row["position"]):
                         continue
                     score = _term_score(value, terms)
                     if score:
@@ -961,7 +1040,7 @@ class ReadingLibrary:
                             "source_type": "passage", "source_id": source_id,
                             "space": "reading", "book_id": row["id"],
                             "book_title": row["title"], "position": position,
-                            "speaker": "原文", "text": text[max(0, position - 180):position + 340],
+                            "speaker": "原文", "text": text[max(0, position - 180):min(position + 340, int(row["position"]))],
                         }
         return None
 

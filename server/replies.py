@@ -124,7 +124,7 @@ class ReplyCoordinator:
         present_reply: Callable[[str], tuple[str, dict[str, object]]] | None = None,
         settle_reading_action: Callable[[str, int, int, str], dict[str, object]] | None = None,
         voice_service=None,
-        mobile_notify: Callable[[str, str, str], Awaitable[None]] | None = None,
+        mobile_notify: Callable[[str, str, str, int], Awaitable[None]] | None = None,
     ) -> None:
         self.storage = storage
         self.attachments = attachments
@@ -1096,10 +1096,10 @@ class ReplyCoordinator:
                 if self.mobile_notify:
                     if not reading or source_sender_id != "co-reading":
                         source = "reading_reply" if reading else "chat"
-                        await self.mobile_notify(source, conversation_id, str(assistant["text"] or ""))
+                        await self.mobile_notify(source, conversation_id, str(assistant["text"] or ""), int(assistant["id"]))
                     elif visible_text := reading_outcome.get("text"):
                         source = "reading_reply" if reading_event_text else "reading_annotation"
-                        await self.mobile_notify(source, conversation_id, str(visible_text))
+                        await self.mobile_notify(source, conversation_id, str(visible_text), int(assistant["id"]))
                 elif not reading and not publication["active_subscribers"]:
                     await self.executor.notify_reply(int(assistant["id"]))
             except Exception:

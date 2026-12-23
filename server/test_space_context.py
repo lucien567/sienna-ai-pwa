@@ -22,6 +22,75 @@ class SpaceContinuityTest(unittest.IsolatedAsyncioTestCase):
         self.reading = ReadingLibrary(path)
         self.continuity = SpaceContinuity(self.storage, self.reading)
 
+    async def test_actual_switch_continues_without_recall_and_expires_by_budget(self):
+        from server.context_projection import estimate_text_tokens
+        book = self.reading.add("约定.txt", "开头正文未读秘密".encode())
+        self.reading.update_position(book["id"], 4)
+        room = "reading-" + book["id"]
+        user = self.storage.save_message("main", "sienna", "codex", "user", "我们来学习男主的语气。", [])
+        invite = self.storage.save_message("main", "lucien", "codex", "assistant", "好，一起去读。", [],
+            reply_to_message_id=user["id"], presentation={"actions": [{"type": "reading_invite", "book_id": book["id"],
+                "title": book["title"], "reason": "研究男主如何温柔表达", "position": 4}]})
+        self.storage.record_space_transition("main", room, invite["id"])
+
+        async def prepare(row):
+            async def summarize(*_):
+                self.fail("Unexpected summary call")
+            return await self.continuity.prepare_context(row["conversation_id"], row["id"], {"_automatic_memory_recall": False},
+                normalize_messages=lambda _, __, rows: rows, summarize=summarize)
+
+        first = self.storage.save_message(room, "sienna", "codex", "user", "好呀", [])
+        value = await prepare(first)
+        self.assertIn("研究男主如何温柔表达", value.space_context)
+        self.assertIn(user["text"], value.space_context)
+        self.assertFalse(value.history)
+        self.storage.save_message(room, "lucien", "codex", "assistant", "他的语气很轻。", [], reply_to_message_id=first["id"])
+        second = self.storage.save_message(room, "sienna", "codex", "user", "真好", [])
+        self.assertIn("研究男主如何温柔表达", (await prepare(second)).space_context)
+        self.storage.save_message(room, "lucien", "codex", "assistant", "我们可以试试。", [], reply_to_message_id=second["id"])
+        note = self.reading.save_annotation(book["id"], 0, 4, "开头正文", "这里真的很温柔")
+        self.storage.record_space_transition(room, "main")
+        returned = self.storage.save_message("main", "sienna", "codex", "user", "饿了", [])
+        context = json.loads((await prepare(returned)).space_context)
+        bridge = context["recent_continuation"]
+        self.assertIn("他的语气很轻。", [item["text"] for item in bridge])
+        self.assertIn(note["id"], [item["source_id"] for item in bridge])
+        self.assertNotIn(str(user["id"]), [item["source_id"] for item in bridge])
+        self.assertLessEqual(sum(estimate_text_tokens(json.dumps(item, ensure_ascii=False)) for item in bridge), 2400)
+        self.assertNotIn("未读秘密", str(bridge))
+        self.assertNotIn("未读秘密", self.reading.source("passage", book["id"] + ":3")["text"])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "去吃饭吧", [], reply_to_message_id=returned["id"])
+        self.storage.set_summary_settings({"recent_tokens": 1000})
+        long = self.storage.save_message("main", "sienna", "codex", "user", "新话题" * 600, [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "好", [], reply_to_message_id=long["id"])
+        later = self.storage.save_message("main", "sienna", "codex", "user", "下一件事", [])
+        self.assertEqual((await prepare(later)).space_context, "")
+
+    async def test_recent_and_related_share_budget_and_reentry_deduplicates_sources(self):
+        from server.context_projection import estimate_text_tokens
+        book = self.reading.add("book.txt", b"reading")
+        self.reading.update_position(book["id"], 7)
+        room = "reading-" + book["id"]
+        old = self.storage.save_message("old", "sienna", "codex", "user", "青铜灯塔", [])
+        self.storage.save_message("old", "lucien", "codex", "assistant", "灯塔原来的故事", [], reply_to_message_id=old["id"])
+        user = self.storage.save_message("main", "sienna", "codex", "user", "最近的邀请", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "一起阅读", [], reply_to_message_id=user["id"])
+        self.storage.record_space_transition("main", room)
+        r = self.storage.save_message(room, "sienna", "codex", "user", "书里的感受", [])
+        self.storage.save_message(room, "lucien", "codex", "assistant", "共读对话", [], reply_to_message_id=r["id"])
+        self.storage.record_space_transition(room, "main")
+        chat = self.storage.save_message("main", "sienna", "codex", "user", "返回后接续", [])
+        self.storage.save_message("main", "lucien", "codex", "assistant", "再读一会儿", [], reply_to_message_id=chat["id"])
+        self.storage.record_space_transition("main", room)
+        current = self.storage.save_message(room, "sienna", "codex", "user", "青铜灯塔", [])
+        payload = json.loads(self.continuity.context(room, current["id"], current["text"]))
+        self.assertTrue(payload["recent_continuation"])
+        self.assertTrue(payload["related_real_history"])
+        sources = payload["recent_continuation"] + payload["related_real_history"]
+        self.assertEqual(len(sources), len({(item["source_type"],item["source_id"]) for item in sources}))
+        self.assertLessEqual(sum(estimate_text_tokens(json.dumps(item, ensure_ascii=False)) for item in sources), 2400)
+        self.assertNotIn(str(r["id"]), [item["source_id"] for item in payload["recent_continuation"]])
+
     def test_native_memory_crud_is_shared_and_independent_of_conversations(self):
         first = self.continuity.create_memory("  北岸琥珀灯塔  ")
         other = SpaceContinuity(ChatStorage(self.storage.path), self.reading)

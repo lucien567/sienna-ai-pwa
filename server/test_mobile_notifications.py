@@ -9,6 +9,21 @@ from server.mobile_notifications import MobileNotifications, notification_excerp
 
 
 class MobileNotificationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_saved_chat_bubbles_have_distinct_ordered_ids_and_ignore_duplicate_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            notifier = MobileNotifications(Path(directory) / "enabled", "18788")
+            notifier.set_enabled(True)
+            reply = "早安\n\n第二条\n\n- 第三条\n- 同一列表"
+            with patch.object(notifier, "send", new_callable=AsyncMock) as send:
+                await notifier.notify("chat", "main", reply, 42)
+                await notifier.notify("chat", "main", reply, 42)
+                self.assertEqual([call.kwargs["notification_id"] for call in send.await_args_list], ["sienna-reply-42-0", "sienna-reply-42-1"])
+                self.assertEqual([call.kwargs["content"] for call in send.await_args_list], ["早安", "第二条 第三条 同一…"])
+                send.reset_mock()
+                notifier.mark_presence("tab", "", 1, "whole")
+                await notifier.notify("chat", "main", reply, 43)
+                self.assertEqual(send.await_count, 1)
+
     def test_excerpt_strips_markdown_before_counting_characters(self):
         cases = {
             "# **一二三四五六七八九十余**": "一二三四五六七八九十…",
