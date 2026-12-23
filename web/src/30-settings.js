@@ -2102,6 +2102,8 @@ async function refreshReplyDiagnostics() {
         ["整轮合计 Token", turnNumber("total_tokens")],
         ["执行", usageSeconds(item.total_ms)],
         ["排队", usageSeconds(item.queue_ms)],
+        ["工具执行", usageSeconds(item.tool_ms)],
+        ["模型续调", usageSeconds(item.continuation_ms)],
         ["记忆", usageSeconds(item.memory_ms)],
         ["上下文", usageSeconds(item.context_ms)],
         ["App Server 启动", usageSeconds(item.app_server_start_ms)],

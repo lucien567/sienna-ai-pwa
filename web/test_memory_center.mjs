@@ -860,6 +860,10 @@ test("the regulator and action editor save their own parameters and preserve the
         dreamRequests.push(request.method);
         return { ok: true, json: async () => ({ status: "succeeded" }) };
       }
+      if (url === "/relay/app/memory-center/dreams/runs") {
+        assert.equal(request.method, "GET");
+        return { ok: true, json: async () => ({ items: [], days: [] }) };
+      }
       const section = url.split("/").at(-1);
       if (url.endsWith("/actions/status")) {
         return { ok: true, json: async () => ({ status: actionSettings.enabled ? "waiting" : "disabled" }) };

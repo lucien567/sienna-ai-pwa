@@ -437,6 +437,8 @@ class SummarySettingsUpdate(BaseModel):
 
 
 class ReplySend(BaseModel):
+    bubbles: list[str] = Field(default_factory=list, max_length=100)
+    turn_id: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_-]*$")
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
     sender_id: str = Field(default="sienna", min_length=1, max_length=100)
     agent_id: str = Field(default="codex", min_length=1, max_length=50)
@@ -450,6 +452,7 @@ class ReplyRetry(BaseModel):
 
 
 class HistoryResend(BaseModel):
+    bubbles: list[str] | None = Field(default=None, max_length=100)
     conversation_id: str = Field(min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=100_000)
     expected_later_count: int = Field(ge=0)
@@ -1039,9 +1042,9 @@ app.router.add_event_handler("shutdown", chat_server.close)
 
 
 @app.get("/relay/app/stream")
-async def stream_events(conversation_id: str = Query(min_length=1, max_length=100)) -> StreamingResponse:
+async def stream_events(conversation_id: str = Query(min_length=1, max_length=100), resume: bool = False) -> StreamingResponse:
     return StreamingResponse(
-        event_hub.stream(conversation_id),
+        event_hub.stream(conversation_id, resume),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache, no-transform",
@@ -1074,10 +1077,22 @@ async def send_reply(body: ReplySend):
             body.provider_id,
             body.text,
             body.attachments,
+            **({"bubbles": body.bubbles, "turn_id": body.turn_id} if body.bubbles or body.turn_id else {}),
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
-    return {"id": message["id"]}
+    if message.get("queued"):
+        return message
+    return {"id": message["id"], **({"messages": message["messages"]} if "messages" in message else {})}
+
+
+@app.delete("/relay/app/queue/{turn_id}")
+async def cancel_waiting(turn_id: str, conversation_id: str):
+    waiting = event_hub.waiting.get(conversation_id, {})
+    if not waiting.pop(turn_id, None):
+        raise HTTPException(409, "消息已开始处理或已取消")
+    event_hub.queue_changed(conversation_id)
+    return {"cancelled": True}
 
 
 @app.post("/relay/app/messages/{message_id}/retry", status_code=202)
@@ -1107,6 +1122,7 @@ async def resend_history_message(message_id: int, body: HistoryResend):
             message_id,
             body.text,
             body.expected_later_count,
+            bubbles=body.bubbles,
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)

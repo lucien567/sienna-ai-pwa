@@ -1288,7 +1288,7 @@ class LocalExecutor:
         self, endpoint: str, headers: dict[str, str],
         body: dict[str, object], anthropic: bool,
         on_delta=None, *, allow_local_memory: bool = True, current_message_id: int | None = None,
-        observe_request=None,
+        observe_request=None, observe_phase=None,
         has_cache_breakpoints: bool = False,
         vision_remaining: int = 0, hook_context=None, continuity=None,
     ) -> dict[str, object] | None:
@@ -1428,6 +1428,14 @@ class LocalExecutor:
                 except (ValueError, TypeError, AttributeError):
                     return False
 
+            if observe_phase:
+                try:
+                    name, args = decode(calls[0])
+                    memory = name == "home_execute_capability" and args.get("capability") in (
+                        "memory.search", "history.search", "memory.read", "history.read")
+                except (ValueError, TypeError, AttributeError):
+                    memory = False
+                observe_phase("memory_started" if memory else "tool_started")
             parallel = len(calls) > 1 and all(read_only(call) for call in calls)
             batch = await asyncio.gather(*(execute(call) for call in calls)) if parallel else None
             if anthropic:
@@ -1481,6 +1489,8 @@ class LocalExecutor:
                     })
                 if visual_results:
                     request_body["messages"].append({"role": "user", "content": visual_results})
+            if observe_phase:
+                observe_phase("tool_finished")
         raise ProviderError("native tool turn budget exceeded")
 
     async def _execute_api(self, job: dict[str, object], config: dict[str, str], provider: str) -> dict[str, object]:
@@ -1663,7 +1673,7 @@ class LocalExecutor:
                 endpoint, headers, body, anthropic, on_delta=on_delta,
                 allow_local_memory=job.get("_allow_local_memory", True),
                 current_message_id=job.get("current_message_id"),
-                observe_request=observe_request,
+                observe_request=observe_request, observe_phase=job.get("_provider_diagnostic_observer"),
                 has_cache_breakpoints=has_cache_breakpoints,
                 hook_context=job.get("_hook_context"), continuity=job.get("_hook_continuity"),
                 vision_remaining=max(0, 16 - len(_images(job.get("attachments")))) if config.get("vision_enabled") else 0,

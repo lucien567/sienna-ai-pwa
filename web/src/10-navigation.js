@@ -166,7 +166,11 @@ function messageAvatar(owner) {
   return avatar;
 }
 
-function showTypingIndicator() {
+function showTypingIndicator(phase = "") {
+  if (typingIndicator?.isConnected) {
+    typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
+    return;
+  }
   if (typingIndicator?.isConnected) return;
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";
@@ -178,6 +182,7 @@ function showTypingIndicator() {
   bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
   content.append(bubble);
   typingIndicator.append(messageAvatar("lucien"), content);
+  typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
   messages.append(typingIndicator);
   schedulePinToLatest();
 }
