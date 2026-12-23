@@ -14,6 +14,7 @@ from server.codex_app_server import (
     CodexTurnTimeout,
     build_codex_app_server_command,
     stream_codex_app_server,
+    read_account_rate_limits,
 )
 from server.context_projection import (
     ProjectionResult, SummaryProblem, SummaryRequest, capsule_as_text, conversation_units, estimate_text_tokens,
@@ -141,6 +142,37 @@ def build_chat_environment() -> dict[str, str]:
     return environment
 
 
+async def codex_rate_limits() -> dict:
+    from datetime import datetime, timezone
+
+    result = await read_account_rate_limits(
+        build_codex_command(), env=build_chat_environment(), cwd=str(_PROJECT_ROOT),
+    )
+    buckets = result.get("rateLimitsByLimitId") or {}
+    if not buckets and isinstance(result.get("rateLimits"), dict):
+        snapshot = result["rateLimits"]
+        buckets = {snapshot.get("limitId") or "codex": snapshot}
+    windows = []
+    for key, snapshot in buckets.items():
+        if not isinstance(snapshot, dict):
+            continue
+        for kind in ("primary", "secondary"):
+            window = snapshot.get(kind)
+            if not isinstance(window, dict):
+                continue
+            used = window.get("usedPercent")
+            if type(used) not in (int, float) or not 0 <= used <= 100:
+                used = None
+            windows.append({
+                "name": snapshot.get("limitName") or key,
+                "kind": kind, "used_percent": used,
+                "remaining_percent": 100 - used if used is not None else None,
+                "duration_minutes": window.get("windowDurationMins"),
+                "resets_at": window.get("resetsAt"),
+            })
+    return {"windows": windows, "updated_at": datetime.now(timezone.utc).isoformat()}
+
+
 async def codex_cli_status() -> str:
     return await probe_local_cli(
         os.environ.get("CODEX_BIN") or "codex", ["login", "status"],
@@ -158,7 +190,7 @@ def _codex_events(
     personalization: str = "",
     *,
     space_continuity=None,
-    current_message_id: int | None = None, hook_context=None,
+    current_message_id: int | None = None, hook_context=None, chat=None,
 ):
     native_tools = {}
     if space_continuity is not None:
@@ -194,6 +226,7 @@ def _codex_events(
         reasoning_summary="auto",
         reasoning_effort=reasoning_effort,
         **native_tools,
+        **({"chat": chat} if chat else {}),
     )
 
     scope = current_call.get()
@@ -203,6 +236,8 @@ def _codex_events(
     async def observed():
         with ModelAttempt(scope.storage, codex_route(model)) as attempt:
             attempt.check_background()
+            if chat:
+                chat.attempt = attempt
             async with aclosing(events):
                 async for event in events:
                     if event.kind == "request_dispatching":
@@ -411,7 +446,7 @@ async def stream_chat_events(
     personalization: str = "",
     *,
     space_continuity=None,
-    current_message_id: int | None = None,
+    current_message_id: int | None = None, chat=None,
 ) -> AsyncIterator[dict[str, object]]:
     collected = ""
     try:
@@ -421,25 +456,28 @@ async def stream_chat_events(
         if space_continuity is not None:
             options["space_continuity"] = space_continuity
             options["current_message_id"] = current_message_id
+        if chat:
+            options["chat"] = chat
         events = _codex_events(message, image_paths, **options)
-        async for event in events:
-            if event.kind == "text_delta" and event.text:
-                collected += event.text
-                yield {"type": "chunk", "content": event.text}
-            elif event.kind in {
-                "app_server_started", "request_submitted", "raw_first_text",
-                "reconnect_started", "reconnect_ended",
-            }:
-                yield {"type": "provider_diagnostic", "phase": event.kind}
-            elif event.kind == "usage":
-                yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
-            elif event.kind == "completed":
-                yield {"type": "done", "ok": True, "text": event.text}
+        async with aclosing(events):
+            async for event in events:
+                if event.kind == "text_delta" and event.text:
+                    collected += event.text
+                    yield {"type": "chunk", "content": event.text}
+                elif event.kind in {
+                    "app_server_started", "request_submitted", "raw_first_text",
+                    "reconnect_started", "reconnect_ended",
+                }:
+                    yield {"type": "provider_diagnostic", "phase": event.kind}
+                elif event.kind == "usage":
+                    yield {"type": "usage", "usage": event.turn_usage or event.usage or {}}
+                elif event.kind == "completed":
+                    yield {"type": "done", "ok": True, "text": event.text}
     except (CodexTurnTimeout, BackgroundCallBlocked):
         raise
     except Exception as error:
         resolution = resolve_stream_failure(collected, error, "Lucien 回复失败")
-        _LOG.exception("Codex chat failed: %s", resolution.diagnostic_error)
+        _LOG.warning("Codex chat failed: %s", type(error).__name__)
         if not resolution.had_partial_text:
             yield {"type": "chunk", "content": resolution.visible_text}
         yield {"type": "done", "ok": False}

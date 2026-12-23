@@ -59,3 +59,16 @@ def merge_usage_event(usage, update):
             usage[field] = {**(previous if isinstance(previous, dict) else {}), **value}
         elif value is not None:
             usage[field] = value
+
+
+def reasoning_token_count(raw, *, codex=False):
+    usage = raw if isinstance(raw, dict) else {}
+    if codex:
+        return token_count(usage.get("reasoningOutputTokens"), usage.get("reasoning_output_tokens"))
+    completion = usage.get("completion_tokens_details")
+    output = usage.get("output_tokens_details")
+    return token_count(
+        completion.get("reasoning_tokens") if isinstance(completion, dict) else None,
+        output.get("reasoning_tokens") if isinstance(output, dict) else None,
+        usage.get("reasoning_tokens"), usage.get("reasoning_output_tokens"),
+    )

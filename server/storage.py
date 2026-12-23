@@ -2075,13 +2075,13 @@ class ChatStorage:
                        started_at AS recorded_at, input_tokens, cached_input_tokens, output_tokens,
                        total_tokens, cache_creation_input_tokens, source, task_id, transport_retries,
                        provider_id || ':' || connection_id || ':' || destination_fingerprint AS connection_id,
-                       connection_name
+                       connection_name, raw_usage
                 FROM model_call_attempts
                 UNION ALL
                 SELECT assistant_message_id, conversation_id, provider_id, model_id, status, elapsed_ms, recorded_at,
                        input_tokens, cached_input_tokens, output_tokens, NULL, NULL,
                        'legacy_chat', 'legacy:' || assistant_message_id, 0,
-                       provider_id || '::legacy', ''
+                       provider_id || '::legacy', '', NULL
                 FROM reply_metrics AS reply
                 WHERE NOT EXISTS (SELECT 1 FROM model_call_metric_links AS link
                                   WHERE link.assistant_message_id=reply.assistant_message_id)
@@ -2139,13 +2139,30 @@ class ChatStorage:
             if detail_page is not None:
                 page_size = 20
                 rows = db.execute(
-                    calls + "SELECT recorded_at, source, provider_id, model_id, connection_name, status, "
-                    "elapsed_ms, input_tokens, output_tokens, transport_retries "
+                    calls + "SELECT conversation_id, recorded_at, source, provider_id, model_id, connection_name, status, "
+                    "elapsed_ms, input_tokens, cached_input_tokens, output_tokens, transport_retries, raw_usage "
                     f"FROM calls{where} ORDER BY recorded_at DESC, source, call_id DESC LIMIT ? OFFSET ?",
                     [*args, page_size + 1, (detail_page - 1) * page_size],
                 ).fetchall()
-                return {"page": detail_page, "has_more": len(rows) > page_size,
-                        "items": [dict(row) for row in rows[:page_size]]}
+                from server.provider_usage import reasoning_token_count
+                items = []
+                for row in rows[:page_size]:
+                    item = dict(row)
+                    raw = json.loads(item.pop("raw_usage") or "{}")
+                    conversation = item.pop("conversation_id")
+                    if item["provider_id"] == "codex" and raw.get("home_thread"):
+                        trace = raw["home_thread"]
+                        item["thread"] = {"conversation": conversation[-8:], "id": trace["id"][-8:],
+                                          "state": trace["state"], "previous": trace.get("previous", "")[-8:],
+                                          "reason": trace.get("reason", "")}
+                    item["reasoning_tokens"] = reasoning_token_count(raw, codex=item["provider_id"] == "codex")
+                    tokens, cached = item["input_tokens"], item["cached_input_tokens"]
+                    item["cache_hit_percent"] = (
+                        round(100 * cached / tokens, 2 if item.get("thread") else 1)
+                        if tokens and cached is not None and 0 <= cached <= tokens else None
+                    )
+                    items.append(item)
+                return {"page": detail_page, "has_more": len(rows) > page_size, "items": items}
             db.create_function("usage_local_day", 1, local_day, deterministic=True)
             total = normalize(db.execute(
                 calls + f"SELECT {aggregates} FROM calls{where}", args

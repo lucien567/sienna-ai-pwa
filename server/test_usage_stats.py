@@ -92,6 +92,21 @@ class UsageStatsTest(unittest.TestCase):
         legacy = self.storage.usage_overview(0, source="legacy_chat", detail_page=1)
         self.assertEqual([item["input_tokens"] for item in legacy["items"]], [90])
 
+    def test_call_details_distinguish_reported_zero_and_missing_cache(self):
+        from server.model_calls import ModelAttempt, call_scope
+        route = {"provider_id": "codex", "model": "fixture"}
+        for raw in ({"inputTokens": 100, "cachedInputTokens": 0, "outputTokens": 20, "reasoningOutputTokens": 5},
+                    {"inputTokens": 100, "outputTokens": 20}):
+            with call_scope("chat", "c1"):
+                with ModelAttempt(self.storage, route) as attempt:
+                    attempt.submitted()
+                    attempt.response(raw)
+        items = self.storage.usage_overview(0, detail_page=1)["items"]
+        missing, zero = items
+        self.assertIsNone(missing["cache_hit_percent"])
+        self.assertIsNone(missing["reasoning_tokens"])
+        self.assertEqual((zero["cached_input_tokens"], zero["cache_hit_percent"], zero["reasoning_tokens"]), (0, 0, 5))
+
     def test_detail_toggle_preserves_basic_stats(self):
         self.assertTrue(self.storage.get_reply_detail_logging())
         self.assertFalse(self.storage.set_reply_detail_logging(False))

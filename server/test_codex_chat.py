@@ -496,6 +496,26 @@ class ContextInputTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn(turn, snapshots["application_context"]["original_text"])
         self.assertIn("意图#12", snapshots["application_context"]["injected_text"])
 
+    def test_layered_codex_input_shares_api_context_with_stable_history_prefix(self):
+        from server.model_input import serialize_turn_context
+
+        history = {"id": 1, "role": "user", "text": "HISTORY"}
+        current = {"id": 2, "role": "user", "text": "CURRENT"}
+        value = ModelInput(
+            {"text": "SUMMARY"}, "RULES\nCLOCK", "CLI QUOTE", "SPACE",
+            (history,), current,
+            ({"classification": "core_memory", "selection_status": "selected", "injected_text": "CORE"},
+             {"classification": "recalled_memory", "selection_status": "selected", "injected_text": "BREATH"}),
+            api_application_context="RULES", turn_data="CLOCK", api_quoted_context="QUOTE",
+        )
+        prompt = serialize_model_input(value, layered=True)
+        markers = ["RULES", "CORE", "SUMMARY", "HISTORY", "CLOCK", "QUOTE", "SPACE", "BREATH", "CURRENT"]
+        self.assertEqual(sorted(markers, key=prompt.index), markers)
+        for marker in markers:
+            self.assertEqual(prompt.count(marker), 1)
+        self.assertIn(serialize_turn_context(value), prompt)
+        self.assertNotIn("CLI QUOTE", prompt)
+
     def test_diagnostic_snapshot_omits_history_and_uses_provider_formats(self):
         from server.model_input import provider_message_text, serialize_turn_context
 

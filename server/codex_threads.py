@@ -1,0 +1,179 @@
+"""Ephemeral ordinary-chat state. Only SQLite projections may advance the cursor."""
+import asyncio
+import json
+from dataclasses import dataclass, field, replace
+from hashlib import sha256
+
+from server.context_projection import estimate_text_tokens
+from server.model_input import (
+    serialize_application_context, serialize_core_memory, serialize_message,
+    serialize_model_input, serialize_summary_context,
+)
+
+
+def digest(text):
+    return sha256(text.encode()).digest()
+
+
+def fingerprint(row):
+    # Delivery timestamps and diagnostics are not dialogue revisions.
+    return digest(serialize_message(dict(row, created_at=""), project=False))
+
+
+def space_delta(text, seen):
+    if not text:
+        return "", seen
+    try:
+        data = json.loads(text)
+        if not isinstance(data, dict):
+            raise ValueError
+        updated = seen.copy()
+        for key in ("recent_continuation", "related_real_history"):
+            if key not in data:
+                continue
+            fresh = []
+            for row in data[key]:
+                identity = (row.get("source_type"), row.get("source_id"))
+                if not all(identity):
+                    raise ValueError
+                revision = digest(json.dumps({k: v for k, v in row.items() if k not in ("score", "created_at")},
+                                             sort_keys=True, ensure_ascii=False))
+                if identity in updated:
+                    if updated[identity] != revision:
+                        raise ValueError
+                    continue
+                updated[identity] = revision
+                fresh.append(row)
+            data[key] = fresh
+        return json.dumps(data, ensure_ascii=False), updated
+    except (ValueError, TypeError, AttributeError):
+        return None, {}
+
+
+@dataclass
+class Cursor:
+    thread_id: str
+    prefix: tuple
+    messages: tuple
+    seen: dict
+    images: set
+    reason: str = ""
+    total: dict = field(default_factory=dict)
+    size: int = 0
+    initial_input: int = 0
+    window: int = 0
+    saved: bool = False
+
+
+class ChatTurn:
+    def __init__(self, storage, conversation, value, images):
+        self.key = (storage, conversation)
+        self.value = value
+        self.images = images
+        settings = storage.get_summary_settings()
+        self.budget = max(settings["trigger_tokens"], settings["recent_tokens"])
+        self.cursor = None
+        self.trace = {}
+        self.attempt = None
+
+    def prepare(self, old, config):
+        value = self.value
+        self.prefix = (config, digest(serialize_application_context(value, for_api=True)),
+                       digest(serialize_core_memory(value)), digest(serialize_summary_context(value)))
+        history = tuple(map(fingerprint, value.history))
+        self.messages = history + (fingerprint(value.current_message),)
+        if not old:
+            return ""
+        if old.reason:
+            return old.reason
+        if not old.saved:
+            return "回复未确认写入"
+        for before, after, reason in zip(old.prefix, self.prefix,
+                ("模型或工具配置变化", "应用规则变化", "核心记忆变化", "摘要变化")):
+            if before != after:
+                return reason
+        n = len(old.messages)
+        if history[:n] != old.messages:
+            return "历史裁剪、修改或重新生成"
+        space, self.seen = space_delta(value.space_context, old.seen)
+        if space is None:
+            return "跨空间来源变化或无法核对"
+        delta = replace(value, history=value.history[n:], capsule=None, space_context=space,
+                        native_memory_items=tuple(i for i in value.native_memory_items
+                                                  if i.get("classification") != "core_memory"))
+        self.prompt = ("本轮以以下当前消息和动态背景为准。此前轮次的时间、状态、召回和工具回执仅属历史。\n"
+                       + serialize_model_input(delta, layered=True, include_application=False))
+        self.indices = [i for i, ref in enumerate(self.images) if not ref or ref not in old.images]
+        projected = old.size + estimate_text_tokens(self.prompt) + len(self.indices) * 2048
+        # The existing raw-history allowance bounds growth beyond the first
+        # request. Fixed instructions and the initial projection may themselves
+        # exceed that allowance. The CLI window applies to the whole context.
+        if projected >= old.initial_input + self.budget or (old.window and projected >= old.window):
+            return "累计上下文预算"
+        return ""
+
+    def bind(self, thread_id, old, reason, prompt):
+        if old:
+            previous = old.thread_id
+        else:
+            previous = self.attempt.previous_thread() if self.attempt else ""
+            if previous:
+                reason = "后端重启或会话已释放"
+        if reason or not old:
+            self.prompt = prompt
+            self.indices = list(range(len(self.images)))
+            space, self.seen = space_delta(self.value.space_context, {})
+            if space is None:
+                self.seen = None
+            old = None
+        self.cursor = Cursor(thread_id, self.prefix, self.messages, self.seen,
+                             set(self.images) | (old.images if old else set()))
+        self.trace = {"id": thread_id, "state": "重建" if reason else "复用" if old else "新建"}
+        if reason:
+            self.trace.update(previous=previous, reason=reason)
+        if self.attempt:
+            self.attempt.record_thread(self.trace)
+        if any(self.images[i] for i in self.indices):
+            self.prompt += "\n图片输入顺序：" + "、".join(self.images[i] or "当前消息附件" for i in self.indices)
+
+    def observe(self, usage, old):
+        last, total = usage.get("last") or {}, usage.get("total") or {}
+        cursor = self.cursor
+        cursor.window = usage.get("modelContextWindow") or 0
+        cursor.size = last.get("totalTokens") or (last.get("inputTokens", 0) + last.get("outputTokens", 0))
+        cursor.initial_input = old.initial_input if old else (cursor.initial_input or last.get("inputTokens", 0))
+        cursor.total = total
+        base = old.total if old else {}
+        if old and any(total.get(k, v) < v for k, v in base.items() if isinstance(v, int)):
+            cursor.reason = cursor.reason or "累计用量重置"
+            return {}
+        return {k: v - base.get(k, 0) for k, v in total.items()
+                if isinstance(v, int) and (not old or k in base) and v >= base.get(k, 0)}
+
+    def commit(self, row):
+        cursor = self.cursor
+        if cursor and row.get("role") == "assistant" and row.get("reply_status") == "succeeded":
+            cursor.messages += (fingerprint(row),)
+            cursor.saved = True
+
+
+class ChatServer:
+    def __init__(self):
+        self.lock = asyncio.Lock()
+        self.process = None
+        self.config = None
+        self.threads = {}
+
+    async def close(self, reason="连接失效", interrupt=None):
+        from server.codex_app_server import _close_process
+        process, self.process = self.process, None
+        if process:
+            for cursor in self.threads.values():
+                cursor.reason = cursor.reason or reason
+                cursor.messages = ()
+                cursor.seen = {}
+                cursor.images.clear()
+            await _close_process(process, interrupt_turn=interrupt)
+
+
+chat_server = ChatServer()

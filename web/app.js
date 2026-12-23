@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "4365536823905189187";
-import { createSummaryUi } from "./summary-ui.js?v=4365536823905189187";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=4365536823905189187";
-import { renderMarkdown } from "./markdown.js?v=4365536823905189187";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=4365536823905189187";
-import { createReadingRoom } from "./reading.js?v=4365536823905189187";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=4365536823905189187";
-import { createVoiceSettings } from "./voice-settings.js?v=4365536823905189187";
-import { installSelectSheet } from "./select-sheet.js?v=4365536823905189187";
+const FRONTEND_BUILD = "13359818203605698891";
+import { createSummaryUi } from "./summary-ui.js?v=13359818203605698891";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13359818203605698891";
+import { renderMarkdown } from "./markdown.js?v=13359818203605698891";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=13359818203605698891";
+import { createReadingRoom } from "./reading.js?v=13359818203605698891";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13359818203605698891";
+import { createVoiceSettings } from "./voice-settings.js?v=13359818203605698891";
+import { installSelectSheet } from "./select-sheet.js?v=13359818203605698891";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -572,7 +572,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=4365536823905189187";
+import { createMindUI } from "./mind-ui.js?v=13359818203605698891";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -6098,12 +6098,66 @@ function usageTile(name, value) {
   tile.append(label, number);
   return tile;
 }
+let codexQuotaRequested = false;
+const codexQuotaButton = document.querySelector("#refreshCodexQuota");
+async function refreshCodexQuota() {
+  if (codexQuotaButton.disabled) return;
+  codexQuotaRequested = true;
+  codexQuotaButton.disabled = true;
+  const target = document.querySelector("#codexQuotaWindows");
+  const status = document.querySelector("#codexQuotaStatus");
+  status.textContent = "正在读取额度…";
+  try {
+    const response = await fetch(API + "/app/codex-rate-limits");
+    if (!response.ok) throw new Error("额度接口暂不可用");
+    const result = await response.json();
+    target.replaceChildren();
+    for (const window of result.windows || []) {
+      const row = document.createElement("div");
+      row.className = "stats-model-row";
+      const head = document.createElement("div");
+      head.className = "stats-model-head";
+      const title = document.createElement("strong");
+      const mins = window.duration_minutes;
+      const duration = Number.isFinite(mins) && mins > 0
+        ? (mins % 1440 === 0 ? mins / 1440 + " 天" : mins % 60 === 0 ? mins / 60 + " 小时" : mins + " 分钟")
+        : (window.kind === "primary" ? "主要窗口" : "次要窗口");
+      title.textContent = window.name + " · " + duration;
+      const amount = document.createElement("span");
+      amount.textContent = "已用 " + usagePercent(window.used_percent) + " · 剩余 " + usagePercent(window.remaining_percent);
+      head.append(title, amount);
+      row.append(head);
+      if (Number.isFinite(window.used_percent)) {
+        const track = document.createElement("div");
+        track.className = "stats-bar";
+        const fill = document.createElement("i");
+        fill.style.width = window.used_percent + "%";
+        track.append(fill);
+        row.append(track);
+      }
+      const reset = document.createElement("small");
+      reset.className = "stats-model-detail";
+      reset.textContent = "重置时间 " + (Number.isFinite(window.resets_at)
+        ? usageTime(new Date(window.resets_at * 1000).toISOString(), true) : "未提供");
+      row.append(reset);
+      target.append(row);
+    }
+    status.textContent = (target.childElementCount ? "" : "渠道未提供额度窗口 · ") + "更新于 " + usageTime(result.updated_at, true);
+  } catch (error) {
+    target.replaceChildren();
+    status.textContent = "读取失败：" + error.message;
+  } finally {
+    codexQuotaButton.disabled = false;
+  }
+}
+codexQuotaButton.addEventListener("click", refreshCodexQuota);
+
 function usageModelName(provider, model) {
   const label = ROUTES.find(([id]) => id === provider)?.[1] || provider || "未知通道";
   return model ? label + " · " + model : label + " · 未报告模型名";
 }
 function usageCacheRate(row) {
-  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(1) + "%" : "未提供";
+  return Number.isFinite(row?.cache_hit_percent) ? row.cache_hit_percent.toFixed(row.thread ? 2 : 1) + "%" : "未提供";
 }
 // Date-only values are local calendar dates from the server. Use UTC arithmetic
 // here only to advance YYYY-MM-DD keys without browser DST shifts.
@@ -6350,11 +6404,17 @@ async function loadUsageCallDetails(page) {
         new Date(item.recorded_at).toLocaleString(),
         usageSources[item.source] || item.source,
         item.connection_name,
+        item.thread && "对话 " + item.thread.conversation,
+        item.thread && "Thread " + item.thread.state + " "
+          + (item.thread.previous ? item.thread.previous + " → " : "") + item.thread.id,
+        item.thread?.reason,
       ].filter(Boolean).join(" · ");
       const usage = document.createElement("small");
       usage.className = "stats-model-detail";
       const tokens = value => Number.isFinite(value) ? usageNumber(value) : "未提供";
       usage.textContent = "输入 " + tokens(item.input_tokens) + " · 输出 " + tokens(item.output_tokens)
+        + " · 缓存读取 " + tokens(item.cached_input_tokens) + " · 命中 " + usageCacheRate(item)
+        + " · 推理 " + tokens(item.reasoning_tokens)
         + " · " + usageSeconds(item.elapsed_ms)
         + (item.transport_retries ? " · 渠道重试 " + usageNumber(item.transport_retries) : "");
       row.append(head, context, usage);
@@ -6384,6 +6444,7 @@ usageCallsNext.addEventListener("click", () => void loadUsageCallDetails(usageCa
 
 async function loadUsageStats() {
   if (currentView() !== "stats") return;
+  if (!codexQuotaRequested) void refreshCodexQuota();
   const token = ++usageStatsRequest;
   usageCallParams = null;
   usageCallPage = 1;

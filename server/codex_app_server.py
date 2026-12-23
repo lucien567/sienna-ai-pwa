@@ -1,4 +1,4 @@
-"""Request-scoped Codex App Server client over newline-delimited stdio JSON-RPC.\n\nAdapted from AionsHome commit aeaa3fd57272817e22e3534c4d87c24cddd811e1.\n"""
+"""Codex App Server client over newline-delimited stdio JSON-RPC.\n\nAdapted from AionsHome commit aeaa3fd57272817e22e3534c4d87c24cddd811e1.\n"""
 
 from __future__ import annotations
 
@@ -204,6 +204,24 @@ async def _close_process(process, *, interrupt_turn: tuple[str, str] | None) -> 
             await process.wait()
 
 
+async def read_account_rate_limits(command: list[str], *, env: dict, cwd: str) -> dict:
+    """Read subscription windows without starting a thread or turn."""
+    process = await asyncio.create_subprocess_exec(
+        *command, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, cwd=cwd, env=env, limit=8 * 1024 * 1024,
+    )
+    pending = []
+    deadline = _TurnDeadline(30, 30)
+    try:
+        await _request(process, 1, "initialize", {
+            "clientInfo": {"name": "aionshome_chat", "title": "AionsHome Chat", "version": "1.0.0"},
+        }, pending, deadline)
+        await _write_json(process.stdin, {"method": "initialized", "params": {}})
+        return await _request(process, 2, "account/rateLimits/read", {}, pending, deadline)
+    finally:
+        await _close_process(process, interrupt_turn=None)
+
+
 async def stream_codex_app_server(
     command: list[str],
     *,
@@ -216,23 +234,66 @@ async def stream_codex_app_server(
     reasoning_effort: str = "",
     dynamic_tools: list[dict] | None = None,
     call_dynamic_tool: Callable[[str, dict], Awaitable[str]] | None = None,
+    chat=None,
     spawn: Callable[..., Awaitable[object]] | None = None,
     total_timeout_seconds: float = CODEX_TURN_TIMEOUT_SECONDS,
     no_progress_timeout_seconds: float = CODEX_NO_PROGRESS_TIMEOUT_SECONDS,
 ) -> AsyncIterator[CodexAppServerEvent]:
-    """Start one ephemeral App Server turn and stream normalized events."""
+    """Only ordinary Home chat leases the shared stdio channel."""
+    from server.codex_threads import chat_server
+    async with chat_server.lock if chat else contextlib.nullcontext():
+        events = _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_summary,
+                              reasoning_effort, dynamic_tools, call_dynamic_tool, chat, spawn,
+                              total_timeout_seconds, no_progress_timeout_seconds)
+        async with contextlib.aclosing(events):
+            async for event in events:
+                yield event
 
+
+async def _spawn(command, env, cwd, spawn, chat):
     spawn_process = spawn or asyncio.create_subprocess_exec
-    process = await spawn_process(
+    return await spawn_process(
         *command,
         stdin=asyncio.subprocess.PIPE,
         stdout=asyncio.subprocess.PIPE,
-        stderr=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL if chat else asyncio.subprocess.PIPE,
         cwd=cwd,
         env=env,
         limit=8 * 1024 * 1024,
     )
-    stderr_task = asyncio.create_task(_capture_stderr(process.stderr))
+
+
+def _invalidate_event(pool, message):
+    params = message.get("params") or {}
+    method = message.get("method")
+    if method == "thread/compacted" or (params.get("item") or {}).get("type") == "contextCompaction":
+        reason = "Codex 内部压缩"
+    elif method == "thread/closed":
+        reason = "线程已关闭"
+    else:
+        return
+    for cursor in pool.threads.values():
+        if cursor.thread_id == params.get("threadId"):
+            cursor.reason = reason
+
+
+async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_summary,
+                       reasoning_effort, dynamic_tools, call_dynamic_tool, chat, spawn,
+                       total_timeout_seconds, no_progress_timeout_seconds):
+    from server.codex_threads import chat_server as pool, digest
+    old = None
+    reason = ""
+    if chat:
+        server_config = digest(json.dumps([command, cwd, env.get("CODEX_HOME")]))
+        old = pool.threads.get(chat.key)
+        if pool.process and (pool.process.returncode is not None or pool.config != server_config):
+            await pool.close("进程退出" if pool.process.returncode is not None else "人格或启动配置变化")
+        reason = chat.prepare(old, digest(json.dumps([model, reasoning_effort, dynamic_tools], sort_keys=True)))
+    existing = chat and pool.process
+    process = existing or await _spawn(command, env, cwd, spawn, chat)
+    if chat:
+        pool.process, pool.config = process, server_config
+    stderr_task = None if chat else asyncio.create_task(_capture_stderr(process.stderr))
     pending: list[dict] = []
     thread_id = ""
     turn_id = ""
@@ -249,42 +310,80 @@ async def stream_codex_app_server(
 
     try:
         yield CodexAppServerEvent("app_server_started")
-        await _request(
-            process,
-            1,
-            "initialize",
-            {
-                "clientInfo": {
-                    "name": "aionshome_chat",
-                    "title": "AionsHome Chat",
-                    "version": "1.0.0",
+        if existing:
+            try:
+                loaded = await _request(process, 4, "thread/loaded/list", {}, pending, deadline)
+                while old and old.thread_id not in loaded.get("data", []) and loaded.get("nextCursor"):
+                    loaded = await _request(process, 4, "thread/loaded/list",
+                                            {"cursor": loaded["nextCursor"]}, pending, deadline)
+                if old and not reason and old.thread_id not in loaded.get("data", []):
+                    reason = "线程已卸载"
+                for event in pending:
+                    _invalidate_event(pool, event)
+                pending.clear()
+                if old and old.reason:
+                    reason = old.reason
+                if old and reason and old.thread_id in loaded.get("data", []):
+                    await _request(process, 5, "thread/unsubscribe", {"threadId": old.thread_id}, pending, deadline)
+            except (OSError, EOFError, CodexAppServerError):
+                # No turn submitted. Only this phase may reconnect transparently.
+                deadline.check()
+                await pool.close()
+                reason = "连接失效" if old else ""
+                pending.clear()
+                process = pool.process = await _spawn(command, env, cwd, spawn, chat)
+                existing = None
+        if not existing:
+            await _request(
+                process,
+                1,
+                "initialize",
+                {
+                    "clientInfo": {
+                        "name": "aionshome_chat",
+                        "title": "AionsHome Chat",
+                        "version": "1.0.0",
+                    },
+                    **({"capabilities": {"experimentalApi": True}} if dynamic_tools else {}),
                 },
-                **({"capabilities": {"experimentalApi": True}} if dynamic_tools else {}),
-            },
-            pending,
-            deadline,
-        )
-        await _write_json(process.stdin, {"method": "initialized", "params": {}})
+                pending,
+                deadline,
+            )
+            await _write_json(process.stdin, {"method": "initialized", "params": {}})
 
-        thread_result = await _request(
-            process,
-            2,
-            "thread/start",
-            {
-                "model": model,
-                "cwd": cwd,
-                "approvalPolicy": "never",
-                "sandbox": "read-only",
-                "ephemeral": True,
-                **({"dynamicTools": dynamic_tools} if dynamic_tools else {}),
-            },
-            pending,
-            deadline,
-        )
-        thread_id = str((thread_result.get("thread") or {}).get("id") or "")
-        if not thread_id:
-            raise CodexAppServerError("thread/start returned no thread id")
+        if old and not reason:
+            thread_id = old.thread_id
+            thread_result = {"model": model}
+        else:
+            thread_result = await _request(
+                process,
+                2,
+                "thread/start",
+                {
+                    "model": model,
+                    "cwd": cwd,
+                    "approvalPolicy": "never",
+                    "sandbox": "read-only",
+                    "ephemeral": True,
+                    **({"dynamicTools": dynamic_tools} if dynamic_tools else {}),
+                },
+                pending,
+                deadline,
+            )
+            thread_id = str((thread_result.get("thread") or {}).get("id") or "")
+            if not thread_id:
+                raise CodexAppServerError("thread/start returned no thread id")
 
+        if chat:
+            chat.bind(thread_id, old, reason, prompt)
+            pool.threads[chat.key] = chat.cursor
+            prompt = chat.prompt
+            image_paths = [image_paths[i] for i in chat.indices]
+            if reason:
+                old = None
+            for event in pending:
+                _invalidate_event(pool, event)
+            pending.clear()
         inputs = [{"type": "text", "text": prompt}]
         inputs.extend(
             {"type": "localImage", "path": str(path)}
@@ -320,6 +419,12 @@ async def stream_codex_app_server(
                 message = await deadline.read(process.stdout)
             method = str(message.get("method") or "")
             params = message.get("params") or {}
+
+            if chat:
+                _invalidate_event(pool, message)
+                event_turn = params.get("turnId") or (params.get("turn") or {}).get("id")
+                if params.get("threadId", thread_id) != thread_id or (event_turn and event_turn != turn_id):
+                    continue
 
             if method == "item/tool/call" and "id" in message:
                 success = False
@@ -410,6 +515,12 @@ async def stream_codex_app_server(
                 # Per-turn diagnostics must not treat cumulative thread usage as this reply.
                 usage = token_usage.get("last")
                 total = token_usage.get("total")
+                if chat:
+                    total = chat.observe(token_usage, old)
+                    if token_usage.get("total"):
+                        # Missing cumulative fields cannot be inferred from a
+                        # single model step of a multi-tool turn.
+                        usage = None
                 if isinstance(total, dict) or isinstance(usage, dict):
                     yield CodexAppServerEvent(
                         "usage", usage=usage if isinstance(usage, dict) else None,
@@ -448,6 +559,12 @@ async def stream_codex_app_server(
                 if text_buffer:
                     yield CodexAppServerEvent("text_delta", text=text_buffer)
                     text_buffer = ""
+                if chat:
+                    cursor = chat.cursor
+                    if not cursor.reason and cursor.seen is None:
+                        cursor.reason = "跨空间来源无法核对"
+                    if not cursor.reason and (not cursor.size or not cursor.total):
+                        cursor.reason = "上下文用量缺失"
                 turn_completed = True
                 yield CodexAppServerEvent("completed", text=final_text if has_completed_text else "",
                                           final_agent_text=next(reversed(agent_messages.values()), ""))
@@ -457,6 +574,8 @@ async def stream_codex_app_server(
                 yield CodexAppServerEvent("activity")
 
     except EOFError as error:
+        if chat:
+            raise CodexAppServerError("Codex App Server disconnected") from error
         detail = ""
         if not stderr_task.done():
             with contextlib.suppress(TimeoutError):
@@ -466,11 +585,13 @@ async def stream_codex_app_server(
                 detail = stderr_task.result()
         raise CodexAppServerError(detail or str(error)) from error
     finally:
-        await _close_process(
-            process,
-            interrupt_turn=(thread_id, turn_id) if turn_id and not turn_completed else None,
-        )
-        if not stderr_task.done():
-            stderr_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await stderr_task
+        interrupt = (thread_id, turn_id) if turn_id and not turn_completed else None
+        if chat:
+            if not turn_completed:
+                await pool.close("前轮中断或失败", interrupt)
+        else:
+            await _close_process(process, interrupt_turn=interrupt)
+            if not stderr_task.done():
+                stderr_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await stderr_task
