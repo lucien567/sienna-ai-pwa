@@ -185,7 +185,7 @@ export function completeReadingReply(state, message) {
   return Number.isInteger(replyTo) && replyTo !== state.messageId ? state : null;
 }
 
-export function createReadingRoom({ api, getRoute, onReaderChange }) {
+export function createReadingRoom({ api, getRoute, onReaderChange, beforeExchange }) {
   const el = id => document.getElementById(id);
   const shelfView = el("readingLibrary");
   const shelf = el("readingShelfGrid");
@@ -1395,6 +1395,7 @@ export function createReadingRoom({ api, getRoute, onReaderChange }) {
       await saveProgress(Math.max(readingPosition(), position));
       if (book?.id !== id || Number(book.position) < position) return;
       const route = getRoute();
+      await beforeExchange?.();
       const result = await request(endpoint(id) + "/comment", {
         method: "POST", headers: JSON_HEADERS,
         body: JSON.stringify({
@@ -1882,6 +1883,7 @@ export function createReadingRoom({ api, getRoute, onReaderChange }) {
     try {
       await saveProgress(readingPosition());
       const route = getRoute();
+      await beforeExchange?.();
       const response = await request(endpoint(id) + "/talk", {
         method: "POST", headers: JSON_HEADERS,
         body: JSON.stringify({

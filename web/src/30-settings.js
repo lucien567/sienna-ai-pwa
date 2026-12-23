@@ -49,6 +49,7 @@ chatBubbleStyleSelect.addEventListener("change", () => {
   if (!CHAT_BUBBLE_STYLES.includes(chatBubbleStyleSelect.value)) return;
   chatBubbleStyle = chatBubbleStyleSelect.value;
   localStorage.setItem(CHAT_BUBBLE_STYLE_KEY, chatBubbleStyle);
+  reportNotificationPresence();
   const scrollTop = messages.scrollTop;
   for (const { message } of messageCache.values()) {
     if (message.from === "human" || message.from === "ai") {

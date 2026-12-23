@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import closing
 from datetime import datetime, timedelta
 from html import unescape
 import json
@@ -279,15 +280,7 @@ class SpaceContinuity:
     _reading_action = staticmethod(history_search.reading_action)
 
     def visible_text(self, row: dict[str, object]) -> str:
-        if row.get("sender_id") == "co-reading":
-            return ""
-        text = dialogue_text(row).strip()
-        if str(row.get("conversation_id") or "").startswith("reading-"):
-            if row.get("role") == "user":
-                return text.split(_SIENNA_MARKER, 1)[-1].strip()
-            if action := self._reading_action(text):
-                return "" if action["action"] == "skip" else str(action.get("text") or "").strip()
-        return text
+        return history_search.visible_text(row)
 
     def _message_source(self, row: dict[str, object], source: dict[str, object] | None = None, *,
                         history_terms: list[str] | None = None, allow_image: bool = False) -> dict[str, object] | None:
@@ -308,7 +301,7 @@ class SpaceContinuity:
         sender_id = str(row.get("sender_id") or "")
         if row.get("role") == "assistant":
             speaker = "Lucien"
-        elif sender_id == "sienna":
+        elif sender_id in {"sienna", "reading-note"} or (sender_id == "co-reading" and text):
             speaker = "Sienna"
         elif sender_id == "xinchao-bridge-cabin":
             speaker = "Xinchao Bridge"
@@ -333,10 +326,117 @@ class SpaceContinuity:
             "position": int(match.group(1)) if match else None,
             "speaker": speaker,
             "sender_id": sender_id,
-            "user_originated": is_user_originated_sender(sender_id),
+            "user_originated": is_user_originated_sender(sender_id) or sender_id == "reading-note" or (sender_id == "co-reading" and bool(text)),
             "created_at": str(row.get("created_at") or ""),
             "text": snippet,
         }
+
+    def reading_event_source(self, row):
+        if row.get("sender_id") == "co-reading":
+            match = re.search(r"批注来源消息ID=(\d+)", str(row.get("turn_context") or ""))
+            if match:
+                source = self.storage.message_by_id(int(match[1]))
+                if source and source["conversation_id"] == row["conversation_id"] and source["sender_id"] == "reading-note" and source["text"] == self.original_message_text(row):
+                    return source
+        return row
+
+    def _exchange_sources(self, reply, positions, keywords=None):
+        request = reply["source_message"]
+        room = reply["conversation_id"]
+        reading = room.startswith("reading-")
+        if reading:
+            if room not in positions:
+                return []
+            progress = history_search.exchange_position(reply)
+            if progress is not None and progress > positions[room]:
+                return []
+            action = self._reading_action(str(reply["text"]))
+            if action and action["action"] in {"annotate", "reply"}:
+                saved = self.reading.materialized_ai_action(room[8:], reply["id"])
+                if not saved:
+                    return []
+                annotation = self.reading.source("annotation", saved.get("annotation_id") or saved["id"], room[8:])
+                if not annotation or annotation["position"] > positions[room]:
+                    return []
+            elif action and action["action"] == "skip":
+                return []
+        assistant = self._message_source(reply, request, history_terms=keywords)
+        if not assistant:
+            return []
+        if reading and action and action["action"] in {"annotate", "reply"}:
+            assistant["annotation_id"] = annotation["annotation_id"]
+        request = self.reading_event_source(request)
+        user = self._message_source({**request, "recorded_space": assistant["space"]}, history_terms=keywords)
+        return [source for source in (user, assistant) if source]
+
+    def recent_space_units(self, conversation_id, current, positions, excluded_ids=(), summary_ids=()):
+        """Select real exchanges along visits, aging with all subsequent real dialogue."""
+        if not current or not current.get("created_at"):
+            return []
+        excluded = set(excluded_ids) | set(summary_ids)
+        current_id = current.get("id") or 2**63 - 1
+        remaining = self.storage.get_summary_settings()["recent_tokens"] - estimate_text_tokens(self.visible_text(current))
+        result = []
+        seen_messages = set()
+        for room, start, end, invitation in self.storage.space_visits(conversation_id, current["created_at"]):
+            units = []
+            exchange_size = 0
+            with closing(self.storage.space_visit_exchanges(room, start, end, current_id, current["created_at"])) as exchanges:
+                for reply in exchanges:
+                    sources = self._exchange_sources(reply, positions)
+                    if sources:
+                        raw_size = sum(estimate_text_tokens(self.visible_text(row)) for row in (reply["source_message"], reply))
+                        units.append((reply["completed_at"], sources, raw_size))
+                        exchange_size += raw_size
+                        if exchange_size > remaining:
+                            break
+            for row in self.storage.space_visit_standalone(room, start, end, current_id, current["created_at"]):
+                source = self._message_source(row)
+                if source and (not room.startswith("reading-") or room in positions and
+                               (source["position"] is None or source["position"] <= positions[room])):
+                    units.append((row["created_at"], [source], estimate_text_tokens(self.visible_text(row))))
+            if room.startswith("reading-") and room in positions:
+                paired = {int(item["source_id"]): item for _, sources, _ in units for item in sources if item["source_type"] == "message"}
+                for note in self.reading.recent_note_sources(room[8:], start, end, positions[room]):
+                    if linked := paired.get(note.get("source_message_id")):
+                        linked.update(annotation_id=note["annotation_id"], quote=note["quote"][:320])
+                        continue
+                    size = estimate_text_tokens(note["text"])
+                    note["text"] = note["text"][-900:]
+                    note["quote"] = note["quote"][:320]
+                    units.append((note["created_at"], [note], size))
+            if invitation:
+                invitation_id, invitation_target = invitation
+                row = self.storage.message_by_id(invitation_id)
+                if row and row["id"] < current_id and row["created_at"] <= end:
+                    for action in json.loads(row.get("presentation") or "{}").get("actions", []):
+                        if action.get("type") == "reading_invite" and "reading-" + str(action.get("book_id")) == invitation_target:
+                            source = self._message_source(row)
+                            if source:
+                                source["invitation"] = {key: action.get(key) for key in ("book_id", "title", "position", "reason")}
+                                found = next((item for _, items, _ in units for item in items if item["source_id"] == str(invitation_id) and item["source_type"] == "message"), None)
+                                if found is not None:
+                                    found["invitation"] = source["invitation"]
+                                else:
+                                    units.append((end, [source], estimate_text_tokens(source["text"])))
+            for _, sources, size in sorted(units, key=lambda unit: unit[0], reverse=True):
+                unique = []
+                fresh = 0
+                for item in sources:
+                    linked = item.get("source_message_id")
+                    key = ("message", str(linked)) if linked else (item["source_type"], str(item["source_id"]))
+                    if key in seen_messages:
+                        continue
+                    seen_messages.add(key)
+                    fresh += 1
+                    if room != conversation_id and not ((item["source_type"] == "message" and int(item["source_id"]) in excluded) or linked in excluded):
+                        unique.append(item)
+                remaining -= size * fresh / len(sources)
+                if remaining < 0:
+                    return result
+                if unique:
+                    result.append(unique)
+        return result
 
     def record_interaction(
         self, conversation_id: str, user_message_id: int, assistant_message_id: int, *, space: str | None = None,
@@ -447,6 +547,23 @@ class SpaceContinuity:
             except (ValueError, TypeError, AttributeError):
                 pass
         started = monotonic()
+        recent_units = []
+        if current_message_id is not None and not cross_space and not background:
+            try:
+                positions = {"reading-" + book["id"]: book["position"] for book in self.reading.list_books()}
+                progress = _READING_POSITION.search(str(current.get("turn_context") or ""))
+                if progress and conversation_id in positions:
+                    positions[conversation_id] = min(positions[conversation_id], int(progress[1]))
+                recent_units = await asyncio.to_thread(self.recent_space_units, conversation_id, current, positions, excluded_ids, summary_ids)
+                if recent_units:
+                    bridge_context = await asyncio.to_thread(self.context, conversation_id, current_message_id, query,
+                        reading_query=reading_query, excluded_ids=excluded_ids, summary_ids=summary_ids,
+                        recent_units=recent_units, recall_history=False)
+                    for item in json.loads(bridge_context or "{}").get("recent_continuation", []):
+                        if item["source_type"] == "message":
+                            related_history[int(item["source_id"])] = item["text"]
+            except Exception as error:
+                _LOG.warning("recent_space_failed error=%s", type(error).__name__)
 
         async def search_history():
             terms = _search_terms(query)
@@ -497,7 +614,7 @@ class SpaceContinuity:
                         self.context, conversation_id, current_message_id, query, reading_query=reading_query,
                         semantic=semantic, exchanges=exchanges, excluded_ids=excluded_ids,
                         summary_text=summary_text, summary_ids=summary_ids,
-                        memory_items=recalled, keyword_corpus=dedup_context.get("corpus", ()),
+                        memory_items=recalled, keyword_corpus=dedup_context.get("corpus", ()), recent_units=recent_units,
                     ), timeout=self.recall_timeout,
                 )
             except Exception as error:
@@ -505,6 +622,10 @@ class SpaceContinuity:
                              current_message_id, (monotonic() - started) * 1000, type(error).__name__)
         else:
             recalled = await recall_memories()
+        if recent_units and not cross_space:
+            cross_space = await asyncio.to_thread(self.context, conversation_id, current_message_id, query,
+                reading_query=reading_query, excluded_ids=excluded_ids, summary_ids=summary_ids,
+                recent_units=recent_units, recall_history=False)
 
         core_items = [
             {
@@ -580,10 +701,10 @@ class SpaceContinuity:
     def context(self, conversation_id: str, current_message_id: int | None, query: str, *,
                 reading_query: str = "", semantic=None, exchanges=None, excluded_ids=(),
                 preview_at=None, preview=None, summary_text="", summary_ids=(),
-                memory_items=(), keyword_corpus=()) -> str:
+                memory_items=(), keyword_corpus=(), recent_units=None, recall_history=True) -> str:
         current = ({"conversation_id": conversation_id, "created_at": preview_at, "text": query} if preview_at
                    else self.storage.message_by_id(current_message_id))
-        if not current or current["conversation_id"] != conversation_id or not (query.strip() or reading_query.strip()):
+        if not current or current["conversation_id"] != conversation_id:
             return ""
         previous = [
             item for item in self.storage.history_before(conversation_id, current_message_id or 2**63 - 1, 6)
@@ -624,30 +745,18 @@ class SpaceContinuity:
                 continue
 
         def sources_for(reply, keywords=None):
-            request = reply["source_message"]
-            room = reply["conversation_id"]
-            if room.startswith("reading-"):
-                progress = history_search.exchange_position(reply)
-                if progress is None or progress > positions.get(room, -1):
-                    return []
-                action = self._reading_action(str(reply["text"]))
-                if action and action["action"] in {"annotate", "reply"}:
-                    return []
-            assistant = self._message_source(reply, request, history_terms=keywords)
-            if not assistant:
-                return []
-            user = (
-                self._message_source({**request, "recorded_space": assistant["space"]}, history_terms=keywords)
-                if request.get("sender_id") == "sienna" else None
-            )
-            return [source for source in (user, assistant)
-                    if source and int(source["source_id"]) not in excluded
+            return [source for source in self._exchange_sources(reply, positions, keywords)
+                    if int(source["source_id"]) not in excluded
                     and not any(int(source["source_id"]) in ids and fully_repeated_text(source["text"], text)
                                 for ids, text in memory_evidence)]
 
+        if recent_units is None:
+            recent_units = self.recent_space_units(conversation_id, current, positions, excluded_ids, summary_ids)
         semantic = semantic or {}
         lexical = exchanges
-        if lexical is None:
+        if not recall_history:
+            lexical = []
+        elif lexical is None:
             lexical = self.storage.search_history_exchanges(current_message_id, list(dict.fromkeys(terms + reading_terms)),
                                                             **search_options)
         indexed = {reply["id"]: reply for reply in lexical}
@@ -671,7 +780,7 @@ class SpaceContinuity:
                 continue
             space = sources[-1]["space"]
             originals = {row["id"]: row for row in (reply, reply["source_message"])}
-            score = _term_score(" ".join(history_search.visible_text(originals[int(item["source_id"])])
+            score = _term_score(" ".join(history_search.visible_text(originals[int(item["source_id"])]) if int(item["source_id"]) in originals else item["text"]
                                          for item in sources), keywords)
             vector = semantic.get(reply["id"], 0)
             if score >= 2 or vector:
@@ -700,7 +809,7 @@ class SpaceContinuity:
                     vector_scores.update((str(source["source_id"]), semantic.get(reply["id"])) for source in sources)
 
         bridge = []
-        if can_continue and (external_cue or local_score < 4):
+        if recall_history and not recent_units and can_continue and (external_cue or local_score < 4):
             for reply in self.storage.search_history_exchanges(current_message_id, [], recent_cutoff=recent_cutoff.isoformat(),
                                                                **search_options):
                 if prior and not external_cue and reply["id"] <= prior["id"]:
@@ -714,7 +823,7 @@ class SpaceContinuity:
         related = [source for _, _, sources in ranked[:2] for source in sources]
         reading_sources = []
         vector_notes = {key: score for key, score in semantic.items() if isinstance(key, str)}
-        if reading_terms or vector_notes:
+        if recall_history and (reading_terms or vector_notes):
             reading_sources = self.reading.related(
                 conversation_id.removeprefix("reading-") if reading else None,
                 query + "\n" + reading_query, limit=4, include_discussion=False,
@@ -723,30 +832,56 @@ class SpaceContinuity:
                 **({"read_only": True} if preview_at else {}),
             )
             reading_sources = [{**item, "source_type": item["type"], "space": "reading"} for item in reading_sources]
-            related.extend(reading_sources)
+            related.extend(item for item in reading_sources if item.get("source_message_id") not in excluded | set(summary_ids))
 
+        titles = {book["id"]: book["title"] for book in books}
+        for source in [*bridge, *related, *(item for unit in recent_units for item in unit)]:
+            if title := titles.get(source.get("book_id")):
+                source.setdefault("book_title", title)
         seen = set()
         seen_text = set()
         budget = self.recall_token_budget
 
-        def select(items):
+        def select(items, *, whole=False):
             nonlocal budget
-            result = []
+            candidates = []
+            keys, texts = set(), set()
             for item in items:
                 key = (item["source_type"], str(item["source_id"]))
-                text = " ".join(str(item["text"]).split())
+                message_key = ("message", str(item.get("source_message_id"))) if item.get("source_message_id") else key
+                text = (item.get("speaker", "").lower(), " ".join(str(item["text"]).split()))
+                if key in seen or message_key in seen or text in seen_text or key in keys or text in texts:
+                    continue
+                candidates.append(item)
+                keys.update((key, message_key))
+                texts.add(text)
+            if whole and sum(estimate_text_tokens(json.dumps(item, ensure_ascii=False)) for item in candidates) > budget:
+                return []
+            result = []
+            for item in candidates:
                 tokens = estimate_text_tokens(json.dumps(item, ensure_ascii=False))
-                if key in seen or text in seen_text or tokens > budget:
+                if tokens > budget:
                     continue
                 result.append(item)
-                seen.add(key)
-                seen_text.add(text)
+                seen.add((item["source_type"], str(item["source_id"])))
+                if item.get("source_message_id"):
+                    seen.add(("message", str(item["source_message_id"])))
+                seen_text.add((item.get("speaker", "").lower(), " ".join(str(item["text"]).split())))
                 budget -= tokens
             return result
 
-        bridge_candidates = bridge
-        related = select(related)
-        bridge = [] if related else select(bridge)
+        bridge_candidates = [item for unit in recent_units for item in unit] or bridge
+        if recent_units:
+            selected_units = []
+            for unit in recent_units:
+                selected = select(unit, whole=True)
+                if selected:
+                    selected_units.append(selected)
+            bridge = [item for unit in reversed(selected_units) for item in unit]
+            related = select(related)
+        else:
+            related = select(related or bridge)
+            bridge = []
         if preview is not None:
             selected = {(source["source_type"], str(source["source_id"])): rank
                         for rank, source in enumerate([*related, *bridge], 1)}
@@ -761,13 +896,9 @@ class SpaceContinuity:
                                 else vector_notes.get(f"{kind}:{source_id}"), "selected_rank": selected.get(key)})
         if not bridge and not related:
             return ""
-        titles = {book["id"]: book["title"] for book in books}
-        for source in [*bridge, *related]:
-            if title := titles.get(source.get("book_id")):
-                source.setdefault("book_title", title)
         payload = {
             "current_space": "reading" if reading else "chat",
-            "recent_continuation": bridge,
+            **({"recent_continuation": bridge} if bridge else {}),
             "related_real_history": related,
             "bookshelf": [
                 {"book_id": book["id"], **{key: book[key] for key in ("title", "author", "position", "length")}}

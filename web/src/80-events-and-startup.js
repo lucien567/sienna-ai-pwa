@@ -67,6 +67,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";
+    await reportSpaceTransition();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },

@@ -114,7 +114,7 @@ let avatarGeneration = { available: false, reason: "当前聊天通道仅支持�
 // Same-origin fetch, EventSource and attachments share the HttpOnly session cookie.
 const auth = () => ({});
 const readingRoom = createReadingRoom({
-  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence,
+  api: API, getRoute: () => ({ agentId, providerId }), onReaderChange: reportNotificationPresence, beforeExchange: reportSpaceTransition,
 });
 
 const summaryUi = createSummaryUi({
