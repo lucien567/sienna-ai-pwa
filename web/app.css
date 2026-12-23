@@ -3997,3 +3997,10 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 .collection-feedback-copy strong { font-size:.95rem; font-weight:600; }
 .collection-feedback-copy strong,.collection-feedback-thought { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .collection-feedback-thought { font-size:.78rem; opacity:.78; min-height:1em; }
+
+#turnTray { max-height: 26dvh; overflow-y: auto; }
+.turn-line { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin:4px 0 8px; }
+.turn-line .message.human { min-width:0; max-width:70%; white-space:pre-wrap; overflow-wrap:anywhere; opacity:.78; }
+.turn-line.unsent .message { border:1px dashed var(--home-accent); }
+.turn-line small, .composer .turn-line button { flex:none; font-size:.8rem; min-width:0; padding:6px 3px; }
+.typing-indicator[data-phase] { font-size:.82rem; color:var(--home-ink); opacity:.76; }

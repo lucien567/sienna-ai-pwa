@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "13359818203605698891";
-import { createSummaryUi } from "./summary-ui.js?v=13359818203605698891";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13359818203605698891";
-import { renderMarkdown } from "./markdown.js?v=13359818203605698891";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=13359818203605698891";
-import { createReadingRoom } from "./reading.js?v=13359818203605698891";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13359818203605698891";
-import { createVoiceSettings } from "./voice-settings.js?v=13359818203605698891";
-import { installSelectSheet } from "./select-sheet.js?v=13359818203605698891";
+const FRONTEND_BUILD = "10535155180954228667";
+import { createSummaryUi } from "./summary-ui.js?v=10535155180954228667";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10535155180954228667";
+import { renderMarkdown } from "./markdown.js?v=10535155180954228667";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=10535155180954228667";
+import { createReadingRoom } from "./reading.js?v=10535155180954228667";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10535155180954228667";
+import { createVoiceSettings } from "./voice-settings.js?v=10535155180954228667";
+import { installSelectSheet } from "./select-sheet.js?v=10535155180954228667";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -308,7 +308,17 @@ function messageAvatar(owner) {
   return avatar;
 }
 
-function showTypingIndicator() {
+function showTypingIndicator(phase = "") {
+  if (phase) {
+    typingIndicator ||= document.createElement("div");
+    typingIndicator.className = "typing-indicator";
+    typingIndicator.setAttribute("role", "status");
+    typingIndicator.dataset.phase = phase;
+    typingIndicator.textContent = phase;
+    messages.append(typingIndicator);
+    schedulePinToLatest();
+    return;
+  }
   if (typingIndicator?.isConnected) return;
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";
@@ -572,7 +582,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=13359818203605698891";
+import { createMindUI } from "./mind-ui.js?v=10535155180954228667";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -4896,6 +4906,8 @@ async function refreshReplyDiagnostics() {
         ["整轮合计 Token", turnNumber("total_tokens")],
         ["执行", usageSeconds(item.total_ms)],
         ["排队", usageSeconds(item.queue_ms)],
+        ["工具执行", usageSeconds(item.tool_ms)],
+        ["模型续调", usageSeconds(item.continuation_ms)],
         ["记忆", usageSeconds(item.memory_ms)],
         ["上下文", usageSeconds(item.context_ms)],
         ["App Server 启动", usageSeconds(item.app_server_start_ms)],
@@ -7528,12 +7540,18 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)) hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
+      && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);
   else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
-  else if (!livePreview && !existing) messages.append(group);
+  else if (!livePreview && !existing) {
+    const later = historyRendering && !beforeNode && [...messageNodes].find(([id]) => id > message.id);
+    const tail = document.querySelector("#liveReplyPreview") || document.querySelector(".typing-indicator");
+    if (later || tail) messages.insertBefore(group, later?.[1] || tail);
+    else messages.append(group);
+  }
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {
@@ -7551,7 +7569,8 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   const requestedId = conversationId;
   const params = new URLSearchParams({ conversation_id: conversationId });
   if (!resetPage && messageNodes.size) {
-    params.set("since", String(Math.max(...messageNodes.keys())));
+    const retries = [...messageCache.values()].filter(({ message }) => message.meta?.reply_status === "retrying");
+    params.set("since", String(Math.min(Math.max(...messageNodes.keys()), ...retries.map(({ message }) => message.id - 1))));
   }
   const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
   if (!response.ok) throw new Error(String(response.status));
@@ -7659,13 +7678,16 @@ function scheduleLiveReplyPaint(preview) {
 
 function connectStream() {
   stream?.close();
-  const params = new URLSearchParams({ conversation_id: conversationId });
-  stream = new EventSource(`${API}/app/stream?${params}`);
+  const params = new URLSearchParams({ conversation_id: conversationId, resume: "true" });
+  const source = stream = new EventSource(`${API}/app/stream?${params}`);
+  const current = () => source === stream && params.get("conversation_id") === conversationId;
   stream.onopen = () => {
+    if (!current()) return;
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {
+    if (!current()) return;
     const message = JSON.parse(event.data);
     render(message);
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
@@ -7674,8 +7696,8 @@ function connectStream() {
     const job = JSON.parse(event.data);
     status.textContent = imageJobText(job);
   });
-  stream.addEventListener("reply_delta", event => {
-    const update = JSON.parse(event.data);
+  function receiveDelta(update, snapshot = false) {
+    if (!current()) return;
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.sourceMessageId !== String(update.message_id)) {
@@ -7692,25 +7714,44 @@ function connectStream() {
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);
-      messages.append(preview);
+      const indicator = document.querySelector(".typing-indicator");
+      if (indicator) messages.insertBefore(preview, indicator);
+      else messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
-    if (update.sequence !== expected) {
-      resetLiveReplyPaint();
-      preview.remove();
-      status.textContent = "流式连接已重建，等待完整回复…";
+    if (update.sequence < expected && !snapshot) return;
+    if (update.sequence !== expected && !snapshot) {
+      status.textContent = "正在恢复流式回复…";
+      connectStream();
       return;
     }
-    hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
-    preview.dataset.text = (preview.dataset.text || "") + update.delta;
+    preview.dataset.text = snapshot ? update.delta : (preview.dataset.text || "") + update.delta;
     scheduleLiveReplyPaint(preview);
+  }
+  function phase(active) {
+    if (!active?.status) return hideTypingIndicator();
+    showTypingIndicator(active.status);
+  }
+  function queue(data) {
+    waitingTurns = data.waiting;
+    drawTurns();
+  }
+  stream.addEventListener("reply_snapshot", event => {
+    if (!current()) return;
+    const data = JSON.parse(event.data);
+    queue(data);
+    if (data.active?.sequence) receiveDelta(data.active, true);
+    phase(data.active);
   });
+  stream.addEventListener("reply_queue", event => { if (current()) queue(JSON.parse(event.data)); });
+  stream.addEventListener("reply_status", event => { if (current()) phase(JSON.parse(event.data)); });
+  stream.addEventListener("reply_delta", event => receiveDelta(JSON.parse(event.data)));
   stream.onerror = () => {
-    hideTypingIndicator();
+    if (!current()) return;
     status.textContent = "正在重新连接…";
   };
-  stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
+  stream.addEventListener("conversation_deleted", () => current() && leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
 async function prepareWorkroomChatReturn(chat) {
@@ -7793,6 +7834,7 @@ async function loadConversation() {
   historyLoading = false;
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
+  loadChatDraft();
   status.textContent = "连接中";
   summaryUi.refreshProgress(false);
   try {
@@ -8620,6 +8662,95 @@ async function collectChatImage(messageId,index){
   await collectionRequest("add",{reference:messageId+":"+index});
   showMemoryToast("已收藏到未归类");
 }
+const chatDrafts = new Map();
+let waitingTurns = [];
+let draftConversation = conversationId;
+
+function chatDraft(id = conversationId) {
+  if (!chatDrafts.has(id)) chatDrafts.set(id, { bubbles: [], text: "" });
+  return chatDrafts.get(id);
+}
+
+function loadChatDraft() {
+  if (draftConversation !== conversationId) {
+    chatDraft(draftConversation).text = input.value;
+    input.value = chatDraft().text;
+    draftConversation = conversationId;
+    failedComposerDraft = "";
+    resizeComposer();
+  }
+  waitingTurns = [];
+  drawTurns();
+}
+
+function drawTurns() {
+  const tray = document.querySelector("#turnTray");
+  tray.replaceChildren();
+  function action(row, title, handler) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plain-button";
+    button.textContent = title;
+    button.onclick = handler;
+    row.append(button);
+  }
+  function row(text) {
+    const line = document.createElement("div");
+    line.className = "turn-line";
+    const bubble = document.createElement("div");
+    bubble.className = "message human";
+    bubble.textContent = text;
+    line.append(bubble);
+    tray.append(line);
+    return line;
+  }
+  for (const turn of waitingTurns) {
+    const lines = turn.texts.map(row);
+    const label = document.createElement("small");
+    label.textContent = (turn.failed ? "保存失败" : "等待发送") +
+      (turn.attachments.length ? " · 附件 " + turn.attachments.length : "");
+    lines.at(-1).append(label);
+    const id = conversationId;
+    action(lines.at(-1), "取消整组", async () => {
+      try {
+        const response = await fetch(`${API}/app/queue/${turn.turn_id}?conversation_id=${encodeURIComponent(id)}`,
+          { method: "DELETE", headers: auth() });
+        if (!response.ok) throw new Error();
+        if (id === conversationId) {
+          waitingTurns = waitingTurns.filter(item => item !== turn);
+          drawTurns();
+        }
+      } catch {
+        showMemoryToast("取消未确认，请检查发送状态", true);
+      }
+    });
+  }
+  const { bubbles } = chatDraft();
+  bubbles.forEach((text, i) => {
+    const line = row(text);
+    line.classList.add("unsent");
+    action(line, "编辑", () => {
+      const value = window.prompt("编辑待发送气泡", text)?.trim();
+      if (value) bubbles[i] = value;
+      drawTurns();
+    });
+    action(line, "删除", () => { bubbles.splice(i, 1); drawTurns(); });
+  });
+  tray.scrollTop = tray.scrollHeight;
+}
+
+function stageBubble(event) {
+  if (editingMessage || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
+  if (event.cancelable !== false) event.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  chatDraft().bubbles.push(text);
+  input.value = "";
+  resizeComposer();
+  drawTurns();
+  schedulePinToLatest();
+}
+
 let composerSubmitting = false;
 let composerComposing = false;
 let failedComposerDraft = "";
@@ -8641,7 +8772,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   restoreFailedComposerDraft();
   const draft = input.value;
   const text = draft.trim();
-  if (!text && !selectedFiles.length) return;
+  const id = conversationId;
+  const state = chatDraft(id);
+  if (!text && !selectedFiles.length && (editingMessage || !state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -8664,7 +8797,11 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     return;
   }
   const filesToSend = [...selectedFiles];
-  const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
+  const bubbles = state.bubbles.splice(0);
+  const signature = JSON.stringify([bubbles, text, filesToSend.map(file => [file.name, file.size, file.lastModified])]);
+  const turnId = state.retry?.signature === signature ? state.retry.turnId : crypto.randomUUID();
+  const route = { conversation_id: id, agent_id: agentId, provider_id: providerId };
+  if (bubbles.length) drawTurns();
   composerSubmitting = true;
   send.disabled = true;
   conversationsButton.disabled = true;
@@ -8678,7 +8815,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
-    if (filesToSend.length) {
+    if (filesToSend.length && id === conversationId) {
       uploadFeedback = showUploadFeedback(text, filesToSend);
       // Already shown in the chat: avoid a duplicate preview in the composer.
       pendingFiles.classList.add("hidden");
@@ -8689,17 +8826,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";
-    await reportSpaceTransition();
+    if (id === conversationId) await reportSpaceTransition();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
         attachments,
-        conversation_id: conversationId,
+        bubbles, turn_id: turnId, ...route,
         sender_id: SENDER_ID,
-        agent_id: agentId,
-        provider_id: providerId,
       }),
     });
     if (!response.ok) {
@@ -8709,25 +8844,31 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
-    if (!messageNodes.has(result.id)) render({
-      id: result.id,
-      from: "human",
-      text,
-      meta: { conversation_id: conversationId, attachments },
-    });
-    showTypingIndicator();
+    state.retry = null;
+    if (id !== conversationId) return;
+    if (!result.queued) {
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+    } else if (stream?.readyState !== 1) connectStream();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
     summaryUi.refreshProgress(true);
-    status.textContent = "等待模型响应";
+    status.textContent = result.queued ? "等待发送" : "已发送";
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
-    const savedByStream = lastHumanMessage?.from === "human"
-      && Number(lastHumanMessage.id) > beforeSendHumanId
-      && lastHumanMessage.meta?.conversation_id === conversationId
-      && (lastHumanMessage.text === text || (!text && filesToSend.length > 0));
+    const savedByStream = id === conversationId && (waitingTurns.some(turn => turn.turn_id === turnId)
+      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId));
+    if (id !== conversationId) {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      state.bubbles.unshift(...bubbles);
+      state.text = draft + state.text;
+      state.retry = { signature, turnId };
+      return;
+    }
     if (savedByStream) {
       uploadFeedback?.remove();
       uploadFeedback = null;
@@ -8736,12 +8877,13 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       showSelectedFiles();
       conversationBound = true;
       summaryUi.refreshProgress(true);
-      showTypingIndicator();
-      status.textContent = "等待模型响应";
+      state.retry = null;
     } else {
+      state.retry = { signature, turnId };
+      state.bubbles.unshift(...bubbles);
+      if (bubbles.length) drawTurns();
       failedComposerDraft = draft;
       restoreFailedComposerDraft();
-      hideTypingIndicator();
       uploadFeedback?.remove();
       uploadFeedback = null;
       // Restore unchanged candidates on failure so retry needs no reselection.
@@ -9078,14 +9220,26 @@ input.addEventListener("blur", () => {
 });
 input.addEventListener("input", event => {
   if (composerComposing || event.isComposing) return;
+  if (!literalNewline && !editingMessage && !conversationId.startsWith("reading-")
+      && ["insertParagraph", "insertLineBreak"].includes(event.inputType)
+      && input.value[input.selectionStart - 1] === "\n") {
+    input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
+    stageBubble(event);
+    return;
+  }
   resizeComposer();
   schedulePinToLatest();
 });
 
+let literalNewline = false;
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey && !composerComposing && !event.isComposing && event.keyCode !== 229) {
-    event.preventDefault();
-    document.querySelector("#composer").requestSubmit();
+  literalNewline = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+  if (event.key === "Enter" && !literalNewline && event.keyCode !== 229 && event.cancelable !== false) stageBubble(event);
+});
+input.addEventListener("keyup", () => { literalNewline = false; });
+input.addEventListener("beforeinput", event => {
+  if (!literalNewline && event.cancelable && ["insertParagraph", "insertLineBreak"].includes(event.inputType)) {
+    stageBubble(event);
   }
 });
 

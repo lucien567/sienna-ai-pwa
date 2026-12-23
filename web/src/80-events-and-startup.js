@@ -1,3 +1,92 @@
+const chatDrafts = new Map();
+let waitingTurns = [];
+let draftConversation = conversationId;
+
+function chatDraft(id = conversationId) {
+  if (!chatDrafts.has(id)) chatDrafts.set(id, { bubbles: [], text: "" });
+  return chatDrafts.get(id);
+}
+
+function loadChatDraft() {
+  if (draftConversation !== conversationId) {
+    chatDraft(draftConversation).text = input.value;
+    input.value = chatDraft().text;
+    draftConversation = conversationId;
+    failedComposerDraft = "";
+    resizeComposer();
+  }
+  waitingTurns = [];
+  drawTurns();
+}
+
+function drawTurns() {
+  const tray = document.querySelector("#turnTray");
+  tray.replaceChildren();
+  function action(row, title, handler) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "plain-button";
+    button.textContent = title;
+    button.onclick = handler;
+    row.append(button);
+  }
+  function row(text) {
+    const line = document.createElement("div");
+    line.className = "turn-line";
+    const bubble = document.createElement("div");
+    bubble.className = "message human";
+    bubble.textContent = text;
+    line.append(bubble);
+    tray.append(line);
+    return line;
+  }
+  for (const turn of waitingTurns) {
+    const lines = turn.texts.map(row);
+    const label = document.createElement("small");
+    label.textContent = (turn.failed ? "保存失败" : "等待发送") +
+      (turn.attachments.length ? " · 附件 " + turn.attachments.length : "");
+    lines.at(-1).append(label);
+    const id = conversationId;
+    action(lines.at(-1), "取消整组", async () => {
+      try {
+        const response = await fetch(`${API}/app/queue/${turn.turn_id}?conversation_id=${encodeURIComponent(id)}`,
+          { method: "DELETE", headers: auth() });
+        if (!response.ok) throw new Error();
+        if (id === conversationId) {
+          waitingTurns = waitingTurns.filter(item => item !== turn);
+          drawTurns();
+        }
+      } catch {
+        showMemoryToast("取消未确认，请检查发送状态", true);
+      }
+    });
+  }
+  const { bubbles } = chatDraft();
+  bubbles.forEach((text, i) => {
+    const line = row(text);
+    line.classList.add("unsent");
+    action(line, "编辑", () => {
+      const value = window.prompt("编辑待发送气泡", text)?.trim();
+      if (value) bubbles[i] = value;
+      drawTurns();
+    });
+    action(line, "删除", () => { bubbles.splice(i, 1); drawTurns(); });
+  });
+  tray.scrollTop = tray.scrollHeight;
+}
+
+function stageBubble(event) {
+  if (editingMessage || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
+  if (event.cancelable !== false) event.preventDefault();
+  const text = input.value.trim();
+  if (!text) return;
+  chatDraft().bubbles.push(text);
+  input.value = "";
+  resizeComposer();
+  drawTurns();
+  schedulePinToLatest();
+}
+
 let composerSubmitting = false;
 let composerComposing = false;
 let failedComposerDraft = "";
@@ -19,7 +108,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   restoreFailedComposerDraft();
   const draft = input.value;
   const text = draft.trim();
-  if (!text && !selectedFiles.length) return;
+  const id = conversationId;
+  const state = chatDraft(id);
+  if (!text && !selectedFiles.length && (editingMessage || !state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -42,7 +133,11 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     return;
   }
   const filesToSend = [...selectedFiles];
-  const beforeSendHumanId = Number(lastHumanMessage?.id || 0);
+  const bubbles = state.bubbles.splice(0);
+  const signature = JSON.stringify([bubbles, text, filesToSend.map(file => [file.name, file.size, file.lastModified])]);
+  const turnId = state.retry?.signature === signature ? state.retry.turnId : crypto.randomUUID();
+  const route = { conversation_id: id, agent_id: agentId, provider_id: providerId };
+  if (bubbles.length) drawTurns();
   composerSubmitting = true;
   send.disabled = true;
   conversationsButton.disabled = true;
@@ -56,7 +151,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
-    if (filesToSend.length) {
+    if (filesToSend.length && id === conversationId) {
       uploadFeedback = showUploadFeedback(text, filesToSend);
       // Already shown in the chat: avoid a duplicate preview in the composer.
       pendingFiles.classList.add("hidden");
@@ -67,17 +162,15 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     phase = "send";
     uploadFeedback?.sending();
     status.textContent = "正在发送…";
-    await reportSpaceTransition();
+    if (id === conversationId) await reportSpaceTransition();
     const response = await fetch(`${API}/app/send`, {
       method: "POST",
       headers: { ...auth(), "Content-Type": "application/json" },
       body: JSON.stringify({
         text,
         attachments,
-        conversation_id: conversationId,
+        bubbles, turn_id: turnId, ...route,
         sender_id: SENDER_ID,
-        agent_id: agentId,
-        provider_id: providerId,
       }),
     });
     if (!response.ok) {
@@ -87,25 +180,31 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     const result = await response.json();
     uploadFeedback?.remove();
     uploadFeedback = null;
-    if (!messageNodes.has(result.id)) render({
-      id: result.id,
-      from: "human",
-      text,
-      meta: { conversation_id: conversationId, attachments },
-    });
-    showTypingIndicator();
+    state.retry = null;
+    if (id !== conversationId) return;
+    if (!result.queued) {
+      for (const message of result.messages || []) {
+        if (!messageNodes.has(message.id)) render(message);
+      }
+    } else if (stream?.readyState !== 1) connectStream();
     selectedFiles = [];
     files.value = "";
     showSelectedFiles();
     conversationBound = true;
     summaryUi.refreshProgress(true);
-    status.textContent = "等待模型响应";
+    status.textContent = result.queued ? "等待发送" : "已发送";
   } catch (error) {
     // A saved message may arrive over SSE before the HTTP response reaches us.
-    const savedByStream = lastHumanMessage?.from === "human"
-      && Number(lastHumanMessage.id) > beforeSendHumanId
-      && lastHumanMessage.meta?.conversation_id === conversationId
-      && (lastHumanMessage.text === text || (!text && filesToSend.length > 0));
+    const savedByStream = id === conversationId && (waitingTurns.some(turn => turn.turn_id === turnId)
+      || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId));
+    if (id !== conversationId) {
+      uploadFeedback?.remove();
+      uploadFeedback = null;
+      state.bubbles.unshift(...bubbles);
+      state.text = draft + state.text;
+      state.retry = { signature, turnId };
+      return;
+    }
     if (savedByStream) {
       uploadFeedback?.remove();
       uploadFeedback = null;
@@ -114,12 +213,13 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       showSelectedFiles();
       conversationBound = true;
       summaryUi.refreshProgress(true);
-      showTypingIndicator();
-      status.textContent = "等待模型响应";
+      state.retry = null;
     } else {
+      state.retry = { signature, turnId };
+      state.bubbles.unshift(...bubbles);
+      if (bubbles.length) drawTurns();
       failedComposerDraft = draft;
       restoreFailedComposerDraft();
-      hideTypingIndicator();
       uploadFeedback?.remove();
       uploadFeedback = null;
       // Restore unchanged candidates on failure so retry needs no reselection.
@@ -456,14 +556,26 @@ input.addEventListener("blur", () => {
 });
 input.addEventListener("input", event => {
   if (composerComposing || event.isComposing) return;
+  if (!literalNewline && !editingMessage && !conversationId.startsWith("reading-")
+      && ["insertParagraph", "insertLineBreak"].includes(event.inputType)
+      && input.value[input.selectionStart - 1] === "\n") {
+    input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
+    stageBubble(event);
+    return;
+  }
   resizeComposer();
   schedulePinToLatest();
 });
 
+let literalNewline = false;
 input.addEventListener("keydown", event => {
-  if (event.key === "Enter" && !event.shiftKey && !composerComposing && !event.isComposing && event.keyCode !== 229) {
-    event.preventDefault();
-    document.querySelector("#composer").requestSubmit();
+  literalNewline = event.shiftKey || event.ctrlKey || event.altKey || event.metaKey;
+  if (event.key === "Enter" && !literalNewline && event.keyCode !== 229 && event.cancelable !== false) stageBubble(event);
+});
+input.addEventListener("keyup", () => { literalNewline = false; });
+input.addEventListener("beforeinput", event => {
+  if (!literalNewline && event.cancelable && ["insertParagraph", "insertLineBreak"].includes(event.inputType)) {
+    stageBubble(event);
   }
 });
 

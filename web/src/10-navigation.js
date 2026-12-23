@@ -166,7 +166,17 @@ function messageAvatar(owner) {
   return avatar;
 }
 
-function showTypingIndicator() {
+function showTypingIndicator(phase = "") {
+  if (phase) {
+    typingIndicator ||= document.createElement("div");
+    typingIndicator.className = "typing-indicator";
+    typingIndicator.setAttribute("role", "status");
+    typingIndicator.dataset.phase = phase;
+    typingIndicator.textContent = phase;
+    messages.append(typingIndicator);
+    schedulePinToLatest();
+    return;
+  }
   if (typingIndicator?.isConnected) return;
   typingIndicator = document.createElement("div");
   typingIndicator.className = "message-group ai-reply typing-indicator";

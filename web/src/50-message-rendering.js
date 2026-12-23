@@ -773,12 +773,18 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (isBridge) group.append(content);
     else group.append(messageAvatar(isHuman ? "sienna" : "lucien"), content);
   }
-  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)) hideTypingIndicator();
+  if (message.from === "ai" && !isAutonomous && (!previous || livePreview)
+      && !historyRendering && message.meta?.reply_status !== "retrying") hideTypingIndicator();
   const existing = messageNodes.get(message.id);
   if (animate && !historyRendering && !existing && !beforeNode && !livePreview) group.classList.add("message-enter");
   if (existing && existing !== group) existing.replaceWith(group);
   else if (!livePreview && beforeNode) messages.insertBefore(group, beforeNode);
-  else if (!livePreview && !existing) messages.append(group);
+  else if (!livePreview && !existing) {
+    const later = historyRendering && !beforeNode && [...messageNodes].find(([id]) => id > message.id);
+    const tail = document.querySelector("#liveReplyPreview") || document.querySelector(".typing-indicator");
+    if (later || tail) messages.insertBefore(group, later?.[1] || tail);
+    else messages.append(group);
+  }
   messageNodes.set(message.id, group);
   if (!historyRendering && !existing) rebuildMessageTimeline();
   if (autoScroll && wasFollowing) {

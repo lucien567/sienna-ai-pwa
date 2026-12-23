@@ -206,17 +206,10 @@ class StaticPwaBehaviorTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn('preview.id = "liveReplyPreview"', script)
         self.assertIn("chatMessageSegments", script)
         self.assertIn('group.classList.add("message-enter")', script)
-        self.assertRegex(
-            script,
-            re.compile(
-                r'render\(\{\s*id: result\.id,\s*from: "human".*?\}\);'
-                r'.*?showTypingIndicator\(\);',
-                re.DOTALL,
-            ),
-        )
-        send_flow = script.split('document.querySelector("#composer").addEventListener("submit"', 1)[1]
-        send_flow = send_flow.split("function startConversation", 1)[0]
-        self.assertLess(send_flow.index('render({'), send_flow.index("showTypingIndicator();"))
+        self.assertIn('stream.addEventListener("reply_status"', script)
+        self.assertIn("showTypingIndicator(active.status)", script)
+        self.assertIn("for (const message of result.messages || [])", script)
+        self.assertIn('input.addEventListener("beforeinput"', script)
         self.assertIn("function moveDrawerGesture(event)", script)
         self.assertIn("const DRAWER_TRIGGER_RATIO = .28", script)
         self.assertIn("const DRAWER_INTENT_DISTANCE = 7", script)
@@ -833,6 +826,29 @@ class PublicApiBehaviorTest(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(too_large.status_code, 413)
             self.assertEqual(too_large.json(), {"error": "body too large"})
+
+    async def test_cancel_queued_group_before_persistence(self):
+        headers = await self.login_headers()
+        release = asyncio.Event()
+
+        async def reply(*args):
+            await release.wait()
+            return "ok"
+
+        self.coordinator.codex_reply = reply
+        try:
+            for turn in ("one", "two"):
+                sent = await self.request("POST", "/relay/app/send", {
+                    "conversation_id": "main", "text": turn, "turn_id": turn, "bubbles": ["first"],
+                }, headers)
+                self.assertEqual(sent.status_code, 202)
+            self.assertTrue(sent.json()["queued"])
+            cancelled = await self.request("DELETE", "/relay/app/queue/two?conversation_id=main", None, headers)
+            self.assertEqual(cancelled.status_code, 200)
+        finally:
+            release.set()
+            await self.coordinator.wait_idle("main")
+        self.assertEqual([m["text"] for m in self.storage.history("main", 0, 10)], ["first", "one", "ok"])
 
     async def test_public_sse_emits_each_stored_message_once_in_order(self):
         self.assertIn("/relay/app/stream", {route.path for route in app.routes})

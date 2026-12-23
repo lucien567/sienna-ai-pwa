@@ -164,7 +164,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
-        turn_context: str = "",
+        turn_context: str = "", *, bubbles=None, turn_id="", retained=(),
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -209,8 +209,14 @@ class ReplyCoordinator:
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
         text = text.strip() or ("请查看我发送的附件。" if resolved else "")
-        if not text:
-            raise ReplyError(400, "text is required")
+        texts = [part.strip() for part in (bubbles or []) if part.strip()]
+        if reading_turn and texts:
+            raise ReplyError(400, "unsupported reading turn")
+        if text:
+            texts.append(text)
+        if not texts or sum(map(len, texts)) > 100_000:
+            raise ReplyError(400, "消息为空或超过十万字")
+        text = "\n\n".join([*(item["text"] for item in retained), *texts])
 
         if independent_co_reading:
             try:
@@ -226,21 +232,60 @@ class ReplyCoordinator:
         for item in public_attachments:
             if item.get("kind") == "image":
                 item["source"] = "uploaded"
-        row = self.storage.save_message(
-            conversation_id,
-            sender_id,
-            agent_id,
-            "user",
-            text,
-            public_attachments,
-            turn_context=turn_context,
-        )
-        message = public_message(row)
-        self.events.publish_message(conversation_id, message)
+        ordinary = not reading_turn and sender_id == "sienna"
+        client_turn = bool(turn_id)
+        turn_id = turn_id or uuid4().hex
+        if retained:
+            turn_id = public_message(retained[0])["meta"]["presentation"]["turn_id"]
+        waiting = self.events.waiting.get(conversation_id, {})
+        if ordinary and client_turn:
+            if turn_id in waiting:
+                return {"queued": True, "turn_id": turn_id}
+            saved = self.storage.turn_rows(conversation_id, turn_id)
+            if saved:
+                return {"id": saved[-1]["id"], "messages": list(map(public_message, saved))}
+
+        def save():
+            if ordinary:
+                rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
+                                                   texts, public_attachments, turn_context, turn_id, len(retained))
+            else:
+                rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
+                                                  text, public_attachments, turn_context=turn_context)]
+            messages = list(map(public_message, rows))
+            for item in messages:
+                self.events.publish_message(conversation_id, item)
+            return {**messages[-1], **({"messages": messages} if ordinary and client_turn else {})}
+
+        if ordinary and self.is_busy(conversation_id):
+            entry = {"turn_id": turn_id, "texts": texts, "attachments": public_attachments}
+            self.events.waiting.setdefault(conversation_id, {})[turn_id] = entry
+            self.events.queue_changed(conversation_id)
+
+            def start_waiting():
+                items = self.events.waiting.get(conversation_id, {})
+                if items.get(turn_id) is not entry:
+                    return None
+                try:
+                    saved = save()
+                    del items[turn_id]
+                    return saved["id"]
+                except Exception:
+                    entry["failed"] = True
+                    _LOG.error("Unable to persist queued chat turn")
+                    return None
+                finally:
+                    self.events.queue_changed(conversation_id)
+
+            self._enqueue(conversation_id, agent_id, provider_id, text, 0, resolved,
+                          turn_context=turn_context, start_waiting=start_waiting)
+            return {"queued": True, "turn_id": turn_id}
+
+        message = save()
         if reading_turn and sender_id == "sienna":
-            self._latest_manual[conversation_id] = int(row["id"])
+            self._latest_manual[conversation_id] = int(message["id"])
         self._enqueue(
-            conversation_id, agent_id, provider_id, text, int(row["id"]), resolved,
+            conversation_id, agent_id, provider_id, text, int(message["id"]), resolved,
             independent_auto=independent_co_reading,
             automatic_eligible_at=automatic_eligible_at,
             turn_context=turn_context,
@@ -307,6 +352,9 @@ class ReplyCoordinator:
         text = text.strip() or ("请查看我发送的附件。" if resolved else "")
         if not text:
             raise ReplyError(400, "text is required")
+        turn = public_message(source)["meta"].get("presentation", {})
+        retained = (self.storage.turn_rows(conversation_id, turn["turn_id"])[:turn["turn_index"]]
+                    if turn.get("turn_index") else [])
         try:
             self.storage.truncate_conversation_from(
                 conversation_id,
@@ -324,7 +372,7 @@ class ReplyCoordinator:
             provider_id,
             text,
             attachments,
-            str(source.get("turn_context") or ""),
+            str(source.get("turn_context") or ""), retained=retained,
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
@@ -369,6 +417,9 @@ class ReplyCoordinator:
         resolved = self.attachments.resolve(attachment_refs if isinstance(attachment_refs, list) else [])
         agent_id = str(conversation["agent_id"])
         provider_id = str(conversation["provider_id"])
+        turn = public_message(source)["meta"].get("presentation", {})
+        if turn.get("turn_index"):
+            source = self.storage.project_turns(self.storage.turn_rows(conversation_id, turn["turn_id"]))[-1]
         retrying = self.storage.update_reply(
             assistant_message_id,
             "Lucien 正在重新尝试…",
@@ -453,6 +504,7 @@ class ReplyCoordinator:
         automatic_eligible_at: str | None = None,
         turn_context: str = "",
         memory_eligible: bool = True,
+        start_waiting=None,
     ) -> None:
         queue = self._auto_pending if independent_auto else self._pending
         previous = queue.get(conversation_id)
@@ -468,24 +520,25 @@ class ReplyCoordinator:
         async def run() -> None:
             if previous is not None:
                 try:
-                    await previous
+                    await asyncio.shield(previous)
+                except asyncio.CancelledError:
+                    if asyncio.current_task().cancelling():
+                        raise
                 except Exception:
                     pass
-            await self._run_reply(
-                conversation_id,
-                agent_id,
-                provider_id,
-                text,
-                message_id,
-                attachments,
-                queued_at,
-                reply_message_id,
-                chat_settings_snapshot=chat_settings_snapshot,
-                independent_auto=independent_auto,
-                automatic_eligible_at=automatic_eligible_at,
-                turn_context=turn_context,
-                memory_eligible=memory_eligible,
-            )
+            source = start_waiting() if start_waiting else message_id
+            if source is None:
+                return
+            self.events.reply_status(conversation_id, source, "等待模型响应")
+            try:
+                await self._run_reply(
+                    conversation_id, agent_id, provider_id, text, source, attachments,
+                    queued_at, reply_message_id, chat_settings_snapshot=chat_settings_snapshot,
+                    independent_auto=independent_auto, automatic_eligible_at=automatic_eligible_at,
+                    turn_context=turn_context, memory_eligible=memory_eligible,
+                )
+            finally:
+                self.events.reply_status(conversation_id, source, "")
 
         task = asyncio.create_task(run())
         queue[conversation_id] = task
@@ -523,6 +576,8 @@ class ReplyCoordinator:
             return call_scope(model_source, conversation_id, message_id, task_id=model_task,
                               automatic=independent_auto, eligible_at=automatic_eligible_at, storage=self.storage)
 
+        tool_started = continuation_started = None
+        tool_seconds = continuation_seconds = 0.0
         phase_times: dict[str, float] = {}
         projection_diagnostics: dict[str, object] = {}
         chat_usage_calls: list[dict[str, object]] = []
@@ -565,6 +620,9 @@ class ReplyCoordinator:
                 "conversation_id": conversation_id,
                 "message_id": message_id,
                 "status": status,
+                "tool_ms": round(1000 * (tool_seconds + (provider_finished_at - tool_started if tool_started else 0))),
+                "continuation_ms": round(1000 * (continuation_seconds + (
+                    provider_finished_at - continuation_started if continuation_started else 0))),
                 "queue_ms": round((reply_started - queued_at) * 1000),
                 "memory_ms": duration("reply_started", "prefetch_done"),
                 "context_ms": duration("provider_started", "submission"),
@@ -664,8 +722,21 @@ class ReplyCoordinator:
 
             def provider_diagnostic(phase: str) -> None:
                 nonlocal reconnect_count, reconnect_started_at, reconnect_seconds
+                nonlocal tool_started, continuation_started, tool_seconds, continuation_seconds
                 now = time.monotonic()
-                if phase in {"app_server_started", "request_submitted", "raw_first_text"}:
+                if phase in {"tool_started", "memory_started"}:
+                    if continuation_started:
+                        continuation_seconds += now - continuation_started
+                        continuation_started = None
+                    tool_started = now
+                    self.events.reply_status(conversation_id, message_id,
+                                             "正在查找相关记忆…" if phase == "memory_started" else "正在使用工具…")
+                elif phase == "tool_finished" and tool_started:
+                    tool_seconds += now - tool_started
+                    tool_started = None
+                    continuation_started = now
+                    self.events.reply_status(conversation_id, message_id, "正在继续回复…")
+                elif phase in {"app_server_started", "request_submitted", "raw_first_text"}:
                     phase_times.setdefault(phase, now)
                 elif phase == "reconnect_started":
                     reconnect_count += 1
@@ -692,6 +763,9 @@ class ReplyCoordinator:
                 nonlocal delta_sequence
                 if not delta:
                     return
+                active = self.events.active.get(conversation_id)
+                if active and active["status"] != "正在回复…":
+                    self.events.reply_status(conversation_id, message_id, "正在回复…")
                 partial_chunks.append(delta)
                 delta_sequence += 1
                 self.events.publish_event(
@@ -823,7 +897,7 @@ class ReplyCoordinator:
                 external["_projected_input"] = projected_input
 
             prior, vision_attachments = self._history_with_vision(
-                conversation_id, message_id, text, attachments,
+                conversation_id, message_id, text, attachments, source_message,
             )
             if provider_id not in {"codex", "claude_code_cli"} and vision_attachments and not any(item.get("kind") == "image" for item in attachments):
                 try:
@@ -884,6 +958,7 @@ class ReplyCoordinator:
                             "_context_prepared_observer": context_prepared,
                             "_submission_observer": submission_attempted,
                             "_reply_delta_observer": reply_delta,
+                            "_provider_diagnostic_observer": provider_diagnostic,
                             "_projection_observer": projection_prepared,
                             "_usage_observer": chat_usage_calls.append,
                         }
@@ -1199,13 +1274,17 @@ class ReplyCoordinator:
         message_id: int,
         text: str,
         current_attachments: list[dict[str, object]],
+        source: dict[str, object],
     ) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
-        prior = [
-            public_message(row)
-            for row in self.storage.history_before(conversation_id, message_id, 200)
-        ]
+        first_id = message_id
+        if source:
+            index = public_message(source)["meta"].get("presentation", {}).get("turn_index")
+            if index:
+                first_id = self.storage.history_before(conversation_id, message_id, index)[0]["id"]
+        prior = [public_message(row) for row in self.storage.project_turns(
+            self.storage.history_before(conversation_id, first_id, 200))]
         vision = [item for item in current_attachments if item.get("kind") == "image"]
-        previous = self.storage.previous_user_message(conversation_id, message_id)
+        previous = self.storage.previous_user_message(conversation_id, first_id)
         for index, item in enumerate(current_attachments, 1):
             if item.get("kind") == "image":
                 item["visual_reference"] = f"{message_id}:{index}"

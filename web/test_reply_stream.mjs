@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
-import { chatMessageSegments } from "./chat-markdown.js";
+import { chatMessageSegments, visualSegments, suppressStreamingWorks } from "./chat-markdown.js";
 import { chatMarkdownHtml } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
@@ -68,7 +68,7 @@ function fixture() {
   const context = vm.createContext({
     summaryUi: { refreshProgress() {} }, showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
-    messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
+    visualSegments, suppressStreamingWorks, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
     document: {
       createElement: () => new Element(),
@@ -98,6 +98,7 @@ function fixture() {
     meta: { conversation_id: "main", reply_status: "succeeded", reply_to_message_id: sourceMessageId },
   });
   return {
+    emit: (name, data) => stream.emit(name, data),
     context, messages, timers, splits: () => splits,
     delta: (sequence, delta, message_id = sourceMessageId) => stream.emit("reply_delta", { sequence, delta, message_id }),
     done: text => stream.emit("message", reply(text)),
@@ -217,14 +218,25 @@ test("an inferred legacy source stays available without settling an active reply
   assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
 });
 
-test("sequence gaps discard the preview and cancel delayed paints", () => {
+test("sequence gaps preserve the preview and resume from an authoritative snapshot", () => {
   const ui = fixture();
   ui.delta(1, "甲");
   ui.advance(10); ui.delta(2, "乙");
   assert.equal(ui.timers.size, 1);
   ui.delta(4, "跳号");
-  assert.equal(ui.timers.size, 0);
-  assert.ok(!ui.messages.children.some(child => child.id === "liveReplyPreview"));
+  const node = ui.messages.children[0];
+  ui.context.drawTurns = () => {};
+  ui.context.waitingTurns = [];
+  ui.context.showTypingIndicator = phase => { ui.context.phase = phase; };
+  ui.emit("reply_snapshot", { active: { message_id: sourceMessageId, sequence: 4, delta: "甲乙丙丁", status: "工具" }, waiting: [] });
+  assert.equal(ui.context.phase, "工具");
+  ui.delta(4, "丁");
+  ui.delta(5, "戊");
+  ui.advance(50);
+  assert.equal(ui.messages.children[0], node);
+  assert.equal(node.dataset.text, "甲乙丙丁戊");
+  ui.done("完整");
+  assert.equal(ui.messages.children.length, 1);
 });
 
 test("autonomous messages keep their own source and do not settle an active user reply", () => {
@@ -267,6 +279,7 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   };
   const context = vm.createContext({
     document: { querySelector: () => composer }, input, send,
+    crypto: { randomUUID: () => "test" }, messageCache: new Map(), reportSpaceTransition: async () => {},
     window: { matchMedia: () => ({ matches: true }) }, editingMessage: null, selectedFiles: [],
     conversationsButton: {}, files: {}, imageFiles: {}, cameraFile: {}, clearFiles: {},
     lastHumanMessage: null, conversationId: "main", agentId: "claude", providerId: "openai_compatible",
@@ -310,4 +323,13 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   timers.shift()();
   assert.equal(input.value, "你好\n下一条");
   assert.equal(input.selectionEnd, input.value.length);
+  context.drawTurns = () => {};
+  handlers.keydown({ ...enter, shiftKey: true });
+  handlers.beforeinput({ inputType: "insertLineBreak", cancelable: true });
+  assert.equal(input.value, "你好\n下一条");
+  handlers.keyup();
+  handlers.beforeinput({ inputType: "insertParagraph", cancelable: true, preventDefault() {} });
+  assert.equal(input.value, "");
+  assert.equal(context.chatDraft().bubbles[0], "你好\n下一条");
+  assert.equal(submitted, 0);
 });

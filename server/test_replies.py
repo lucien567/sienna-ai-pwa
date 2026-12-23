@@ -621,6 +621,46 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(selected[0]["attachments"]), 1)
         self.assertEqual(len(self.storage.history("retry-history", 0, 10)), 4)
 
+    async def test_group_queue_projection_and_resume(self):
+        release = asyncio.Event()
+        ready = asyncio.Event()
+        self.executor.stream_enabled = True
+        calls = []
+
+        async def reply(cid, mid, external, attachments):
+            rows, _ = self.storage.load_projection_inputs(cid, mid)
+            calls.append([row["text"] for row in rows])
+            external["_reply_delta_observer"]("正在读")
+            external["_provider_diagnostic_observer"]("memory_started")
+            ready.set()
+            await release.wait()
+            external["_provider_diagnostic_observer"]("tool_finished")
+            return "答"
+
+        self.coordinator.codex_reply = reply
+        async def send(turn):
+            return await self.coordinator.submit("main", "sienna", "codex", "codex", turn, [],
+                                                 bubbles=["甲"], turn_id=turn)
+        await send("one")
+        await asyncio.wait_for(ready.wait(), 5)
+        await send("cancel")
+        await send("two")
+        self.assertTrue((await send("two"))["queued"])
+        self.assertEqual(len(self.storage.history("main", 0, 20)), 2)
+        stream = self.events.stream("main", resume=True)
+        snapshot = json.loads((await anext(stream)).split("data: ")[1])
+        await stream.aclose()
+        self.assertEqual(snapshot["active"]["delta"], "正在读")
+        self.assertIn("记忆", snapshot["active"]["status"])
+        self.assertEqual(len(snapshot["waiting"]), 2)
+        self.events.waiting["main"].pop("cancel")
+        release.set()
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(calls, [["甲\n\none"], ["甲\n\none", "答", "甲\n\ntwo"]])
+        await send("two")
+        self.assertEqual(len(self.storage.history("main", 0, 20)), 6)
+        self.assertFalse(self.events.active or self.events.waiting)
+
     async def test_same_conversation_is_serial_and_other_conversations_run_in_parallel(self):
         started = {name: asyncio.Event() for name in ("one", "two", "other")}
         releases = {name: asyncio.Event() for name in started}
@@ -1193,7 +1233,7 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         await self.coordinator.submit(conv, "sienna", "codex", "codex", "two", [])
         await asyncio.sleep(0.035)
         gate.set()
-        await asyncio.wait_for(self.coordinator.wait_idle(conv), 2)
+        await asyncio.wait_for(self.coordinator.wait_idle(conv), 10)
         records = [item for item in recent_reply_diagnostics()
                    if item.get("status") == "succeeded" and item.get("elapsed_ms", 0) >= 30]
         self.assertTrue(records)

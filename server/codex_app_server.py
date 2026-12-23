@@ -435,6 +435,12 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                     and params.get("tool") in {tool["name"] for tool in dynamic_tools}
                     and isinstance(params.get("arguments"), dict)
                 ):
+                    if text_buffer:
+                        yield CodexAppServerEvent("text_delta", text=text_buffer)
+                        text_buffer = ""
+                        last_text_flush = time.monotonic()
+                    memory = params["arguments"].get("capability") in ("memory.search", "history.search", "memory.read", "history.read")
+                    yield CodexAppServerEvent("memory_started" if memory else "tool_started")
                     try:
                         output = await call_dynamic_tool(params["tool"], params["arguments"])
                         success = True
@@ -444,6 +450,7 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                             raise
                         from server.capabilities import tool_error
                         output = tool_error(error)
+                    yield CodexAppServerEvent("tool_finished")
                 from server.visual_works import VisualRead
                 if isinstance(output, VisualRead):
                     from server.integrations import _image_source

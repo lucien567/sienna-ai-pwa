@@ -2,7 +2,8 @@ async function history(scrollAfterLoad = false, resetPage = false) {
   const requestedId = conversationId;
   const params = new URLSearchParams({ conversation_id: conversationId });
   if (!resetPage && messageNodes.size) {
-    params.set("since", String(Math.max(...messageNodes.keys())));
+    const retries = [...messageCache.values()].filter(({ message }) => message.meta?.reply_status === "retrying");
+    params.set("since", String(Math.min(Math.max(...messageNodes.keys()), ...retries.map(({ message }) => message.id - 1))));
   }
   const response = await fetch(`${API}/app/history?${params}`, { headers: auth() });
   if (!response.ok) throw new Error(String(response.status));
@@ -110,13 +111,16 @@ function scheduleLiveReplyPaint(preview) {
 
 function connectStream() {
   stream?.close();
-  const params = new URLSearchParams({ conversation_id: conversationId });
-  stream = new EventSource(`${API}/app/stream?${params}`);
+  const params = new URLSearchParams({ conversation_id: conversationId, resume: "true" });
+  const source = stream = new EventSource(`${API}/app/stream?${params}`);
+  const current = () => source === stream && params.get("conversation_id") === conversationId;
   stream.onopen = () => {
+    if (!current()) return;
     status.textContent = "通道已连接";
     history().catch(() => { status.textContent = "历史同步失败，稍后重试"; });
   };
   stream.onmessage = event => {
+    if (!current()) return;
     const message = JSON.parse(event.data);
     render(message);
     if (message.meta?.conversation_id === conversationId && message.id != null) summaryUi.refreshProgress(true);
@@ -125,8 +129,8 @@ function connectStream() {
     const job = JSON.parse(event.data);
     status.textContent = imageJobText(job);
   });
-  stream.addEventListener("reply_delta", event => {
-    const update = JSON.parse(event.data);
+  function receiveDelta(update, snapshot = false) {
+    if (!current()) return;
     if (!Number.isInteger(update.message_id) || typeof update.delta !== "string") return;
     let preview = document.querySelector("#liveReplyPreview");
     if (!preview || preview.dataset.sourceMessageId !== String(update.message_id)) {
@@ -143,25 +147,44 @@ function connectStream() {
       const content = document.createElement("div");
       content.className = "message-content";
       preview.append(messageAvatar("lucien"), content);
-      messages.append(preview);
+      const indicator = document.querySelector(".typing-indicator");
+      if (indicator) messages.insertBefore(preview, indicator);
+      else messages.append(preview);
     }
     const expected = Number(preview.dataset.sequence || 0) + 1;
-    if (update.sequence !== expected) {
-      resetLiveReplyPaint();
-      preview.remove();
-      status.textContent = "流式连接已重建，等待完整回复…";
+    if (update.sequence < expected && !snapshot) return;
+    if (update.sequence !== expected && !snapshot) {
+      status.textContent = "正在恢复流式回复…";
+      connectStream();
       return;
     }
-    hideTypingIndicator();
     preview.dataset.sequence = String(update.sequence);
-    preview.dataset.text = (preview.dataset.text || "") + update.delta;
+    preview.dataset.text = snapshot ? update.delta : (preview.dataset.text || "") + update.delta;
     scheduleLiveReplyPaint(preview);
+  }
+  function phase(active) {
+    if (!active?.status) return hideTypingIndicator();
+    showTypingIndicator(active.status);
+  }
+  function queue(data) {
+    waitingTurns = data.waiting;
+    drawTurns();
+  }
+  stream.addEventListener("reply_snapshot", event => {
+    if (!current()) return;
+    const data = JSON.parse(event.data);
+    queue(data);
+    if (data.active?.sequence) receiveDelta(data.active, true);
+    phase(data.active);
   });
+  stream.addEventListener("reply_queue", event => { if (current()) queue(JSON.parse(event.data)); });
+  stream.addEventListener("reply_status", event => { if (current()) phase(JSON.parse(event.data)); });
+  stream.addEventListener("reply_delta", event => receiveDelta(JSON.parse(event.data)));
   stream.onerror = () => {
-    hideTypingIndicator();
+    if (!current()) return;
     status.textContent = "正在重新连接…";
   };
-  stream.addEventListener("conversation_deleted", () => leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
+  stream.addEventListener("conversation_deleted", () => current() && leaveDeletedConversation().catch(() => status.textContent = "这个对话已经不在了"));
 }
 
 async function prepareWorkroomChatReturn(chat) {
@@ -244,6 +267,7 @@ async function loadConversation() {
   historyLoading = false;
   messages.classList.add("messages-loading");
   messages.replaceChildren(empty);
+  loadChatDraft();
   status.textContent = "连接中";
   summaryUi.refreshProgress(false);
   try {

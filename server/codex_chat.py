@@ -466,7 +466,7 @@ async def stream_chat_events(
                     yield {"type": "chunk", "content": event.text}
                 elif event.kind in {
                     "app_server_started", "request_submitted", "raw_first_text",
-                    "reconnect_started", "reconnect_ended",
+                    "reconnect_started", "reconnect_ended", "memory_started", "tool_started", "tool_finished",
                 }:
                     yield {"type": "provider_diagnostic", "phase": event.kind}
                 elif event.kind == "usage":

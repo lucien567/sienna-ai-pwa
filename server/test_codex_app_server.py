@@ -174,7 +174,7 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
             source = storage.save_message("main", "sienna", "codex", "user", "记住北岸灯塔", [])
             continuity = SpaceContinuity(storage, None)
             messages = _happy_messages()
-            messages.insert(2, {
+            messages.insert(7, {
                 "id": 3, "method": "item/tool/call",
                 "params": {
                     "threadId": "thr_1", "turnId": "turn_1", "tool": "home_write_core_memory",
@@ -198,6 +198,9 @@ class CodexAppServerStreamTests(unittest.IsolatedAsyncioTestCase):
                 prompt="记住北岸灯塔", image_paths=[], reasoning_summary="auto", spawn=spawn,
                 dynamic_tools=tools, call_dynamic_tool=call,
             )]
+            kinds = [event.kind for event in events]
+            self.assertLess(kinds.index("text_delta"), kinds.index("tool_started"))
+            self.assertLess(kinds.index("tool_finished"), len(kinds) - 1)
             self.assertTrue(process.stdin.messages[0]["params"]["capabilities"]["experimentalApi"])
             thread = next(item for item in process.stdin.messages if item.get("method") == "thread/start")
             self.assertEqual(thread["params"]["dynamicTools"], tools)

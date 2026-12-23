@@ -429,6 +429,7 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             with patch("server.integrations.urlopen", side_effect=fake_open):
                 for provider in ("openai_compatible", "anthropic_compatible"):
                     executor.chat["claude_stream_enabled"] = provider == "anthropic_compatible"
+                    phases = []
                     deltas = []
                     projected = ModelInput(
                         capsule={"text": "persistent summary"},
@@ -441,8 +442,10 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
                         "provider_id": provider, "model_input": projected, "conversation_id": "main",
                         "text": "test", "history": [], "attachments": [],
                         "_reply_delta_observer": deltas.append,
+                        "_provider_diagnostic_observer": phases.append,
                     })
                     await asyncio.sleep(0)
+                    self.assertEqual(phases, ["tool_started", "tool_finished"])
                     self.assertEqual(result["text"], "先查\n\n完成")
                     self.assertEqual(deltas, ["先查", "\n\n", "完成"])
                     self.assertEqual(result["usage"]["requests"], 2)

@@ -2399,6 +2399,40 @@ class ChatStorage:
                 (conversation_id, thread_id, agent_id, provider_id),
             )
 
+    def turn_rows(self, conversation_id, turn_id):
+        with self._database() as db:
+            return [dict(row) for row in db.execute("""
+                SELECT * FROM messages WHERE conversation_id=? AND role='user'
+                AND json_extract(presentation, '$.turn_id')=? ORDER BY id
+            """, (conversation_id, turn_id))]
+
+    def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0):
+        rows = []
+        with self._database() as db:
+            for index, text in enumerate(texts):
+                last = index == len(texts) - 1
+                rows.append(self.save_message(
+                    conversation_id, sender_id, agent_id, "user", text,
+                    attachments if last else [], turn_context=context if last else "",
+                    presentation={"turn_id": turn_id, "turn_index": offset + index}, db=db,
+                ))
+        return rows
+
+    @staticmethod
+    def project_turns(rows):
+        result = []
+        previous = None
+        for raw in rows:
+            row = dict(raw)
+            turn = None
+            if row["role"] == "user" and '"turn_id"' in str(row.get("presentation")):
+                turn = json.loads(row["presentation"]).get("turn_id")
+            if turn and turn == previous:
+                row["text"] = result.pop()["text"] + "\n\n" + row["text"]
+            result.append(row)
+            previous = turn
+        return result
+
     def save_message(
         self,
         conversation_id: str,
@@ -3272,7 +3306,7 @@ class ChatStorage:
                     state = parsed
             except (TypeError, json.JSONDecodeError):
                 pass
-        return [dict(row) for row in rows], state
+        return self.project_turns(rows), state
 
     def save_context_state(self, conversation_id: str, state: dict[str, object]) -> None:
         self.initialize()
