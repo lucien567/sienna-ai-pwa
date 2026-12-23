@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "10535155180954228667";
-import { createSummaryUi } from "./summary-ui.js?v=10535155180954228667";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=10535155180954228667";
-import { renderMarkdown } from "./markdown.js?v=10535155180954228667";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=10535155180954228667";
-import { createReadingRoom } from "./reading.js?v=10535155180954228667";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=10535155180954228667";
-import { createVoiceSettings } from "./voice-settings.js?v=10535155180954228667";
-import { installSelectSheet } from "./select-sheet.js?v=10535155180954228667";
+const FRONTEND_BUILD = "6357517922382933291";
+import { createSummaryUi } from "./summary-ui.js?v=6357517922382933291";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=6357517922382933291";
+import { renderMarkdown } from "./markdown.js?v=6357517922382933291";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=6357517922382933291";
+import { createReadingRoom } from "./reading.js?v=6357517922382933291";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=6357517922382933291";
+import { createVoiceSettings } from "./voice-settings.js?v=6357517922382933291";
+import { installSelectSheet } from "./select-sheet.js?v=6357517922382933291";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -309,14 +309,8 @@ function messageAvatar(owner) {
 }
 
 function showTypingIndicator(phase = "") {
-  if (phase) {
-    typingIndicator ||= document.createElement("div");
-    typingIndicator.className = "typing-indicator";
-    typingIndicator.setAttribute("role", "status");
-    typingIndicator.dataset.phase = phase;
-    typingIndicator.textContent = phase;
-    messages.append(typingIndicator);
-    schedulePinToLatest();
+  if (typingIndicator?.isConnected) {
+    typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
     return;
   }
   if (typingIndicator?.isConnected) return;
@@ -330,6 +324,7 @@ function showTypingIndicator(phase = "") {
   bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
   content.append(bubble);
   typingIndicator.append(messageAvatar("lucien"), content);
+  typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
   messages.append(typingIndicator);
   schedulePinToLatest();
 }
@@ -582,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=10535155180954228667";
+import { createMindUI } from "./mind-ui.js?v=6357517922382933291";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7083,7 +7078,25 @@ function regenerateReply(message, sourceMessage, button) {
   });
 }
 
-async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null) {
+async function fetchGroupPreview(message) {
+  const response = await fetch(
+    `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
+    { headers: auth() },
+  );
+  const result = await response.json().catch(() => null);
+  if (!response.ok) throw new Error(result?.error || "无法读取消息组");
+  return result;
+}
+
+async function editUserTurn(message) {
+  const preview = await fetchGroupPreview(message);
+  if (!preview.texts) return putMessageInComposer(message, false);
+  putMessageInComposer({ ...message, id: preview.id, text: preview.texts.at(-1),
+    groupBubbles: preview.texts.slice(0, -1) }, false);
+  drawTurns();
+}
+
+async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null, bubbles = null) {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
     { headers: auth() },
@@ -7091,6 +7104,14 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
   const preview = await previewResponse.json().catch(() => null);
   if (!previewResponse.ok) throw new Error(preview?.error || "无法确认历史消息范围");
   const count = Number(preview.later_message_count || 0);
+  if (preview.texts && bubbles === null) {
+    bubbles = preview.texts.slice(0, -1);
+    text = preview.texts.at(-1);
+  }
+  if (bubbles?.length && !text.trim()) {
+    bubbles = [...bubbles];
+    text = bubbles.pop();
+  }
   const confirmed = window.confirm(
     `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
     "只截断当前会话；长期记忆不会自动删除。是否继续？",
@@ -7099,13 +7120,14 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
 
   status.textContent = "正在处理";
   showTypingIndicator();
-  const response = await fetch(`${API}/app/messages/${message.id}/resend`, {
+  const response = await fetch(`${API}/app/messages/${preview.id || message.id}/resend`, {
     method: "POST",
     headers: { ...auth(), "Content-Type": "application/json" },
     body: JSON.stringify({
       conversation_id: conversationId,
       text,
       expected_later_count: count,
+      ...(bubbles !== null ? { bubbles } : {}),
     }),
   });
   const result = await response.json().catch(() => null);
@@ -7130,11 +7152,14 @@ function rebuildMessageTimeline() {
   messages.querySelectorAll(".time-separator").forEach(node => node.remove());
   const groups = [...messages.querySelectorAll(".message-group[data-message-id]")];
   let previous = null;
-  for (const group of groups) {
+  for (const [index, group] of groups.entries()) {
     group.classList.remove("same-speaker");
+    const sameTurn = Boolean(group.dataset.turnId && group.dataset.turnId === groups[index-1]?.dataset.turnId);
+    group.classList.toggle("turn-continuation", sameTurn);
+    group.classList.toggle("turn-before-last", Boolean(group.dataset.turnId && group.dataset.turnId === groups[index+1]?.dataset.turnId));
     const timestamp = Date.parse(group.dataset.timestamp || "");
-    if (previous?.speaker === group.dataset.speaker) group.classList.add("same-speaker");
-    if (chatTimeGap > 0 && Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= chatTimeGap * 60000 || new Date(timestamp).toDateString() !== new Date(previous.timestamp).toDateString())) {
+    if (!sameTurn && previous?.speaker === group.dataset.speaker) group.classList.add("same-speaker");
+    if (!sameTurn && chatTimeGap > 0 && Number.isFinite(timestamp) && (!previous?.timestamp || timestamp - previous.timestamp >= chatTimeGap * 60000 || new Date(timestamp).toDateString() !== new Date(previous.timestamp).toDateString())) {
       const date = new Date(timestamp);
       const divider = document.createElement("time");
       divider.className = "time-separator";
@@ -7446,13 +7471,20 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   if (!isBridge) group.classList.add(`bubble-style-${chatBubbleStyle}`);
   group.dataset.messageId = String(message.id);
   group.dataset.speaker = message.from;
+  if (isHuman && message.meta?.presentation?.turn_id) group.dataset.turnId = message.meta.presentation.turn_id;
+  if (message.meta?.reply_status === "retrying") group.classList.add("retry-placeholder");
   group.dataset.timestamp = message.ts || message.created_at || new Date().toISOString();
   const tools = document.createElement("div");
   tools.className = "message-tools";
   let speaker = null;
   if (isHuman) {
-    tools.append(messageTool("复制", COPY_ICON, button => copyReply(message.text || "", button)));
-    tools.append(messageTool("编辑", EDIT_ICON, () => putMessageInComposer(message, false)));
+    tools.append(messageTool("复制", COPY_ICON, async button => {
+      try {
+        const preview = await fetchGroupPreview(message);
+        copyReply(preview.texts?.join("\n\n") || message.text || "", button);
+      } catch (error) { showMemoryToast(error.message, true); }
+    }));
+    tools.append(messageTool("编辑", EDIT_ICON, () => editUserTurn(message).catch(error => showMemoryToast(error.message, true))));
     tools.append(messageTool("重发", RETRY_ICON, button => {
       button.disabled = true;
       resendHistoricalMessage(message).then(started => {
@@ -7728,10 +7760,12 @@ function connectStream() {
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = snapshot ? update.delta : (preview.dataset.text || "") + update.delta;
     scheduleLiveReplyPaint(preview);
+    showTypingIndicator();
   }
   function phase(active) {
     if (!active?.status) return hideTypingIndicator();
     showTypingIndicator(active.status);
+    if (typeof typingIndicator !== "undefined" && typingIndicator) typingIndicator.dataset.replySource = String(active.message_id);
   }
   function queue(data) {
     waitingTurns = data.waiting;
@@ -8725,26 +8759,51 @@ function drawTurns() {
       }
     });
   }
-  const { bubbles } = chatDraft();
+  const bubbles = editingMessage?.groupBubbles || chatDraft().bubbles;
   bubbles.forEach((text, i) => {
     const line = row(text);
     line.classList.add("unsent");
-    action(line, "编辑", () => {
+    const bubble = line.firstElementChild;
+    bubble.tabIndex = 0;
+    bubble.setAttribute("role", "button");
+    bubble.setAttribute("aria-label", "编辑待发送消息，长按删除");
+    let timer, startX, startY, longPressed = false;
+    const stop = () => clearTimeout(timer);
+    const remove = () => {
+      stop();
+      longPressed = true;
+      if (window.confirm("删除这条待发送消息？")) { bubbles.splice(i, 1); drawTurns(); }
+    };
+    bubble.onpointerdown = event => {
+      longPressed = false;
+      startX = event.clientX; startY = event.clientY;
+      timer = setTimeout(remove, 500);
+    };
+    bubble.onpointermove = event => {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+    };
+    bubble.onpointerup = bubble.onpointercancel = bubble.onpointerleave = stop;
+    bubble.oncontextmenu = event => { event.preventDefault(); if (!longPressed) remove(); };
+    bubble.onclick = () => {
+      if (longPressed) return;
       const value = window.prompt("编辑待发送气泡", text)?.trim();
       if (value) bubbles[i] = value;
       drawTurns();
-    });
-    action(line, "删除", () => { bubbles.splice(i, 1); drawTurns(); });
+    };
+    bubble.onkeydown = event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); bubble.click(); }
+      if (event.key === "Delete") remove();
+    };
   });
   tray.scrollTop = tray.scrollHeight;
 }
 
 function stageBubble(event) {
-  if (editingMessage || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
+  if ((editingMessage && !editingMessage.groupBubbles) || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
   if (event.cancelable !== false) event.preventDefault();
   const text = input.value.trim();
   if (!text) return;
-  chatDraft().bubbles.push(text);
+  (editingMessage?.groupBubbles || chatDraft().bubbles).push(text);
   input.value = "";
   resizeComposer();
   drawTurns();
@@ -8774,7 +8833,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const text = draft.trim();
   const id = conversationId;
   const state = chatDraft(id);
-  if (!text && !selectedFiles.length && (editingMessage || !state.bubbles.length)) return;
+  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length : state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -8785,7 +8844,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     composerSubmitting = true;
     send.disabled = true;
     try {
-      await resendHistoricalMessage(editingMessage, text, draft);
+      await resendHistoricalMessage(editingMessage, text, draft, editingMessage.groupBubbles);
     } catch (error) {
       status.textContent = "编辑重发未开始";
       showMemoryToast(error.message, true, 2600);
@@ -8812,6 +8871,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   send.setAttribute("aria-busy", "true");
   input.value = "";
   resizeComposer();
+  showTypingIndicator();
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
@@ -8879,6 +8939,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       summaryUi.refreshProgress(true);
       state.retry = null;
     } else {
+      if (!typingIndicator?.dataset.replySource) hideTypingIndicator();
       state.retry = { signature, turnId };
       state.bubbles.unshift(...bubbles);
       if (bubbles.length) drawTurns();
@@ -9161,6 +9222,7 @@ messages.addEventListener("scroll", () => {
 scrollToLatestButton.addEventListener("click", () => scrollToLatest(true));
 cancelEdit.addEventListener("click", () => {
   clearEditMode();
+  drawTurns();
   input.value = "";
   resizeComposer();
   input.focus();
@@ -9220,7 +9282,7 @@ input.addEventListener("blur", () => {
 });
 input.addEventListener("input", event => {
   if (composerComposing || event.isComposing) return;
-  if (!literalNewline && !editingMessage && !conversationId.startsWith("reading-")
+  if (!literalNewline && (!editingMessage || editingMessage.groupBubbles) && !conversationId.startsWith("reading-")
       && ["insertParagraph", "insertLineBreak"].includes(event.inputType)
       && input.value[input.selectionStart - 1] === "\n") {
     input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");

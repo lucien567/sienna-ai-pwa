@@ -161,10 +161,12 @@ function connectStream() {
     preview.dataset.sequence = String(update.sequence);
     preview.dataset.text = snapshot ? update.delta : (preview.dataset.text || "") + update.delta;
     scheduleLiveReplyPaint(preview);
+    showTypingIndicator();
   }
   function phase(active) {
     if (!active?.status) return hideTypingIndicator();
     showTypingIndicator(active.status);
+    if (typeof typingIndicator !== "undefined" && typingIndicator) typingIndicator.dataset.replySource = String(active.message_id);
   }
   function queue(data) {
     waitingTurns = data.waiting;

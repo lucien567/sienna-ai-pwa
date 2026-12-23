@@ -307,6 +307,12 @@ class ReplyCoordinator:
             raise ReplyError(404, "source user message not found")
         if str(source.get("sender_id") or "").startswith("xinchao-bridge-"):
             raise ReplyError(409, "bridge messages cannot be history-resent")
+        turn_id = public_message(source)["meta"].get("presentation", {}).get("turn_id")
+        group = self.storage.turn_rows(conversation_id, turn_id) if turn_id else [source]
+        if len(group) > 1:
+            return {"id": group[0]["id"], "texts": [row["text"] for row in group],
+                    "later_message_count": self.storage.later_message_count(conversation_id, group[0]["id"]),
+                    "text": source["text"]}
         return {
             "later_message_count": self.storage.later_message_count(conversation_id, user_message_id),
             "text": str(source["text"]),
@@ -317,7 +323,7 @@ class ReplyCoordinator:
         conversation_id: str,
         user_message_id: int,
         text: str,
-        expected_later_count: int,
+        expected_later_count: int, *, bubbles=None,
     ) -> dict[str, object]:
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
@@ -337,6 +343,13 @@ class ReplyCoordinator:
             raise ReplyError(400, "invalid provider_id")
         if provider_id != "codex" and provider_id not in await self.executor.available_providers():
             raise ReplyError(400, "provider_id is not configured")
+        if bubbles and conversation_id.startswith("reading-"):
+            raise ReplyError(400, "unsupported reading turn")
+        turn_id = public_message(source)["meta"].get("presentation", {}).get("turn_id")
+        group = self.storage.turn_rows(conversation_id, turn_id) if turn_id else [source]
+        if bubbles is not None and len(group) > 1:
+            user_message_id = group[0]["id"]
+            source = group[-1]
         try:
             attachment_refs = json.loads(str(source.get("attachments") or "[]"))
         except json.JSONDecodeError:
@@ -350,11 +363,11 @@ class ReplyCoordinator:
             except ProviderError as error:
                 raise ReplyError(400, str(error)) from error
         text = text.strip() or ("请查看我发送的附件。" if resolved else "")
-        if not text:
-            raise ReplyError(400, "text is required")
+        if not text or sum(len(part.strip()) for part in (bubbles or [])) + len(text) > 100_000:
+            raise ReplyError(400, "text is required or too long")
         turn = public_message(source)["meta"].get("presentation", {})
         retained = (self.storage.turn_rows(conversation_id, turn["turn_id"])[:turn["turn_index"]]
-                    if turn.get("turn_index") else [])
+                    if turn.get("turn_index") and bubbles is None else [])
         try:
             self.storage.truncate_conversation_from(
                 conversation_id,
@@ -372,7 +385,7 @@ class ReplyCoordinator:
             provider_id,
             text,
             attachments,
-            str(source.get("turn_context") or ""), retained=retained,
+            str(source.get("turn_context") or ""), retained=retained, bubbles=bubbles,
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:

@@ -82,7 +82,7 @@ function fixture() {
       node.renderedHtml = chatMarkdownHtml(value);
     },
     messageAvatar: () => new Element(),
-    schedulePinToLatest() {}, hideTypingIndicator() {}, updateScrollButton() {},
+    schedulePinToLatest() {}, showTypingIndicator() {}, hideTypingIndicator() {}, updateScrollButton() {},
     reconcileMessagePlayers() {}, existingReadPlayer: () => null,
     messageVoicePlayer: () => ({ root: new Element(), bind() {}, toggle() {} }),
     performance: { now: () => now },
@@ -284,7 +284,7 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
     conversationsButton: {}, files: {}, imageFiles: {}, cameraFile: {}, clearFiles: {},
     lastHumanMessage: null, conversationId: "main", agentId: "claude", providerId: "openai_compatible",
     API: "/relay", SENDER_ID: "sienna", auth: () => ({}), status: {}, uploadFeedback: null,
-    ensureSelectedProviderVision: async () => {}, hideTypingIndicator() {}, showMemoryToast() {},
+    ensureSelectedProviderVision: async () => {}, showTypingIndicator() {}, hideTypingIndicator() {}, typingIndicator: null, showMemoryToast() {},
     resizeComposer() { resizeCount++; }, schedulePinToLatest() {},
     setTimeout(callback) { timers.push(callback); },
     fetch() { return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); }); },

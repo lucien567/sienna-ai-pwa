@@ -4001,6 +4001,11 @@ html[data-surface-motion="back"]::view-transition-new(home-navigation-content){z
 #turnTray { max-height: 26dvh; overflow-y: auto; }
 .turn-line { display:flex; align-items:center; justify-content:flex-end; gap:6px; margin:4px 0 8px; }
 .turn-line .message.human { min-width:0; max-width:70%; white-space:pre-wrap; overflow-wrap:anywhere; opacity:.78; }
-.turn-line.unsent .message { border:1px dashed var(--home-accent); }
 .turn-line small, .composer .turn-line button { flex:none; font-size:.8rem; min-width:0; padding:6px 3px; }
 .typing-indicator[data-phase] { font-size:.82rem; color:var(--home-ink); opacity:.76; }
+
+.turn-line.unsent { margin:3px 0; }
+.turn-line.unsent .message { border-color:var(--home-line); opacity:.87; cursor:pointer; -webkit-touch-callout:none; user-select:none; }
+.human-group.turn-continuation, .typing-indicator.typing-continuation { margin-top:-9px; }
+.human-group.turn-continuation > .message-avatar, .typing-continuation > .message-avatar { visibility:hidden; }
+.human-group.turn-before-last .message-tools, .retry-placeholder { display:none; }

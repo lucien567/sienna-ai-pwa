@@ -452,6 +452,7 @@ class ReplyRetry(BaseModel):
 
 
 class HistoryResend(BaseModel):
+    bubbles: list[str] | None = Field(default=None, max_length=100)
     conversation_id: str = Field(min_length=1, max_length=100)
     text: str = Field(min_length=1, max_length=100_000)
     expected_later_count: int = Field(ge=0)
@@ -1121,6 +1122,7 @@ async def resend_history_message(message_id: int, body: HistoryResend):
             message_id,
             body.text,
             body.expected_later_count,
+            bubbles=body.bubbles,
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)

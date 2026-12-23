@@ -567,6 +567,20 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(resent["text"], "修改后的第二问")
         self.assertEqual(self.storage.get_conversation("rewrite")["context_state"], original_summary)
 
+    async def test_history_resend_entire_group(self):
+        first = await self.coordinator.submit("group-edit", "sienna", "codex", "codex",
+                                              "乙", [], bubbles=["甲"])
+        await self.coordinator.wait_idle("group-edit")
+        preview = self.coordinator.history_resend_preview("group-edit", first["id"])
+        self.assertEqual(preview["texts"], ["甲", "乙"])
+        await self.coordinator.resend_history_message(
+            "group-edit", preview["id"], "丁", preview["later_message_count"], bubbles=["丙"])
+        await self.coordinator.wait_idle("group-edit")
+        rows = self.storage.history("group-edit", 0, 20)
+        self.assertEqual([row["text"] for row in rows], ["丙", "丁", "CODEX:ok"])
+        projected, _ = self.storage.load_projection_inputs("group-edit", rows[1]["id"])
+        self.assertEqual(projected[-1]["text"], "丙\n\n丁")
+
     async def test_history_resend_never_crosses_conversations(self):
         source = await self.coordinator.submit("one", "sienna", "codex", "codex", "只在 one", [])
         await self.coordinator.wait_idle("one")

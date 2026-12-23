@@ -167,14 +167,8 @@ function messageAvatar(owner) {
 }
 
 function showTypingIndicator(phase = "") {
-  if (phase) {
-    typingIndicator ||= document.createElement("div");
-    typingIndicator.className = "typing-indicator";
-    typingIndicator.setAttribute("role", "status");
-    typingIndicator.dataset.phase = phase;
-    typingIndicator.textContent = phase;
-    messages.append(typingIndicator);
-    schedulePinToLatest();
+  if (typingIndicator?.isConnected) {
+    typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
     return;
   }
   if (typingIndicator?.isConnected) return;
@@ -188,6 +182,7 @@ function showTypingIndicator(phase = "") {
   bubble.innerHTML = '<span class="typing-dots" aria-hidden="true"><i></i><i></i><i></i></span>';
   content.append(bubble);
   typingIndicator.append(messageAvatar("lucien"), content);
+  typingIndicator.classList.toggle("typing-continuation", Boolean(document.querySelector("#liveReplyPreview")));
   messages.append(typingIndicator);
   schedulePinToLatest();
 }

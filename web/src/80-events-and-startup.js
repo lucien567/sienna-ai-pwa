@@ -61,26 +61,51 @@ function drawTurns() {
       }
     });
   }
-  const { bubbles } = chatDraft();
+  const bubbles = editingMessage?.groupBubbles || chatDraft().bubbles;
   bubbles.forEach((text, i) => {
     const line = row(text);
     line.classList.add("unsent");
-    action(line, "编辑", () => {
+    const bubble = line.firstElementChild;
+    bubble.tabIndex = 0;
+    bubble.setAttribute("role", "button");
+    bubble.setAttribute("aria-label", "编辑待发送消息，长按删除");
+    let timer, startX, startY, longPressed = false;
+    const stop = () => clearTimeout(timer);
+    const remove = () => {
+      stop();
+      longPressed = true;
+      if (window.confirm("删除这条待发送消息？")) { bubbles.splice(i, 1); drawTurns(); }
+    };
+    bubble.onpointerdown = event => {
+      longPressed = false;
+      startX = event.clientX; startY = event.clientY;
+      timer = setTimeout(remove, 500);
+    };
+    bubble.onpointermove = event => {
+      if (Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+    };
+    bubble.onpointerup = bubble.onpointercancel = bubble.onpointerleave = stop;
+    bubble.oncontextmenu = event => { event.preventDefault(); if (!longPressed) remove(); };
+    bubble.onclick = () => {
+      if (longPressed) return;
       const value = window.prompt("编辑待发送气泡", text)?.trim();
       if (value) bubbles[i] = value;
       drawTurns();
-    });
-    action(line, "删除", () => { bubbles.splice(i, 1); drawTurns(); });
+    };
+    bubble.onkeydown = event => {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); bubble.click(); }
+      if (event.key === "Delete") remove();
+    };
   });
   tray.scrollTop = tray.scrollHeight;
 }
 
 function stageBubble(event) {
-  if (editingMessage || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
+  if ((editingMessage && !editingMessage.groupBubbles) || composerComposing || event.isComposing || conversationId.startsWith("reading-")) return;
   if (event.cancelable !== false) event.preventDefault();
   const text = input.value.trim();
   if (!text) return;
-  chatDraft().bubbles.push(text);
+  (editingMessage?.groupBubbles || chatDraft().bubbles).push(text);
   input.value = "";
   resizeComposer();
   drawTurns();
@@ -110,7 +135,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const text = draft.trim();
   const id = conversationId;
   const state = chatDraft(id);
-  if (!text && !selectedFiles.length && (editingMessage || !state.bubbles.length)) return;
+  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length : state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {
@@ -121,7 +146,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     composerSubmitting = true;
     send.disabled = true;
     try {
-      await resendHistoricalMessage(editingMessage, text, draft);
+      await resendHistoricalMessage(editingMessage, text, draft, editingMessage.groupBubbles);
     } catch (error) {
       status.textContent = "编辑重发未开始";
       showMemoryToast(error.message, true, 2600);
@@ -148,6 +173,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   send.setAttribute("aria-busy", "true");
   input.value = "";
   resizeComposer();
+  showTypingIndicator();
   let phase = filesToSend.length ? "upload" : "send";
   try {
     await ensureSelectedProviderVision(filesToSend);
@@ -215,6 +241,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
       summaryUi.refreshProgress(true);
       state.retry = null;
     } else {
+      if (!typingIndicator?.dataset.replySource) hideTypingIndicator();
       state.retry = { signature, turnId };
       state.bubbles.unshift(...bubbles);
       if (bubbles.length) drawTurns();
@@ -497,6 +524,7 @@ messages.addEventListener("scroll", () => {
 scrollToLatestButton.addEventListener("click", () => scrollToLatest(true));
 cancelEdit.addEventListener("click", () => {
   clearEditMode();
+  drawTurns();
   input.value = "";
   resizeComposer();
   input.focus();
@@ -556,7 +584,7 @@ input.addEventListener("blur", () => {
 });
 input.addEventListener("input", event => {
   if (composerComposing || event.isComposing) return;
-  if (!literalNewline && !editingMessage && !conversationId.startsWith("reading-")
+  if (!literalNewline && (!editingMessage || editingMessage.groupBubbles) && !conversationId.startsWith("reading-")
       && ["insertParagraph", "insertLineBreak"].includes(event.inputType)
       && input.value[input.selectionStart - 1] === "\n") {
     input.setRangeText("", input.selectionStart - 1, input.selectionStart, "end");
