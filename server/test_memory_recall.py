@@ -311,7 +311,11 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
             int(item["source_id"]): json.loads(item["injected_text"])
             for item in projection.native_memory_items if item["selection_status"] == "selected"
         }
-        self.assertEqual(set(injected), {row["id"] for row in records})
+        self.assertEqual(set(injected), {row["id"] for row in records[:-1]})
+        explicit = await continuity.memory_recall.recall("new", "青铜拱门", [])
+        injected.update({int(item["source_id"]): json.loads(item["injected_text"])
+                         for item in explicit if item["selection_status"] == "selected"
+                         and int(item["source_id"]) == records[-1]["id"]})
         for row, (_, kind, mood, intensity, _) in zip(records, specifications):
             payload = injected[row["id"]]
             self.assertEqual(payload["memory_type"], kind)
@@ -325,7 +329,7 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(dream["fictional"])
         self.assertIn("不是实际发生的共同经历", dream["note"])
 
-    async def test_cooldown_softly_demotes_recent_memory_and_dream_without_excluding_either(self):
+    async def test_cooldown_excludes_dream_and_softly_demotes_ordinary_memory(self):
         for kind in ("memory", "dream"):
             with self.subTest(kind=kind):
                 metadata = {"memory_type": kind, "weight": .5, **(
@@ -340,8 +344,20 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
                 self.storage.record_memory_surfaces(102, [fresh["id"]])
                 result = await MemoryRecall(self.storage).recall("main", f"雨燕 {kind}", [])
                 ids = [int(item["source_id"]) for item in result if item["selection_status"] == "selected"]
-                self.assertIn(fresh["id"], ids)
-                self.assertLess(ids.index(older["id"]), ids.index(fresh["id"]))
+                if kind == "dream":
+                    self.assertNotIn(fresh["id"], ids)
+                    self.assertIn(older["id"], ids)
+                    self.assertLessEqual(self.storage.read_memory(fresh["id"])["weight"], .5)
+                    self.assertIn(fresh["id"], [row["id"] for row in self.continuity.search_memories("雨燕")])
+                    with self.storage._database() as db:
+                        db.execute("UPDATE long_term_memories SET last_surfaced_at=datetime('now','-6 hours','-1 minute') WHERE id=?", (fresh["id"],))
+                    result = await MemoryRecall(self.storage).recall("main", f"雨燕 {kind}", [])
+                    self.assertIn(fresh["id"], [int(item["source_id"]) for item in result if item["selection_status"] == "selected"])
+                    result = await MemoryRecall(self.storage).recall("main", "无关话题", [f"雨燕 {kind}"])
+                    self.assertNotIn(fresh["id"], [int(item["source_id"]) for item in result if item["selection_status"] == "selected"])
+                else:
+                    self.assertIn(fresh["id"], ids)
+                    self.assertLess(ids.index(older["id"]), ids.index(fresh["id"]))
 
     async def test_optional_reranker_sees_beyond_injection_limit_and_falls_back(self):
         records = [

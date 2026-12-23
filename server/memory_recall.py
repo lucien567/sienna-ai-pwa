@@ -592,8 +592,13 @@ class MemoryRecall:
             for row, content in zip(rows, corpus):
                 current_hits = {term for term in current_terms if term in content}
                 context_hits = {term for term in context_terms if term in content}
+                current_score = .95 * min(1, sum(weights[term] for term in current_hits) / min(4, len(current_terms) or 1))
+                if row.get("memory_type") == "dream":
+                    if current_score >= .85:
+                        matches[row["id"]] = (current_score, len(current_hits))
+                    continue
                 score = max(
-                    .95 * min(1, sum(weights[term] for term in current_hits) / min(4, len(current_terms) or 1)),
+                    current_score,
                     .80 * min(1, overlapping_term_weight(context_terms, context_hits, weights) / min(4, len(context_terms) or 1)),
                 )
                 if current_hits or context_hits:
@@ -625,6 +630,7 @@ class MemoryRecall:
                 request_vector, query_vector = vectors[0], vectors[query_count - 1]
                 stage = "memory_scoring"
                 scores = {}
+                dream_scores = {}
                 for row in rows:
                     if loop.time() >= search_deadline:
                         raise TimeoutError("memory scoring exceeded recall deadline")
@@ -642,6 +648,7 @@ class MemoryRecall:
                     use_parts = parts and (not whole or len(parts) == parts[0]["part_count"])
                     candidates = [(part, part["vector"]) for part in parts] if use_parts else [(None, whole)]
                     best = None
+                    dream_best = None
                     for part, vector in candidates:
                         try:
                             if part is not None:
@@ -657,6 +664,10 @@ class MemoryRecall:
                         current = max(0., min(1., current))
                         contextual = max(0., min(1., contextual))
                         similarity = max(current, .9 * contextual + .1 * current)
+                        if row.get("memory_type") == "dream" and request and (
+                            dream_best is None or current > dream_best[0]
+                        ):
+                            dream_best = current, part
                         if preview is not None and part is not None:
                             segment_scores.setdefault(row["id"], []).append({"part": part["part"] + 1,
                                 "start": part["start_offset"], "end": part["end_offset"], "similarity": similarity})
@@ -666,6 +677,10 @@ class MemoryRecall:
                         continue
                     similarity, part = best
                     scores[row["id"]] = similarity
+                    if row.get("memory_type") == "dream":
+                        dream_scores[row["id"]] = dream_best[0] if dream_best else 0
+                        if dream_best:
+                            similarity, part = dream_best
                     if part is not None:
                         text = segment_text(row["content"], part["start_offset"], part["end_offset"])
                         matched_segments[row["id"]] = {"part": part["part"] + 1, "total": part["part_count"],
@@ -684,6 +699,11 @@ class MemoryRecall:
                     memory_scoring_ms=round((monotonic() - calculation_started) * 1000))
                 preview_similarities.update(scores)
                 matches = {memory_id: score for memory_id, score in scores.items() if score >= threshold}
+                for memory_id, score in dream_scores.items():
+                    if score >= max(.85, threshold):
+                        matches[memory_id] = score
+                    else:
+                        matches.pop(memory_id, None)
                 if preview is not None:
                     for memory_id, part in matched_segments.items():
                         part["matched_parts"] = sorted((item for item in segment_scores[memory_id] if item["similarity"] >= threshold),
@@ -761,6 +781,12 @@ class MemoryRecall:
         history_evidence = {**(loaded_history or {}), **(related_history or {})}
         covered_summary = set(summary_ids)
         now = datetime.now(timezone.utc)
+        cooling_dreams = {row["id"] for row in rows if row.get("memory_type") == "dream"
+                          and (last := _date(row.get("last_surfaced_at"))) is not None
+                          and (now-last).total_seconds() < 6*3600}
+        for memory_id in cooling_dreams:
+            lexical.pop(memory_id, None)
+            semantic.pop(memory_id, None)
         adjustments = {
             row["id"]: _rank_adjustment(row, now, options["cooldown_seconds"]) *
             (.9 if partial_context_overlap(row, history_evidence, summary_text, covered_summary, corpus) else 1.)
