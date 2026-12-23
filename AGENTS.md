@@ -12,7 +12,7 @@ Historical design records, old branch trial notes, and dated implementation plan
 
 本节适用于所有开发任务，包括前端、后端、交互逻辑、记忆系统、模型接入、功能开发及问题修复。
 
-- 默认采用最小改动模式，只完成用户明确提出的需求，不主动扩大开发范围或重构。
+- 方案讨论阶段充分考虑实际需求和预期体验，不以最小改动限制设计。方案确认后采用满足目标的最小必要实现，不主动扩大开发范围或重构。
 - 根据任务的实际复杂度和风险选择必要的针对性测试，不默认执行全量测试、多轮验证或额外代码审计。
 - 普通 UI 修改只做必要的构建检查，不主动启动 Chromium 或浏览器自动化，优先由 Sienna 实机验收。
 - 其他功能及逻辑修改仅测试相关模块，已有可靠验证结果不重复检查。
@@ -26,6 +26,8 @@ Historical design records, old branch trial notes, and dated implementation plan
 
 涉及数据库、数据安全、隐私、权限及不可逆操作时，仍须保留必要的安全与兼容性检查。
 
+- 执行数据库结构迁移前必须备份数据库，并确认备份有效。测试使用临时数据库或隔离副本，不直接对正式数据库进行破坏性测试。
+
 合理控制开发时间、模型额度及工具调用次数。不追求过度工程化，不为了优化而优化。
 
 ## 第三方 API 接入与故障排查
@@ -33,7 +35,13 @@ Historical design records, old branch trial notes, and dated implementation plan
 - 接入新的第三方 API，尤其涉及图片、音频、视频等文件上传时，优先使用服务商文档中的标准请求示例（如 curl）建立实际成功基准，再实现或适配小家的请求链路。已有可靠成功基准不重复付费验证。
 - 遇到接口兼容性或上传失败时，先绕过小家执行器独立验证接口，再对比实际请求字段、请求头及传输行为；优先复用已验证可用的实现，不盲目更换 HTTP 客户端或反复付费试错。
 - 保持通用传输机制与服务商专属协议适配的边界，不将个别服务商的兼容性处理强加给其他渠道。保护密钥及私人文件，不自动重提结果未知的付费任务。
-- 经验（2026-12-20，PR #142）：幻灵修图使用 urllib 和 requests 均断连，同一原图通过文档对应的 curl 同步 multipart 请求成功，接入小家后实机验收成功。具体断连因素尚未单独确认，不据此认定其他 HTTP 客户端普遍不可用。
+- 区分已验证的成功请求与尚未确认的故障根因，不将个别接口的传输故障推断为某种 HTTP 客户端普遍不可用。历史案例见 `docs/third-party-api-retrospective.md`。
+
+## Project terminology
+
+- **Ponytail**：本仓库引用的最小改动原则，适用于方案确认后的实现阶段。
+- **Homecoming**：明确的回家、私人 Obsidian 笔记及共享记忆任务所使用的工作方式。
+- **NEST**：本项目部分共读书架 UI 和语音字幕代码的来源（nonchaiovo / Chai），参见 `docs/reading-v6-nest-attribution.md`、`docs/voice-messages-v1.md` 及相应许可证。
 
 ## Working agreements
 

@@ -539,6 +539,10 @@ def _reading_projection_messages(
             action = _reading_ai_action(text)
             if action and action.get("action") == "skip":
                 continue
+            if action and action.get("action") in {"annotate", "reply"}:
+                saved = reading_library.materialized_ai_action(conversation_id.removeprefix("reading-"), int(item["id"]))
+                if not saved:
+                    continue
             if action and action.get("action") in {"chat", "annotate", "reply"}:
                 label = "页边批注" if action["action"] == "annotate" else "批注回复" if action["action"] == "reply" else "主动分享"
                 text = f"【Lucien 的{label}】\n{str(action.get('text') or '')}"
@@ -549,11 +553,16 @@ def _reading_projection_messages(
             continue
         if item.get("sender_id") == "sienna" and _READING_SIENNA_MARKER in text:
             text = "【共读历史中的 Sienna 发言】\n" + text.split(_READING_SIENNA_MARKER, 1)[1]
+        elif item.get("sender_id") == "reading-note":
+            text = "【Sienna 的批注事件】\n" + text
         elif item.get("sender_id") == "co-reading":
-            progress = _READING_PROGRESS.search(str(item.get("turn_context") or text))
-            text = "【共读室先前自动评论触发，不是 Sienna 发言】"
-            if progress:
-                text += "\n" + reading_model_context(progress.group(0))
+            event_text = str(item.get("turn_context") or "").partition("【共读真实 Sienna 事件】")[2].strip()
+            linked = re.search(r"批注来源消息ID=(\d+)", str(item.get("turn_context") or ""))
+            if linked and any(row["id"] == int(linked[1]) for row in messages):
+                text = "【回应 Sienna 的上述批注事件】"
+            else:
+                text = ("【Sienna 的批注事件】\n" + event_text if event_text
+                        else "【共读室先前自动评论触发，不是 Sienna 发言】")
         else:
             text = _READING_EXCERPT.sub("", text).strip()
         projected.append({**item, "text": text})
@@ -1004,7 +1013,7 @@ async def _publish_autonomous_message(row):
     publication = event_hub.publish_message(conversation_id, message)
     if mobile_notifications:
         source = "reading_reply" if conversation_id.startswith("reading-") else "chat"
-        await mobile_notifications.notify(source, conversation_id, str(message["text"]))
+        await mobile_notifications.notify(source, conversation_id, str(message["text"]), int(row["id"]))
     elif not conversation_id.startswith("reading-") and not publication["active_subscribers"]:
         await local_executor.notify_reply(int(row["id"]))
 
@@ -1039,6 +1048,20 @@ async def stream_events(conversation_id: str = Query(min_length=1, max_length=10
             "X-Accel-Buffering": "no",
         },
     )
+
+
+class SpaceTransition(BaseModel):
+    source: str = Field(min_length=1, max_length=100)
+    target: str = Field(min_length=1, max_length=100)
+    invitation_message_id: int | None = Field(default=None, gt=0)
+
+
+@app.post("/relay/app/space-transition", status_code=204)
+async def record_space_transition(body: SpaceTransition):
+    try:
+        storage.record_space_transition(body.source, body.target, body.invitation_message_id)
+    except (LookupError, ValueError) as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
 
 
 @app.post("/relay/app/send", status_code=202)
@@ -2420,6 +2443,7 @@ class MobileNotificationPresence(BaseModel):
     client: str = Field(min_length=1, max_length=64)
     conversation: str = Field(max_length=100)
     sequence: int = Field(default=0, ge=0)
+    bubble_style: Literal["paragraph", "whole", "plain"] | None = None
 
 
 @app.get("/relay/app/local-notifications")
@@ -2458,7 +2482,7 @@ async def test_local_notifications():
 @app.post("/relay/app/local-notifications/presence", status_code=204)
 async def update_local_notification_presence(body: MobileNotificationPresence):
     if mobile_notifications and not mobile_notifications.preview:
-        mobile_notifications.mark_presence(body.client, body.conversation, body.sequence)
+        mobile_notifications.mark_presence(body.client, body.conversation, body.sequence, body.bubble_style)
     return Response(status_code=204)
 
 
@@ -2878,22 +2902,18 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
     if body.annotation_id and selected_note is None:
         raise HTTPException(status_code=404, detail="批注不存在或尚未读到")
     focused_replies = (selected_note.get("replies") or [])[-10:] if selected_note else []
-    latest_sienna_reply = next(
-        (
-            str(reply["text"]).strip()
-            for reply in reversed(focused_replies)
-            if reply.get("author") == "sienna" and str(reply.get("text") or "").strip()
-        ),
-        "",
-    )
-    sienna_event_text = (
-        latest_sienna_reply
-        or (
-            str(selected_note.get("note") or "").strip()
-            if selected_note and selected_note.get("author") == "sienna"
-            else ""
-        )
-    )
+    sienna_replies = [reply for reply in focused_replies if reply.get("author") == "sienna" and str(reply.get("text") or "").strip()]
+    event_source = None
+    if body.annotation_event_id.startswith("reply:"):
+        reply_id = body.annotation_event_id.removeprefix("reply:")
+        event_source = next((reply for reply in sienna_replies if reply["id"] == reply_id), None)
+    elif body.annotation_event_id.startswith("annotation:"):
+        if selected_note and selected_note.get("author") == "sienna" and body.annotation_event_id == f"annotation:{selected_note['id']}:{selected_note['updated_at']}":
+            event_source = selected_note
+    else:
+        event_source = sienna_replies[-1] if sienna_replies else (selected_note if selected_note and selected_note.get("author") == "sienna" else None)
+    sienna_event_text = str((event_source or {}).get("text") or (event_source or {}).get("note") or "").strip()
+    event_source_id = (event_source or {}).get("source_message_id")
     if body.annotation_id and not sienna_event_text and not background_state(storage)["enabled"]:
         return {"started": False, "reason": "background_disabled"}
     if body.annotation_id:
@@ -2965,7 +2985,8 @@ async def reading_auto_comment(book_id: str, body: ReadingTalk):
         + "\n【最近真实对话】\n" + "\n".join(dialogue[-7:])
         + "\n【Sienna 近期批注】\n" + notes_context + focus
         + (
-            "\n【共读真实 Sienna 事件】\n" + sienna_event_text
+            (f"\n批注来源消息ID={event_source_id}" if event_source_id else "")
+            + "\n【共读真实 Sienna 事件】\n" + sienna_event_text
             if sienna_event_text else ""
         )
     )

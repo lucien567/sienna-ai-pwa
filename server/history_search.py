@@ -39,7 +39,7 @@ def reading_action(text):
 
 def visible_text(row):
     if row.get("sender_id") == "co-reading":
-        return ""
+        return str(row.get("turn_context") or "").partition("【共读真实 Sienna 事件】")[2].strip()
     text = dialogue_text(row).strip()
     if str(row.get("conversation_id") or "").startswith("reading-"):
         if row.get("role") == "user":
@@ -188,13 +188,11 @@ def segments(replies):
     for reply in replies:
         source = reply["source_message"]
         reading = reply["conversation_id"].startswith("reading-")
-        if reading and exchange_position(reply) is None:
-            continue
         text = visible_text(reply)
         action = reading_action(reply["text"]) if reading else None
         if not text or text == "[SKIP]" or (action and action["action"] in {"annotate", "reply"}):
             continue
-        request = visible_text(source) if source["sender_id"] == "sienna" else ""
+        request = visible_text(source) if source["sender_id"] in {"sienna", "co-reading"} else ""
         turn = "\n".join(filter(None, (request[-700:], text[-900:])))
         if group and (len(group) == 4 or size + len(turn) > 3200):
             yield segment(group)

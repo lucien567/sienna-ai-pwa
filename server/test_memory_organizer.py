@@ -28,6 +28,32 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         self.continuity.record_interaction(conversation_id, user["id"], reply["id"])
         return user, reply
 
+    async def test_standalone_annotation_waits_for_existing_batch_and_is_consumed_once(self):
+        from server.reading import ReadingLibrary
+        reading = ReadingLibrary(self.storage.path)
+        self.storage.initialize()
+        book = reading.add("book.txt", b"reading")
+        self.continuity.reading = reading
+        reading.update_position(book["id"], 7)
+        note = reading.save_annotation(book["id"], 0, 4, "read", "一条没有自动回复的真实批注")
+        calls = []
+
+        async def generate(prompt, *_):
+            calls.append(prompt)
+            return '{"actions": []}'
+
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.assertFalse(await organizer.run_next())
+        self.exchange()
+        self.storage.queue_manual_memory_organizer_run("main")
+        self.assertTrue(await organizer.run_next())
+        self.assertIn(note["note"], calls[0])
+        self.assertEqual(self.storage.pending_reading_note_evidence(), [])
+        self.exchange("新的真实交流")
+        self.storage.queue_manual_memory_organizer_run("main")
+        self.assertTrue(await organizer.run_next())
+        self.assertNotIn(note["note"], calls[1])
+
     def test_saved_default_rules_upgrade_without_overwriting_custom_rules(self):
         self.storage.save_memory_organizer_settings({"rules": _PREVIOUS_DEFAULT_ORGANIZER_RULES, "enabled": True})
         settings = organizer_settings(self.storage)

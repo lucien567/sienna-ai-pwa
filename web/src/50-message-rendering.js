@@ -434,6 +434,10 @@ function presentationCard(action) {
     open.type = "button";
     open.textContent = "进入共读";
     open.addEventListener("click", () => {
+      pendingReadingInvitation = Number.isInteger(action.invitationMessageId) ? {
+        id: action.invitationMessageId, source: action.invitationConversation || conversationId,
+        target: "reading-" + action.book_id,
+      } : null;
       readingRoom.openFrom({ bookId: action.book_id, position: action.position, returnView: "chat" });
       go("reading");
     });
@@ -501,6 +505,25 @@ function appendCollectionSource(bubble,message,attachment){
     await openChatSource({source_id:origin.message_id,conversation_id:origin.conversation_id});
   },"plain-button"));
   bubble.append(card);
+}
+
+function collectionFeedbackCard(item) {
+  const card = collectionButton("", () => collectionGo(item.album_id, item.id), "collection-feedback-card");
+  const thumbnail = collectionNode("span", "", "collection-feedback-thumb");
+  const badge = collectionNode("span", "", "collection-feedback-badge");
+  badge.setAttribute("aria-hidden", "true");
+  badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 11V4.5Q4 3 5.3 3.8L10 7h4l4.7-3.2Q20 3 20 4.5V11q2 2 2 5c0 4-4.5 6-10 6S2 20 2 16q0-3 2-5Z"/></svg>';
+  thumbnail.append(collectionImage(item.id, item.name), badge);
+  const copy = collectionNode("span", "", "collection-feedback-copy");
+  const album = collectionNode("strong", item.album_id === 1 ? "未归类" : "收藏相册");
+  copy.append(collectionNode("small", "LUCIEN 收藏了"), album,
+    collectionNode("span", item.thought || "", "collection-feedback-thought"));
+  collectionRequest("albums").then(albums => {
+    const found = albums.find(value => value.id === item.album_id);
+    if (found) album.textContent = found.name;
+  }).catch(() => {});
+  card.append(thumbnail, copy);
+  return card;
 }
 
 function appendCollectionButton(bubble,message,attachment){
@@ -699,7 +722,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   const content = previewContent || document.createElement("div");
   content.className = "message-content";
   const presentation = (message.meta?.presentation?.actions || [])
-    .map(presentationCard).filter(Boolean);
+    .map(action => presentationCard({...action, invitationMessageId: message.id, invitationConversation: message.meta?.conversation_id})).filter(Boolean);
+  if (message.from === "ai") {
+    for (const receipt of message.meta?.presentation?.collection_actions || []) {
+      if (receipt.operation === "collection.add" && receipt.status === "succeeded" && receipt.result?.id) {
+        presentation.push(collectionFeedbackCard(receipt.result));
+      }
+    }
+  }
   const extraText = message.meta?.presentation?.voice?.text;
   reconcileMessagePlayers(message.id, message.text, extraText);
   const extraBubble = extraText ? document.createElement("div") : null;

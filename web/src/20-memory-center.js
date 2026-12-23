@@ -2200,6 +2200,8 @@ const mind = createMindUI({
   api: API, headers: auth, formatTime: formatMemoryTime,
   openLibrary: openLibraryMemory, reloadLibrary: () => loadMemoryLibrary(),
   refreshModelPickerSettings, renderTextModelSelect, textModelSelection,
+  showDialog: (dialog, source) => showSurfaceDialog(dialog, source),
+  closeDialog: dialog => closeSurfaceDialog(dialog),
 });
 document.querySelector("#mindSearch")?.addEventListener("submit",e=>{e.preventDefault();showMemoryPage("library",{query:e.currentTarget.elements.query.value.trim()});});
 

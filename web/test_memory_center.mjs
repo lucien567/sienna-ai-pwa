@@ -1212,3 +1212,52 @@ test("relative threshold uses the existing settings form and segment progress st
   assert.equal(nodes.get("#historyIndexCounts").textContent, "已索引 3 / 3 段");
   assert.equal(nodes.get("#retryMemoryIndex").disabled, false);
 });
+
+test("notes V2 uses real note bodies, calendar dates, reader progress and persistent bookmark IDs", () => {
+  class Element {
+    constructor(tag) {
+      this.tag=tag;this.children=[];this.handlers={};this.dataset={};this.attributes={};this.isConnected=true;
+      this.scrollTop=0;this.scrollLeft=0;this.scrollHeight=1000;this.clientHeight=500;this.clientWidth=300;
+      this.offsetLeft=0;this.offsetWidth=250;this.classList={toggle() {}};
+    }
+    setAttribute(key,value){this.attributes[key]=value;}
+    append(...children){this.children.push(...children);}
+    replaceChildren(...children){this.children=children;}
+    addEventListener(name,fn){this.handlers[name]=fn;}
+    querySelector(selector){return selector==='[aria-pressed="true"]'?this.children.find(child=>child.attributes["aria-pressed"]==="true"):null;}
+    scrollTo({left}){this.scrollLeft=left;}
+    find(cls){if(this.className?.split(" ").includes(cls))return this;for(const child of this.children){const found=child.find(cls);if(found)return found;}}
+  }
+  const storage=new Map();
+  const context=vm.createContext({document:{createElement:tag=>new Element(tag)},
+    localStorage:{getItem:key=>storage.get(key)||null,setItem:(key,value)=>storage.set(key,value)},
+    requestAnimationFrame:callback=>{callback();return 1;},
+  });
+  vm.runInContext(mindSource.replace("export function","function")+"\nthis.makeReader=createNotesReader;",context);
+  const create=()=>context.makeReader({showDialog:dialog=>{dialog.open=true;},closeDialog:dialog=>{dialog.open=false;dialog.handlers.close();}});
+  const rows=[{id:3,body:"完整原文\n第二段 <b>字面文字</b>",created_at:new Date(2026,11,21,15).toISOString()},
+    {id:2,body:"同一天的另一篇",created_at:new Date(2026,11,21,3).toISOString()},
+    {id:1,body:"上个月的随记",created_at:new Date(2026,10,1,9).toISOString()}];
+  const reader=create();reader.update(rows);
+  const deck=reader.root.find("notes-deck"),dialog=reader.root.find("notes-sheet");
+  assert.equal(deck.children.length,2);
+  deck.children[0].find("notes-paper-open").handlers.click();
+  assert.equal(dialog.find("notes-full-text").textContent,rows[0].body);
+  assert.equal(dialog.find("notes-reader-tools").children[0].disabled,true);
+  dialog.scrollTop=250;dialog.handlers.scroll();
+  assert.equal(dialog.find("notes-reading-progress").value,50);
+  dialog.find("notes-reader-tools").children[2].handlers.click();
+  assert.equal(dialog.find("notes-full-text").textContent,rows[1].body);
+  dialog.find("notes-reader-tools").children[1].handlers.click();
+  assert.deepEqual(JSON.parse([...storage.values()][0]),["2"]);
+  dialog.find("notes-close").handlers.click();
+  reader.root.find("notes-month").handlers.click();
+  dialog.find("notes-calendar-nav").children[0].handlers.click();
+  const date=dialog.find("notes-calendar").children.find(day=>day.attributes["aria-label"]==="2026年11月1日");
+  assert.equal(date.disabled,false);date.handlers.click();
+  assert.equal(deck.children[0].find("notes-preview").textContent,rows[2].body);
+  const restored=create();restored.update(rows);
+  restored.root.find("notes-tools").children[1].handlers.click();
+  assert.equal(restored.root.find("notes-deck").children.length,1);
+  assert.equal(restored.root.find("notes-preview").textContent,rows[1].body);
+});
