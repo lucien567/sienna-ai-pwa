@@ -280,7 +280,7 @@ function showView({ animateMemoryTabs = false } = {}) {
   }else update();
 }
 function renderActiveView(active,entry=null,animateMemoryTabs=false) {
-  if (active === "chat") summaryUi.refreshProgress(conversationBound);
+  if (active === "chat") {summaryUi.refreshProgress(conversationBound);refreshChatCollectionButtons();}
   if(active!=="memory"&&!views.memory.classList.contains("hidden"))rememberMemoryScroll();
   reportNotificationPresence();
   for (const [name, view] of Object.entries(views)) view.classList.toggle("hidden", name !== active);

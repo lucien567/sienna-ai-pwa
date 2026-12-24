@@ -4,7 +4,7 @@ function imageThumbnailUrl(url) {
     ? url + "/thumbnail" : url;
 }
 
-function openImageViewer(url, alt, allUrls = [url], startIndex = 0) {
+function openImageViewer(url, alt, allUrls = [url], startIndex = 0, collectionItems = null) {
   const overlay = document.createElement("div");
   overlay.className = "image-viewer";
   overlay.setAttribute("role", "dialog");
@@ -25,11 +25,27 @@ function openImageViewer(url, alt, allUrls = [url], startIndex = 0) {
   const count = document.createElement("span");
   count.className = "image-viewer-count";
   let index = startIndex;
+  let caption, note, noteText, edit;
+  if(collectionItems){
+    overlay.classList.add("collection-photo-viewer");
+    caption=collectionNode("h2","","collection-viewer-title");
+    note=collectionNode("details","","collection-viewer-note");
+    noteText=collectionNode("p");
+    note.append(collectionNode("summary","照片背后的话"),noteText);
+    edit=collectionButton("收藏详情",()=>{const item=collectionItems[index];dismiss();collectionGo(item.album_id,item.id,"image");},"collection-viewer-edit");
+  }
   function show() {
     image.src = allUrls[index];
     save.href = allUrls[index];
     count.textContent = allUrls.length > 1 ? `${index + 1} / ${allUrls.length}` : "";
     image.classList.remove("zoomed");
+    if(collectionItems){
+      const item=collectionItems[index];
+      image.alt=item.name;
+      caption.textContent=item.name;
+      noteText.textContent=item.thought||"还没有写下感想。";
+      note.open=false;
+    }
   }
   const previous = document.createElement("button");
   const next = document.createElement("button");
@@ -43,14 +59,15 @@ function openImageViewer(url, alt, allUrls = [url], startIndex = 0) {
   previous.onclick = () => { index = (index + allUrls.length - 1) % allUrls.length; show(); };
   next.onclick = () => { index = (index + 1) % allUrls.length; show(); };
   image.addEventListener("dblclick", () => image.classList.toggle("zoomed"));
-  let touchX = null;
-  image.addEventListener("touchstart", e => { if (e.touches.length === 1) touchX = e.touches[0].clientX; }, {passive:true});
+  let touchX = null, touchY = null;
+  image.addEventListener("touchstart", e => { if (e.touches.length === 1) {touchX = e.touches[0].clientX;touchY=e.touches[0].clientY;} else touchX=null; }, {passive:true});
   image.addEventListener("touchend", e => {
     if (touchX === null || allUrls.length < 2 || image.classList.contains("zoomed")) return;
     const delta = e.changedTouches[0].clientX - touchX;
     touchX = null;
-    if (Math.abs(delta) > 55) (delta > 0 ? previous : next).click();
+    if (Math.abs(delta) > 55 && Math.abs(delta)>Math.abs(e.changedTouches[0].clientY-touchY)) (delta > 0 ? previous : next).click();
   }, {passive:true});
+  image.addEventListener("touchcancel",()=>{touchX=null;},{passive:true});
   function dismiss() { document.removeEventListener("keydown", keys); overlay.remove(); }
   function keys(e) {
     if (e.key === "Escape") dismiss();
@@ -60,6 +77,7 @@ function openImageViewer(url, alt, allUrls = [url], startIndex = 0) {
   close.onclick = dismiss;
   overlay.addEventListener("click", e => { if (e.target === overlay) dismiss(); });
   overlay.append(close, image, previous, next, count, save);
+  if(collectionItems)overlay.append(caption,note,edit);
   document.body.append(overlay);
   document.addEventListener("keydown", keys);
   show();
@@ -133,7 +151,8 @@ function openVisualWorkSheet(segment, title, source) {
   head.append(heading, close);
   const body = document.createElement("div");
   body.className = "visual-work-sheet-body";
-  body.append(createVisualWorkFrame(segment));
+  if(segment.kind==="svg") renderVisualWork(body,segment);
+  else body.append(createVisualWorkFrame(segment));
   dialog.append(handleZone, head, body);
   dialog.addEventListener("click", event => {
     if (event.target === dialog) closeSurfaceDialog(dialog);
@@ -538,12 +557,12 @@ function appendCollectionSource(bubble,message,attachment){
 }
 
 function collectionFeedbackCard(item) {
-  const card = collectionButton("", () => collectionGo(item.album_id, item.id), "collection-feedback-card");
+  const card = collectionButton("", () => collectionGo(item.album_id, item.id, item.kind==="image"||!item.kind?"image":"work"), "collection-feedback-card");
   const thumbnail = collectionNode("span", "", "collection-feedback-thumb");
   const badge = collectionNode("span", "", "collection-feedback-badge");
   badge.setAttribute("aria-hidden", "true");
-  badge.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 11V4.5Q4 3 5.3 3.8L10 7h4l4.7-3.2Q20 3 20 4.5V11q2 2 2 5c0 4-4.5 6-10 6S2 20 2 16q0-3 2-5Z"/></svg>';
-  thumbnail.append(collectionImage(item.id, item.name), badge);
+  badge.innerHTML = collectionCat;
+  thumbnail.append(item.kind&&item.kind!=="image"?collectionWorkCover(item):collectionImage(item.id, item.name), badge);
   const copy = collectionNode("span", "", "collection-feedback-copy");
   const album = collectionNode("strong", item.album_id === 1 ? "未归类" : "收藏相册");
   copy.append(collectionNode("small", "LUCIEN 收藏了"), album,
@@ -556,10 +575,46 @@ function collectionFeedbackCard(item) {
   return card;
 }
 
-function appendCollectionButton(bubble,message,attachment){
+const collectionCat = '<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 11V4.5Q4 3 5.3 3.8L10 7h4l4.7-3.2Q20 3 20 4.5V11q2 2 2 5c0 4-4.5 6-10 6S2 20 2 16q0-3 2-5Z"/></svg>';
+
+function appendCollectionButton(bubble,message,attachment,workIndex=0,statusPromise){
   if(!Number.isInteger(message.id))return;
-  const index=(message.meta?.attachments||[]).indexOf(attachment)+1;
-  if(index>0)bubble.append(collectionButton("收藏",()=>collectChatImage(message.id,index),"plain-button chat-collect-button"));
+  const index=workIndex||(message.meta?.attachments||[]).indexOf(attachment)+1;
+  if(index<=0)return;
+  let saved=null;
+  function update(){
+    button.classList.toggle("saved",Boolean(saved));
+    button.setAttribute("aria-pressed",String(Boolean(saved)));
+    button.setAttribute("aria-label",saved?"取消收藏":"收藏");
+    button.title=saved?"取消收藏":"收藏";
+  }
+  const button=collectionButton("",async()=>{
+    if(saved){
+      if(!window.confirm("取消收藏？"))return;
+      await collectionRequest("remove",{id:saved});
+      saved=null;
+      showMemoryToast("已取消收藏");
+    }else{
+      const key=workIndex?"work_reference":"reference";
+      const item=await collectionRequest("add",{[key]:message.id+":"+index});
+      saved=item.id;
+      showMemoryToast("已收藏到未归类");
+    }
+    update();
+  },"plain-button chat-collect-button");
+  button.innerHTML=collectionCat;
+  button.dataset.cp="fade";
+  button.dataset.collectionMessage=message.id;
+  button.dataset.collectionIndex=index;
+  button.dataset.collectionKind=workIndex?"work":"image";
+  button.refreshCollectionState=items=>{saved=items.find(item=>item.index===index&&item.kind===button.dataset.collectionKind)?.id||null;update();};
+  update();
+  button.disabled=true;
+  statusPromise.then(items=>{
+    button.refreshCollectionState(items);
+  }).catch(()=>{}).finally(()=>button.disabled=false);
+  bubble.classList.add("chat-collectable");
+  bubble.append(button);
 }
 
 function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
@@ -594,13 +649,15 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     ? [{ type: "paragraph", text: message.text || "" }]
     : visualSegments(message.text, chatBubbleStyle);
   const displayedImages = new Set();
+  let collectionStatus;
+  const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
   const jobs = message.meta?.presentation?.visual_jobs || [];
   const bubbles = segments.filter(segment => segment.text?.trim() || !(message.meta?.attachments?.length)).map((segment, index) => {
     const bubble = previewBubbles[index] || document.createElement("div");
     bubble.className = `message ${isBridge ? "bridge" : (isHuman ? "human" : "ai")}`;
     if (segment.type !== "paragraph") bubble.classList.add(`message-${segment.type}-segment`);
     delete bubble.dataset.segmentType;
-    if (segment.type === "visual-work" && !isHuman && !isBridge) {
+    if (segment.type === "visual-work" && !isBridge) {
       bubble.replaceChildren();
       try {
         if (segment.kind === "html-work") {
@@ -610,6 +667,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
           bubble.className = "chat-visual-work";
           renderVisualWork(bubble, segment);
         }
+        appendCollectionButton(bubble,message,null,segments.filter(s=>s.type==="visual-work").indexOf(segment)+1,getCollectionStatus());
       } catch (error) {
         bubble.className = "chat-visual-work";
         bubble.textContent = error.message;
@@ -621,6 +679,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         bubble.className="chat-visual-image chat-collection-image";
         appendAttachment(bubble,attachment,attachment.url);
         appendCollectionSource(bubble,message,attachment);
+        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
         displayedImages.add(attachment.url);
       }else bubble.textContent="收藏图片暂不可用";
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
@@ -629,7 +688,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
         appendAttachment(bubble, attachment, attachment.url);
-        appendCollectionButton(bubble,message,attachment);
+        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
         displayedImages.add(attachment.url);
       } else {
         bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
@@ -648,7 +707,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
     appendAttachment(bubble, item, item.url);
     if(item.source==="collection")appendCollectionSource(bubble,message,item);
-    else appendCollectionButton(bubble,message,item);
+    appendCollectionButton(bubble,message,item,0,getCollectionStatus());
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
@@ -764,6 +823,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     for (const receipt of message.meta?.presentation?.collection_actions || []) {
       if (receipt.operation === "collection.add" && receipt.status === "succeeded" && receipt.result?.id) {
         presentation.push(collectionFeedbackCard(receipt.result));
+        refreshChatCollectionButtons(receipt.result.source?.message_id);
       }
     }
   }

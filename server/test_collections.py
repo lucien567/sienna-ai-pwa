@@ -70,6 +70,44 @@ class CollectionTests(unittest.IsolatedAsyncioTestCase):
         manage(self.storage,"remove",{"id":item["id"]})
         self.assertEqual(manage(self.storage,"list",{})["items"],[])
 
+    async def test_work_package_survives_chat_and_archive(self):
+        import base64
+        from server.collections import status
+        html = '<title>Letter</title><img src="' + self.image["url"] + '"><button onclick="this.textContent=42">Open</button>\n'
+        svg = '<svg xmlns="http://www.w3.org/2000/svg"><title>Sketch</title></svg>\n'
+        message = self.storage.save_message("main","sienna","codex","user",
+            "```html-work\n"+html+"```\n\n```svg\n"+svg+"```",[self.image])
+        self.source = message
+        first = await self.tool("add",work_reference=f"{message['id']}:1",thought="珍藏")
+        second = await self.tool("add",work_reference=f"{message['id']}:2")
+        self.assertEqual(first["kind"],"html-work")
+        self.assertEqual(second["kind"],"svg")
+        self.assertEqual(len(status(self.storage,message["id"])),2)
+        cover = "data:image/png;base64,"+base64.b64encode(self.data).decode()
+        await self.tool("update",id=first["id"],name="保存的信",cover=cover)
+        self.assertEqual((await self.tool("add",work_reference=f"{message['id']}:1"))["id"],first["id"])
+        self.visual.attachments.delete_urls([self.image["url"]])
+        with self.storage._database() as db:
+            db.execute("DELETE FROM messages WHERE id=?",(message["id"],))
+        detail = manage(self.storage,"detail",{"id":first["id"]})
+        self.assertFalse(detail["source_available"])
+        self.assertEqual(detail["work"]["source"],html)
+        self.assertEqual(detail["work"]["resources"][self.image["url"]],cover)
+        self.assertEqual(detail["work"]["cover"],cover)
+        self.assertEqual(detail["name"],"保存的信")
+        self.assertEqual(manage(self.storage,"list",{"kind":"image"})["items"],[])
+        with self.assertRaises(ValueError):
+            image_bytes(self.storage,first["id"])
+        archive=io.BytesIO()
+        export_zip(self.storage,archive)
+        restored=ChatStorage(self.root/"works.db")
+        self.assertEqual(import_zip(restored,archive.getvalue())["added"],2)
+        self.assertEqual(import_zip(restored,archive.getvalue())["added"],0)
+        for item in manage(restored,"list",{"kind":"work"})["items"]:
+            restored_detail=manage(restored,"detail",{"id":item["id"]})
+            expected=html if item["kind"]=="html-work" else svg
+            self.assertEqual(restored_detail["work"]["source"],expected)
+
     async def test_chat_share_survives_source_and_collection_deletion(self):
         from server.replies import ReplyCoordinator
         from server.test_replies import FakeExecutor

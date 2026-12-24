@@ -234,7 +234,8 @@ export function createVisualWorkFrame(segment) {
       report();
     });
   <\/script>`;
-  const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + source;
+  const resolvedSource = Object.entries(segment.resources || {}).reduce((code,[url,data]) => code.split(url).join(data),source);
+  const content = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="' + policy + '"><style>html,body{margin:0;max-width:100%;overflow-wrap:anywhere}body{display:flow-root}*{box-sizing:border-box}body>*,img,svg,canvas,video{max-width:100%}</style>' + bootstrap + resolvedSource;
   const url = URL.createObjectURL(new Blob([content], {type:"text/html"}));
   iframe.addEventListener("load", () => URL.revokeObjectURL(url), {once:true});
   iframe.src = url;

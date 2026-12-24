@@ -1,8 +1,9 @@
-"""Lucien's image collection. Original bytes live in the main SQLite backup."""
+"""Lucien's collection. Original images and work packages live in SQLite."""
 import base64
 import hashlib
 import io
 import json
+import re
 import zipfile
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -12,6 +13,7 @@ from PIL import Image
 MAX_ARCHIVE = 256 * 1024 * 1024
 MAX_IMAGE = 50 * 1024 * 1024
 MIMES = {"PNG": "image/png", "JPEG": "image/jpeg", "GIF": "image/gif", "WEBP": "image/webp"}
+WORK_MIMES = {"svg": "application/x-home-svg", "html-work": "application/x-home-html"}
 FIELDS = "id,uuid,album_id,name,mime,created_at,tags,thought,source,sha256"
 
 
@@ -61,9 +63,13 @@ def inspect_image(data):
 
 def source_available(db, source):
     if type(source.get("message_id")) is int and 0 < source["message_id"] <= 2**63-1:
-        row = db.execute("SELECT conversation_id,created_at,attachments FROM messages WHERE id=?", (source["message_id"],)).fetchone()
+        row = db.execute("SELECT conversation_id,created_at,attachments,text FROM messages WHERE id=?", (source["message_id"],)).fetchone()
         if row and row["conversation_id"] == source.get("conversation_id") and row["created_at"] == source.get("message_created_at"):
             index = source.get("index", 0)
+            if "work_kind" in source:
+                from server.visual_works import works
+                entries = works(row["text"])
+                return type(index) is int and 1 <= index <= len(entries) and entries[index-1][0] == source["work_kind"] and hashlib.sha256(entries[index-1][1].encode()).hexdigest() == source.get("work_hash")
             attachments = json.loads(row["attachments"])
             return type(index) is int and 1 <= index <= len(attachments) and attachments[index-1].get("url") == source.get("url")
     return False
@@ -85,6 +91,7 @@ def view(db, row):
                         origin.update(message_id=message["id"],message_created_at=message["created_at"],index=index)
                         break
     result["source_available"] = source_available(db, origin)
+    result["kind"] = next((kind for kind,mime in WORK_MIMES.items() if mime == result["mime"]), "image")
     result["url"] = f"/relay/app/collections/image/{row['id']}"
     return result
 
@@ -138,24 +145,115 @@ def read_reference(storage, visual, source, values):
     return item["name"], inspect_image(data), data, origin
 
 
+def work_package(data, mime):
+    if not data or len(data) > MAX_IMAGE:
+        raise ValueError("作品大小无效")
+    package = json.loads(data)
+    if not isinstance(package, dict) or package.get("kind") not in WORK_MIMES or WORK_MIMES[package["kind"]] != mime:
+        raise ValueError("作品格式无效")
+    code = package.get("source")
+    if not isinstance(code, str) or not code.strip() or len(code) > 200000:
+        raise ValueError("作品源码大小无效")
+    resources = package.get("resources", {})
+    if not isinstance(resources, dict):
+        raise ValueError("作品资源无效")
+    for url, resource in resources.items():
+        if not re.fullmatch(r"/relay/uploads/[a-f0-9-]+\.(?:png|jpe?g|gif|webp)", url, re.I) or url not in code:
+            raise ValueError("作品资源路径无效")
+        if not isinstance(resource, str) or not resource.startswith("data:image/"):
+            raise ValueError("作品资源无效")
+        header, encoded = resource.split(",", 1)
+        actual = inspect_image(base64.b64decode(encoded, validate=True))
+        if header != f"data:{actual};base64":
+            raise ValueError("作品资源格式无效")
+    if package.get("cover"):
+        inspect_cover(package["cover"])
+    return package
+
+
+def inspect_cover(cover):
+    if not isinstance(cover,str) or len(cover)>MAX_IMAGE:
+        raise ValueError("封面大小无效")
+    header, encoded = cover.split(",",1)
+    data = base64.b64decode(encoded,validate=True)
+    mime = inspect_image(data)
+    if header != f"data:{mime};base64":
+        raise ValueError("封面格式无效")
+    return data,mime
+
+
+def read_work_reference(storage, visual, source, reference):
+    from server.visual_works import works
+    mid, index = map(int, reference.split(":"))
+    message = storage.message_by_id(mid)
+    if (not message or not source or message["conversation_id"] != source["conversation_id"]
+            or mid > source.get("max_message_id", source.get("id", 0))
+            or (source.get("hook_decision_id") and message["role"]=="assistant" and message["reply_status"]!="succeeded")):
+        raise ValueError("作品引用不可用")
+    entries = works(message["text"])
+    if not 1 <= index <= len(entries):
+        raise ValueError("作品不存在")
+    kind, code = entries[index-1]
+    resources = {}
+    if kind == "html-work" and visual:
+        from pathlib import Path
+        for item in json.loads(message["attachments"]):
+            url = item.get("url", "")
+            if item.get("kind") == "image" and url and url in code:
+                resolved = visual.attachments.resolve([item])[0]
+                raw = Path(resolved["path"]).read_bytes()
+                resources[url] = f"data:{inspect_image(raw)};base64," + base64.b64encode(raw).decode()
+    mime = WORK_MIMES[kind]
+    data = json.dumps({"kind":kind,"source":code,"resources":resources},ensure_ascii=False).encode()
+    work_package(data, mime)
+    title = re.search(r"<title[^>]*>([^<>]{1,120})</title>", code, re.I)
+    origin = {"message_id":mid,"index":index,"message_created_at":message["created_at"],
+              "conversation_id":message["conversation_id"],"work_kind":kind,
+              "work_hash":hashlib.sha256(code.encode()).hexdigest()}
+    return title[1].strip() if title and title[1].strip() else ("SVG 作品" if kind=="svg" else "互动作品"), mime, data, origin
+
+
+def status(storage, message_id):
+    storage.initialize()
+    with storage._database() as db:
+        rows = db.execute("SELECT "+FIELDS+" FROM collection_images WHERE json_extract(source,'$.message_id')=? OR (json_extract(source,'$.job_id') IS NOT NULL AND json_extract(source,'$.message_id') IS NULL)", (message_id,))
+        result = []
+        for row in rows:
+            item = view(db,row)
+            origin = item["source"]
+            if item["source_available"] and origin.get("message_id")==message_id:
+                result.append({"id":row["id"],"index":origin["index"],"kind":"work" if origin.get("work_kind") else "image"})
+        return result
+
+
 def manage(storage, operation, values, source=None, visual=None):
     storage.initialize()
-    prepared = read_reference(storage, visual, source, values) if operation == "add" else None
+    prepared = None
+    if operation == "add":
+        if sum(bool(values.get(key)) for key in ("reference","work_reference","job_id")) != 1:
+            raise ValueError("请选择一个收藏来源")
+        prepared = read_work_reference(storage, visual, source, values["work_reference"]) if values.get("work_reference") else read_reference(storage, visual, source, values)
     with storage._database() as db:
         if operation == "albums":
-            return [dict(row) for row in db.execute("""SELECT a.*, count(i.id) AS count, max(i.id) AS cover_id
+            return [dict(row) for row in db.execute("""SELECT a.*, count(CASE WHEN i.mime LIKE 'image/%' THEN 1 END) AS count, max(CASE WHEN i.mime LIKE 'image/%' THEN i.id END) AS cover_id, count(CASE WHEN i.mime LIKE 'application/x-home-%' THEN 1 END) AS work_count
                 FROM collection_albums a LEFT JOIN collection_images i ON i.album_id=a.id GROUP BY a.id ORDER BY a.id""")]
         if operation == "list":
             query = valid_text(values.get("query", ""), 200)
             limit=values.get("limit",50)
             rows = db.execute("SELECT "+FIELDS+""" FROM collection_images WHERE (? IS NULL OR album_id=?)
+                AND (? IS NULL OR (?='image' AND mime LIKE 'image/%') OR (?='work' AND mime LIKE 'application/x-home-%'))
                 AND id<? AND (?='' OR instr(lower(tags || ' ' || thought || ' ' || name || ' ' || source),lower(?))>0)
                 ORDER BY id DESC LIMIT ?""",
-                (values.get("album_id"), values.get("album_id"), values.get("before_id") or 2**63-1, query, query,limit+1)).fetchall()
+                (values.get("album_id"), values.get("album_id"), values.get("kind"), values.get("kind"), values.get("kind"), values.get("before_id") or 2**63-1, query, query,limit+1)).fetchall()
             return {"items": [view(db,row) for row in rows[:limit]], "next_before_id": rows[limit-1]["id"] if len(rows)>limit else None}
         if operation in {"detail", "read"}:
             row = image_row(db, values["id"], include_data=operation=="read")
+            if row["mime"] in WORK_MIMES.values() and operation!="read":
+                row = image_row(db,values["id"],include_data=True)
             result = view(db, {key:row[key] for key in row.keys() if key!="data"})
+            if row["mime"] in WORK_MIMES.values():
+                result["work"] = work_package(row["data"], row["mime"])
+                return result
             if operation == "read":
                 from server.image_input import prepare_image_bytes
                 from server.visual_works import VisualRead
@@ -187,12 +285,25 @@ def manage(storage, operation, values, source=None, visual=None):
                                 values.get("thought") if values.get("thought") is not None else row["thought"] if row else "")
         if row:
             ident = row["id"]
-            db.execute("UPDATE collection_images SET album_id=?,tags=?,thought=? WHERE id=?",(album,tags,thought,ident))
+            db.execute("UPDATE collection_images SET album_id=?,tags=?,thought=?,name=? WHERE id=?",(album,tags,thought,valid_text(values.get("name") or row["name"],120,required=True),ident))
+            if values.get("cover") is not None:
+                if row["mime"] not in WORK_MIMES.values():
+                    raise ValueError("仅作品支持独立封面")
+                package = work_package(image_row(db,ident,include_data=True)["data"],row["mime"])
+                if values["cover"]:
+                    inspect_cover(values["cover"])
+                    package["cover"] = values["cover"]
+                else:
+                    package.pop("cover",None)
+                data = json.dumps(package,ensure_ascii=False).encode()
+                work_package(data,row["mime"])
+                db.execute("UPDATE collection_images SET data=?,sha256=? WHERE id=?",(data,hashlib.sha256(data).hexdigest(),ident))
         else:
             name,mime,data,origin = prepared
+            name = valid_text(values.get("name") or name,120,required=True)
             digest = hashlib.sha256(data).hexdigest()
             origin_json = json.dumps(origin,ensure_ascii=False,sort_keys=True)
-            existing = db.execute("SELECT id FROM collection_images WHERE source=? AND sha256=?",(origin_json,digest)).fetchone()
+            existing = db.execute("SELECT id FROM collection_images WHERE source=? AND (sha256=? OR mime LIKE 'application/x-home-%')",(origin_json,digest)).fetchone()
             if existing:
                 return view(db,image_row(db,existing["id"]))
             ident = db.execute("""INSERT INTO collection_images(uuid,album_id,name,mime,created_at,tags,thought,source,sha256,data)
@@ -205,6 +316,8 @@ def image_bytes(storage, ident, thumbnail=False):
     with storage._database() as db:
         row = image_row(db,ident,include_data=True)
         data,mime = row["data"],row["mime"]
+    if mime in WORK_MIMES.values():
+        raise ValueError("此收藏为作品")
     if thumbnail:
         from PIL import ImageOps
         with Image.open(io.BytesIO(data)) as original:
@@ -226,7 +339,7 @@ def export_zip(storage, output):
             item={key:row[key] for key in row.keys() if key!="data"}
             archive.writestr(f"images/{row['uuid']}",row["data"])
             items.append(item)
-        archive.writestr("manifest.json",json.dumps({"version":1,"albums":albums,"images":items},ensure_ascii=False))
+        archive.writestr("manifest.json",json.dumps({"version":2 if any(item["mime"] in WORK_MIMES.values() for item in items) else 1,"albums":albums,"images":items},ensure_ascii=False))
 
 
 def import_zip(storage, content):
@@ -235,7 +348,7 @@ def import_zip(storage, content):
         if sum(item.file_size for item in archive.infolist()) > MAX_ARCHIVE or len(archive.infolist())>10001:
             raise ValueError("收藏档案过大")
         manifest=json.loads(archive.read("manifest.json"))
-        if manifest["version"]!=1:
+        if manifest["version"] not in (1,2):
             raise ValueError("收藏档案版本不支持")
         with storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -252,7 +365,11 @@ def import_zip(storage, content):
                 if db.execute("SELECT 1 FROM collection_images WHERE uuid=?",(key,)).fetchone():
                     continue
                 data=archive.read(f"images/{key}")
-                mime=inspect_image(data)
+                mime=item["mime"]
+                if mime in WORK_MIMES.values() and manifest["version"] == 2:
+                    work_package(data,mime)
+                else:
+                    mime=inspect_image(data)
                 digest=hashlib.sha256(data).hexdigest()
                 if digest!=item["sha256"] or mime!=item["mime"]:
                     raise ValueError("收藏图片校验失败")
@@ -306,6 +423,8 @@ def prepare_shares(db, text, attachment_store, *, strict=False, capacity=16):
                 if len(images)>=capacity or ident>2**63-1:
                     raise ValueError("收藏图片不可用或超过消息容量")
                 row=image_row(db,ident,include_data=True)
+                if row["mime"] in WORK_MIMES.values():
+                    raise ValueError("此收藏为作品")
                 item=view(db,{key:row[key] for key in row.keys() if key!="data"})
                 if attachment_store is None:
                     raise ValueError("图片交付能力不可用")
