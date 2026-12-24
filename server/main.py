@@ -1402,6 +1402,12 @@ def get_collection_share_source(message_id: int, index: int):
         return {"available":source_available(db,items[index-1].get("collection_source") or {})}
 
 
+@app.get("/relay/app/collections/status/{message_id}")
+def get_collection_status(message_id: int):
+    from server.collections import status
+    return status(storage,message_id)
+
+
 @app.post("/relay/app/collections/manage/{operation}")
 def manage_collection(operation: str, body: dict):
     from server.capabilities import OPERATION_BY_ID
@@ -1417,7 +1423,7 @@ def manage_collection(operation: str, body: dict):
         source=None
         body=dict(body)
         if operation=="add":
-            reference=body.get("reference")
+            reference=body.get("reference") or body.get("work_reference")
             if reference:
                 source=storage.message_by_id(int(reference.split(":")[0]))
             elif body.get("job_id"):

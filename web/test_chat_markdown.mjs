@@ -120,7 +120,12 @@ test("interactive works get an opaque sandbox and network-denying CSP", async ()
     assert.match(html, /form-action 'none'/);
     assert.match(html, /<button>Play<\/button>/);
     URL.revokeObjectURL(iframe.src);
-    URL.revokeObjectURL(createVisualWorkFrame({kind:"html-work",source:"<p>Card</p>"}).src);
+    const stored=createVisualWorkFrame({kind:"html-work",source:'<img src="/relay/uploads/abc.png">',resources:{"/relay/uploads/abc.png":"data:image/png;base64,AAAA"}});
+    const storedHtml=await (await fetch(stored.src)).text();
+    assert.match(storedHtml, /src="data:image\/png;base64,AAAA"/);
+    assert.match(storedHtml, /connect-src 'none'/);
+    assert.equal(attributes.sandbox,"allow-scripts");
+    URL.revokeObjectURL(stored.src);
   } finally {
     globalThis.document = saved;
   }
