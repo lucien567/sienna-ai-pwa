@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from server.codex_app_server import stream_codex_app_server
 from server.codex_threads import ChatTurn, chat_server
@@ -72,9 +72,10 @@ class ChatThreadsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("background", second.prompt)
         self.assertIn("clock2", second.prompt)
         self.assertEqual(second.attempt.raw["inputTokens"], 200)
-        third = await self.run_turn(updated, [loaded, (5, {}), (2, {"thread": {"id": "thread-C"}})])
+        third = await self.run_turn(updated, [loaded, (5, {"status": "unsubscribed"}), (2, {"thread": {"id": "thread-C"}})])
         self.assertEqual(third.trace["previous"], "thread-A")
         self.assertIn("压缩", third.trace["reason"])
+        self.assertEqual(third.trace["previous_release"], "unsubscribed")
         items = self.storage.usage_overview(0, detail_page=1)["items"]
         self.assertEqual([row["cache_hit_percent"] for row in items], [0, 100, 0, 0])
         self.assertEqual(items[1]["thread"]["state"], "复用")
@@ -127,3 +128,29 @@ class ChatThreadsTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("摘要", prepare(replace(updated, capsule={"text": "changed"}))[0])
         first.cursor.size = 500000
         self.assertIn("预算", prepare(updated)[0])
+
+    def test_effort_change_reuses_compatible_thread(self):
+        first = ChatTurn(self.storage, "window", self.value, [])
+        first.prepare(None, "model", b"tools", "low")
+        first.bind("A", None, "", "full")
+        reply = message(2, "ok", "assistant")
+        first.commit(reply)
+        value = replace(self.value, history=(self.value.current_message, reply),
+                        current_message=message(3, "next"))
+        next_turn = ChatTurn(self.storage, "window", value, [])
+        self.assertEqual(next_turn.prepare(first.cursor, "model", b"tools", "high"), "")
+        next_turn.bind("A", first.cursor, "", "full")
+        self.assertTrue(next_turn.trace["effort_changed"])
+        self.assertEqual(next_turn.trace["state"], "复用")
+        self.assertEqual(next_turn.prepare(first.cursor, "model", b"new tools", "high"), "工具配置变化")
+
+    async def test_delete_releases_only_its_live_thread(self):
+        await self.run_turn(self.value, [(1, {}), (2, {"thread": {"id": "thread-A"}})])
+        await self.run_turn(self.value, [(4, {"data": ["thread-A"]}),
+                                        (2, {"thread": {"id": "thread-B"}})], "second")
+        with patch.object(chat_server, "release", AsyncMock(return_value="unsubscribed")) as release:
+            await chat_server.forget(self.storage, "window")
+        self.assertEqual(release.await_args.args[1], "thread-A")
+        self.assertNotIn((self.storage, "window"), chat_server.threads)
+        self.assertEqual(chat_server.threads[self.storage, "second"].thread_id, "thread-B")
+        self.assertIs(chat_server.process, self.process)

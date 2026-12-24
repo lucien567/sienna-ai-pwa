@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from server.attachments import AttachmentStore
 from server.codex_app_server import CodexTurnTimeout
+from server.codex_threads import chat_server
 from server.events import EventHub
 from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
@@ -502,6 +503,7 @@ class ReplyCoordinator:
         except OSError:
             _LOG.warning("Conversation attachment cleanup failed", exc_info=True)
         self.events.close_conversation(conversation_id)
+        await chat_server.forget(self.storage, conversation_id)
 
     def _enqueue(
         self,

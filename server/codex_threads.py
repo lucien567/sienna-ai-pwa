@@ -1,14 +1,19 @@
 """Ephemeral ordinary-chat state. Only SQLite projections may advance the cursor."""
 import asyncio
 import json
+import logging
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
+from uuid import uuid4
 
 from server.context_projection import estimate_text_tokens
 from server.model_input import (
     serialize_application_context, serialize_core_memory, serialize_message,
     serialize_model_input, serialize_summary_context,
 )
+
+
+_LOG = logging.getLogger(__name__)
 
 
 def digest(text):
@@ -63,6 +68,7 @@ class Cursor:
     initial_input: int = 0
     window: int = 0
     saved: bool = False
+    effort: str = ""
 
 
 class ChatTurn:
@@ -76,9 +82,10 @@ class ChatTurn:
         self.trace = {}
         self.attempt = None
 
-    def prepare(self, old, config):
+    def prepare(self, old, model, tools=b"", effort=""):
+        self.effort = effort
         value = self.value
-        self.prefix = (config, digest(serialize_application_context(value, for_api=True)),
+        self.prefix = (model, tools, digest(serialize_application_context(value, for_api=True)),
                        digest(serialize_core_memory(value)), digest(serialize_summary_context(value)))
         history = tuple(map(fingerprint, value.history))
         self.messages = history + (fingerprint(value.current_message),)
@@ -89,7 +96,7 @@ class ChatTurn:
         if not old.saved:
             return "回复未确认写入"
         for before, after, reason in zip(old.prefix, self.prefix,
-                ("模型或工具配置变化", "应用规则变化", "核心记忆变化", "摘要变化")):
+                ("模型变化", "工具配置变化", "应用规则变化", "核心记忆变化", "摘要变化")):
             if before != after:
                 return reason
         n = len(old.messages)
@@ -108,17 +115,19 @@ class ChatTurn:
         # The existing raw-history allowance bounds growth beyond the first
         # request. Fixed instructions and the initial projection may themselves
         # exceed that allowance. The CLI window applies to the whole context.
-        if projected >= old.initial_input + self.budget or (old.window and projected >= old.window):
-            return "累计上下文预算"
+        if old.window and projected >= old.window:
+            return "模型上下文窗口"
+        if projected >= old.initial_input + self.budget:
+            return "本地累计上下文预算"
         return ""
 
-    def bind(self, thread_id, old, reason, prompt):
+    def bind(self, thread_id, old, reason, prompt, release=None):
         if old:
             previous = old.thread_id
         else:
             previous = self.attempt.previous_thread() if self.attempt else ""
-            if previous:
-                reason = "后端重启或会话已释放"
+            if previous and not reason:
+                reason = "进程内无同步游标"
         if reason or not old:
             self.prompt = prompt
             self.indices = list(range(len(self.images)))
@@ -127,10 +136,14 @@ class ChatTurn:
                 self.seen = None
             old = None
         self.cursor = Cursor(thread_id, self.prefix, self.messages, self.seen,
-                             set(self.images) | (old.images if old else set()))
+                             set(self.images) | (old.images if old else set()), effort=self.effort)
         self.trace = {"id": thread_id, "state": "重建" if reason else "复用" if old else "新建"}
         if reason:
             self.trace.update(previous=previous, reason=reason)
+        if old and old.effort != self.effort:
+            self.trace["effort_changed"] = True
+        if release:
+            self.trace["previous_release"] = release
         if self.attempt:
             self.attempt.record_thread(self.trace)
         if any(self.images[i] for i in self.indices):
@@ -163,6 +176,28 @@ class ChatServer:
         self.process = None
         self.config = None
         self.threads = {}
+
+    async def release(self, process, thread_id, pending, deadline, request_id=5):
+        from server.codex_app_server import _request
+        result = await _request(process, request_id, "thread/unsubscribe", {"threadId": thread_id}, pending, deadline)
+        status = result.get("status")
+        return status if status in {"unsubscribed", "notSubscribed", "notLoaded"} else "unknown"
+
+    async def forget(self, storage, conversation):
+        from server.codex_app_server import CodexAppServerError, _TurnDeadline, _invalidate_event
+        async with self.lock:
+            cursor = self.threads.pop((storage, conversation), None)
+            if cursor is None or not self.process or self.process.returncode is not None:
+                return
+            pending = []
+            try:
+                status = await self.release(self.process, cursor.thread_id, pending, _TurnDeadline(5, 5), uuid4().hex)
+                _LOG.info("Deleted chat Codex thread release: %s", status)
+            except (OSError, EOFError, CodexAppServerError, TimeoutError) as error:
+                _LOG.warning("Deleted chat Codex thread release failed: %s", type(error).__name__)
+            finally:
+                for event in pending:
+                    _invalidate_event(self, event)
 
     async def close(self, reason="连接失效", interrupt=None):
         from server.codex_app_server import _close_process

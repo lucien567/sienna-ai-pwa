@@ -134,7 +134,7 @@ async def _read_json_line(stdout) -> dict:
 
 async def _request(
     process,
-    request_id: int,
+    request_id: int | str,
     method: str,
     params: dict,
     pending: list[dict],
@@ -269,7 +269,7 @@ def _invalidate_event(pool, message):
     if method == "thread/compacted" or (params.get("item") or {}).get("type") == "contextCompaction":
         reason = "Codex 内部压缩"
     elif method == "thread/closed":
-        reason = "线程已关闭"
+        reason = "会话已卸载"
     else:
         return
     for cursor in pool.threads.values():
@@ -283,12 +283,13 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
     from server.codex_threads import chat_server as pool, digest
     old = None
     reason = ""
+    release = None
     if chat:
         server_config = digest(json.dumps([command, cwd, env.get("CODEX_HOME")]))
         old = pool.threads.get(chat.key)
         if pool.process and (pool.process.returncode is not None or pool.config != server_config):
             await pool.close("进程退出" if pool.process.returncode is not None else "人格或启动配置变化")
-        reason = chat.prepare(old, digest(json.dumps([model, reasoning_effort, dynamic_tools], sort_keys=True)))
+        reason = chat.prepare(old, model, digest(json.dumps(dynamic_tools, sort_keys=True)), reasoning_effort)
     existing = chat and pool.process
     process = existing or await _spawn(command, env, cwd, spawn, chat)
     if chat:
@@ -316,20 +317,23 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 while old and old.thread_id not in loaded.get("data", []) and loaded.get("nextCursor"):
                     loaded = await _request(process, 4, "thread/loaded/list",
                                             {"cursor": loaded["nextCursor"]}, pending, deadline)
-                if old and not reason and old.thread_id not in loaded.get("data", []):
-                    reason = "线程已卸载"
+                if old and old.thread_id not in loaded.get("data", []):
+                    release = "notLoaded"
+                    reason = reason or "会话已卸载"
                 for event in pending:
                     _invalidate_event(pool, event)
                 pending.clear()
                 if old and old.reason:
                     reason = old.reason
                 if old and reason and old.thread_id in loaded.get("data", []):
-                    await _request(process, 5, "thread/unsubscribe", {"threadId": old.thread_id}, pending, deadline)
+                    release = await pool.release(process, old.thread_id, pending, deadline)
             except (OSError, EOFError, CodexAppServerError):
                 # No turn submitted. Only this phase may reconnect transparently.
                 deadline.check()
                 await pool.close()
-                reason = "连接失效" if old else ""
+                if old:
+                    release = "processClosed"
+                    reason = "连接失效"
                 pending.clear()
                 process = pool.process = await _spawn(command, env, cwd, spawn, chat)
                 existing = None
@@ -375,7 +379,7 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
                 raise CodexAppServerError("thread/start returned no thread id")
 
         if chat:
-            chat.bind(thread_id, old, reason, prompt)
+            chat.bind(thread_id, old, reason, prompt, release or ("processClosed" if old and reason and not existing else None))
             pool.threads[chat.key] = chat.cursor
             prompt = chat.prompt
             image_paths = [image_paths[i] for i in chat.indices]
