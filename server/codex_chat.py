@@ -38,7 +38,7 @@ _MODEL = os.environ.get("SIENNA_CODEX_MODEL", "gpt-5.6-sol")
 
 
 def build_codex_command(
-    personalization: str = "", *, native_memory: bool = False,
+    personalization: str = "", *, native_memory: bool = False, persisted_chat: bool = False,
 ) -> list[str]:
     executable = os.environ.get("CODEX_BIN") or shutil.which("codex")
     if not executable:
@@ -63,6 +63,8 @@ def build_codex_command(
         "include_collaboration_mode_instructions=false",
         "include_environment_context=false",
     ]
+    if persisted_chat:
+        overrides.append("features.memories=false")
     if current_call.get() and current_call.get().automatic:
         overrides.append("features.unbounded_connection_retries=false")
     return build_codex_app_server_command(executable, None, overrides)
@@ -215,7 +217,7 @@ def _codex_events(
 
         native_tools = {"dynamic_tools": chat_tools(space_continuity), "call_dynamic_tool": call}
         if command is None:
-            command = build_codex_command(personalization, native_memory=True)
+            command = build_codex_command(personalization, native_memory=True, persisted_chat=chat is not None)
     events = stream_codex_app_server(
         command or build_codex_command(personalization),
         env=build_chat_environment(),
