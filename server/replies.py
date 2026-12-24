@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from datetime import datetime, timezone
-from collections import deque
+from collections import Counter, deque
 from collections.abc import Awaitable, Callable
 from uuid import uuid4
 
@@ -19,13 +19,13 @@ from server.events import EventHub
 from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
-from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
+from server.space_context import ActionStreamFilter, split_reply_actions, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope, utc_stamp
 from server.provider_usage import USAGE_FIELDS, accumulate_usage
 from server.storage import ChatStorage
-from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, strip_memory_tags
+from server.memory_tags import EMIT_INSTRUCTIONS, MemoryTagStreamFilter, parse_memory_tags, private_tag_counts, strip_memory_tags
 from server.thoughts import ThoughtPool, thought_instructions, parse_thoughts
 from server.drives import DriveEngine, DEFAULTS as DRIVE_DEFAULTS, active_drives, active_moods, model_drive_state, parse_satisfaction
 from server.memory_tags import emit_instructions
@@ -138,6 +138,7 @@ class ReplyCoordinator:
         # Only Codex co-reading auto-comments run beside the ordinary FIFO queue.
         self._auto_pending: dict[str, asyncio.Task[None]] = {}
         self._latest_manual: dict[str, int] = {}
+        self._settling_actions: set[int] = set()
         self.auto_reconcile = auto_reconcile
         self.record_interaction = record_interaction
         self.present_reply = present_reply
@@ -151,6 +152,9 @@ class ReplyCoordinator:
 
     def is_busy(self, conversation_id: str) -> bool:
         return conversation_id in self._pending or conversation_id in self._auto_pending
+
+    def actions_settling(self, message_id: int) -> bool:
+        return message_id in self._settling_actions
 
     def _check_reading_background(self, eligible_at: str) -> None:
         state = background_state(self.storage)
@@ -585,11 +589,18 @@ class ReplyCoordinator:
         model_task = uuid4().hex
         model_source = "reading_auto" if independent_auto else "chat"
 
+        tool_outcomes: dict[str, Counter] = {}
+        protocol_outcomes: dict[str, object] = {}
+
+        def observe_tool(operation: str, outcome: str) -> None:
+            tool_outcomes.setdefault(operation, Counter())[outcome] += 1
+
         def model_scope():
             if independent_auto:
                 self._check_reading_background(automatic_eligible_at)
             return call_scope(model_source, conversation_id, message_id, task_id=model_task,
-                              automatic=independent_auto, eligible_at=automatic_eligible_at, storage=self.storage)
+                              automatic=independent_auto, eligible_at=automatic_eligible_at, storage=self.storage,
+                              observe_capability=observe_tool)
 
         tool_started = continuation_started = None
         tool_seconds = continuation_seconds = 0.0
@@ -672,6 +683,7 @@ class ReplyCoordinator:
                 "summary_requests": len(summary_usage_calls),
                 "recorded_at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
                 "model_id": str(route.get("model") or ""),
+                "capability_settlement": {"protocols": protocol_outcomes, "tools": tool_outcomes},
             }
             _RECENT_REPLY_DIAGNOSTICS.append(item)
             return item
@@ -697,6 +709,7 @@ class ReplyCoordinator:
 
         phase_times["reply_started"] = reply_started
         chat_turn = None
+        settling_message_id = None
         try:
             if independent_auto:
                 self._check_reading_background(automatic_eligible_at)
@@ -1002,6 +1015,22 @@ class ReplyCoordinator:
                 if header_filter:
                     publish_visible_delta(header_filter.finish())
             raw_mind_reply = reply_text
+            tag_counts = private_tag_counts(raw_mind_reply)
+
+            def reported(*tags):
+                return sum(max(tag_counts[tag].values()) for tag in tags)
+
+            def protocol(name, offered, emitted):
+                outcomes = Counter()
+                if not offered:
+                    outcomes["not_offered"] = 1
+                    if emitted:
+                        outcomes["validation_rejected"] = emitted
+                elif not emitted:
+                    outcomes["not_emitted"] = 1
+                protocol_outcomes[name] = {"offered": offered, "outcomes": outcomes}
+                return outcomes
+
             reply_text = strip_memory_tags(reply_text)
             if reply_text != raw_mind_reply:
                 next_thread_id = ""
@@ -1019,10 +1048,19 @@ class ReplyCoordinator:
                         conversation_id, message_id, reply_text, automatic_eligible_at,
                     )
             collection_actions = []
+            home_emitted = int("<home-actions>" in reply_text or "</home-actions>" in reply_text)
+            home_outcome = protocol("home_actions", bool(self.present_reply) and not independent_auto, home_emitted)
+            home_requested = []
+            if home_emitted and not independent_auto:
+                _, home_requested = split_reply_actions(reply_text, outcomes=home_outcome)
+                if not home_requested and not home_outcome["format_invalid"]:
+                    home_outcome["declined"] += 1
             if not independent_auto:
                 from server.capabilities import prepare_chat_collection_actions
                 reply_text, collection_actions = await prepare_chat_collection_actions(
-                    getattr(self.executor,"space_continuity",None),reply_text,message_id)
+                    getattr(self.executor, "space_continuity", None), reply_text, message_id, outcomes=home_outcome,
+                )
+            presentation_failed = False
             presentation: dict[str, object] = {}
             if self.present_reply:
                 try:
@@ -1030,6 +1068,7 @@ class ReplyCoordinator:
                     if self.voice_service:
                         reply_text, presentation = self.voice_service.decorate_reply(reply_text, presentation, conversation_id)
                 except Exception:
+                    presentation_failed = True
                     _LOG.warning("Reply presentation validation failed", exc_info=True)
 
             from server.collections import prepare_shares, replace_failed_markers
@@ -1045,7 +1084,19 @@ class ReplyCoordinator:
             if projection_diagnostics.get("history_notice"):
                 presentation["history_notice"] = projection_diagnostics["history_notice"]
 
-            inside_letters = parse_inside(raw_mind_reply, set(active_drives(drive_config)) | set(active_moods(drive_config))) if memory_eligible and not independent_auto else []
+            mind_offered = memory_eligible and not independent_auto
+            inside_outcome = protocol("inside", mind_offered, reported("inside"))
+            inside_letters = []
+            if mind_offered:
+                inside_letters = parse_inside(
+                    raw_mind_reply, set(active_drives(drive_config)) | set(active_moods(drive_config)),
+                    outcomes=inside_outcome,
+                )
+                inside_unparsed = reported("inside") - len(inside_letters) - sum(
+                    inside_outcome[k] for k in ("format_invalid", "validation_rejected")
+                )
+                if inside_unparsed > 0:
+                    inside_outcome["format_invalid"] += inside_unparsed
             if inside_letters:
                 presentation["inside"] = inside_letters
 
@@ -1088,7 +1139,8 @@ class ReplyCoordinator:
             if provider_id == "codex" and isinstance(result, dict) and (chat_turn := result.get("_chat_turn")):
                 chat_turn.commit(assistant_row)
             diagnostic = save_diagnostic("succeeded", time.monotonic(), usage)
-            persist_metric(diagnostic, int(assistant_row["id"]))
+            settling_message_id = int(assistant_row["id"])
+            self._settling_actions.add(settling_message_id)
             assistant = public_message(assistant_row)
             attach_usage(assistant, diagnostic)
             reading_outcome: dict[str, object] = {}
@@ -1128,39 +1180,111 @@ class ReplyCoordinator:
                     inner_receipts.append(("breath", {"memory_ids": sorted(set(surfaced_ids))}))
                 except Exception:
                     _LOG.warning("Memory surface receipt failed", exc_info=True)
-            if effective_memory_eligible and not independent_auto:
+            memory_emitted = reported("memory", "feel", "dream", "knowledge")
+            memory_outcome = protocol("memory_tags", mind_offered, memory_emitted)
+            thought_emitted = reported("thought")
+            thought_outcome = protocol("thoughts", mind_offered, thought_emitted)
+            drive_offered = mind_offered and bool(drive_context)
+            drive_emitted = reported("satisfy")
+            drive_outcome = protocol("drives", drive_offered, drive_emitted)
+            intent_emitted = reported("intent")
+            intent_outcome = protocol("actions", bool(offered_actions), intent_emitted)
+            mind_eligible = effective_memory_eligible and not independent_auto
+            if mind_eligible:
+                records = []
                 try:
-                    records, errors = parse_memory_tags(raw_mind_reply, source_ids=[message_id, int(assistant_row['id'])], moods=active_moods(drive_config), allow_transient=True)
+                    records, errors = parse_memory_tags(
+                        raw_mind_reply, source_ids=[message_id, settling_message_id],
+                        moods=active_moods(drive_config), allow_transient=True, outcomes=memory_outcome,
+                    )
+                    if unclosed := max(0, memory_emitted - len(records) - errors):
+                        memory_outcome["format_invalid"] += unclosed
                     if records:
                         saved_records = await asyncio.to_thread(
-                            self.storage.write_rock_records, records, reply_id=int(assistant_row["id"]),
+                            self.storage.write_rock_records, records, reply_id=settling_message_id,
                         )
                         if saved_records:
                             inner_receipts.append(("memory", {"memory_ids": sorted({r["id"] for r in saved_records})}))
+                            memory_outcome["saved"] += len(saved_records)
+                        if transient := sum(not record.get("save", True) for record in records):
+                            memory_outcome["transient"] += transient
                     if errors:
-                        _LOG.warning('Invalid private memory tags: %s', errors)
+                        _LOG.warning("Invalid private memory tags: %d", errors)
                 except Exception:
-                    _LOG.warning('Private memory write failed; reply remains saved', exc_info=True)
-            if effective_memory_eligible and not independent_auto:
+                    memory_outcome["execution_failed"] += len(records) or 1
+                    _LOG.warning("Private memory write failed; reply remains saved")
+                thoughts = parse_thoughts(raw_mind_reply)
+                if invalid := max(0, thought_emitted - len(thoughts)):
+                    thought_outcome["format_invalid"] += invalid
+                if thoughts:
+                    try:
+                        saved = await asyncio.to_thread(
+                            ThoughtPool(self.storage).apply, thoughts, f"reply:{settling_message_id}",
+                            {row["id"] for row in active_thoughts},
+                        )
+                        if saved:
+                            thought_outcome["saved"] += saved
+                        if rejected := len(thoughts) - saved:
+                            thought_outcome["validation_rejected"] += rejected
+                    except Exception:
+                        thought_outcome["execution_failed"] += len(thoughts)
+                        _LOG.warning("Thought write failed", exc_info=True)
+            elif mind_offered:
+                for outcome, emitted in ((inside_outcome, len(inside_letters)), (memory_outcome, memory_emitted),
+                                         (thought_outcome, thought_emitted)):
+                    if emitted:
+                        outcome["validation_rejected"] += emitted
+            if mind_eligible and source_sender_id == "sienna" and reply_text.strip() not in {"", "[SKIP]"}:
+                degree = parse_satisfaction(raw_mind_reply)
+                if drive_emitted and degree is None:
+                    drive_outcome["format_invalid"] += 1
                 try:
-                    await asyncio.to_thread(ThoughtPool(self.storage).apply, parse_thoughts(raw_mind_reply), f"reply:{assistant_row['id']}", {row["id"] for row in active_thoughts})
+                    assessment = [] if degree is not None else None
+                    await asyncio.to_thread(
+                        DriveEngine(self.storage).complete, "chat", f"reply:{settling_message_id}", degree,
+                        assessment=assessment,
+                    )
+                    if degree is not None:
+                        drive_outcome[assessment[0] if assessment else "validation_rejected"] += 1
                 except Exception:
-                    _LOG.warning("Thought write failed", exc_info=True)
-            if effective_memory_eligible and not independent_auto and source_sender_id == "sienna" and reply_text.strip() not in {"", "[SKIP]"}:
-                try:
-                    await asyncio.to_thread(DriveEngine(self.storage).complete, "chat", f"reply:{assistant_row['id']}", parse_satisfaction(raw_mind_reply))
-                except Exception:
+                    if degree is not None:
+                        drive_outcome["execution_failed"] += 1
                     _LOG.warning("Drive action receipt failed", exc_info=True)
-            if effective_memory_eligible and not independent_auto:
+            elif drive_offered and drive_emitted:
+                drive_outcome["validation_rejected"] += drive_emitted
+            if mind_eligible:
                 try:
-                    await asyncio.to_thread(record_reply, self.storage, assistant_row, inside_letters, inner_receipts)
+                    saved = await asyncio.to_thread(record_reply, self.storage, assistant_row, inside_letters, inner_receipts)
+                    if saved:
+                        inside_outcome["saved"] += saved
+                    if rejected := len(inside_letters) - saved:
+                        inside_outcome["validation_rejected"] += rejected
+                    protocol_outcomes["reply_receipts"] = "settled"
                 except Exception:
+                    if inside_letters:
+                        inside_outcome["execution_failed"] += len(inside_letters)
+                    protocol_outcomes["reply_receipts"] = "execution_failed"
                     _LOG.warning("Inside archive or action receipt failed", exc_info=True)
-            if offered_actions and reply_text.strip() not in {"", "[SKIP]"}:
-                try:
-                    await asyncio.to_thread(settle_chat_intent, self.storage, assistant_row, raw_mind_reply, offered_actions)
-                except Exception:
-                    _LOG.warning("Internal chat decision failed; reply remains saved", exc_info=True)
+            if offered_actions:
+                if reply_text.strip() not in {"", "[SKIP]"} and intent_emitted:
+                    try:
+                        outcome = await asyncio.to_thread(
+                            settle_chat_intent, self.storage, assistant_row, raw_mind_reply, offered_actions,
+                        )
+                        intent_outcome[outcome] += 1
+                    except Exception:
+                        intent_outcome["execution_failed"] += 1
+                        _LOG.warning("Internal chat decision failed; reply remains saved", exc_info=True)
+                elif intent_emitted:
+                    intent_outcome["validation_rejected"] += intent_emitted
+            if home_requested:
+                presented = len(presentation.get("actions", ())) + int(bool(presentation.get("voice")))
+                if presented:
+                    home_outcome["saved"] += presented
+                if remaining := max(0, len(home_requested) - presented - len(collection_actions)):
+                    home_outcome["execution_failed" if presentation_failed else "validation_rejected"] += remaining
+            persist_metric(diagnostic, settling_message_id)
+            self._settling_actions.discard(settling_message_id)
             recordable = source_sender_id == "sienna" or (
                 source_sender_id == "co-reading" and bool(reading_outcome.get("text"))
             )
@@ -1285,6 +1409,9 @@ class ReplyCoordinator:
                     error=error,
                 )
             self.events.publish_message(conversation_id, failure)
+        finally:
+            if settling_message_id is not None:
+                self._settling_actions.discard(settling_message_id)
 
     def _history_with_vision(
         self,

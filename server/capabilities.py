@@ -447,12 +447,21 @@ def read_skill(storage, skill_id, *, model_only=False):
 
 
 class CapabilityError(ValueError):
-    def __init__(self, status, message):
+    def __init__(self, status, message, *, diagnostic=None):
         super().__init__(message)
         self.status = status
+        self.diagnostic = diagnostic
 
     def response(self):
         return json.dumps({"status": self.status, "message": str(self)}, ensure_ascii=False)
+
+
+def capability_error_outcome(error):
+    if isinstance(error, CapabilityError):
+        return error.diagnostic or "validation_rejected"
+    if isinstance(error, (ValueError, TypeError, LookupError)):
+        return "validation_rejected"
+    return "execution_failed"
 
 
 def tool_error(error):
@@ -559,7 +568,7 @@ COLLECTION_WRITES = frozenset({"collection.add", "collection.update", "collectio
                                "collection.create_album", "collection.rename_album"})
 
 
-async def prepare_chat_collection_actions(continuity, body, message_id=None, *, hook_context=None):
+async def prepare_chat_collection_actions(continuity, body, message_id=None, *, hook_context=None, outcomes=None):
     """Settle optional local collection writes in the existing presentation envelope."""
     from server.space_context import split_reply_actions
     if "<home-actions>" not in body:
@@ -583,6 +592,11 @@ async def prepare_chat_collection_actions(continuity, body, message_id=None, *, 
             result=json.loads(answer)
         except Exception as error:
             result=json.loads(tool_error(error))
+            if outcomes is not None:
+                outcomes[capability_error_outcome(error)] += 1
+        else:
+            if outcomes is not None:
+                outcomes["saved" if result.get("status") == "succeeded" else "execution_failed"] += 1
         receipts.append({"operation":operation,**result})
     if other:
         clean += "\n<home-actions>" + json.dumps(other,ensure_ascii=False) + "</home-actions>"
@@ -622,6 +636,34 @@ async def prepare_hook_text_actions(continuity, context, body, *, send):
 
 
 async def call_chat_tool(continuity, name, arguments, current_message_id=None, *, hook_context=None):
+    from server.model_calls import current_call
+    scope = current_call.get()
+    observe = scope.observe_capability if scope else None
+    if observe is None:
+        return await _call_chat_tool(continuity, name, arguments, current_message_id, hook_context=hook_context)
+    operation = arguments.get("capability") if name == EXECUTE and isinstance(arguments, dict) else None
+    key = (operation if isinstance(operation, str) and operation in OPERATION_BY_ID else
+           name if name in {*OPERATIONS, READ_SKILL, EXECUTE} else "unregistered_tool")
+    try:
+        result = await _call_chat_tool(continuity, name, arguments, current_message_id, hook_context=hook_context)
+    except Exception as error:
+        observe(key, capability_error_outcome(error))
+        raise
+    if key in {"appointment.create", "appointment.update"}:
+        status = "scheduled"
+    elif key == "appointment.cancel":
+        status = "cancelled"
+    elif key in COLLECTION_WRITES or key in {"home_write_core_memory", "image.describe"}:
+        status = "saved"
+    elif key in {"image.generate", "image.edit"}:
+        status = "submitted"
+    else:
+        status = "succeeded"
+    observe(key, status)
+    return result
+
+
+async def _call_chat_tool(continuity, name, arguments, current_message_id=None, *, hook_context=None):
     if continuity is None:
         raise CapabilityError("unavailable", "本轮工具不可用")
     if name in OPERATIONS:
@@ -753,7 +795,7 @@ async def call_chat_tool(continuity, name, arguments, current_message_id=None, *
         else:
             raise CapabilityError("unavailable", "本轮工具不可用")
     except ValidationError:
-        raise CapabilityError("failed", "参数不符合本地技能说明中的 Schema") from None
+        raise CapabilityError("failed", "参数不符合本地技能说明中的 Schema", diagnostic="format_invalid") from None
     if result is None:
         raise CapabilityError("unavailable", "指定记录不存在或已归档")
     return json.dumps({"status": "succeeded", "result": result}, ensure_ascii=False)

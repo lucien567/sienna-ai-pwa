@@ -94,15 +94,21 @@ def config(db):
     for hook in result.get("hooks",[]):
         if hook.get("action") == "recall": hook["action"]="auto"
     return result
-def parse_inside(text,allowed):
+def parse_inside(text,allowed,*,outcomes=None):
     output=[]
     for match in re.finditer(r"<inside>(.*?)</inside>",text,re.S):
-        if len(output)>=3 or len(match[1])>6000: continue
+        if len(output)>=3 or len(match[1])>6000:
+            if outcomes is not None: outcomes["validation_rejected"] += 1
+            continue
         try: obj=json.loads(match[1])
-        except (ValueError,RecursionError): continue
-        if not isinstance(obj,dict): continue
+        except (ValueError,RecursionError): obj=None
+        if not isinstance(obj,dict):
+            if outcomes is not None: outcomes["format_invalid"] += 1
+            continue
         mark,body=obj.get("mark"),obj.get("body")
-        if not isinstance(body,str) or not 1<=len(body.strip())<=2000: continue
+        if not isinstance(body,str) or not 1<=len(body.strip())<=2000:
+            if outcomes is not None: outcomes["validation_rejected"] += 1
+            continue
         if not isinstance(mark,str) or mark not in allowed: mark=""
         output.append(dict(mark=mark,body=body.strip()))
     return output
@@ -112,9 +118,12 @@ def record_reply(storage,message,letters,receipts):
         db.execute("BEGIN IMMEDIATE")
         schema(db)
         mid=message["id"]
+        saved_letters = 0
         for letter in letters:
-            db.execute("INSERT OR IGNORE INTO inside_letters(message_id,conversation_id,mark,body,created_at) VALUES(?,?,?,?,?)",
-                       (mid,message["conversation_id"],letter["mark"],letter["body"],message["created_at"]))
+            saved_letters += db.execute(
+                "INSERT OR IGNORE INTO inside_letters(message_id,conversation_id,mark,body,created_at) VALUES(?,?,?,?,?)",
+                (mid,message["conversation_id"],letter["mark"],letter["body"],message["created_at"]),
+            ).rowcount
         source=f"reply:{mid}"
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone():
             events=[dict(r) for r in db.execute("SELECT thought_id,event,intensity FROM thought_events WHERE source=?",(source,))]
@@ -129,6 +138,7 @@ def record_reply(storage,message,letters,receipts):
         for action,payload in receipts:
             db.execute("INSERT OR IGNORE INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
                        (f"reply:{mid}:{action}",mid,action,json.dumps(payload,ensure_ascii=False),stamp(now())))
+    return saved_letters
 def reply_receipts(storage,mid):
     storage.initialize()
     with storage._database() as db:
@@ -1383,19 +1393,23 @@ def chat_action_rules(*, availability_required=False):
 
 def settle_chat_intent(storage, assistant, raw_reply, offered):
     match = re.search(r"<intent>(.*?)</intent>", raw_reply, re.S)
-    if not match or len(match[1]) > 16_000:
-        return
+    if not match:
+        return "format_invalid" if "<intent>" in raw_reply or "</intent>" in raw_reply else "not_emitted"
+    if len(match[1]) > 16_000:
+        return "format_invalid"
     try:
         obj = json.loads(match[1])
     except (ValueError, RecursionError):
-        return
-    if not isinstance(obj, dict) or obj.get("decision") == "none":
-        return
+        return "format_invalid"
+    if not isinstance(obj, dict):
+        return "format_invalid"
+    if obj.get("decision") == "none":
+        return "declined"
     intent_id = obj.get("intent_id")
     if intent_id is not None and (type(intent_id) is not int or not any(
         intent_id == row["id"] for row in offered["intents"]
     )):
-        return
+        return "validation_rejected"
 
     conversation_id = assistant["conversation_id"]
     message_id = assistant["id"]
@@ -1405,21 +1419,21 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         at = now()
         settings = config(db)
         if not settings["enabled"]:
-            return
+            return "validation_rejected"
         if not db.execute("""
             SELECT 1 FROM messages AS reply JOIN messages AS user ON user.id=reply.reply_to_message_id
             WHERE reply.id=? AND reply.conversation_id=? AND reply.role='assistant' AND reply.reply_status='succeeded'
               AND user.role='user' AND user.sender_id='sienna' AND user.conversation_id=reply.conversation_id
               AND user.id=(SELECT max(id) FROM messages WHERE conversation_id=? AND role='user')
         """, (message_id, conversation_id, conversation_id)).fetchone():
-            return
+            return "validation_rejected"
         row = None
         if intent_id is not None:
             row = db.execute("""SELECT * FROM action_intents WHERE id=? AND conversation_id=?
                                 AND status='pending' AND expires_at>?""",
                              (intent_id, conversation_id, stamp(at))).fetchone()
             if row is None or not autonomous(row, settings) or not has_intent_origin(db, json.loads(row["trigger"])):
-                return
+                return "validation_rejected"
         capabilities = {key: value for key, value in available_actions(db, settings, at).items()
                         if key in offered["capabilities"] and key != "send_message"}
         authorized = {key: value for key, value in authorized_actions(settings).items()
@@ -1429,25 +1443,25 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
                 obj, capabilities, default=row["action"] if row else None, authorized=authorized,
             )
         except ValueError:
-            return
+            return "validation_rejected"
         if decision == "cancel" and row is None:
-            return
+            return "validation_rejected"
         if decision == "execute" and action is not None and (row is None or row["action"] != action) and db.execute(
             "SELECT 1 FROM action_intents WHERE action=? AND status IN ('pending','running')", (action,),
         ).fetchone():
-            return
+            return "validation_rejected"
         if decision == "execute" and (
             (row is not None and dt(row["earliest_at"]) > at)
             or db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone()
         ):
-            return
+            return "validation_rejected"
         if not db.execute("INSERT OR IGNORE INTO chat_intent_decisions VALUES(?)", (message_id,)).rowcount:
-            return
+            return "validation_rejected"
         if row is None and decision in {"schedule", "defer"}:
-            create_scheduled_intent(db, source=f"chat-intent:{message_id}", conversation_id=conversation_id,
+            scheduled = create_scheduled_intent(db, source=f"chat-intent:{message_id}", conversation_id=conversation_id,
                                     action=action, reason=reason, at=at, settings=settings, delay=defer_minutes,
                                     trigger={"type": "chat", "autonomous": True, "message_id": message_id})
-            return
+            return "scheduled" if scheduled else "validation_rejected"
         if row is None:
             intent_id = enqueue(
                 db, source=f"chat-intent:{message_id}", conversation_id=conversation_id, action=action or "auto",
@@ -1458,7 +1472,8 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         if decision == "cancel":
             db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                        (stamp(at), reason, row["id"]))
-        elif decision in {"defer", "schedule"}:
-            defer_intent(db, row, action, reason, settings, at, defer_minutes)
-        else:
-            execute_intent(db, row, action, body, reason, settings, at, message_id)
+            return "cancelled"
+        if decision in {"defer", "schedule"}:
+            return "scheduled" if defer_intent(db, row, action, reason, settings, at, defer_minutes) else "validation_rejected"
+        status, _ = execute_intent(db, row, action, body, reason, settings, at, message_id)
+        return "saved" if status == "succeeded" else "validation_rejected"

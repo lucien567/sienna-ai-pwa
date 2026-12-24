@@ -126,14 +126,15 @@ class ThoughtPool:
 
     def apply(self, items, source, allowed_ids=()):
         if not items:
-            return
+            return 0
         self.storage.initialize()
         now = utc_now()
+        saved = 0
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
             self._schema(db)
             if not db.execute("INSERT OR IGNORE INTO thought_receipts VALUES(?)",(source,)).rowcount:
-                return
+                return 0
             settings = self._settings(db)
             self._tick(db,settings,now)
             allowed_drives = active_drives(config_from_db(db))
@@ -153,6 +154,7 @@ class ThoughtPool:
                     mid = db.execute("INSERT INTO thoughts(body,keywords,drive,intensity,state,created_at,updated_at,source) VALUES(?,?,?,?,?,?,?,?)",
                                      (body.strip(),json.dumps(words,ensure_ascii=False),drive,settings["initial"],"flash",stamp(now),stamp(now),source)).lastrowid
                     self._event(db,mid,"created",now,settings["initial"],source)
+                    saved += 1
                 elif action in ("reinforce","finish"):
                     mid = item.get("id")
                     if type(mid) is not int or mid not in allowed_ids or mid in used:
@@ -165,6 +167,7 @@ class ThoughtPool:
                         reason = item.get("reason")
                         if isinstance(reason,str) and 1 <= len(reason.strip()) <= 300:
                             self._end(db,row,now,reason.strip(),source)
+                            saved += 1
                     else:
                         value = min(1,row["intensity"]+settings["reinforcement"])
                         state = "obsession" if value >= settings["promotion"] or row["state"]=="obsession" else "flash"
@@ -173,6 +176,8 @@ class ThoughtPool:
                         self._event(db,mid,"reinforced",now,value,source)
                         if state != row["state"]:
                             self._event(db,mid,"promoted",now,value,source)
+                        saved += 1
+        return saved
 
     def list(self, history=False):
         self.tick()

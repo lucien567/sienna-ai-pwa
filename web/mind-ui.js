@@ -404,7 +404,44 @@ export function createMindUI({
   details.append(el("p", "", x.body));
   return details;
  }
- function actionFooter(message){const d=el("details","mind-action-footer");d.append(el("summary","","Action"));d.addEventListener("toggle",async()=>{if(!d.open||d.dataset.loaded)return;try{const r=await center("actions/reply/"+message.id);d.querySelectorAll("p").forEach(x=>x.remove());for(const x of r.items)d.append(el("p","mind-caption",receiptText(x)));if(r.items.length)d.dataset.loaded="1";else d.append(el("p","mind-caption","暂无已记录的操作"));}catch(e){d.append(el("p","mind-caption",e.message));}});return d;}
+ function actionFooter(message) {
+  const footer = el("details", "mind-action-footer");
+  footer.append(el("summary", "", "Action"));
+  let refresh, loading = false;
+
+  function show(lines) {
+   footer.querySelectorAll("p").forEach(node => node.remove());
+   for (const line of lines) footer.append(el("p", "mind-caption", line));
+  }
+
+  async function load() {
+   if (!footer.open || footer.dataset.loaded || loading) return;
+   loading = true;
+   try {
+    const result = await center("actions/reply/" + message.id);
+    if (!footer.open) return;
+    if (result.settling) {
+     show(["操作回执结算中…"]);
+     refresh = setTimeout(() => {
+      if (footer.isConnected) return load();
+     }, 500);
+     return;
+    }
+    show(result.items.length ? result.items.map(receiptText) : ["暂无已记录的操作"]);
+    if (result.items.length) footer.dataset.loaded = "1";
+   } catch (error) {
+    if (footer.open) show([error.message]);
+   } finally {
+    loading = false;
+   }
+  }
+
+  footer.addEventListener("toggle", () => {
+   if (refresh !== undefined) clearTimeout(refresh);
+   return load();
+  });
+  return footer;
+ }
  function select(values,current,change){const n=el("select");for(const v of values){const o=el("option","",v==null||v===""?"无":label(v));o.value=v??"";n.append(o);}n.value=current??"";n.addEventListener("change",()=>change(n.value));return n;}
  function edit(obj, key, path, render, numericDrafts, group, labelOverride) {
   const value = obj[key], parent = path.at(-1), name = labelOverride || label(key);

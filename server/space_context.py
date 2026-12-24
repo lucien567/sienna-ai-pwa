@@ -55,21 +55,29 @@ _LEGACY_READING_RECALL = re.compile(
 )
 
 
-def split_reply_actions(text: str) -> tuple[str, list]:
+def split_reply_actions(text: str, *, outcomes=None) -> tuple[str, list]:
     start = text.rfind(_ACTION_OPEN)
     end = text.find(_ACTION_CLOSE, start + len(_ACTION_OPEN)) if start >= 0 else -1
     if start < 0:
+        if outcomes is not None and _ACTION_CLOSE in text:
+            outcomes["format_invalid"] += 1
         return text.strip(), []
     if end < 0:
+        if outcomes is not None:
+            outcomes["format_invalid"] += 1
         return text[:start].strip(), []
     clean = (text[:start] + text[end + len(_ACTION_CLOSE):]).strip()
     try:
         requested = json.loads(text[start + len(_ACTION_OPEN):end].strip())
     except json.JSONDecodeError:
-        return clean, []
+        requested = None
     if isinstance(requested, dict):
         requested = [requested]
-    return clean, requested if isinstance(requested, list) else []
+    if not isinstance(requested, list):
+        if outcomes is not None:
+            outcomes["format_invalid"] += 1
+        requested = []
+    return clean, requested
 
 
 def strip_legacy_reading_recall(value: str) -> str:

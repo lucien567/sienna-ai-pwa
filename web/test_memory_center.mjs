@@ -1132,6 +1132,41 @@ test("reply Action labels feeling effects separately from chat settlement", asyn
 });
 
 
+test("reply Action refreshes pending receipts while open", async () => {
+  let timer, requests = 0;
+  const context = vm.createContext({
+    document: {
+      createElement: tag => ({
+        tag, children: [], dataset: {}, isConnected: true,
+        append(...children) { this.children.push(...children); },
+        addEventListener(type, callback) { this[type] = callback; },
+        querySelectorAll(tag) { return this.children.filter(child => child.tag === tag); },
+        remove() { footer.children = footer.children.filter(child => child !== this); },
+      }),
+    },
+    setTimeout: callback => { timer = callback; return 1; },
+    clearTimeout: () => { timer = undefined; },
+    fetch: async () => {
+      requests++;
+      return {ok: true, json: async () => requests === 1
+        ? {settling: true, items: []}
+        : {settling: false, items: [{action: "breath", payload: {memory_ids: [1]}}]}};
+    },
+  });
+  const mind = vm.runInContext(mindSource.replace("export function", "function") +
+    '\ncreateMindUI({api: "/relay", headers: () => ({})})', context);
+  const footer = mind.actionFooter({id: 7});
+  footer.open = true;
+  await footer.toggle();
+  assert.equal(footer.querySelectorAll("p")[0].textContent, "操作回执结算中…");
+  await timer();
+  await Promise.resolve();
+  assert.deepEqual(footer.querySelectorAll("p").map(node => node.textContent), ["浮现 1 条记忆"]);
+  assert.equal(requests, 2);
+  assert.equal(footer.dataset.loaded, "1");
+});
+
+
 test("run detail groups rules, state and capabilities with raw text collapsed", () => {
   const ui = fixture({ writes: [], injections: [] });
   const drive = { values: { intimacy: 0.4 }, fatigue: 0.2, fatigue_effects: { intimacy: 0.1 } };

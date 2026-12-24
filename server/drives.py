@@ -352,12 +352,12 @@ class DriveEngine:
             s=advance(db,c,now)
             save_state(db,s)
             return s
-    def complete(self,action,source,degree=None):
+    def complete(self,action,source,degree=None,*,assessment=None):
         """Call only from a successful application action receipt, never a model claim."""
         self.storage.initialize()
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
-            return complete_action(db, action, source, now_utc(), degree)
+            return complete_action(db, action, source, now_utc(), degree, assessment=assessment)
     def events(self):
         self.storage.initialize()
         with self.storage._database() as db:
@@ -394,7 +394,7 @@ class DriveEngine:
         )
 
 
-def complete_action(db, action, source, now, degree=None):
+def complete_action(db, action, source, now, degree=None, *, assessment=None):
     c=config_from_db(db)
     s=advance(db,c,now)
     entry=c["actions"].get(action)
@@ -408,6 +408,8 @@ def complete_action(db, action, source, now, degree=None):
         keys=degree.get("drives")
         if isinstance(level,str) and level in c["satisfaction_levels"] and isinstance(keys,list):
             keys=list(dict.fromkeys(k for k in keys if isinstance(k,str) and k in active_drives(c)))[:c["max_dimensions"]]
+            if keys and assessment is not None:
+                assessment.append("saved")
             for k in keys:
                 satisfy[k]=c["satisfaction_levels"][level]
     for k,v in entry.get("stimulate",{}).items():

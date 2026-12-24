@@ -5,6 +5,13 @@ from server.memory_types import validate_memory_metadata, MOODS
 
 TAGS = ("memory", "feel", "dream", "knowledge")
 OPENERS = tuple("<" + tag + ">" for tag in (*TAGS, "thought", "satisfy", "topics", "inside", "intent"))
+
+
+def private_tag_counts(text):
+    return {tag[1:-1]: {"open": text.count(tag), "close": text.count("</" + tag[1:])}
+            for tag in OPENERS}
+
+
 _PATTERN = re.compile(r"<(memory|feel|dream|knowledge)>(.*?)</\1>", re.S)
 _TAG_DELIMITER = re.compile(r"</?(?:memory|feel|dream|knowledge)>")
 MEMORY_WRITING_RULES = (
@@ -65,7 +72,7 @@ def organizer_emit_instructions(moods, *, historical=False):
 
 def _decode_tag(raw):
     try:
-        return json.loads(raw)
+        return json.loads(raw), True
     except ValueError:
         # Never recover malformed records with an explicit persistence decision.
         if re.search(r'"save"\s*:', raw):
@@ -82,19 +89,22 @@ def _decode_tag(raw):
             except ValueError:
                 continue
             result[key] = value
-        return result
+        return result, False
 
-def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None):
+def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None, outcomes=None):
     """Return valid records and error count; malformed records never enter storage."""
     records = []
     for match in _PATTERN.finditer(text):
         category, raw = match.groups()
+        rejection = "format_invalid"
         try:
             if len(raw) > 16000:
                 raise ValueError("标签内容超出长度上限")
-            data = _decode_tag(raw)
+            data, valid_json = _decode_tag(raw)
             if not isinstance(data, dict):
                 raise ValueError("标签内应为 JSON 对象")
+            if valid_json:
+                rejection = "validation_rejected"
             fields = {"memory": {"mood", "body", "weight", "pinned"},
                       "feel": {"mood", "intensity", "body"},
                       "dream": {"title", "body"},
@@ -128,14 +138,16 @@ def parse_memory_tag_slots(text, *, source_ids=None, allowed_ids=None, moods=MOO
                             **({"save": False} if not save else {})})
         except (ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:
             records.append(None)
+            if outcomes is not None:
+                outcomes[rejection] += 1
             if issues is not None:
                 reason = str(error) if isinstance(error, ValueError) else "标签内容无法解析"
                 issues.append(f"<{category}> {reason}")
     return records
 
-def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None):
+def parse_memory_tags(text, *, source_ids=None, allowed_ids=None, moods=MOODS, allow_transient=False, issues=None, outcomes=None):
     slots = parse_memory_tag_slots(text, source_ids=source_ids, allowed_ids=allowed_ids, moods=moods,
-                                  allow_transient=allow_transient, issues=issues)
+                                  allow_transient=allow_transient, issues=issues, outcomes=outcomes)
     if issues is not None and _TAG_DELIMITER.search(_PATTERN.sub("", text)):
         issues.append("记忆标签未闭合")
     return [record for record in slots if record is not None], slots.count(None)
