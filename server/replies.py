@@ -696,6 +696,7 @@ class ReplyCoordinator:
             }
 
         phase_times["reply_started"] = reply_started
+        chat_turn = None
         try:
             if independent_auto:
                 self._check_reading_background(automatic_eligible_at)
@@ -1084,8 +1085,8 @@ class ReplyCoordinator:
             visual_service = getattr(getattr(self.executor, "space_continuity", None), "visual_service", None)
             if visual_service:
                 assistant_row = visual_service.attach_ready(message_id) or assistant_row
-            if provider_id == "codex" and isinstance(result, dict) and (turn := result.get("_chat_turn")):
-                turn.commit(assistant_row)
+            if provider_id == "codex" and isinstance(result, dict) and (chat_turn := result.get("_chat_turn")):
+                chat_turn.commit(assistant_row)
             diagnostic = save_diagnostic("succeeded", time.monotonic(), usage)
             persist_metric(diagnostic, int(assistant_row["id"]))
             assistant = public_message(assistant_row)
@@ -1196,6 +1197,8 @@ class ReplyCoordinator:
                     await self.executor.notify_reply(int(assistant["id"]))
             except Exception:
                 _LOG.warning("Reply notification failed", exc_info=True)
+            if chat_turn:
+                await chat_server.cleanup(chat_turn)
         except BackgroundCallBlocked:
             # A paused automatic comment is a silent completion, not a failed user reply.
             if reply_message_id is None:

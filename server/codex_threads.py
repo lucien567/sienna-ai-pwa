@@ -1,5 +1,6 @@
-"""Ephemeral ordinary-chat state. Only SQLite projections may advance the cursor."""
+"""Ordinary-chat thread state. Only SQLite projections may advance the cursor."""
 import asyncio
+import sqlite3
 import json
 import logging
 from dataclasses import dataclass, field, replace
@@ -18,6 +19,10 @@ _LOG = logging.getLogger(__name__)
 
 def digest(text):
     return sha256(text.encode()).digest()
+
+
+def codex_home_key(env):
+    return digest(env.get("CODEX_HOME") or "").hex()
 
 
 def fingerprint(row):
@@ -69,6 +74,27 @@ class Cursor:
     window: int = 0
     saved: bool = False
     effort: str = ""
+    turn_id: str = ""
+
+    def checkpoint(self, config):
+        return json.dumps({
+            "version": 1, "config": config.hex(), "turn_id": self.turn_id,
+            "prefix": [self.prefix[0], *(part.hex() for part in self.prefix[1:])],
+            "messages": [message.hex() for message in self.messages],
+            "seen": [[kind, source, revision.hex()] for (kind, source), revision in self.seen.items()],
+            "images": sorted(ref for ref in self.images if ref), "effort": self.effort,
+            "total": self.total, "size": self.size, "initial_input": self.initial_input, "window": self.window,
+        }, separators=(",", ":"))
+
+    @classmethod
+    def restore(cls, thread_id, data):
+        prefix = data["prefix"]
+        return cls(thread_id, (prefix[0], *map(bytes.fromhex, prefix[1:])),
+                   tuple(map(bytes.fromhex, data["messages"])),
+                   {(kind, source): bytes.fromhex(revision) for kind, source, revision in data["seen"]},
+                   set(data["images"]), total=data["total"], size=data["size"],
+                   initial_input=data["initial_input"], window=data["window"], saved=True,
+                   effort=data["effort"], turn_id=data["turn_id"])
 
 
 class ChatTurn:
@@ -81,6 +107,9 @@ class ChatTurn:
         self.cursor = None
         self.trace = {}
         self.attempt = None
+        self.home = ""
+        self.server_config = b""
+        self.checkpoint_saved = False
 
     def prepare(self, old, model, tools=b"", effort=""):
         self.effort = effort
@@ -121,7 +150,26 @@ class ChatTurn:
             return "本地累计上下文预算"
         return ""
 
-    def bind(self, thread_id, old, reason, prompt, release=None):
+    def restore(self):
+        store, conversation = self.key
+        record = store.codex_chat_checkpoint(conversation, self.home)
+        if not record:
+            return None, ""
+        thread_id, raw = record
+        try:
+            data = json.loads(raw)
+            if data["version"] != 1:
+                return Cursor(thread_id, (), (), {}, set()), "同步记录版本变化"
+            if data["config"] != self.server_config.hex():
+                return Cursor(thread_id, (), (), {}, set()), "人格或启动配置变化"
+            cursor = Cursor.restore(thread_id, data)
+            if not cursor.turn_id:
+                raise ValueError("Missing confirmed turn")
+            return cursor, ""
+        except (AttributeError, KeyError, TypeError, ValueError):
+            return Cursor(thread_id, (), (), {}, set()), "同步记录无法核对"
+
+    def bind(self, thread_id, old, reason, prompt, release=None, resumed=False):
         if old:
             previous = old.thread_id
         else:
@@ -137,7 +185,7 @@ class ChatTurn:
             old = None
         self.cursor = Cursor(thread_id, self.prefix, self.messages, self.seen,
                              set(self.images) | (old.images if old else set()), effort=self.effort)
-        self.trace = {"id": thread_id, "state": "重建" if reason else "复用" if old else "新建"}
+        self.trace = {"id": thread_id, "state": "重建" if reason else "恢复" if resumed else "复用" if old else "新建"}
         if reason:
             self.trace.update(previous=previous, reason=reason)
         if old and old.effort != self.effort:
@@ -168,6 +216,15 @@ class ChatTurn:
         if cursor and row.get("role") == "assistant" and row.get("reply_status") == "succeeded":
             cursor.messages += (fingerprint(row),)
             cursor.saved = True
+            if self.home and cursor.turn_id:
+                store, conversation = self.key
+                try:
+                    self.checkpoint_saved = store.save_codex_chat_checkpoint(
+                        conversation, self.home, cursor.thread_id,
+                        cursor.checkpoint(self.server_config) if not cursor.reason else None,
+                    )
+                except (sqlite3.Error, ValueError, TypeError):
+                    _LOG.warning("Could not save confirmed Codex chat checkpoint", exc_info=True)
 
 
 class ChatServer:
@@ -175,6 +232,7 @@ class ChatServer:
         self.lock = asyncio.Lock()
         self.process = None
         self.config = None
+        self.home = ""
         self.threads = {}
 
     async def release(self, process, thread_id, pending, deadline, request_id=5):
@@ -183,21 +241,81 @@ class ChatServer:
         status = result.get("status")
         return status if status in {"unsubscribed", "notSubscribed", "notLoaded"} else "unknown"
 
-    async def forget(self, storage, conversation):
-        from server.codex_app_server import CodexAppServerError, _TurnDeadline, _invalidate_event
-        async with self.lock:
-            cursor = self.threads.pop((storage, conversation), None)
-            if cursor is None or not self.process or self.process.returncode is not None:
-                return
+    async def delete_owned(self, process, storage, conversation, home, keep=""):
+        from server.codex_app_server import CodexAppServerError, _request, _TurnDeadline, _invalidate_event
+        try:
+            owned = storage.owned_codex_chat_threads(conversation, home, keep)
+        except sqlite3.Error:
+            _LOG.warning("Could not look up Codex chat threads for cleanup")
+            return
+        for thread_id in owned:
             pending = []
             try:
-                status = await self.release(self.process, cursor.thread_id, pending, _TurnDeadline(5, 5), uuid4().hex)
-                _LOG.info("Deleted chat Codex thread release: %s", status)
-            except (OSError, EOFError, CodexAppServerError, TimeoutError) as error:
-                _LOG.warning("Deleted chat Codex thread release failed: %s", type(error).__name__)
+                await _request(process, uuid4().hex, "thread/delete", {"threadId": thread_id}, pending,
+                               _TurnDeadline(5, 5))
+                storage.remove_owned_codex_chat_thread(conversation, home, thread_id)
+                _LOG.info("Deleted owned Codex chat thread")
+            except (OSError, EOFError, CodexAppServerError, TimeoutError, sqlite3.Error):
+                _LOG.warning("Could not delete owned Codex chat thread; ownership retained")
+                break
             finally:
                 for event in pending:
                     _invalidate_event(self, event)
+
+    async def cleanup(self, turn):
+        if not turn.checkpoint_saved:
+            return
+        storage, conversation = turn.key
+        try:
+            if not storage.owned_codex_chat_threads(conversation, turn.home, turn.cursor.thread_id):
+                return
+        except sqlite3.Error:
+            _LOG.warning("Could not check for superseded Codex chat threads")
+            return
+        async with self.lock:
+            if self.process and self.process.returncode is None and self.home == turn.home:
+                await self.delete_owned(self.process, storage, conversation, turn.home, turn.cursor.thread_id)
+
+    async def forget(self, storage, conversation):
+        from server.codex_app_server import (
+            CodexAppServerError, _TurnDeadline, _close_process, _initialize, _invalidate_event, _spawn,
+        )
+        from server.codex_chat import build_chat_environment, build_codex_command, _PROJECT_ROOT
+        async with self.lock:
+            cursor = self.threads.pop((storage, conversation), None)
+            live = self.process if self.process and self.process.returncode is None else None
+            pending = []
+            if cursor is not None and live:
+                try:
+                    status = await self.release(live, cursor.thread_id, pending, _TurnDeadline(5, 5), uuid4().hex)
+                    _LOG.info("Deleted chat Codex thread release: %s", status)
+                except (OSError, EOFError, CodexAppServerError, TimeoutError) as error:
+                    _LOG.warning("Deleted chat Codex thread release failed: %s", type(error).__name__)
+                finally:
+                    for event in pending:
+                        _invalidate_event(self, event)
+            env = build_chat_environment()
+            home = codex_home_key(env)
+            try:
+                if not storage.owned_codex_chat_threads(conversation, home):
+                    return
+            except sqlite3.Error:
+                _LOG.warning("Could not look up deleted window's Codex threads")
+                return
+            if live and self.home == home:
+                await self.delete_owned(live, storage, conversation, home)
+                return
+            process = None
+            try:
+                process = await _spawn(build_codex_command(native_memory=True, persisted_chat=True),
+                                       env, str(_PROJECT_ROOT), None, True)
+                await _initialize(process, [], _TurnDeadline(5, 5), True)
+                await self.delete_owned(process, storage, conversation, home)
+            except (OSError, EOFError, CodexAppServerError, TimeoutError, RuntimeError):
+                _LOG.warning("Could not open Codex to delete owned threads; ownership retained")
+            finally:
+                if process:
+                    await _close_process(process, interrupt_turn=None)
 
     async def close(self, reason="连接失效", interrupt=None):
         from server.codex_app_server import _close_process

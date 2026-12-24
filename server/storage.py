@@ -973,6 +973,14 @@ class ChatStorage:
                       context_state TEXT,
                       summary_additional_prompt TEXT NOT NULL DEFAULT ''
                     );
+                    CREATE TABLE IF NOT EXISTS codex_chat_threads (
+                      thread_id TEXT PRIMARY KEY,
+                      conversation_id TEXT NOT NULL,
+                      home TEXT NOT NULL,
+                      checkpoint TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS codex_chat_threads_conversation
+                      ON codex_chat_threads (conversation_id, home);
                     CREATE TABLE IF NOT EXISTS app_preferences (
                       key TEXT PRIMARY KEY,
                       value TEXT NOT NULL
@@ -2154,7 +2162,9 @@ class ChatStorage:
                         trace = raw["home_thread"]
                         item["thread"] = {"conversation": conversation[-8:], "id": trace["id"][-8:],
                                           "state": trace["state"], "previous": trace.get("previous", "")[-8:],
-                                          "reason": trace.get("reason", "")}
+                                          "reason": trace.get("reason", ""),
+                                          **({key: trace[key] for key in ("previous_release", "effort_changed")
+                                              if key in trace})}
                     item["reasoning_tokens"] = reasoning_token_count(raw, codex=item["provider_id"] == "codex")
                     tokens, cached = item["input_tokens"], item["cached_input_tokens"]
                     item["cache_hit_percent"] = (
@@ -2398,6 +2408,57 @@ class ChatStorage:
                 """,
                 (conversation_id, thread_id, agent_id, provider_id),
             )
+
+    def codex_chat_checkpoint(self, conversation_id, home):
+        with self._database() as db:
+            row = db.execute(
+                """SELECT thread_id, checkpoint FROM codex_chat_threads
+                   WHERE conversation_id=? AND home=? AND checkpoint IS NOT NULL""",
+                (conversation_id, home),
+            ).fetchone()
+        return tuple(row) if row else None
+
+    def begin_codex_chat_turn(self, conversation_id, home, thread_id):
+        with self._database() as db:
+            # An uncertain dispatch must never leave a resumable checkpoint.
+            changed = db.execute(
+                """INSERT INTO codex_chat_threads (thread_id, conversation_id, home)
+                   SELECT ?, ?, ? WHERE EXISTS (SELECT 1 FROM conversations WHERE id=?)
+                   ON CONFLICT(thread_id) DO UPDATE SET checkpoint=NULL
+                   WHERE codex_chat_threads.conversation_id=excluded.conversation_id
+                     AND codex_chat_threads.home=excluded.home""",
+                (thread_id, conversation_id, home, conversation_id),
+            )
+            if changed.rowcount != 1:
+                raise RuntimeError("Codex chat thread ownership mismatch")
+
+    def save_codex_chat_checkpoint(self, conversation_id, home, thread_id, checkpoint):
+        with self._database() as db:
+            saved = db.execute(
+                """UPDATE codex_chat_threads SET checkpoint=?
+                   WHERE conversation_id=? AND home=? AND thread_id=?
+                     AND EXISTS (SELECT 1 FROM conversations WHERE id=?)""",
+                (checkpoint, conversation_id, home, thread_id, conversation_id),
+            ).rowcount
+            if saved:
+                db.execute(
+                    """UPDATE codex_chat_threads SET checkpoint=NULL
+                       WHERE conversation_id=? AND home=? AND thread_id<>?""",
+                    (conversation_id, home, thread_id),
+                )
+            return bool(saved)
+
+    def owned_codex_chat_threads(self, conversation_id, home, keep=""):
+        with self._database() as db:
+            return [row[0] for row in db.execute(
+                "SELECT thread_id FROM codex_chat_threads WHERE conversation_id=? AND home=? AND thread_id<>?",
+                (conversation_id, home, keep),
+            )]
+
+    def remove_owned_codex_chat_thread(self, conversation_id, home, thread_id):
+        with self._database() as db:
+            db.execute("DELETE FROM codex_chat_threads WHERE conversation_id=? AND home=? AND thread_id=?",
+                       (conversation_id, home, thread_id))
 
     def turn_rows(self, conversation_id, turn_id):
         with self._database() as db:
@@ -3375,6 +3436,7 @@ class ChatStorage:
             db.execute("DELETE FROM visual_jobs WHERE conversation=? AND purpose IN ('hook','appointment')", (conversation_id,))
             db.execute("DELETE FROM messages WHERE conversation_id = ?", (conversation_id,))
             db.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+            db.execute("UPDATE codex_chat_threads SET checkpoint=NULL WHERE conversation_id=?", (conversation_id,))
             try:
                 db.execute(
                     "DELETE FROM memory_injection_events WHERE conversation_id = ?",
