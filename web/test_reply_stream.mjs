@@ -259,11 +259,13 @@ test("autonomous messages keep their own source and do not settle an active user
   assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
 });
 
-test("composer accepts a new draft during send and leaves IME text intact", async () => {
+function composerFixture() {
   const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
   const sendCode = events.slice(0, events.indexOf("function startConversation"));
   const eventCode = events.slice(events.indexOf('input.addEventListener("compositionstart"'), events.indexOf('document.addEventListener("visibilitychange"'));
+  const draftCode = sources.slice(sources.indexOf("function replyStrip"), sources.indexOf("function replyToBubble"));
   const handlers = {}, timers = [];
+  const replySlot = new Element(), saveButton = new Element(), editLabel = new Element();
   const input = {
     value: "", readOnly: false, selectionStart: 0, selectionEnd: 0,
     addEventListener(name, callback) { handlers[name] = callback; },
@@ -275,13 +277,17 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   const requestStarted = new Promise(resolve => {
     markRequestStarted = resolve;
   });
-  let failRequest;
+  let failRequest, requestBody;
   const composer = {
     addEventListener(name, callback) { handlers[name] = callback; },
     requestSubmit() { submitted++; },
   };
   const context = vm.createContext({
-    document: { querySelector: () => composer }, input, send,
+    document: {
+      querySelector: selector => selector === "#replyDraft" ? replySlot : selector === "#saveBubbleEdit" ? saveButton : composer,
+      createElement: () => new Element(),
+    }, input, send, chatMarkdownText,
+    editNotice: { classList: { toggle() {} }, querySelector: () => editLabel },
     crypto: { randomUUID: () => "test" }, messageCache: new Map(), reportSpaceTransition: async () => {},
     window: { matchMedia: () => ({ matches: true }) }, editingMessage: null, selectedFiles: [],
     conversationsButton: {}, files: {}, imageFiles: {}, cameraFile: {}, clearFiles: {},
@@ -290,17 +296,28 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
     ensureSelectedProviderVision: async () => {}, showTypingIndicator() {}, hideTypingIndicator() {}, typingIndicator: null, showMemoryToast() {},
     resizeComposer() { resizeCount++; }, schedulePinToLatest() {},
     setTimeout(callback) { timers.push(callback); },
-    fetch() { return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); }); },
+    fetch(_url, options) {
+      requestBody = JSON.parse(options.body);
+      return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); });
+    },
   });
-  vm.runInContext(sendCode + eventCode, context);
+  vm.runInContext(draftCode + sendCode + eventCode, context);
+  context.drawTurns = () => {};
+  return { context, input, send, handlers, timers, requestStarted, replySlot, saveButton,
+    requestBody: () => requestBody, failRequest: error => failRequest(error),
+    resizeCount: () => resizeCount, submitted: () => submitted };
+}
+
+test("composer accepts a new draft during send and leaves IME text intact", async () => {
+  const { context, input, send, handlers, timers, requestStarted, failRequest, resizeCount, submitted } = composerFixture();
   handlers.compositionstart();
   input.value = "nihao";
   handlers.input({ isComposing: true });
   const enter = { key: "Enter", isComposing: false, keyCode: 13, preventDefault() { assert.fail("IME Enter must not send"); } };
   handlers.keydown(enter);
   await handlers.submit({ preventDefault() {} });
-  assert.equal(submitted, 0);
-  assert.equal(resizeCount, 0);
+  assert.equal(submitted(), 0);
+  assert.equal(resizeCount(), 0);
   handlers.compositionend();
   input.value = "你好";
   timers.shift()();
@@ -333,8 +350,52 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   handlers.keyup();
   handlers.beforeinput({ inputType: "insertParagraph", cancelable: true, preventDefault() {} });
   assert.equal(input.value, "");
-  assert.equal(context.chatDraft().bubbles[0], "你好\n下一条");
-  assert.equal(submitted, 0);
+  assert.equal(context.chatDraft().bubbles[0].text, "你好\n下一条");
+  assert.equal(submitted(), 0);
+});
+
+test("staging and editing drafts keep references attached to each bubble through send and retry", async () => {
+  const { context, input, handlers, requestStarted, requestBody, failRequest, replySlot, saveButton } = composerFixture();
+  const state = context.chatDraft();
+  const a = { id: 12, sender: "sienna", text: "原话一", excerpt: "原话一" };
+  const b = { id: 14, sender: "lucien", text: "原话二", excerpt: "" };
+  const c = { id: 15, sender: "lucien", text: "原话三", excerpt: "" };
+  const commit = () => context.stageBubble({ preventDefault() {} });
+  for (const [text, reply] of [["先回答", a], ["接着说", b], ["没有引用", undefined]]) {
+    input.value = text;
+    state.reply = reply;
+    context.drawReplyDraft();
+    commit();
+    assert.equal(state.reply, undefined);
+    assert.equal(replySlot.hidden, true);
+  }
+  input.value = "补充";
+  state.reply = c;
+  context.startBubbleEdit(state.bubbles[0]);
+  assert.equal(state.reply, a);
+  assert.equal(saveButton.hidden, false);
+  input.value = "先回答（改）";
+  replySlot.children[1].onclick();
+  context.finishBubbleEdit(true);
+  assert.equal(state.reply, c);
+  assert.equal(input.value, "补充");
+  context.startBubbleEdit(state.bubbles[2]);
+  state.reply = a;
+  commit();
+  assert.equal(state.bubbles[1].reply, b);
+  assert.equal(state.bubbles[2].reply, a);
+
+  const sending = handlers.submit({ preventDefault() {} });
+  await requestStarted;
+  const sent = requestBody();
+  assert.deepEqual(sent.bubbles.map(bubble => [bubble.text, bubble.reply_target]), [
+    ["先回答（改）", null], ["接着说", 14], ["没有引用", 12],
+  ]);
+  assert.equal(sent.reply_target, 15);
+  failRequest(new Error("offline"));
+  await sending;
+  assert.equal(state.bubbles[1].reply, b);
+  assert.equal(state.reply, c);
 });
 
 test("only the addressed bubble carries the reply", () => {

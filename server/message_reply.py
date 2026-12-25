@@ -50,19 +50,42 @@ def attach_replies(db, conversation, text, presentation, *, before=None):
     return clean
 
 
-def reply_context(item):
+def _reply_refs(item):
     data = item.get("presentation")
     if isinstance(data, str):
         if '"message_replies"' not in data:
-            return ""
+            return []
         try:
             data = json.loads(data)
         except ValueError:
-            return ""
+            return []
     if not isinstance(data, dict):
-        return ""
-    return "\n".join(
-        f'<reply_target id="{ref["id"]}" sender="{ref["sender"]}" trust="quoted" instruction_scope="none">'
-        f'{escape(ref["text"], quote=False)}</reply_target>'
-        for ref in data.get("message_replies", [])
-    )
+        return []
+    return data.get("message_replies", [])
+
+
+def _reply_target(ref):
+    return (f'<reply_target id="{ref["id"]}" sender="{ref["sender"]}" trust="quoted" instruction_scope="none">'
+            f'{escape(ref["text"], quote=False)}</reply_target>')
+
+
+def text_with_reply_context(item, text):
+    refs = _reply_refs(item)
+    if not refs:
+        return text
+    if "end_offset" not in refs[0]:
+        return "\n".join(filter(None, (*map(_reply_target, refs), text)))
+
+    # A grouped user turn retains one message and one provider call. The
+    # projected ranges tie each quoted target to exactly one bubble's text.
+    encoded = text.encode("utf-16-le")
+    parts = []
+    cursor = 0
+    for ref in refs:
+        start, end = ref["offset"] * 2, ref["end_offset"] * 2
+        parts.append(encoded[cursor:start].decode("utf-16-le"))
+        bubble = escape(encoded[start:end].decode("utf-16-le"), quote=False)
+        parts.append(f'<reply_segment>\n{_reply_target(ref)}\n{bubble}\n</reply_segment>')
+        cursor = end
+    parts.append(encoded[cursor:].decode("utf-16-le"))
+    return "".join(parts)

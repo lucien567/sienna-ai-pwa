@@ -436,10 +436,16 @@ class SummarySettingsUpdate(BaseModel):
     profile_id: str = Field(default="", max_length=200)
 
 
+class ReplyBubble(BaseModel):
+    text: str = Field(max_length=100_000)
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
+
+
 class ReplySend(BaseModel):
     reply_target: int | None = None
     reply_excerpt: str = Field(default="", max_length=100_000)
-    bubbles: list[str] = Field(default_factory=list, max_length=100)
+    bubbles: list[str | ReplyBubble] = Field(default_factory=list, max_length=100)
     turn_id: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_-]*$")
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
     sender_id: str = Field(default="sienna", min_length=1, max_length=100)
@@ -454,9 +460,11 @@ class ReplyRetry(BaseModel):
 
 
 class HistoryResend(BaseModel):
-    bubbles: list[str] | None = Field(default=None, max_length=100)
+    bubbles: list[str | ReplyBubble] | None = Field(default=None, max_length=100)
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
     conversation_id: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=1, max_length=100_000)
+    text: str = Field(max_length=100_000)
     expected_later_count: int = Field(ge=0)
 
 
@@ -1080,7 +1088,7 @@ async def send_reply(body: ReplySend):
             body.text,
             body.attachments,
             **({"reply_target": body.reply_target, "reply_excerpt": body.reply_excerpt} if body.reply_target else {}),
-            **({"bubbles": body.bubbles, "turn_id": body.turn_id} if body.bubbles or body.turn_id else {}),
+            **(body.model_dump(include={"bubbles", "turn_id"}) if body.bubbles or body.turn_id else {}),
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
@@ -1125,7 +1133,7 @@ async def resend_history_message(message_id: int, body: HistoryResend):
             message_id,
             body.text,
             body.expected_later_count,
-            bubbles=body.bubbles,
+            **body.model_dump(include={"bubbles", "reply_target", "reply_excerpt"}, exclude_unset=True),
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)

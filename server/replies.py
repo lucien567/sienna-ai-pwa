@@ -51,6 +51,7 @@ _PROVIDER_AGENTS = {
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
 _ATTACHMENT_PROMPT = "请查看我发送的附件。"
+_KEEP_HISTORY_REPLY = object()
 
 
 class ReplyError(Exception):
@@ -110,6 +111,22 @@ def _reading_event_text(turn_context: str) -> str:
     if _READING_EVENT_MARKER not in turn_context:
         return ""
     return turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
+
+
+def _chat_bubbles(bubbles):
+    parts = []
+    for bubble in bubbles or ():
+        if isinstance(bubble, str):
+            bubble = {"text": bubble}
+        text = bubble["text"].strip()
+        if text:
+            parts.append((text, bubble.get("reply_target"), bubble.get("reply_excerpt", "")))
+    return parts
+
+
+def _saved_reply(message):
+    refs = public_message(message)["meta"].get("presentation", {}).get("message_replies") or []
+    return refs[0] if refs else None
 
 
 class ReplyCoordinator:
@@ -215,11 +232,15 @@ class ReplyCoordinator:
         attachment_prompt = not text and bool(resolved)
         if attachment_prompt:
             text = _ATTACHMENT_PROMPT
-        texts = [part.strip() for part in (bubbles or []) if part.strip()]
-        if reading_turn and texts:
+        parts = _chat_bubbles(bubbles)
+        if reading_turn and parts:
             raise ReplyError(400, "unsupported reading turn")
         if text:
-            texts.append(text)
+            parts.append((text, reply_target, reply_excerpt))
+        elif parts and reply_target and parts[-1][1] is None:
+            # Older clients can send a group-level reply with only staged text.
+            parts[-1] = (parts[-1][0], reply_target, reply_excerpt)
+        texts = [part[0] for part in parts]
         if not texts or sum(map(len, texts)) > 100_000:
             raise ReplyError(400, "消息为空或超过十万字")
         text = "\n\n".join([*(item["text"] for item in retained), *texts])
@@ -255,7 +276,7 @@ class ReplyCoordinator:
             if ordinary:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
                                                    texts, public_attachments, turn_context, turn_id, len(retained),
-                                                   reply_target=reply_target, reply_excerpt=reply_excerpt,
+                                                   bubble_replies=[part[1:] for part in parts],
                                                    attachment_prompt=attachment_prompt)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
@@ -320,7 +341,9 @@ class ReplyCoordinator:
         turn_id = public_message(source)["meta"].get("presentation", {}).get("turn_id")
         group = self.storage.turn_rows(conversation_id, turn_id) if turn_id else [source]
         if len(group) > 1:
+            refs = [_saved_reply(row) for row in group]
             return {"id": group[0]["id"], "texts": [row["text"] for row in group],
+                    **({"replies": refs} if any(refs) else {}),
                     "attachment_prompt": public_message(group[-1])["meta"].get("presentation", {}).get("attachment_prompt", False),
                     "later_message_count": self.storage.later_message_count(conversation_id, group[0]["id"]),
                     "text": source["text"]}
@@ -334,7 +357,7 @@ class ReplyCoordinator:
         conversation_id: str,
         user_message_id: int,
         text: str,
-        expected_later_count: int, *, bubbles=None,
+        expected_later_count: int, *, bubbles=None, reply_target=_KEEP_HISTORY_REPLY, reply_excerpt="",
     ) -> dict[str, object]:
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
@@ -361,6 +384,11 @@ class ReplyCoordinator:
         if bubbles is not None and len(group) > 1:
             user_message_id = group[0]["id"]
             source = group[-1]
+            # String-only requests retain the saved references of their corresponding bubbles.
+            bubbles = list(bubbles)
+            for index, (bubble, original) in enumerate(zip(bubbles, group[:-1])):
+                if isinstance(bubble, str) and (ref := _saved_reply(original)):
+                    bubbles[index] = {"text": bubble, "reply_target": ref["id"], "reply_excerpt": ref["text"]}
         try:
             attachment_refs = json.loads(str(source.get("attachments") or "[]"))
         except json.JSONDecodeError:
@@ -375,7 +403,7 @@ class ReplyCoordinator:
                 raise ReplyError(400, str(error)) from error
         text = text.strip()
         model_text = text or (_ATTACHMENT_PROMPT if resolved else "")
-        if not model_text or sum(len(part.strip()) for part in (bubbles or [])) + len(model_text) > 100_000:
+        if not model_text or sum(len(part[0]) for part in _chat_bubbles(bubbles)) + len(model_text) > 100_000:
             raise ReplyError(400, "text is required or too long")
         turn = public_message(source)["meta"].get("presentation", {})
         retained = (self.storage.turn_rows(conversation_id, turn["turn_id"])[:turn["turn_index"]]
@@ -390,7 +418,9 @@ class ReplyCoordinator:
             raise ReplyError(409, str(error)) from error
         except LookupError as error:
             raise ReplyError(404, str(error)) from error
-        refs = public_message(source)["meta"].get("presentation", {}).get("message_replies", [])
+        if reply_target is _KEEP_HISTORY_REPLY:
+            ref = _saved_reply(source)
+            reply_target, reply_excerpt = (ref["id"], ref["text"]) if ref else (None, "")
         return await self.submit(
             conversation_id,
             str(source["sender_id"]),
@@ -399,7 +429,7 @@ class ReplyCoordinator:
             text,
             attachments,
             str(source.get("turn_context") or ""), retained=retained, bubbles=bubbles,
-            reply_target=refs[0]["id"] if refs else None, reply_excerpt=refs[0]["text"] if refs else "",
+            reply_target=reply_target, reply_excerpt=reply_excerpt,
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
