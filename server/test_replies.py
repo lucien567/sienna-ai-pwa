@@ -266,6 +266,49 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive(self.storage)[0]["body"], "私密信笺")
         self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
 
+    async def test_capability_settlement_records_outcomes_without_content(self):
+        from unittest.mock import AsyncMock
+        from server.inner_actions import record_reply, reply_receipts
+
+        raw_reply = (
+            '可见回复<inside>{"body":"秘密信笺"}</inside><inside>broken</inside>'
+            '<thought>{"action":"finish","id":999,"reason":"秘密原因"}</thought>'
+            '<intent>{"decision":"schedule","action":"write","defer_minutes":15}</intent>'
+        )
+        pending = []
+        self.executor.available = ["anthropic_compatible", "openai_compatible", "claude_code_cli"]
+
+        def save_receipts(storage, message, letters, receipts):
+            pending.append(self.coordinator.actions_settling(message["id"]))
+            return record_reply(storage, message, letters, receipts)
+
+        for provider in ("codex", "anthropic_compatible", "openai_compatible", "claude_code_cli"):
+            with self.subTest(provider=provider), patch(
+                "server.replies.record_reply", side_effect=save_receipts,
+            ):
+                self.coordinator.codex_reply = AsyncMock(return_value={"text": raw_reply})
+                self.executor.execute = AsyncMock(return_value={"text": raw_reply})
+                await self.coordinator.submit("main", "sienna", "codex", provider, "你好", [])
+                await self.coordinator.wait_idle("main")
+                latest = self.storage.recent_reply_metrics(1)[0]
+                self.assertEqual(latest["provider_id"], provider)
+                settlement = latest["capability_settlement"]
+                protocols = settlement["protocols"]
+                for name, outcomes in {
+                    "inside": {"saved": 1, "format_invalid": 1},
+                    "thoughts": {"validation_rejected": 1},
+                    "actions": {"scheduled": 1},
+                    "memory_tags": {"not_emitted": 1},
+                }.items():
+                    self.assertEqual(protocols[name]["outcomes"], outcomes)
+                self.assertNotIn("秘密", str(settlement))
+                self.assertFalse(self.coordinator.actions_settling(latest["assistant_message_id"]))
+                self.assertNotIn("write", {
+                    row["action"] for row in reply_receipts(self.storage, latest["assistant_message_id"])
+                })
+        self.assertEqual(pending, [True] * 4)
+
+
     async def test_chat_decides_internal_action_in_the_same_reply(self):
         from server.inner_actions import ActionService, reply_receipts
 
@@ -392,6 +435,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
         self.assertEqual(rows[1]["reply_status"], "succeeded")
         self.assertTrue(any("Private memory write failed" in line for line in logs.output))
+        settlement = self.storage.recent_reply_metrics(1)[0]["capability_settlement"]
+        self.assertEqual(settlement["protocols"]["memory_tags"]["outcomes"], {"execution_failed": 1})
         self.assertEqual(self.storage.search_memories("北岸", 10), [])
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):

@@ -812,7 +812,11 @@ class InnerActionTests(unittest.TestCase):
         with patch("server.inner_actions.now", return_value=at):
             context = chat_action_context(self.storage, "main")
         self.assertEqual(context["capabilities"]["write"]["status"], "READY")
-        self.assertEqual(context["capabilities"]["send_message"]["status"], "READY")
+        send_message = context["capabilities"]["send_message"]
+        self.assertEqual(send_message["status"], "SCHEDULE_ONLY")
+        self.assertFalse(send_message["executable"])
+        self.assertTrue(send_message["schedulable"])
+        self.assertIn("send_message", context["schedule_capabilities"])
         self.assertEqual(context["global_status"]["daily_quota"]["remaining"], 3)
         self.assertEqual(context["intents"][0]["id"], pending)
         self.assertEqual(context["intents"][0]["reason"], "原始安排理由")

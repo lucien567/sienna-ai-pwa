@@ -56,7 +56,7 @@ from server.model_calls import background_state, set_background_enabled, call_sc
 from server.provider_usage import normalize_codex_usage
 from server.integrations import LocalExecutor, ProviderError, _system_prompt
 from server.image_input import prepare_image
-from server.memory_tags import OPENERS
+from server.memory_tags import private_tag_counts
 from server.memory_observability import MemoryObservability
 from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
 from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
@@ -838,10 +838,7 @@ async def collect_codex_reply(
     capture = {
         "mode": ("stream_only" if not completed_reply else
                  "matched" if completed_reply == streamed_reply else "reconciled"),
-        "tags": {
-            tag[1:-1]: {"open": final_reply.count(tag), "close": final_reply.count("</" + tag[1:])}
-            for tag in OPENERS
-        },
+        "tags": private_tag_counts(final_reply),
         "drive_effects_keys": final_reply.count('"drive_effects"'),
     }
     return {"text": final_reply, "route": codex_route(selected_model),
@@ -1385,7 +1382,9 @@ def get_inside_archive(before_id: int = 2**63-1, query: str = ""):
 
 @app.get("/relay/app/memory-center/actions/reply/{message_id}")
 def get_reply_actions(message_id: int):
-    return {"items": reply_receipts(storage, message_id)}
+    if reply_coordinator.actions_settling(message_id):
+        return {"items": [], "settling": True}
+    return {"items": reply_receipts(storage, message_id), "settling": False}
 
 @app.get("/relay/app/memory-center/actions")
 def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,

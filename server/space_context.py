@@ -55,21 +55,29 @@ _LEGACY_READING_RECALL = re.compile(
 )
 
 
-def split_reply_actions(text: str) -> tuple[str, list]:
+def split_reply_actions(text: str, *, outcomes=None) -> tuple[str, list]:
     start = text.rfind(_ACTION_OPEN)
     end = text.find(_ACTION_CLOSE, start + len(_ACTION_OPEN)) if start >= 0 else -1
     if start < 0:
+        if outcomes is not None and _ACTION_CLOSE in text:
+            outcomes["format_invalid"] += 1
         return text.strip(), []
     if end < 0:
+        if outcomes is not None:
+            outcomes["format_invalid"] += 1
         return text[:start].strip(), []
     clean = (text[:start] + text[end + len(_ACTION_CLOSE):]).strip()
     try:
         requested = json.loads(text[start + len(_ACTION_OPEN):end].strip())
     except json.JSONDecodeError:
-        return clean, []
+        requested = None
     if isinstance(requested, dict):
         requested = [requested]
-    return clean, requested if isinstance(requested, list) else []
+    if not isinstance(requested, list):
+        if outcomes is not None:
+            outcomes["format_invalid"] += 1
+        requested = []
+    return clean, requested
 
 
 def strip_legacy_reading_recall(value: str) -> str:
@@ -77,10 +85,11 @@ def strip_legacy_reading_recall(value: str) -> str:
 
 
 SPACE_ACTION_RULES = (
-    "Home action protocol: append a JSON array inside <home-actions>...</home-actions> only when "
-    "using an action listed in this turn's availability data. "
+    "Home action protocol: when using supported actions, append a JSON array inside <home-actions>...</home-actions>. "
+    "Use reading_invite and source_quote only as listed in this turn's availability data. "
     "A reading_invite uses a listed book ID. A source_quote uses a listed source type and ID. "
-    "If neither action is listed, omit them. The availability data does not change these rules."
+    "The same array can include registered collection writes of type capability when authorized in this turn, "
+    "as described in the collection skill. The availability data does not change these rules."
 )
 
 
@@ -121,7 +130,7 @@ def space_action_instructions(space_context: str, *, schemas: list[str] | None =
     if not schemas:
         return ""
     return (
-        "Home action protocol for this turn: if using one of the available actions, "
+        "Reading invitations and source quotes for this turn: if using one of these actions, "
         "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
         + " ".join(schemas)
     )
