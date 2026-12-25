@@ -97,11 +97,12 @@ function appendAttachment(bubble, attachment, url) {
     return;
   }
   const image = document.createElement("img");
-  image.src = url.startsWith("blob:") ? url : imageThumbnailUrl(url);
   image.alt = attachment.name || "图片";
   image.loading = "lazy";
   image.decoding = "async";
+  const photo = bubble.classList.contains("chat-photo");
   image.addEventListener("load", () => {
+    if (photo) bubble.classList.toggle("chat-photo-tall", image.naturalHeight >= image.naturalWidth * 1.9);
     if (followLatest) schedulePinToLatest();
     else updateScrollButton();
   });
@@ -109,6 +110,7 @@ function appendAttachment(bubble, attachment, url) {
     if (image.src.endsWith("/thumbnail")) image.src = url; // Old or unsupported formats.
     else image.classList.add("image-load-error");
   });
+  image.src = url.startsWith("blob:") ? url : imageThumbnailUrl(url);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "chat-image";
@@ -349,13 +351,15 @@ async function fetchGroupPreview(message) {
 
 async function editUserTurn(message) {
   const preview = await fetchGroupPreview(message);
-  if (!preview.texts) return putMessageInComposer(message, false);
-  putMessageInComposer({ ...message, id: preview.id, text: preview.texts.at(-1),
+  const attachmentPrompt = preview.attachment_prompt || message.meta?.presentation?.attachment_prompt;
+  const editable = { ...message, attachmentPrompt, text: attachmentPrompt ? "" : preview.text };
+  if (!preview.texts) return putMessageInComposer(editable, false);
+  putMessageInComposer({ ...editable, id: preview.id, text: attachmentPrompt ? "" : preview.texts.at(-1),
     groupBubbles: preview.texts.slice(0, -1) }, false);
   drawTurns();
 }
 
-async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null, bubbles = null) {
+async function resendHistoricalMessage(message, text, submittedDraft = null, bubbles = null) {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
     { headers: auth() },
@@ -363,11 +367,13 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
   const preview = await previewResponse.json().catch(() => null);
   if (!previewResponse.ok) throw new Error(preview?.error || "无法确认历史消息范围");
   const count = Number(preview.later_message_count || 0);
+  const attachmentPrompt = preview.attachment_prompt || message.attachmentPrompt || message.meta?.presentation?.attachment_prompt;
+  text ??= attachmentPrompt ? "" : message.text || "";
   if (preview.texts && bubbles === null) {
     bubbles = preview.texts.slice(0, -1);
-    text = preview.texts.at(-1);
+    text = attachmentPrompt ? "" : preview.texts.at(-1);
   }
-  if (bubbles?.length && !text.trim()) {
+  if (bubbles?.length && !text.trim() && !attachmentPrompt) {
     bubbles = [...bubbles];
     text = bubbles.pop();
   }
@@ -619,6 +625,15 @@ function appendCollectionButton(bubble,message,attachment,workIndex=0,statusProm
   bubble.append(button);
 }
 
+function appendChatPhoto(bubble, message, attachment, collectionStatus) {
+  const photo = document.createElement("div");
+  photo.className = "chat-photo";
+  appendAttachment(photo, attachment, attachment.url);
+  appendCollectionButton(photo, message, attachment, 0, collectionStatus);
+  bubble.append(photo);
+  if (attachment.source === "collection") appendCollectionSource(bubble, message, attachment);
+}
+
 // Each reference belongs to one visual bubble. Keep the underlying turn intact.
 function replySegments(message) {
   const text = message.text || "";
@@ -649,7 +664,7 @@ function replyStrip(ref, onClick) {
   const name = document.createElement("strong");
   name.textContent = ref.sender === "sienna" ? "Sienna" : "Lucien";
   const line = document.createElement("span");
-  line.textContent = ref.text;
+  line.textContent = chatMarkdownText(ref.text);
   strip.append(name, line);
   if (onClick) {
     strip.type = "button";
@@ -776,7 +791,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = isBridge
+  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
     : replySegments(message);
   const displayedImages = new Set();
@@ -808,9 +823,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       bubble.replaceChildren();
       if(attachment){
         bubble.className="chat-visual-image chat-collection-image";
-        appendAttachment(bubble,attachment,attachment.url);
-        appendCollectionSource(bubble,message,attachment);
-        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
+        appendChatPhoto(bubble, message, attachment, getCollectionStatus());
         displayedImages.add(attachment.url);
       }else bubble.textContent="收藏图片暂不可用";
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
@@ -818,8 +831,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       bubble.replaceChildren();
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
-        appendAttachment(bubble, attachment, attachment.url);
-        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
+        appendChatPhoto(bubble, message, attachment, getCollectionStatus());
         displayedImages.add(attachment.url);
       } else {
         bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
@@ -844,9 +856,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     const bubble = document.createElement("div");
     bubble.className = "chat-visual-image";
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
-    appendAttachment(bubble, item, item.url);
-    if(item.source==="collection")appendCollectionSource(bubble,message,item);
-    appendCollectionButton(bubble,message,item,0,getCollectionStatus());
+    appendChatPhoto(bubble, message, item, getCollectionStatus());
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
@@ -884,7 +894,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
           reply.textContent = "回复";
           reply.onclick = () => {
             dialog.close();
-            chatDraft().reply = { id: message.id, sender: isHuman ? "sienna" : "lucien", text: message.text || "［图片或附件］" };
+            chatDraft().reply = { id: message.id, sender: isHuman ? "sienna" : "lucien",
+              text: segments.length && message.text ? message.text : "［图片或附件］" };
             drawReplyDraft();
             input.focus();
           };

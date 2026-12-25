@@ -2467,12 +2467,15 @@ class ChatStorage:
                 AND json_extract(presentation, '$.turn_id')=? ORDER BY id
             """, (conversation_id, turn_id))]
 
-    def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0, *, reply_target=None, reply_excerpt=""):
+    def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0, *,
+                       reply_target=None, reply_excerpt="", attachment_prompt=False):
         rows = []
         with self._database() as db:
             for index, text in enumerate(texts):
                 last = index == len(texts) - 1
                 presentation = {"turn_id": turn_id, "turn_index": offset + index}
+                if last and attachment_prompt:
+                    presentation["attachment_prompt"] = True
                 if last and reply_target:
                     from server.message_reply import source_snapshot
                     source = source_snapshot(db, conversation_id, reply_target, reply_excerpt)

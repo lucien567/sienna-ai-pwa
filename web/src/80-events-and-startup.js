@@ -35,21 +35,23 @@ function drawTurns() {
   function row(text) {
     const line = document.createElement("div");
     line.className = "turn-line";
-    const bubble = document.createElement("div");
-    bubble.className = "message human";
-    bubble.textContent = text;
-    line.append(bubble);
+    if (text) {
+      const bubble = document.createElement("div");
+      bubble.className = "message human";
+      bubble.textContent = text;
+      line.append(bubble);
+    }
     tray.append(line);
     return line;
   }
   for (const turn of waitingTurns) {
-    const lines = turn.texts.map(row);
+    const line = turn.texts.map(row).at(-1) || row();
     const label = document.createElement("small");
     label.textContent = (turn.failed ? "保存失败" : "等待发送") +
       (turn.attachments.length ? " · 附件 " + turn.attachments.length : "");
-    lines.at(-1).append(label);
+    line.append(label);
     const id = conversationId;
-    action(lines.at(-1), "取消整组", async () => {
+    action(line, "取消整组", async () => {
       try {
         const response = await fetch(`${API}/app/queue/${turn.turn_id}?conversation_id=${encodeURIComponent(id)}`,
           { method: "DELETE", headers: auth() });
@@ -137,7 +139,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   const text = draft.trim();
   const id = conversationId;
   const state = chatDraft(id);
-  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length : state.bubbles.length)) return;
+  if (!text && !selectedFiles.length && !(editingMessage ? editingMessage.groupBubbles?.length || editingMessage.attachmentPrompt : state.bubbles.length)) return;
   const keepComposerFocus = !window.matchMedia("(max-width: 760px)").matches;
   if (!keepComposerFocus) input.blur();
   if (editingMessage) {

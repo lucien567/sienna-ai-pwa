@@ -50,6 +50,7 @@ _PROVIDER_AGENTS = {
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
+_ATTACHMENT_PROMPT = "请查看我发送的附件。"
 
 
 class ReplyError(Exception):
@@ -210,7 +211,10 @@ class ReplyCoordinator:
                 raise ReplyError(400, str(error)) from error
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
-        text = text.strip() or ("请查看我发送的附件。" if resolved else "")
+        text = text.strip()
+        attachment_prompt = not text and bool(resolved)
+        if attachment_prompt:
+            text = _ATTACHMENT_PROMPT
         texts = [part.strip() for part in (bubbles or []) if part.strip()]
         if reading_turn and texts:
             raise ReplyError(400, "unsupported reading turn")
@@ -251,17 +255,20 @@ class ReplyCoordinator:
             if ordinary:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
                                                    texts, public_attachments, turn_context, turn_id, len(retained),
-                                                   reply_target=reply_target, reply_excerpt=reply_excerpt)
+                                                   reply_target=reply_target, reply_excerpt=reply_excerpt,
+                                                   attachment_prompt=attachment_prompt)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
-                                                  text, public_attachments, turn_context=turn_context)]
+                                                  text, public_attachments, turn_context=turn_context,
+                                                  presentation={"attachment_prompt": True} if attachment_prompt else None)]
             messages = list(map(public_message, rows))
             for item in messages:
                 self.events.publish_message(conversation_id, item)
             return {**messages[-1], **({"messages": messages} if ordinary and client_turn else {})}
 
         if ordinary and self.is_busy(conversation_id):
-            entry = {"turn_id": turn_id, "texts": texts, "attachments": public_attachments}
+            entry = {"turn_id": turn_id, "texts": texts[:-1] if attachment_prompt else texts,
+                     "attachments": public_attachments}
             self.events.waiting.setdefault(conversation_id, {})[turn_id] = entry
             self.events.queue_changed(conversation_id)
 
@@ -314,6 +321,7 @@ class ReplyCoordinator:
         group = self.storage.turn_rows(conversation_id, turn_id) if turn_id else [source]
         if len(group) > 1:
             return {"id": group[0]["id"], "texts": [row["text"] for row in group],
+                    "attachment_prompt": public_message(group[-1])["meta"].get("presentation", {}).get("attachment_prompt", False),
                     "later_message_count": self.storage.later_message_count(conversation_id, group[0]["id"]),
                     "text": source["text"]}
         return {
@@ -365,8 +373,9 @@ class ReplyCoordinator:
                 self.executor.ensure_vision(provider_id)
             except ProviderError as error:
                 raise ReplyError(400, str(error)) from error
-        text = text.strip() or ("请查看我发送的附件。" if resolved else "")
-        if not text or sum(len(part.strip()) for part in (bubbles or [])) + len(text) > 100_000:
+        text = text.strip()
+        model_text = text or (_ATTACHMENT_PROMPT if resolved else "")
+        if not model_text or sum(len(part.strip()) for part in (bubbles or [])) + len(model_text) > 100_000:
             raise ReplyError(400, "text is required or too long")
         turn = public_message(source)["meta"].get("presentation", {})
         retained = (self.storage.turn_rows(conversation_id, turn["turn_id"])[:turn["turn_index"]]

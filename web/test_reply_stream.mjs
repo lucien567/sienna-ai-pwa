@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { chatMessageSegments, visualSegments, suppressStreamingWorks } from "./chat-markdown.js";
-import { chatMarkdownHtml } from "./chat-markdown.js";
+import { chatMarkdownHtml, chatMarkdownText } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
 const replyMessageId = 11;
@@ -15,9 +15,12 @@ class Element {
   constructor() {
     this.children = []; this.parent = null; this.id = ""; this.dataset = {};
     this.className = ""; this._text = ""; this.attributes = {};
+    this.listeners = {};
     this.classList = {
       add: (...names) => { this.className = [...new Set([...this.className.split(" ").filter(Boolean), ...names])].join(" "); },
       remove: (...names) => { this.className = this.className.split(" ").filter(name => !names.includes(name)).join(" "); },
+      contains: name => this.className.split(" ").includes(name),
+      toggle: (name, enabled) => enabled ? this.classList.add(name) : this.classList.remove(name),
     };
   }
   get textContent() { return this.children.length ? this.children.map(x => x.textContent).join("") : this._text; }
@@ -48,7 +51,7 @@ class Element {
   }
   removeAttribute(name) { if (name === "id") this.id = ""; else delete this.attributes[name]; }
   setAttribute(name, value) { this.attributes[name] = value; }
-  addEventListener() {}
+  addEventListener(event, listener) { this.listeners[event] = listener; }
   querySelector(selector) {
     return selector === ".message-content"
       ? this.children.find(child => child.className === "message-content") || null : null;
@@ -68,7 +71,7 @@ function fixture() {
   const context = vm.createContext({
     summaryUi: { refreshProgress() {} }, showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
-    visualSegments, suppressStreamingWorks, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
+    visualSegments, suppressStreamingWorks, chatMarkdownText, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
     document: {
       createElement: () => new Element(),
@@ -353,7 +356,7 @@ test("holding a sent text bubble opens its composer reference directly", () => {
   context.input = { focus: () => focused++ };
   const querySelector = context.document.querySelector;
   context.document.querySelector = selector => selector === "#replyDraft" ? slot : querySelector(selector);
-  ui.done("第一段\n\n第二段");
+  ui.done("第一段\n\n**第二段** 和 `C++`");
   const [, bubble] = context.messageNodes.get(replyMessageId).querySelector(".message-content").children;
   bubble.isConnected = true;
   const down = {
@@ -368,12 +371,44 @@ test("holding a sent text bubble opens its composer reference directly", () => {
   bubble.onpointerdown(down);
   ui.advance(500);
   assert.equal(draft.reply.id, replyMessageId);
-  assert.equal(draft.reply.excerpt, "第二段");
+  assert.equal(draft.reply.excerpt, "**第二段** 和 `C++`");
   assert.equal(slot.hidden, false);
-  assert.equal(slot.children[0].children[1].textContent, "第二段");
+  assert.equal(slot.children[0].children[1].textContent, "第二段 和 C++");
   bubble.oncontextmenu({ ...down, preventDefault() {} });
   assert.equal(focused, 1);
   slot.children[1].onclick();
   assert.equal(draft.reply, undefined);
   assert.equal(slot.hidden, true);
+});
+
+test("attachment prompts stay hidden while identical authored text and photos render", () => {
+  const { context } = fixture();
+  context.collectionButton = () => new Element();
+  context.fetch = async () => ({ ok: true, json: async () => [] });
+  const opened = [];
+  context.openImageViewer = url => opened.push(url);
+  const url = "/relay/uploads/0123456789abcdef.png";
+  const text = "请查看我发送的附件。";
+  const message = {
+    id: sourceMessageId, from: "human", kind: "user", text,
+    meta: { conversation_id: "main", attachments: [{ kind: "image", name: "截图", url }] },
+  };
+  context.render({ ...message, meta: { ...message.meta, presentation: { attachment_prompt: true } } });
+  const content = () => context.messageNodes.get(sourceMessageId).querySelector(".message-content");
+  assert.ok(!content().textContent.includes(text));
+  const [photo] = content().children[0].children;
+  const [photoButton, collectButton] = photo.children;
+  assert.equal(photoButton.className, "chat-image");
+  assert.equal(collectButton.dataset.collectionKind, "image");
+  const [image] = photoButton.children;
+  assert.equal(image.src, url + "/thumbnail");
+  image.naturalWidth = 120;
+  image.naturalHeight = 480;
+  image.listeners.load();
+  assert.ok(photo.classList.contains("chat-photo-tall"));
+  photoButton.listeners.click();
+  assert.deepEqual(opened, [url]);
+
+  context.render(message);
+  assert.equal(content().children[0].textContent, text);
 });
