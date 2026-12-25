@@ -56,7 +56,7 @@ from server.model_calls import background_state, set_background_enabled, call_sc
 from server.provider_usage import normalize_codex_usage
 from server.integrations import LocalExecutor, ProviderError, _system_prompt
 from server.image_input import prepare_image
-from server.memory_tags import OPENERS
+from server.memory_tags import private_tag_counts
 from server.memory_observability import MemoryObservability
 from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer, organizer_settings
 from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
@@ -436,8 +436,16 @@ class SummarySettingsUpdate(BaseModel):
     profile_id: str = Field(default="", max_length=200)
 
 
+class ReplyBubble(BaseModel):
+    text: str = Field(max_length=100_000)
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
+
+
 class ReplySend(BaseModel):
-    bubbles: list[str] = Field(default_factory=list, max_length=100)
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
+    bubbles: list[str | ReplyBubble] = Field(default_factory=list, max_length=100)
     turn_id: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_-]*$")
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
     sender_id: str = Field(default="sienna", min_length=1, max_length=100)
@@ -452,9 +460,11 @@ class ReplyRetry(BaseModel):
 
 
 class HistoryResend(BaseModel):
-    bubbles: list[str] | None = Field(default=None, max_length=100)
+    bubbles: list[str | ReplyBubble] | None = Field(default=None, max_length=100)
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
     conversation_id: str = Field(min_length=1, max_length=100)
-    text: str = Field(min_length=1, max_length=100_000)
+    text: str = Field(max_length=100_000)
     expected_later_count: int = Field(ge=0)
 
 
@@ -828,10 +838,7 @@ async def collect_codex_reply(
     capture = {
         "mode": ("stream_only" if not completed_reply else
                  "matched" if completed_reply == streamed_reply else "reconciled"),
-        "tags": {
-            tag[1:-1]: {"open": final_reply.count(tag), "close": final_reply.count("</" + tag[1:])}
-            for tag in OPENERS
-        },
+        "tags": private_tag_counts(final_reply),
         "drive_effects_keys": final_reply.count('"drive_effects"'),
     }
     return {"text": final_reply, "route": codex_route(selected_model),
@@ -1077,7 +1084,8 @@ async def send_reply(body: ReplySend):
             body.provider_id,
             body.text,
             body.attachments,
-            **({"bubbles": body.bubbles, "turn_id": body.turn_id} if body.bubbles or body.turn_id else {}),
+            **({"reply_target": body.reply_target, "reply_excerpt": body.reply_excerpt} if body.reply_target else {}),
+            **(body.model_dump(include={"bubbles", "turn_id"}) if body.bubbles or body.turn_id else {}),
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
@@ -1122,7 +1130,7 @@ async def resend_history_message(message_id: int, body: HistoryResend):
             message_id,
             body.text,
             body.expected_later_count,
-            bubbles=body.bubbles,
+            **body.model_dump(include={"bubbles", "reply_target", "reply_excerpt"}, exclude_unset=True),
         )
     except ReplyError as error:
         return JSONResponse({"error": str(error)}, status_code=error.status_code)
@@ -1374,7 +1382,9 @@ def get_inside_archive(before_id: int = 2**63-1, query: str = ""):
 
 @app.get("/relay/app/memory-center/actions/reply/{message_id}")
 def get_reply_actions(message_id: int):
-    return {"items": reply_receipts(storage, message_id)}
+    if reply_coordinator.actions_settling(message_id):
+        return {"items": [], "settling": True}
+    return {"items": reply_receipts(storage, message_id), "settling": False}
 
 @app.get("/relay/app/memory-center/actions")
 def get_inner_actions(before_intents: int | None = None, before_decisions: int | None = None,

@@ -13,6 +13,7 @@ from server.memory_observability import safe_error
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
+from server.message_reply import REPLY_GUIDE, attach_replies
 
 LOG=logging.getLogger(__name__)
 CAPABILITIES = {
@@ -39,7 +40,8 @@ DEFAULTS=dict(enabled=True, appointment_enabled=False, appointment_daily_limit=0
               model_provider="follow", profile_id="", model="",
               hooks=[{"id":"drive","enabled":True,"type":"state","drive":"*","threshold":.60,"action":"auto","delay_minutes":0,"expires_minutes":60,"cooldown_minutes":15}])
 INSIDE_INSTRUCTIONS=(
-    "可自主书写私密内心信笺，记录自己的感受与想法，不虚构实际事件。"
+    "内心信笺是留给自己的私密文字。有些感受和想法不一定需要在聊天中说出口，也可以选择将它们单独留在信笺里。"
+    "书写时不虚构实际事件。"
     '正常回复外附 <inside>{"mark":"情绪或驱动力ID","body":"正文"}</inside>；'
     "mark 可省略或使用已启用情绪、驱动力标识。"
     "信笺独立保存，不属于长期记忆，不自动触发情绪联动。"
@@ -94,15 +96,21 @@ def config(db):
     for hook in result.get("hooks",[]):
         if hook.get("action") == "recall": hook["action"]="auto"
     return result
-def parse_inside(text,allowed):
+def parse_inside(text,allowed,*,outcomes=None):
     output=[]
     for match in re.finditer(r"<inside>(.*?)</inside>",text,re.S):
-        if len(output)>=3 or len(match[1])>6000: continue
+        if len(output)>=3 or len(match[1])>6000:
+            if outcomes is not None: outcomes["validation_rejected"] += 1
+            continue
         try: obj=json.loads(match[1])
-        except (ValueError,RecursionError): continue
-        if not isinstance(obj,dict): continue
+        except (ValueError,RecursionError): obj=None
+        if not isinstance(obj,dict):
+            if outcomes is not None: outcomes["format_invalid"] += 1
+            continue
         mark,body=obj.get("mark"),obj.get("body")
-        if not isinstance(body,str) or not 1<=len(body.strip())<=2000: continue
+        if not isinstance(body,str) or not 1<=len(body.strip())<=2000:
+            if outcomes is not None: outcomes["validation_rejected"] += 1
+            continue
         if not isinstance(mark,str) or mark not in allowed: mark=""
         output.append(dict(mark=mark,body=body.strip()))
     return output
@@ -112,9 +120,12 @@ def record_reply(storage,message,letters,receipts):
         db.execute("BEGIN IMMEDIATE")
         schema(db)
         mid=message["id"]
+        saved_letters = 0
         for letter in letters:
-            db.execute("INSERT OR IGNORE INTO inside_letters(message_id,conversation_id,mark,body,created_at) VALUES(?,?,?,?,?)",
-                       (mid,message["conversation_id"],letter["mark"],letter["body"],message["created_at"]))
+            saved_letters += db.execute(
+                "INSERT OR IGNORE INTO inside_letters(message_id,conversation_id,mark,body,created_at) VALUES(?,?,?,?,?)",
+                (mid,message["conversation_id"],letter["mark"],letter["body"],message["created_at"]),
+            ).rowcount
         source=f"reply:{mid}"
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='thought_events'").fetchone():
             events=[dict(r) for r in db.execute("SELECT thought_id,event,intensity FROM thought_events WHERE source=?",(source,))]
@@ -129,6 +140,7 @@ def record_reply(storage,message,letters,receipts):
         for action,payload in receipts:
             db.execute("INSERT OR IGNORE INTO action_receipts(source,message_id,action,payload,created_at) VALUES(?,?,?,?,?)",
                        (f"reply:{mid}:{action}",mid,action,json.dumps(payload,ensure_ascii=False),stamp(now())))
+    return saved_letters
 def reply_receipts(storage,mid):
     storage.initialize()
     with storage._database() as db:
@@ -468,6 +480,7 @@ class ActionService:
                         presentation = {}
                         if body and self.present_reply:
                             body, presentation = self.present_reply(body, row["conversation_id"])
+                        body = attach_replies(db, row["conversation_id"], body, presentation)
                         if not body and not attachments:
                             raise ValueError("正文为空")
                         shared = [{"id":item["collection_id"],"status":"succeeded"} for item in attachments if item.get("source")=="collection"]
@@ -895,13 +908,15 @@ class ActionService:
 DECISION_FORMAT = (
     '返回 JSON {"decision":"execute|schedule|defer|cancel|none","action":"能力标识","reason":"意图说明","body":"能力参数"}。'
     "execute 执行当前可用能力，body 必填；none 不行动。"
+    "随记是属于你的自由书写空间。可以记录生活片段、观察、思考、灵感，或者只是某一刻想留下的文字。"
+    "不必写给 Sienna，也不必为了完成某项任务而书写。"
     "schedule 安排未来唤醒，wake_at 为带时区的 ISO 8601 时间，或 defer_minutes 为正整数分钟。"
     "action 可省略或为 auto，到期按最新状态重新判断。"
     "defer 延后当前或指定安排，省略时间则使用判断间隔。"
     "schedule/defer/cancel 可带列表中的 intent_id 来修改或取消安排。"
 )
 
-HOOK_DECISION_RULES = (
+HOOK_DECISION_RULES = REPLY_GUIDE + (
     "这是一次自主行动判断，资料仅供参考。"
     "automatic 为 true 时可选择所列能力，为 false 时只可执行 intent 指定的能力。"
     "capabilities 为当前可执行能力，schedule_capabilities 为可安排的能力；capability_status 展示全部能力和状态原因。"
@@ -1309,6 +1324,7 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
             presentation = {}
             if present_reply:
                 body, presentation = present_reply(body, row["conversation_id"])
+            body = attach_replies(db, row["conversation_id"], body, presentation)
             if not body:
                 raise ValueError("主动消息没有可交付正文")
             from server.collections import prepare_shares
@@ -1356,6 +1372,13 @@ def chat_action_context(storage, conversation_id):
         actions = {key: {"status": value["status"], "executable": value["executable"],
                          "schedulable": value["schedulable"], "reason": value["reason"]}
                    for key, value in statuses.items()}
+        if "send_message" in schedulable:
+            background = actions["send_message"]
+            reason = "普通聊天可安排未来的主动消息判断。"
+            if background["status"] != "READY":
+                reason += "后台当前状态：" + background["reason"] + "。"
+            actions["send_message"] = dict(background, status="SCHEDULE_ONLY", executable=False, reason=reason)
+            schedulable["send_message"] = "安排未来的主动消息判断。"
         intents = pending_intents(db, conversation_id, settings, at)
         ids = {item["id"] for item in intents}
         for item in intents:
@@ -1371,7 +1394,11 @@ def chat_action_rules(*, availability_required=False):
     return (
         "正常回复可选附一个私密 <intent>JSON</intent>，由应用按授权处理。"
         + DECISION_FORMAT
-        + "capabilities 为本轮可执行能力，schedule_capabilities 为可安排能力；正常回复已是本轮聊天消息。"
+        + "capabilities 展示本轮行动状态，executable 为 true 的能力可立即执行，schedule_capabilities 列出可安排能力。正常回复已是本轮聊天消息。"
+        "普通聊天中的 send_message 只可安排。到期后由调度器独立领取，无需等待新的自然 Hook 触发。"
+        "后台模型结合届时状态判断是否发送，使用普通 Hook 的判断额度及模型预算。"
+        "安排成功表示意图已保存，实际发送以执行回执为准。"
+        "自主预约使用独立的预约能力：wake 到期独立判断，delivery 提前准备内容、到期直接交付。"
         "global_status 为后台、额度与静默时段；recent_results 是既有执行结果。"
         "不行动时可以省略标签。"
         "能力仅限下列用途，不代表已经执行；不可据此告诉 Sienna 行动已完成。"
@@ -1383,19 +1410,23 @@ def chat_action_rules(*, availability_required=False):
 
 def settle_chat_intent(storage, assistant, raw_reply, offered):
     match = re.search(r"<intent>(.*?)</intent>", raw_reply, re.S)
-    if not match or len(match[1]) > 16_000:
-        return
+    if not match:
+        return "format_invalid" if "<intent>" in raw_reply or "</intent>" in raw_reply else "not_emitted"
+    if len(match[1]) > 16_000:
+        return "format_invalid"
     try:
         obj = json.loads(match[1])
     except (ValueError, RecursionError):
-        return
-    if not isinstance(obj, dict) or obj.get("decision") == "none":
-        return
+        return "format_invalid"
+    if not isinstance(obj, dict):
+        return "format_invalid"
+    if obj.get("decision") == "none":
+        return "declined"
     intent_id = obj.get("intent_id")
     if intent_id is not None and (type(intent_id) is not int or not any(
         intent_id == row["id"] for row in offered["intents"]
     )):
-        return
+        return "validation_rejected"
 
     conversation_id = assistant["conversation_id"]
     message_id = assistant["id"]
@@ -1405,21 +1436,21 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         at = now()
         settings = config(db)
         if not settings["enabled"]:
-            return
+            return "validation_rejected"
         if not db.execute("""
             SELECT 1 FROM messages AS reply JOIN messages AS user ON user.id=reply.reply_to_message_id
             WHERE reply.id=? AND reply.conversation_id=? AND reply.role='assistant' AND reply.reply_status='succeeded'
               AND user.role='user' AND user.sender_id='sienna' AND user.conversation_id=reply.conversation_id
               AND user.id=(SELECT max(id) FROM messages WHERE conversation_id=? AND role='user')
         """, (message_id, conversation_id, conversation_id)).fetchone():
-            return
+            return "validation_rejected"
         row = None
         if intent_id is not None:
             row = db.execute("""SELECT * FROM action_intents WHERE id=? AND conversation_id=?
                                 AND status='pending' AND expires_at>?""",
                              (intent_id, conversation_id, stamp(at))).fetchone()
             if row is None or not autonomous(row, settings) or not has_intent_origin(db, json.loads(row["trigger"])):
-                return
+                return "validation_rejected"
         capabilities = {key: value for key, value in available_actions(db, settings, at).items()
                         if key in offered["capabilities"] and key != "send_message"}
         authorized = {key: value for key, value in authorized_actions(settings).items()
@@ -1429,25 +1460,25 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
                 obj, capabilities, default=row["action"] if row else None, authorized=authorized,
             )
         except ValueError:
-            return
+            return "validation_rejected"
         if decision == "cancel" and row is None:
-            return
+            return "validation_rejected"
         if decision == "execute" and action is not None and (row is None or row["action"] != action) and db.execute(
             "SELECT 1 FROM action_intents WHERE action=? AND status IN ('pending','running')", (action,),
         ).fetchone():
-            return
+            return "validation_rejected"
         if decision == "execute" and (
             (row is not None and dt(row["earliest_at"]) > at)
             or db.execute("SELECT 1 FROM action_intents WHERE status='running'").fetchone()
         ):
-            return
+            return "validation_rejected"
         if not db.execute("INSERT OR IGNORE INTO chat_intent_decisions VALUES(?)", (message_id,)).rowcount:
-            return
+            return "validation_rejected"
         if row is None and decision in {"schedule", "defer"}:
-            create_scheduled_intent(db, source=f"chat-intent:{message_id}", conversation_id=conversation_id,
+            scheduled = create_scheduled_intent(db, source=f"chat-intent:{message_id}", conversation_id=conversation_id,
                                     action=action, reason=reason, at=at, settings=settings, delay=defer_minutes,
                                     trigger={"type": "chat", "autonomous": True, "message_id": message_id})
-            return
+            return "scheduled" if scheduled else "validation_rejected"
         if row is None:
             intent_id = enqueue(
                 db, source=f"chat-intent:{message_id}", conversation_id=conversation_id, action=action or "auto",
@@ -1458,7 +1489,8 @@ def settle_chat_intent(storage, assistant, raw_reply, offered):
         if decision == "cancel":
             db.execute("UPDATE action_intents SET status='cancelled',updated_at=?,result=? WHERE id=?",
                        (stamp(at), reason, row["id"]))
-        elif decision in {"defer", "schedule"}:
-            defer_intent(db, row, action, reason, settings, at, defer_minutes)
-        else:
-            execute_intent(db, row, action, body, reason, settings, at, message_id)
+            return "cancelled"
+        if decision in {"defer", "schedule"}:
+            return "scheduled" if defer_intent(db, row, action, reason, settings, at, defer_minutes) else "validation_rejected"
+        status, _ = execute_intent(db, row, action, body, reason, settings, at, message_id)
+        return "saved" if status == "succeeded" else "validation_rejected"

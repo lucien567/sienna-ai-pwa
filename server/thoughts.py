@@ -12,8 +12,10 @@ DRIVES = ("explore", "reflection", "social", "intimacy", "duty", "possess", "bor
 MAX_THOUGHT_BODY_CHARS = 500
 THOUGHT_BODY_RULE = "简短记录当下的念头，建议正文20～50字符，保留具体缘由和想法，不展开分析。"
 THOUGHT_INSTRUCTIONS = (
-    THOUGHT_BODY_RULE +
-    "可自主新增、强化或结束念头，正常回复外附私密标签。"
+    "念头池用来留住仍在发展的想法。那些暂时没有想完、还想继续探索，或以后想做的事情，都可以成为念头。"
+    "可以留下新的念头，在再次有所触动时强化它，也可以结束已经完成或放下的念头。"
+    + THOUGHT_BODY_RULE
+    + "正常回复外附私密标签。"
     '新增 <thought>{"action":"create","body":"念头正文","keywords":["关键词"],"drive":"驱动力ID"}</thought>；'
     '强化 <thought>{"action":"reinforce","id":1}</thought>；'
     '结束 <thought>{"action":"finish","id":1,"reason":"原因"}</thought>。'
@@ -126,14 +128,15 @@ class ThoughtPool:
 
     def apply(self, items, source, allowed_ids=()):
         if not items:
-            return
+            return 0
         self.storage.initialize()
         now = utc_now()
+        saved = 0
         with self.storage._database() as db:
             db.execute("BEGIN IMMEDIATE")
             self._schema(db)
             if not db.execute("INSERT OR IGNORE INTO thought_receipts VALUES(?)",(source,)).rowcount:
-                return
+                return 0
             settings = self._settings(db)
             self._tick(db,settings,now)
             allowed_drives = active_drives(config_from_db(db))
@@ -153,6 +156,7 @@ class ThoughtPool:
                     mid = db.execute("INSERT INTO thoughts(body,keywords,drive,intensity,state,created_at,updated_at,source) VALUES(?,?,?,?,?,?,?,?)",
                                      (body.strip(),json.dumps(words,ensure_ascii=False),drive,settings["initial"],"flash",stamp(now),stamp(now),source)).lastrowid
                     self._event(db,mid,"created",now,settings["initial"],source)
+                    saved += 1
                 elif action in ("reinforce","finish"):
                     mid = item.get("id")
                     if type(mid) is not int or mid not in allowed_ids or mid in used:
@@ -165,6 +169,7 @@ class ThoughtPool:
                         reason = item.get("reason")
                         if isinstance(reason,str) and 1 <= len(reason.strip()) <= 300:
                             self._end(db,row,now,reason.strip(),source)
+                            saved += 1
                     else:
                         value = min(1,row["intensity"]+settings["reinforcement"])
                         state = "obsession" if value >= settings["promotion"] or row["state"]=="obsession" else "flash"
@@ -173,6 +178,8 @@ class ThoughtPool:
                         self._event(db,mid,"reinforced",now,value,source)
                         if state != row["state"]:
                             self._event(db,mid,"promoted",now,value,source)
+                        saved += 1
+        return saved
 
     def list(self, history=False):
         self.tick()

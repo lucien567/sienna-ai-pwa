@@ -266,6 +266,49 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(archive(self.storage)[0]["body"], "私密信笺")
         self.assertIn("memory", {item["action"] for item in reply_receipts(self.storage, rows[1]["id"])})
 
+    async def test_capability_settlement_records_outcomes_without_content(self):
+        from unittest.mock import AsyncMock
+        from server.inner_actions import record_reply, reply_receipts
+
+        raw_reply = (
+            '可见回复<inside>{"body":"秘密信笺"}</inside><inside>broken</inside>'
+            '<thought>{"action":"finish","id":999,"reason":"秘密原因"}</thought>'
+            '<intent>{"decision":"schedule","action":"write","defer_minutes":15}</intent>'
+        )
+        pending = []
+        self.executor.available = ["anthropic_compatible", "openai_compatible", "claude_code_cli"]
+
+        def save_receipts(storage, message, letters, receipts):
+            pending.append(self.coordinator.actions_settling(message["id"]))
+            return record_reply(storage, message, letters, receipts)
+
+        for provider in ("codex", "anthropic_compatible", "openai_compatible", "claude_code_cli"):
+            with self.subTest(provider=provider), patch(
+                "server.replies.record_reply", side_effect=save_receipts,
+            ):
+                self.coordinator.codex_reply = AsyncMock(return_value={"text": raw_reply})
+                self.executor.execute = AsyncMock(return_value={"text": raw_reply})
+                await self.coordinator.submit("main", "sienna", "codex", provider, "你好", [])
+                await self.coordinator.wait_idle("main")
+                latest = self.storage.recent_reply_metrics(1)[0]
+                self.assertEqual(latest["provider_id"], provider)
+                settlement = latest["capability_settlement"]
+                protocols = settlement["protocols"]
+                for name, outcomes in {
+                    "inside": {"saved": 1, "format_invalid": 1},
+                    "thoughts": {"validation_rejected": 1},
+                    "actions": {"scheduled": 1},
+                    "memory_tags": {"not_emitted": 1},
+                }.items():
+                    self.assertEqual(protocols[name]["outcomes"], outcomes)
+                self.assertNotIn("秘密", str(settlement))
+                self.assertFalse(self.coordinator.actions_settling(latest["assistant_message_id"]))
+                self.assertNotIn("write", {
+                    row["action"] for row in reply_receipts(self.storage, latest["assistant_message_id"])
+                })
+        self.assertEqual(pending, [True] * 4)
+
+
     async def test_chat_decides_internal_action_in_the_same_reply(self):
         from server.inner_actions import ActionService, reply_receipts
 
@@ -392,6 +435,8 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([row["text"] for row in rows], ["请记住", "可见回复"])
         self.assertEqual(rows[1]["reply_status"], "succeeded")
         self.assertTrue(any("Private memory write failed" in line for line in logs.output))
+        settlement = self.storage.recent_reply_metrics(1)[0]["capability_settlement"]
+        self.assertEqual(settlement["protocols"]["memory_tags"]["outcomes"], {"execution_failed": 1})
         self.assertEqual(self.storage.search_memories("北岸", 10), [])
 
     async def test_codex_attachment_stays_on_the_fastapi_native_path(self):
@@ -407,6 +452,25 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
         resolved = self.codex_calls[0][3]
         self.assertEqual(resolved[0]["name"], "scan.png")
         self.assertTrue(Path(resolved[0]["path"]).is_file())
+
+    async def test_attachment_prompt_is_marked_without_changing_the_model_message(self):
+        uploaded = self.attachments.upload("scan.png", "image/png", b"image")
+        prompt = "请查看我发送的附件。"
+        automatic = await self.coordinator.submit("main", "sienna", "codex", "codex", "", [uploaded])
+        await self.coordinator.wait_idle("main")
+        self.assertTrue(automatic["meta"]["presentation"]["attachment_prompt"])
+        self.assertEqual(automatic["text"], prompt)
+        self.assertEqual(self.storage.message_by_id(automatic["id"])["text"], prompt)
+        self.assertEqual(self.codex_calls[-1][3][0]["name"], "scan.png")
+
+        replaced = await self.coordinator.resend_history_message("main", automatic["id"], "", 1)
+        await self.coordinator.wait_idle("main")
+        self.assertTrue(replaced["meta"]["presentation"]["attachment_prompt"])
+
+        authored = await self.coordinator.submit("main", "sienna", "codex", "codex", prompt, [uploaded])
+        await self.coordinator.wait_idle("main")
+        self.assertNotIn("attachment_prompt", authored["meta"]["presentation"])
+        self.assertEqual(authored["text"], prompt)
 
     async def test_unsupported_visual_route_is_rejected_before_message_storage(self):
         uploaded = self.attachments.upload("scan.png", "image/png", b"image")
@@ -634,6 +698,55 @@ class ReplyCoordinatorTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(selected[0]["id"], image_message_id)
             self.assertEqual(len(selected[0]["attachments"]), 1)
         self.assertEqual(len(self.storage.history("retry-history", 0, 10)), 4)
+
+    async def test_group_references_stay_with_their_model_segments(self):
+        from dataclasses import replace
+
+        from server.model_input import provider_message_text, serialize_message
+
+        first = self.storage.save_message("main", "sienna", "claude", "user", "引用一", [])
+        second = self.storage.save_message("main", "lucien", "claude", "assistant", "引用二", [])
+
+        async def context_prompt(conversation, message_id, _external):
+            rows, _ = self.storage.load_projection_inputs(conversation, message_id)
+            return replace(projected_input(message_id), current_message=rows[-1])
+
+        self.coordinator.context_prompt = context_prompt
+        bubbles = [
+            {"text": "🍑 第一段", "reply_target": first["id"]},
+            {"text": "普通段落"},
+            {"text": "第三段", "reply_target": second["id"]},
+        ]
+        result = await self.coordinator.submit(
+            "main", "sienna", "claude", "anthropic_compatible", "最后一段", [], bubbles=bubbles, turn_id="group",
+        )
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(len(self.executor.jobs), 1)
+        rows = result["messages"]
+        refs = [row["meta"]["presentation"].get("message_replies", []) for row in rows]
+        self.assertEqual([[ref["id"] for ref in items] for items in refs], [[first["id"]], [], [second["id"]], []])
+        current = self.executor.jobs[0]["model_input"].current_message
+        self.assertEqual(current["text"], "🍑 第一段\n\n普通段落\n\n第三段\n\n最后一段")
+        for render in (serialize_message, provider_message_text):
+            prompt = render(current)
+            self.assertIn("引用一</reply_target>\n🍑 第一段\n</reply_segment>\n\n普通段落", prompt)
+            self.assertIn("引用二</reply_target>\n第三段\n</reply_segment>\n\n最后一段", prompt)
+            self.assertEqual(prompt.count("<reply_segment>"), 2)
+
+        preview = self.coordinator.history_resend_preview("main", rows[0]["id"])
+        self.assertEqual([ref["id"] if ref else None for ref in preview["replies"]],
+                         [first["id"], None, second["id"], None])
+        bubbles[0]["reply_target"] = None
+        await self.coordinator.resend_history_message(
+            "main", preview["id"], "最后一段", preview["later_message_count"], bubbles=bubbles,
+            reply_target=first["id"],
+        )
+        await self.coordinator.wait_idle("main")
+        self.assertEqual(len(self.executor.jobs), 2)
+        prompt = provider_message_text(self.executor.jobs[-1]["model_input"].current_message)
+        self.assertIn("🍑 第一段\n\n普通段落\n\n<reply_segment>", prompt)
+        self.assertIn("引用二</reply_target>\n第三段\n</reply_segment>", prompt)
+        self.assertIn("引用一</reply_target>\n最后一段\n</reply_segment>", prompt)
 
     async def test_group_queue_projection_and_resume(self):
         release = asyncio.Event()

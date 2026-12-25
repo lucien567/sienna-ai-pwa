@@ -2,6 +2,7 @@
 import asyncio
 from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http.client import IncompleteRead
@@ -114,6 +115,7 @@ class CallScope:
     deadline: float | None = None
     eligible_at: str | None = None
     storage: object = None
+    observe_capability: Callable[[str, str], None] | None = None
 
 
 current_call = ContextVar("model_call_scope", default=None)
@@ -123,9 +125,9 @@ model_call_deadline = ContextVar("model_call_deadline", default=None)
 
 @contextmanager
 def call_scope(source, conversation_id=None, message_id=None, *, task_id=None, related_id=None,
-               automatic=False, deadline=None, eligible_at=None, storage=None):
+               automatic=False, deadline=None, eligible_at=None, storage=None, observe_capability=None):
     scope = CallScope(source, conversation_id, message_id, task_id or uuid4().hex,
-                      str(related_id) if related_id is not None else None, automatic, deadline, eligible_at, storage)
+                      str(related_id) if related_id is not None else None, automatic, deadline, eligible_at, storage, observe_capability)
     token = current_call.set(scope)
     try:
         yield scope
