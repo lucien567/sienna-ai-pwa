@@ -39,7 +39,8 @@ DEFAULTS=dict(enabled=True, appointment_enabled=False, appointment_daily_limit=0
               model_provider="follow", profile_id="", model="",
               hooks=[{"id":"drive","enabled":True,"type":"state","drive":"*","threshold":.60,"action":"auto","delay_minutes":0,"expires_minutes":60,"cooldown_minutes":15}])
 INSIDE_INSTRUCTIONS=(
-    "可自主书写私密内心信笺，记录自己的感受与想法，不虚构实际事件。"
+    "内心信笺是留给自己的私密文字。有些感受和想法不一定需要在聊天中说出口，也可以选择将它们单独留在信笺里。"
+    "书写时不虚构实际事件。"
     '正常回复外附 <inside>{"mark":"情绪或驱动力ID","body":"正文"}</inside>；'
     "mark 可省略或使用已启用情绪、驱动力标识。"
     "信笺独立保存，不属于长期记忆，不自动触发情绪联动。"
@@ -905,6 +906,8 @@ class ActionService:
 DECISION_FORMAT = (
     '返回 JSON {"decision":"execute|schedule|defer|cancel|none","action":"能力标识","reason":"意图说明","body":"能力参数"}。'
     "execute 执行当前可用能力，body 必填；none 不行动。"
+    "随记是属于你的自由书写空间。可以记录生活片段、观察、思考、灵感，或者只是某一刻想留下的文字。"
+    "不必写给 Sienna，也不必为了完成某项任务而书写。"
     "schedule 安排未来唤醒，wake_at 为带时区的 ISO 8601 时间，或 defer_minutes 为正整数分钟。"
     "action 可省略或为 auto，到期按最新状态重新判断。"
     "defer 延后当前或指定安排，省略时间则使用判断间隔。"
@@ -1366,6 +1369,13 @@ def chat_action_context(storage, conversation_id):
         actions = {key: {"status": value["status"], "executable": value["executable"],
                          "schedulable": value["schedulable"], "reason": value["reason"]}
                    for key, value in statuses.items()}
+        if "send_message" in schedulable:
+            background = actions["send_message"]
+            reason = "普通聊天可安排未来的主动消息判断。"
+            if background["status"] != "READY":
+                reason += "后台当前状态：" + background["reason"] + "。"
+            actions["send_message"] = dict(background, status="SCHEDULE_ONLY", executable=False, reason=reason)
+            schedulable["send_message"] = "安排未来的主动消息判断。"
         intents = pending_intents(db, conversation_id, settings, at)
         ids = {item["id"] for item in intents}
         for item in intents:
@@ -1381,7 +1391,11 @@ def chat_action_rules(*, availability_required=False):
     return (
         "正常回复可选附一个私密 <intent>JSON</intent>，由应用按授权处理。"
         + DECISION_FORMAT
-        + "capabilities 为本轮可执行能力，schedule_capabilities 为可安排能力；正常回复已是本轮聊天消息。"
+        + "capabilities 展示本轮行动状态，executable 为 true 的能力可立即执行，schedule_capabilities 列出可安排能力。正常回复已是本轮聊天消息。"
+        "普通聊天中的 send_message 只可安排。到期后由调度器独立领取，无需等待新的自然 Hook 触发。"
+        "后台模型结合届时状态判断是否发送，使用普通 Hook 的判断额度及模型预算。"
+        "安排成功表示意图已保存，实际发送以执行回执为准。"
+        "自主预约使用独立的预约能力：wake 到期独立判断，delivery 提前准备内容、到期直接交付。"
         "global_status 为后台、额度与静默时段；recent_results 是既有执行结果。"
         "不行动时可以省略标签。"
         "能力仅限下列用途，不代表已经执行；不可据此告诉 Sienna 行动已完成。"

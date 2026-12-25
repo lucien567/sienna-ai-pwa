@@ -88,7 +88,9 @@ CAPABILITIES = (
     Capability("appointments", "自主预约", "创建、查询、改期或取消未来唤醒与定时交付。", "extension",
                TOOL_CHANNELS, EXECUTE, "真实预约状态",
                "wake 到期结合届时上下文判断；delivery 提前准备正文（可含 HTML 作品代码块）及已完成图片任务 ID，到期直接交付。image.generate/edit 可传 for_appointment=true，图片准备过程不会自动发送到聊天。due_at 使用带时区的 ISO 8601 时间。context 保存真实背景。查询返回本会话预约；update 修改时间，cancel 取消待执行预约。", tools=(EXECUTE, READ_SKILL)),
-    Capability("collection", "收藏盒", "收藏图片及 HTML/SVG 作品、整理相册、查询实际图片及通过 [[collection:ID]] 分享。", "extension",
+    Capability("collection", "收藏盒",
+               "收藏图片及 HTML/SVG 作品、整理相册、查询实际图片及通过 [[collection:ID]] 分享。"
+               "遇到喜欢的图片、自己创作的作品，或想在以后重新找到的事物，可以自主收藏，整理属于自己的画册，也可以在合适的时候重新翻看或分享。", "extension",
                TOOL_CHANNELS, EXECUTE, "真实收藏与相册记录",
                "collection.add 可用 reference=message_id:index 或已完成 job_id 与 index 收藏原图，或用 work_reference=消息ID:作品序号收藏 HTML/SVG 源码。album_id 可省略，tags 和 thought 可自主填写。albums 查看相册，list 可按相册、标签、来源及感想查询，detail 查看元数据，read 查看实际图片，update 修改相册或感想标签，remove 取消收藏。若无需再次读取写入结果，可在回复末尾的 <home-actions> 数组中用 {\"type\":\"capability\",\"capability\":\"collection.add\",\"arguments\":{...}} 登记收藏或相册写操作，程序执行并记录结果。Hook 如无需发送消息或随记，可用 none 决策的 body 附同一操作数组。已知收藏 ID 可直接在聊天正文或自主消息中独占一行输出 [[collection:42]]，程序复制实际图片并在该位置呈现。定时交付的 body 同样接受此协议，创建时保存实际图片。来源可通过 source_quote 引用真实消息 ID。", tools=(EXECUTE, READ_SKILL)),
     Capability("reading_auto", "共读自动评论", "阅读进度与批注事件触发独立检查。", "automatic",

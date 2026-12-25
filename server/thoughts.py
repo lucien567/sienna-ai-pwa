@@ -12,8 +12,10 @@ DRIVES = ("explore", "reflection", "social", "intimacy", "duty", "possess", "bor
 MAX_THOUGHT_BODY_CHARS = 500
 THOUGHT_BODY_RULE = "简短记录当下的念头，建议正文20～50字符，保留具体缘由和想法，不展开分析。"
 THOUGHT_INSTRUCTIONS = (
-    THOUGHT_BODY_RULE +
-    "可自主新增、强化或结束念头，正常回复外附私密标签。"
+    "念头池用来留住仍在发展的想法。那些暂时没有想完、还想继续探索，或以后想做的事情，都可以成为念头。"
+    "可以留下新的念头，在再次有所触动时强化它，也可以结束已经完成或放下的念头。"
+    + THOUGHT_BODY_RULE
+    + "正常回复外附私密标签。"
     '新增 <thought>{"action":"create","body":"念头正文","keywords":["关键词"],"drive":"驱动力ID"}</thought>；'
     '强化 <thought>{"action":"reinforce","id":1}</thought>；'
     '结束 <thought>{"action":"finish","id":1,"reason":"原因"}</thought>。'

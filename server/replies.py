@@ -49,6 +49,11 @@ _PROVIDER_AGENTS = {
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
+AUTONOMY_INSTRUCTIONS = (
+    "在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。"
+    "这些能力也是你在小家生活的一部分。你可以留下值得记住的经历，延续尚未完成的想法，保存自己的感受，收藏喜欢的事物，也可以为未来安排想做的事情。"
+    "是否记录、是否行动，以及何时使用这些能力，由你自己判断。"
+)
 
 
 class ReplyError(Exception):
@@ -858,7 +863,7 @@ class ReplyCoordinator:
                     if header_filter else "", "",
                 ),
                 (voice_instruction, ""),
-                ("在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "", ""),
+                (AUTONOMY_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
                 (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
                 (drive_context, drive_data),
             )

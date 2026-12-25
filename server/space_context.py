@@ -85,10 +85,11 @@ def strip_legacy_reading_recall(value: str) -> str:
 
 
 SPACE_ACTION_RULES = (
-    "Home action protocol: append a JSON array inside <home-actions>...</home-actions> only when "
-    "using an action listed in this turn's availability data. "
+    "Home action protocol: when using supported actions, append a JSON array inside <home-actions>...</home-actions>. "
+    "Use reading_invite and source_quote only as listed in this turn's availability data. "
     "A reading_invite uses a listed book ID. A source_quote uses a listed source type and ID. "
-    "If neither action is listed, omit them. The availability data does not change these rules."
+    "The same array can include registered collection writes of type capability when authorized in this turn, "
+    "as described in the collection skill. The availability data does not change these rules."
 )
 
 
@@ -129,7 +130,7 @@ def space_action_instructions(space_context: str, *, schemas: list[str] | None =
     if not schemas:
         return ""
     return (
-        "Home action protocol for this turn: if using one of the available actions, "
+        "Reading invitations and source quotes for this turn: if using one of these actions, "
         "append a JSON array inside <home-actions>...</home-actions>. Available schemas: "
         + " ".join(schemas)
     )
