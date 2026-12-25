@@ -342,3 +342,38 @@ test("only the addressed bubble carries the reply", () => {
   assert.ok(!parts[0].replySource);
   assert.equal(parts[1].replySource, source);
 });
+
+test("holding a sent text bubble opens its composer reference directly", () => {
+  const ui = fixture();
+  const { context } = ui;
+  const draft = {}, slot = new Element();
+  let focused = 0;
+  context.chatDraft = () => draft;
+  context.editingMessage = null;
+  context.input = { focus: () => focused++ };
+  const querySelector = context.document.querySelector;
+  context.document.querySelector = selector => selector === "#replyDraft" ? slot : querySelector(selector);
+  ui.done("第一段\n\n第二段");
+  const [, bubble] = context.messageNodes.get(replyMessageId).querySelector(".message-content").children;
+  bubble.isConnected = true;
+  const down = {
+    pointerType: "touch", isPrimary: true, button: 0, clientX: 0, clientY: 0,
+    target: { closest: () => null },
+  };
+  bubble.onpointerdown(down);
+  bubble.onpointermove({ clientX: 0, clientY: 20 });
+  ui.advance(500);
+  assert.equal(draft.reply, undefined);
+
+  bubble.onpointerdown(down);
+  ui.advance(500);
+  assert.equal(draft.reply.id, replyMessageId);
+  assert.equal(draft.reply.excerpt, "第二段");
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.children[0].children[1].textContent, "第二段");
+  bubble.oncontextmenu({ ...down, preventDefault() {} });
+  assert.equal(focused, 1);
+  slot.children[1].onclick();
+  assert.equal(draft.reply, undefined);
+  assert.equal(slot.hidden, true);
+});

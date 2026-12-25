@@ -4083,10 +4083,10 @@ button.reply-strip:active { opacity:.75; }
   border:1px solid var(--home-line); border-radius:24px; background:var(--home-surface);
   color:var(--home-ink); font-size:13px; box-shadow:0 5px 18px #45260016;
 }
-.bubble-reply-menu button { min-height:44px; background:var(--home-page); color:var(--home-ink); border:none; border-radius:13px; }
-.bubble-reply-menu button:first-of-type { background:var(--home-selected); }
-.bubble-reply-menu.select-excerpt { width:min(92vw,440px); }
-.select-excerpt textarea { min-height:28dvh; width:100%; padding:12px; font-size:16px; line-height:1.65; color:var(--home-ink); background:var(--home-page); border:1px solid var(--home-line); border-radius:14px; user-select:text; }
+@media (any-pointer:coarse) {
+  .replyable-bubble { -webkit-touch-callout:none; -webkit-user-select:none; user-select:none; }
+  .replyable-bubble a { -webkit-touch-callout:default; }
+}
 .reply-found .message-content { border-radius:18px; outline:2px solid var(--home-accent-soft); outline-offset:3px; }
 @media (prefers-reduced-motion:no-preference) {
   .reply-found .message-content { animation:reply-glow 1.8s ease-out both; }

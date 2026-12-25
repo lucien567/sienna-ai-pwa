@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "13412598425689899123";
-import { createSummaryUi } from "./summary-ui.js?v=13412598425689899123";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=13412598425689899123";
-import { renderMarkdown } from "./markdown.js?v=13412598425689899123";
-import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=13412598425689899123";
-import { createReadingRoom } from "./reading.js?v=13412598425689899123";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=13412598425689899123";
-import { createVoiceSettings } from "./voice-settings.js?v=13412598425689899123";
-import { installSelectSheet } from "./select-sheet.js?v=13412598425689899123";
+const FRONTEND_BUILD = "14101635779522076625";
+import { createSummaryUi } from "./summary-ui.js?v=14101635779522076625";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=14101635779522076625";
+import { renderMarkdown } from "./markdown.js?v=14101635779522076625";
+import { renderChatMarkdown, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=14101635779522076625";
+import { createReadingRoom } from "./reading.js?v=14101635779522076625";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=14101635779522076625";
+import { createVoiceSettings } from "./voice-settings.js?v=14101635779522076625";
+import { installSelectSheet } from "./select-sheet.js?v=14101635779522076625";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -577,7 +577,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=13412598425689899123";
+import { createMindUI } from "./mind-ui.js?v=14101635779522076625";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -7435,53 +7435,46 @@ function drawReplyDraft() {
   slot.append(replyStrip(ref), close);
 }
 
-function openBubbleReply(message, bubble, segment, image = false) {
+function replyToBubble(message, segment) {
+  if (conversationId !== message.meta.conversation_id) return;
   if (editingMessage) return showMemoryToast("请先结束编辑");
-  const dialog = document.createElement("dialog");
-  dialog.className = "settings-section visual-image-menu bubble-reply-menu";
   const text = message.text || "";
-  const excerpt = segment?.trim() || "";
-  const choose = selection => {
-    dialog.close();
-    if (conversationId !== message.meta.conversation_id) return;
-    chatDraft().reply = { id: message.id, sender: message.from === "human" ? "sienna" : "lucien",
-      text: selection || text || "［图片或附件］", excerpt: selection };
-    drawReplyDraft();
-    input.focus();
+  const bubbleText = segment.trim();
+  const excerpt = text.includes(bubbleText) ? bubbleText : "";
+  chatDraft().reply = { id: message.id, sender: message.from === "human" ? "sienna" : "lucien",
+    text: excerpt || text, excerpt };
+  drawReplyDraft();
+  input.focus();
+}
+
+function bindBubbleReply(bubble, message, segment) {
+  bubble.classList.add("replyable-bubble");
+  let timer, startX, startY, touchPress = false;
+  const stop = () => { clearTimeout(timer); timer = undefined; };
+  const isControl = event => event.target.closest("button, a, input, textarea, .markdown-code-block");
+  bubble.onpointerdown = event => {
+    stop();
+    touchPress = event.pointerType === "touch" || event.pointerType === "pen";
+    if (!touchPress || !event.isPrimary || event.button !== 0 || isControl(event)) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (bubble.isConnected) replyToBubble(message, segment);
+    }, 500);
   };
-  function option(title, fn) {
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = title;
-    button.onclick = fn;
-    dialog.append(button);
-  }
-  option("回复", () => choose(excerpt && text.includes(excerpt) ? excerpt : ""));
-  if (text && !image) {
-    option("选句回复", () => {
-      dialog.replaceChildren();
-      dialog.classList.add("select-excerpt");
-      const label = document.createElement("strong");
-      label.textContent = "长按文字，选中想回复的那一句";
-      const area = document.createElement("textarea");
-      area.readOnly = true;
-      area.value = text;
-      area.setAttribute("aria-label", "选择原话");
-      dialog.append(label, area);
-      option("回复选中内容", () => {
-        const selected = text.slice(area.selectionStart, area.selectionEnd).trim();
-        if (selected) choose(selected);
-        else label.textContent = "请先选中一段原话";
-      });
-      option("取消", () => dialog.close());
-      area.focus();
-    });
-    option("复制", event => { copyReply(excerpt || text, event.currentTarget); dialog.close(); });
-  }
-  option("取消", () => dialog.close());
-  dialog.onclose = () => dialog.remove();
-  document.body.append(dialog);
-  showSurfaceDialog(dialog, bubble);
+  bubble.onpointermove = event => {
+    if (timer !== undefined && Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+  };
+  bubble.onpointerup = bubble.onpointercancel = bubble.onpointerleave = stop;
+  bubble.oncontextmenu = event => {
+    if (event.defaultPrevented || isControl(event)) return;
+    event.preventDefault();
+    if (!touchPress || timer !== undefined) {
+      stop();
+      replyToBubble(message, segment);
+    }
+  };
 }
 
 async function visitReplySource(id, origin) {
@@ -7599,12 +7592,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       const ref = segment.replySource;
       bubble.prepend(replyStrip(ref, () => visitReplySource(ref.id, message.id)));
     }
-    if (!isBridge && !conversationId.startsWith("reading-") && (message.meta?.reply_status || "succeeded") === "succeeded") {
-      bubble.addEventListener("contextmenu", event => {
-        if (event.defaultPrevented || event.target.closest("button, a, input, textarea")) return;
-        event.preventDefault();
-        openBubbleReply(message, bubble, segment.type === "paragraph" ? segment.text : "");
-      });
+    if (!isBridge && segment.type === "paragraph" && segment.text.trim() && !conversationId.startsWith("reading-")
+        && (message.meta?.reply_status || "succeeded") === "succeeded") {
+      bindBubbleReply(bubble, message, segment.text);
     }
     return bubble;
   });
