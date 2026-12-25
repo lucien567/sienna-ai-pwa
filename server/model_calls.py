@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from http.client import IncompleteRead
 import json
 import logging
 import os
@@ -147,6 +148,10 @@ class BackgroundCallBlocked(RuntimeError):
     pass
 
 
+class EmbeddingRequestBusy(BackgroundCallBlocked):
+    pass
+
+
 class UpstreamModelError(RuntimeError):
     def __init__(self, error):
         fields = error if isinstance(error, dict) else {}
@@ -190,12 +195,19 @@ def _error_details(error):
             if error.code in {401, 403, 402}:
                 return f"HTTP {error.code}", True
             if error.code in {400, 429} and error.fp is not None:
+                embedding_http = getattr(error, "embedding_http", None)
                 try:
-                    body = json.loads(error.read(8192))
+                    data = error.read(8192)
+                    if embedding_http is not None:
+                        embedding_http["received_bytes"] = len(data)
+                    body = json.loads(data)
                     detail = body.get("error", {})
                     code = (detail.get("code") or detail.get("type")) if isinstance(detail, dict) else None
                     if isinstance(code, str) and code in _HARD_ERROR_CODES:
                         return f"HTTP {error.code} ({code})", True
+                except IncompleteRead as read_error:
+                    if embedding_http is not None:
+                        embedding_http["received_bytes"] = len(read_error.partial)
                 except (ValueError, OSError, AttributeError):
                     pass
             return f"HTTP {error.code}", False

@@ -17,7 +17,9 @@ from urllib.error import HTTPError, URLError
 from server.memory_tags import near_duplicate
 from server.memory_segments import is_long_memory, memory_segments, segment_text
 
-from server.model_calls import BackgroundCallBlocked, background_state, call_scope, error_details, model_timeout
+from server.model_calls import (
+    BackgroundCallBlocked, EmbeddingRequestBusy, background_state, call_scope, error_details, model_timeout,
+)
 from server.context_projection import estimate_text_tokens
 
 
@@ -26,6 +28,22 @@ RRF_RANK_CONSTANT = 60
 LEXICAL_MIN_RELEVANCE = 0.75
 RERANK_MIN_RELEVANCE = 0.75
 INDEX_RETRY_DELAYS = (15, 30, 60, 120, 240)
+CHAT_VECTOR_FAILURE_LIMIT = 3
+CHAT_VECTOR_COOLDOWN_SECONDS = 30
+MAX_RECALL_TIMEOUT_MS = 8000
+
+
+@dataclass
+class ChatVectorCircuit:
+    failures: int = 0
+    retry_at: float = 0.
+    probing: bool = False
+
+
+def _query_transport_failure(error):
+    if isinstance(error, HTTPError):
+        return False
+    return isinstance(error, (TimeoutError, IncompleteRead, ConnectionError, URLError))
 
 
 @dataclass
@@ -323,6 +341,7 @@ class MemoryRecall:
         self._index_running = None
         self._index_run = None
         self._manual_index_task = None
+        self._chat_vector_circuits: dict[str, ChatVectorCircuit] = {}
 
     @staticmethod
     async def _by(deadline, function, *args, **kwargs):
@@ -555,6 +574,8 @@ class MemoryRecall:
         model_deadline = deadline - min(.15, timeout / 4)  # reserve time to verify current versions
         reranker = options["reranker"] if self.model and not local_only else None
         search_deadline = model_deadline - (min(.30, timeout / 3) if reranker else 0)
+        # Keep time for local memory/history scoring even after a slow response.
+        vector_deadline = search_deadline - min(.75, timeout / 6)
         recent = [line.strip()[-350:] for line in recent[-6:] if line.strip()]
         request = request.strip()[-600:]
         query = "\n".join([*recent, request]).strip()
@@ -616,14 +637,35 @@ class MemoryRecall:
                 errors.append("全文索引：" + type(error).__name__)
                 return {}
 
-        async def semantic_matches(key, generation, rows):
-            if not key or (not rows and not search_history):
+        def circuit_paused(circuit):
+            if circuit is None:
+                return False
+            now = loop.time()
+            if circuit.retry_at <= now and not circuit.probing:
+                return False
+            semantic_diagnostics["errors"].append({"stage": "circuit", "type": "CircuitOpen"})
+            semantic_diagnostics["cooldown_remaining_ms"] = round(max(0, circuit.retry_at - now) * 1000)
+            errors.append("向量连接冷却中，使用词法检索")
+            return True
+
+        async def semantic_matches(key, generation, rows, circuit):
+            if not key or (not rows and not search_history) or circuit_paused(circuit):
                 return {}
+            if loop.time() >= vector_deadline:
+                semantic_diagnostics["errors"].append({"stage": "api", "type": "BudgetExhausted"})
+                errors.append("向量请求预算已用完，使用词法检索")
+                return {}
+            probing = bool(circuit and circuit.retry_at)
+            if probing:
+                circuit.probing = True
             stage = "api"
             calculation_started = None
             try:
                 raw, query_count = await self._vectors(embedding, request or vector_query, vector_query,
-                                                       search_deadline, semantic_diagnostics)
+                                                       vector_deadline, semantic_diagnostics)
+                if circuit is not None:
+                    circuit.failures = 0
+                    circuit.retry_at = 0.
                 stage = "response_validation"
                 calculation_started = monotonic()
                 vectors = _response_vectors(raw, query_count)
@@ -723,15 +765,32 @@ class MemoryRecall:
                     finally:
                         semantic_diagnostics["history_scoring_ms"] = round((monotonic() - history_started) * 1000)
                 return matches
+            except EmbeddingRequestBusy:
+                semantic_diagnostics.pop("api_ms", None)
+                semantic_diagnostics["errors"].append({"stage": "circuit", "type": "EmbeddingRequestBusy"})
+                errors.append("前一次向量请求仍在结束，使用词法检索")
+                return {}
             except Exception as error:
+                if circuit is not None and stage == "api":
+                    if _query_transport_failure(error):
+                        circuit.failures += 1
+                        if circuit.failures >= CHAT_VECTOR_FAILURE_LIMIT or probing:
+                            circuit.retry_at = loop.time() + CHAT_VECTOR_COOLDOWN_SECONDS
+                    elif not isinstance(error, BackgroundCallBlocked):
+                        circuit.failures = 0
+                        circuit.retry_at = 0.
                 semantic_diagnostics["errors"].append({"stage": stage, "type": type(error).__name__})
                 if calculation_started is not None:
                     semantic_diagnostics["memory_scoring_ms"] = round((monotonic() - calculation_started) * 1000)
                 errors.append("向量超时" if isinstance(error, TimeoutError) else "向量失败：" + type(error).__name__)
                 return {}
+            finally:
+                if probing:
+                    circuit.probing = False
 
         async def search_rows():
             key, generation = "", 0
+            circuit = None
             if embedding and self.index_key and self.model:
                 try:
                     config_deadline = min(search_deadline, loop.time() + timeout / 3)
@@ -739,6 +798,10 @@ class MemoryRecall:
                 except Exception as error:
                     errors.append(f"向量配置：{type(error).__name__}")
                     semantic_diagnostics["errors"].append({"stage": "index_config", "type": type(error).__name__})
+            if key and preview is None and not conversation_id.startswith("reading-"):
+                circuit = self._chat_vector_circuits.setdefault(key, ChatVectorCircuit())
+                if circuit_paused(circuit):
+                    key = ""
             index_started = monotonic()
             try:
                 rows = await self._by(search_deadline, asyncio.to_thread, self.storage.recall_memory_rows,
@@ -761,7 +824,7 @@ class MemoryRecall:
                     errors.append("关键词超时")
                     return {}
 
-            literal, semantic = await asyncio.gather(keywords(), semantic_matches(key, generation, rows))
+            literal, semantic = await asyncio.gather(keywords(), semantic_matches(key, generation, rows, circuit))
             return rows, literal, semantic
 
         (rows, literal, semantic), full_text = await asyncio.gather(search_rows(), full_text_matches())

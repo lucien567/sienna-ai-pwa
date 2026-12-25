@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="11918373380172463064">
+  <meta name="sienna-frontend" content="13284825147978788973">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=11918373380172463064">
+  <link rel="manifest" href="manifest.webmanifest?v=13284825147978788973">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=11918373380172463064">
-  <script src="workroom-navigation.js?v=11918373380172463064"></script>
-  <link rel="stylesheet" href="app.css?v=11918373380172463064">
+  <link rel="stylesheet" href="workroom-navigation.css?v=13284825147978788973">
+  <script src="workroom-navigation.js?v=13284825147978788973"></script>
+  <link rel="stylesheet" href="app.css?v=13284825147978788973">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -706,7 +706,7 @@
                 <p class="muted">每轮最多注入 5 条相关记忆。配置向量模型后，它会与字面检索并行。</p>
                 <p class="muted">从模型库选择对应用途的模型。选用云端向量模型时，建立索引会将历史对话分段和记忆文本发送给所选服务。</p>
                 <label>注入 Token 预算（建议1600） <input name="token_budget" type="number" autocomplete="off" min="96" max="2400" required></label>
-                <label>召回超时（毫秒） <input name="timeout_ms" type="number" autocomplete="off" min="150" max="5000" required></label>
+                <label>召回总预算（毫秒） <input name="timeout_ms" type="number" autocomplete="off" min="150" max="8000" required></label>
                 <button class="secondary-button" type="submit">保存设置</button>
               </fieldset>
               <p class="muted" role="status" id="memoryRecallStatus"></p>
@@ -1138,8 +1138,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=11918373380172463064" defer></script>
-  <script src="caramel-home.js?v=11918373380172463064" defer></script>
-  <script type="module" src="app.js?v=11918373380172463064"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=13284825147978788973" defer></script>
+  <script src="caramel-home.js?v=13284825147978788973" defer></script>
+  <script type="module" src="app.js?v=13284825147978788973"></script>
 </body>
 </html>
