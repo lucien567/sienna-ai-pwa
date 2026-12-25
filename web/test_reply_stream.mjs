@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { chatMessageSegments, visualSegments, suppressStreamingWorks } from "./chat-markdown.js";
-import { chatMarkdownHtml } from "./chat-markdown.js";
+import { chatMarkdownHtml, chatMarkdownText } from "./chat-markdown.js";
 
 const sourceMessageId = 10;
 const replyMessageId = 11;
@@ -15,9 +15,12 @@ class Element {
   constructor() {
     this.children = []; this.parent = null; this.id = ""; this.dataset = {};
     this.className = ""; this._text = ""; this.attributes = {};
+    this.listeners = {};
     this.classList = {
       add: (...names) => { this.className = [...new Set([...this.className.split(" ").filter(Boolean), ...names])].join(" "); },
       remove: (...names) => { this.className = this.className.split(" ").filter(name => !names.includes(name)).join(" "); },
+      contains: name => this.className.split(" ").includes(name),
+      toggle: (name, enabled) => enabled ? this.classList.add(name) : this.classList.remove(name),
     };
   }
   get textContent() { return this.children.length ? this.children.map(x => x.textContent).join("") : this._text; }
@@ -48,7 +51,7 @@ class Element {
   }
   removeAttribute(name) { if (name === "id") this.id = ""; else delete this.attributes[name]; }
   setAttribute(name, value) { this.attributes[name] = value; }
-  addEventListener() {}
+  addEventListener(event, listener) { this.listeners[event] = listener; }
   querySelector(selector) {
     return selector === ".message-content"
       ? this.children.find(child => child.className === "message-content") || null : null;
@@ -68,7 +71,7 @@ function fixture() {
   const context = vm.createContext({
     summaryUi: { refreshProgress() {} }, showChatTokenUsage: false, mind: { actionFooter: () => new Element(), insideCard: () => new Element() },
     API: "/relay", auth: () => ({}), conversationId: "main", stream: null,
-    visualSegments, suppressStreamingWorks, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
+    visualSegments, suppressStreamingWorks, chatMarkdownText, messages, empty: new Element(), messageNodes: new Map(), messageCache: new Map(),
     lastHumanMessage: null, followLatest: true, historyRendering: false, chatBubbleStyle: "paragraph", status: { textContent: "" },
     document: {
       createElement: () => new Element(),
@@ -256,11 +259,13 @@ test("autonomous messages keep their own source and do not settle an active user
   assert.ok(ui.messages.children.some(child => child.id === "liveReplyPreview"));
 });
 
-test("composer accepts a new draft during send and leaves IME text intact", async () => {
+function composerFixture() {
   const events = readFileSync(new URL("./src/80-events-and-startup.js", import.meta.url), "utf8");
   const sendCode = events.slice(0, events.indexOf("function startConversation"));
   const eventCode = events.slice(events.indexOf('input.addEventListener("compositionstart"'), events.indexOf('document.addEventListener("visibilitychange"'));
+  const draftCode = sources.slice(sources.indexOf("function replyStrip"), sources.indexOf("function replyToBubble"));
   const handlers = {}, timers = [];
+  const replySlot = new Element(), saveButton = new Element(), editLabel = new Element();
   const input = {
     value: "", readOnly: false, selectionStart: 0, selectionEnd: 0,
     addEventListener(name, callback) { handlers[name] = callback; },
@@ -272,13 +277,17 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   const requestStarted = new Promise(resolve => {
     markRequestStarted = resolve;
   });
-  let failRequest;
+  let failRequest, requestBody;
   const composer = {
     addEventListener(name, callback) { handlers[name] = callback; },
     requestSubmit() { submitted++; },
   };
   const context = vm.createContext({
-    document: { querySelector: () => composer }, input, send,
+    document: {
+      querySelector: selector => selector === "#replyDraft" ? replySlot : selector === "#saveBubbleEdit" ? saveButton : composer,
+      createElement: () => new Element(),
+    }, input, send, chatMarkdownText,
+    editNotice: { classList: { toggle() {} }, querySelector: () => editLabel },
     crypto: { randomUUID: () => "test" }, messageCache: new Map(), reportSpaceTransition: async () => {},
     window: { matchMedia: () => ({ matches: true }) }, editingMessage: null, selectedFiles: [],
     conversationsButton: {}, files: {}, imageFiles: {}, cameraFile: {}, clearFiles: {},
@@ -287,17 +296,28 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
     ensureSelectedProviderVision: async () => {}, showTypingIndicator() {}, hideTypingIndicator() {}, typingIndicator: null, showMemoryToast() {},
     resizeComposer() { resizeCount++; }, schedulePinToLatest() {},
     setTimeout(callback) { timers.push(callback); },
-    fetch() { return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); }); },
+    fetch(_url, options) {
+      requestBody = JSON.parse(options.body);
+      return new Promise((_, reject) => { failRequest = reject; markRequestStarted(); });
+    },
   });
-  vm.runInContext(sendCode + eventCode, context);
+  vm.runInContext(draftCode + sendCode + eventCode, context);
+  context.drawTurns = () => {};
+  return { context, input, send, handlers, timers, requestStarted, replySlot, saveButton,
+    requestBody: () => requestBody, failRequest: error => failRequest(error),
+    resizeCount: () => resizeCount, submitted: () => submitted };
+}
+
+test("composer accepts a new draft during send and leaves IME text intact", async () => {
+  const { context, input, send, handlers, timers, requestStarted, failRequest, resizeCount, submitted } = composerFixture();
   handlers.compositionstart();
   input.value = "nihao";
   handlers.input({ isComposing: true });
   const enter = { key: "Enter", isComposing: false, keyCode: 13, preventDefault() { assert.fail("IME Enter must not send"); } };
   handlers.keydown(enter);
   await handlers.submit({ preventDefault() {} });
-  assert.equal(submitted, 0);
-  assert.equal(resizeCount, 0);
+  assert.equal(submitted(), 0);
+  assert.equal(resizeCount(), 0);
   handlers.compositionend();
   input.value = "你好";
   timers.shift()();
@@ -330,6 +350,126 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   handlers.keyup();
   handlers.beforeinput({ inputType: "insertParagraph", cancelable: true, preventDefault() {} });
   assert.equal(input.value, "");
-  assert.equal(context.chatDraft().bubbles[0], "你好\n下一条");
-  assert.equal(submitted, 0);
+  assert.equal(context.chatDraft().bubbles[0].text, "你好\n下一条");
+  assert.equal(submitted(), 0);
+});
+
+test("staging and editing drafts keep references attached to each bubble through send and retry", async () => {
+  const { context, input, handlers, requestStarted, requestBody, failRequest, replySlot, saveButton } = composerFixture();
+  const state = context.chatDraft();
+  const a = { id: 12, sender: "sienna", text: "原话一", excerpt: "原话一" };
+  const b = { id: 14, sender: "lucien", text: "原话二", excerpt: "" };
+  const c = { id: 15, sender: "lucien", text: "原话三", excerpt: "" };
+  const commit = () => context.stageBubble({ preventDefault() {} });
+  for (const [text, reply] of [["先回答", a], ["接着说", b], ["没有引用", undefined]]) {
+    input.value = text;
+    state.reply = reply;
+    context.drawReplyDraft();
+    commit();
+    assert.equal(state.reply, undefined);
+    assert.equal(replySlot.hidden, true);
+  }
+  input.value = "补充";
+  state.reply = c;
+  context.startBubbleEdit(state.bubbles[0]);
+  assert.equal(state.reply, a);
+  assert.equal(saveButton.hidden, false);
+  input.value = "先回答（改）";
+  replySlot.children[1].onclick();
+  context.finishBubbleEdit(true);
+  assert.equal(state.reply, c);
+  assert.equal(input.value, "补充");
+  context.startBubbleEdit(state.bubbles[2]);
+  state.reply = a;
+  commit();
+  assert.equal(state.bubbles[1].reply, b);
+  assert.equal(state.bubbles[2].reply, a);
+
+  const sending = handlers.submit({ preventDefault() {} });
+  await requestStarted;
+  const sent = requestBody();
+  assert.deepEqual(sent.bubbles.map(bubble => [bubble.text, bubble.reply_target]), [
+    ["先回答（改）", null], ["接着说", 14], ["没有引用", 12],
+  ]);
+  assert.equal(sent.reply_target, 15);
+  failRequest(new Error("offline"));
+  await sending;
+  assert.equal(state.bubbles[1].reply, b);
+  assert.equal(state.reply, c);
+});
+
+test("only the addressed bubble carries the reply", () => {
+  const { context } = fixture();
+  const source = { id: 7, offset: 5, text: "原话" };
+  const parts = context.replySegments({ text: "第一段\n\n第二段", meta: { presentation: { message_replies: [source] } } });
+  assert.equal(parts.length, 2);
+  assert.ok(!parts[0].replySource);
+  assert.equal(parts[1].replySource, source);
+});
+
+test("holding a sent text bubble opens its composer reference directly", () => {
+  const ui = fixture();
+  const { context } = ui;
+  const draft = {}, slot = new Element();
+  let focused = 0;
+  context.chatDraft = () => draft;
+  context.editingMessage = null;
+  context.input = { focus: () => focused++ };
+  const querySelector = context.document.querySelector;
+  context.document.querySelector = selector => selector === "#replyDraft" ? slot : querySelector(selector);
+  ui.done("第一段\n\n**第二段** 和 `C++`");
+  const [, bubble] = context.messageNodes.get(replyMessageId).querySelector(".message-content").children;
+  bubble.isConnected = true;
+  const down = {
+    pointerType: "touch", isPrimary: true, button: 0, clientX: 0, clientY: 0,
+    target: { closest: () => null },
+  };
+  bubble.onpointerdown(down);
+  bubble.onpointermove({ clientX: 0, clientY: 20 });
+  ui.advance(500);
+  assert.equal(draft.reply, undefined);
+
+  bubble.onpointerdown(down);
+  ui.advance(500);
+  assert.equal(draft.reply.id, replyMessageId);
+  assert.equal(draft.reply.excerpt, "**第二段** 和 `C++`");
+  assert.equal(slot.hidden, false);
+  assert.equal(slot.children[0].children[1].textContent, "第二段 和 C++");
+  bubble.oncontextmenu({ ...down, preventDefault() {} });
+  assert.equal(focused, 1);
+  slot.children[1].onclick();
+  assert.equal(draft.reply, undefined);
+  assert.equal(slot.hidden, true);
+});
+
+test("attachment prompts stay hidden while identical authored text and photos render", () => {
+  const { context } = fixture();
+  context.collectionButton = () => new Element();
+  context.fetch = async () => ({ ok: true, json: async () => [] });
+  const opened = [];
+  context.openImageViewer = url => opened.push(url);
+  const url = "/relay/uploads/0123456789abcdef.png";
+  const text = "请查看我发送的附件。";
+  const message = {
+    id: sourceMessageId, from: "human", kind: "user", text,
+    meta: { conversation_id: "main", attachments: [{ kind: "image", name: "截图", url }] },
+  };
+  context.render({ ...message, meta: { ...message.meta, presentation: { attachment_prompt: true } } });
+  const content = () => context.messageNodes.get(sourceMessageId).querySelector(".message-content");
+  assert.ok(!content().textContent.includes(text));
+  const [photo] = content().children[0].children;
+  const [photoButton, collectButton] = photo.children;
+  assert.equal(photoButton.className, "chat-image");
+  assert.equal(collectButton.dataset.collectionKind, "image");
+  const [image] = photoButton.children;
+  assert.equal(image.src, url + "/thumbnail");
+  image.naturalWidth = 120;
+  image.naturalHeight = 480;
+  image.listeners.load();
+  assert.ok(photo.classList.contains("chat-photo-tall"));
+  photoButton.listeners.click();
+  assert.deepEqual(opened, [url]);
+
+  context.render(message);
+  assert.equal(content().children[0].textContent, text);
 });

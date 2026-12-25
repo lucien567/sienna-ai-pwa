@@ -2467,29 +2467,57 @@ class ChatStorage:
                 AND json_extract(presentation, '$.turn_id')=? ORDER BY id
             """, (conversation_id, turn_id))]
 
-    def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0):
+    def save_user_turn(self, conversation_id, sender_id, agent_id, texts, attachments, context, turn_id, offset=0, *,
+                       reply_target=None, reply_excerpt="", attachment_prompt=False, bubble_replies=None):
+        from server.message_reply import source_snapshot
+
         rows = []
         with self._database() as db:
+            requests = bubble_replies if bubble_replies is not None else [
+                (None, "") for _ in texts
+            ]
+            if bubble_replies is None and requests:
+                requests[-1] = (reply_target, reply_excerpt)
+            sources = [source_snapshot(db, conversation_id, target, excerpt) if target else None
+                       for target, excerpt in requests]
             for index, text in enumerate(texts):
                 last = index == len(texts) - 1
+                presentation = {"turn_id": turn_id, "turn_index": offset + index}
+                if last and attachment_prompt:
+                    presentation["attachment_prompt"] = True
+                if source := sources[index]:
+                    presentation["message_replies"] = [source]
                 rows.append(self.save_message(
                     conversation_id, sender_id, agent_id, "user", text,
                     attachments if last else [], turn_context=context if last else "",
-                    presentation={"turn_id": turn_id, "turn_index": offset + index}, db=db,
+                    presentation=presentation, db=db,
                 ))
         return rows
 
     @staticmethod
     def project_turns(rows):
+        def ranged_replies(data, start, length):
+            return [ref if "end_offset" in ref else {**ref, "offset": start, "end_offset": start + length}
+                    for ref in data.get("message_replies", [])]
+
         result = []
         previous = None
         for raw in rows:
             row = dict(raw)
             turn = None
             if row["role"] == "user" and '"turn_id"' in str(row.get("presentation")):
-                turn = json.loads(row["presentation"]).get("turn_id")
+                presentation = json.loads(row["presentation"])
+                turn = presentation.get("turn_id")
             if turn and turn == previous:
-                row["text"] = result.pop()["text"] + "\n\n" + row["text"]
+                prior = result.pop()
+                prior_presentation = json.loads(prior["presentation"])
+                if prior_presentation.get("message_replies") or presentation.get("message_replies"):
+                    prior_length = len(prior["text"].encode("utf-16-le")) // 2
+                    length = len(row["text"].encode("utf-16-le")) // 2
+                    refs = (ranged_replies(prior_presentation, 0, prior_length)
+                            + ranged_replies(presentation, prior_length + 2, length))
+                    row["presentation"] = json.dumps({**presentation, "message_replies": refs}, ensure_ascii=False)
+                row["text"] = prior["text"] + "\n\n" + row["text"]
             result.append(row)
             previous = turn
         return result

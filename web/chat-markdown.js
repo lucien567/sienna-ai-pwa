@@ -150,6 +150,15 @@ export function chatMarkdownHtml(value) {
   return markdown.render(String(value ?? ""));
 }
 
+export function chatMarkdownText(value) {
+  function plainText(token) {
+    if (token.children) return token.children.map(plainText).join("");
+    if (token.type === "softbreak" || token.type === "hardbreak") return " ";
+    return ["text", "code_inline", "fence", "code_block"].includes(token.type) ? token.content : "";
+  }
+  return markdown.parse(String(value ?? ""), {}).map(plainText).filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+
 export function renderChatMarkdown(target, value) {
   // All markup comes from Markdown-it with HTML disabled and the fixed renderers above.
   target.classList.add("markdown-body", "chat-markdown");

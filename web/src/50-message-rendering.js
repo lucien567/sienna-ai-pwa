@@ -97,11 +97,12 @@ function appendAttachment(bubble, attachment, url) {
     return;
   }
   const image = document.createElement("img");
-  image.src = url.startsWith("blob:") ? url : imageThumbnailUrl(url);
   image.alt = attachment.name || "图片";
   image.loading = "lazy";
   image.decoding = "async";
+  const photo = bubble.classList.contains("chat-photo");
   image.addEventListener("load", () => {
+    if (photo) bubble.classList.toggle("chat-photo-tall", image.naturalHeight >= image.naturalWidth * 1.9);
     if (followLatest) schedulePinToLatest();
     else updateScrollButton();
   });
@@ -109,6 +110,7 @@ function appendAttachment(bubble, attachment, url) {
     if (image.src.endsWith("/thumbnail")) image.src = url; // Old or unsupported formats.
     else image.classList.add("image-load-error");
   });
+  image.src = url.startsWith("blob:") ? url : imageThumbnailUrl(url);
   const button = document.createElement("button");
   button.type = "button";
   button.className = "chat-image";
@@ -230,7 +232,8 @@ function appendImageGallery(bubbles, attachments) {
 function putMessageInComposer(message, sendNow) {
   input.value = message?.text || "";
   editingMessage = message || null;
-  editNotice.classList.toggle("hidden", !editingMessage);
+  drawReplyDraft();
+  drawBubbleEditNotice();
   selectedFiles = [];
   files.value = "";
   showSelectedFiles();
@@ -241,7 +244,8 @@ function putMessageInComposer(message, sendNow) {
 
 function clearEditMode() {
   editingMessage = null;
-  editNotice.classList.add("hidden");
+  drawReplyDraft();
+  drawBubbleEditNotice();
 }
 
 function resizeComposer() {
@@ -347,13 +351,17 @@ async function fetchGroupPreview(message) {
 
 async function editUserTurn(message) {
   const preview = await fetchGroupPreview(message);
-  if (!preview.texts) return putMessageInComposer(message, false);
-  putMessageInComposer({ ...message, id: preview.id, text: preview.texts.at(-1),
-    groupBubbles: preview.texts.slice(0, -1) }, false);
+  if (!finishBubbleEdit(true)) return;
+  const attachmentPrompt = preview.attachment_prompt || message.meta?.presentation?.attachment_prompt;
+  const reply = preview.texts ? preview.replies?.at(-1) : message.meta?.presentation?.message_replies?.[0];
+  const editable = { ...message, attachmentPrompt, reply, text: attachmentPrompt ? "" : preview.text };
+  if (!preview.texts) return putMessageInComposer(editable, false);
+  putMessageInComposer({ ...editable, id: preview.id, text: attachmentPrompt ? "" : preview.texts.at(-1),
+    groupBubbles: preview.texts.slice(0, -1).map((text, i) => ({ text, reply: preview.replies?.[i] })) }, false);
   drawTurns();
 }
 
-async function resendHistoricalMessage(message, text = message?.text || "", submittedDraft = null, bubbles = null) {
+async function resendHistoricalMessage(message, text, submittedDraft = null, bubbles = null) {
   const previewResponse = await fetch(
     `${API}/app/messages/${message.id}/resend-preview?conversation_id=${encodeURIComponent(conversationId)}`,
     { headers: auth() },
@@ -361,13 +369,17 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
   const preview = await previewResponse.json().catch(() => null);
   if (!previewResponse.ok) throw new Error(preview?.error || "无法确认历史消息范围");
   const count = Number(preview.later_message_count || 0);
+  const attachmentPrompt = preview.attachment_prompt || message.attachmentPrompt || message.meta?.presentation?.attachment_prompt;
+  let reply = submittedDraft !== null ? message.reply : message.meta?.presentation?.message_replies?.[0];
+  text ??= attachmentPrompt ? "" : message.text || "";
   if (preview.texts && bubbles === null) {
-    bubbles = preview.texts.slice(0, -1);
-    text = preview.texts.at(-1);
+    bubbles = preview.texts.slice(0, -1).map((text, i) => ({ text, reply: preview.replies?.[i] }));
+    text = attachmentPrompt ? "" : preview.texts.at(-1);
+    reply = preview.replies?.at(-1);
   }
-  if (bubbles?.length && !text.trim()) {
+  if (bubbles?.length && !text.trim() && !attachmentPrompt) {
     bubbles = [...bubbles];
-    text = bubbles.pop();
+    ({ text, reply } = bubbles.pop());
   }
   const confirmed = window.confirm(
     `将删除这条消息之后的 ${count} 条消息，并替换当前消息后重新生成回复。\n\n` +
@@ -382,9 +394,9 @@ async function resendHistoricalMessage(message, text = message?.text || "", subm
     headers: { ...auth(), "Content-Type": "application/json" },
     body: JSON.stringify({
       conversation_id: conversationId,
-      text,
+      ...bubblePayload({ text, reply }),
       expected_later_count: count,
-      ...(bubbles !== null ? { bubbles } : {}),
+      ...(bubbles !== null ? { bubbles: bubbles.map(bubblePayload) } : {}),
     }),
   });
   const result = await response.json().catch(() => null);
@@ -617,6 +629,152 @@ function appendCollectionButton(bubble,message,attachment,workIndex=0,statusProm
   bubble.append(button);
 }
 
+function appendChatPhoto(bubble, message, attachment, collectionStatus) {
+  const photo = document.createElement("div");
+  photo.className = "chat-photo";
+  appendAttachment(photo, attachment, attachment.url);
+  appendCollectionButton(photo, message, attachment, 0, collectionStatus);
+  bubble.append(photo);
+  if (attachment.source === "collection") appendCollectionSource(bubble, message, attachment);
+}
+
+// Each reference belongs to one visual bubble. Keep the underlying turn intact.
+function replySegments(message) {
+  const text = message.text || "";
+  const refs = message.meta?.presentation?.message_replies || [];
+  if (!refs.length) return visualSegments(text, chatBubbleStyle);
+  const parts = [];
+  let start = 0, source = null;
+  function add(end) {
+    const chunk = text.slice(start, end);
+    if (!chunk.trim()) return;
+    const items = visualSegments(chunk, chatBubbleStyle);
+    items[0].replySource = source;
+    parts.push(...items);
+  }
+  for (const ref of refs) {
+    const offset = ref.offset || 0;
+    add(offset);
+    start = offset;
+    source = ref;
+  }
+  add(text.length);
+  return parts;
+}
+
+function replyStrip(ref, onClick) {
+  const strip = document.createElement(onClick ? "button" : "div");
+  strip.className = "reply-strip";
+  const name = document.createElement("strong");
+  name.textContent = ref.sender === "sienna" ? "Sienna" : "Lucien";
+  const line = document.createElement("span");
+  line.textContent = chatMarkdownText(ref.text);
+  strip.append(name, line);
+  if (onClick) {
+    strip.type = "button";
+    strip.onclick = onClick;
+    strip.title = "查看原消息";
+  }
+  return strip;
+}
+
+function composerDraft() {
+  return editingMessage || chatDraft();
+}
+
+function bubblePayload({ text, reply }) {
+  return { text, reply_target: reply?.id ?? null, reply_excerpt: reply?.excerpt ?? reply?.text ?? "" };
+}
+
+function drawReplyDraft() {
+  const slot = document.querySelector("#replyDraft");
+  const state = composerDraft();
+  const ref = state.reply;
+  slot.replaceChildren();
+  slot.hidden = !ref;
+  if (slot.hidden) return;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "取消回复");
+  close.onclick = () => { delete state.reply; drawReplyDraft(); };
+  slot.append(replyStrip(ref), close);
+}
+
+function replyToBubble(message, segment) {
+  if (conversationId !== message.meta.conversation_id) return;
+  const text = message.text || "";
+  const bubbleText = segment.trim();
+  const excerpt = text.includes(bubbleText) ? bubbleText : "";
+  composerDraft().reply = { id: message.id, sender: message.from === "human" ? "sienna" : "lucien",
+    text: excerpt || text, excerpt };
+  drawReplyDraft();
+  input.focus();
+}
+
+function bindBubbleReply(bubble, message, segment) {
+  bubble.classList.add("replyable-bubble");
+  let timer, startX, startY, touchPress = false;
+  const stop = () => { clearTimeout(timer); timer = undefined; };
+  const isControl = event => event.target.closest("button, a, input, textarea, .markdown-code-block");
+  bubble.onpointerdown = event => {
+    stop();
+    touchPress = event.pointerType === "touch" || event.pointerType === "pen";
+    if (!touchPress || !event.isPrimary || event.button !== 0 || isControl(event)) return;
+    startX = event.clientX;
+    startY = event.clientY;
+    timer = setTimeout(() => {
+      timer = undefined;
+      if (bubble.isConnected) replyToBubble(message, segment);
+    }, 500);
+  };
+  bubble.onpointermove = event => {
+    if (timer !== undefined && Math.hypot(event.clientX - startX, event.clientY - startY) > 10) stop();
+  };
+  bubble.onpointerup = bubble.onpointercancel = bubble.onpointerleave = stop;
+  bubble.oncontextmenu = event => {
+    if (event.defaultPrevented || isControl(event)) return;
+    event.preventDefault();
+    if (!touchPress || timer !== undefined) {
+      stop();
+      replyToBubble(message, segment);
+    }
+  };
+}
+
+async function visitReplySource(id, origin) {
+  const windowId = conversationId;
+  const anchor = messageNodes.get(origin);
+  const top = anchor?.getBoundingClientRect().top;
+  const back = document.querySelector("#replyReturn");
+  try {
+    while (!messageNodes.has(id) && historyHasMore && historyBefore > id) {
+      const before = historyBefore;
+      await loadOlderHistory({ keepPosition: false });
+      if (windowId !== conversationId) return;
+      if (before === historyBefore) break;
+    }
+    const node = messageNodes.get(id);
+    if (!node) throw Error();
+    followLatest = false;
+    node.scrollIntoView({ block: "center" });
+    node.classList.add("reply-found");
+    setTimeout(() => node.classList.remove("reply-found"), 1800);
+    back.hidden = false;
+    back.onclick = () => {
+      back.hidden = true;
+      const current = messageNodes.get(origin);
+      if (windowId === conversationId && current && anchor) {
+        messages.scrollTop += current.getBoundingClientRect().top - top;
+      }
+    };
+  } catch {
+    if (windowId !== conversationId) return;
+    if (anchor) messages.scrollTop += anchor.getBoundingClientRect().top - top;
+    showMemoryToast("暂时找不到这条原消息");
+  }
+}
+
 function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
@@ -645,9 +803,9 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   empty.remove();
   // A single saved reply can display as several chat bubbles without splitting
   // its message ID, attachments, text or reply-level actions.
-  const segments = isBridge
+  const segments = message.meta?.presentation?.attachment_prompt ? [] : isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : visualSegments(message.text, chatBubbleStyle);
+    : replySegments(message);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -677,9 +835,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       bubble.replaceChildren();
       if(attachment){
         bubble.className="chat-visual-image chat-collection-image";
-        appendAttachment(bubble,attachment,attachment.url);
-        appendCollectionSource(bubble,message,attachment);
-        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
+        appendChatPhoto(bubble, message, attachment, getCollectionStatus());
         displayedImages.add(attachment.url);
       }else bubble.textContent="收藏图片暂不可用";
     } else if (segment.type === "image-work" && jobs.some(job => job.id === segment.id)) {
@@ -687,14 +843,21 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       bubble.replaceChildren();
       const attachment = (message.meta?.attachments || []).find(item => item.visual_job === segment.id);
       if (attachment) {
-        appendAttachment(bubble, attachment, attachment.url);
-        appendCollectionButton(bubble,message,attachment,0,getCollectionStatus());
+        appendChatPhoto(bubble, message, attachment, getCollectionStatus());
         displayedImages.add(attachment.url);
       } else {
         bubble.textContent = imageJobText(jobs.find(job => job.id === segment.id));
       }
     } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
+    if (segment.replySource) {
+      const ref = segment.replySource;
+      bubble.prepend(replyStrip(ref, () => visitReplySource(ref.id, message.id)));
+    }
+    if (!isBridge && segment.type === "paragraph" && segment.text.trim() && !conversationId.startsWith("reading-")
+        && (message.meta?.reply_status || "succeeded") === "succeeded") {
+      bindBubbleReply(bubble, message, segment.text);
+    }
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -705,12 +868,14 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     const bubble = document.createElement("div");
     bubble.className = "chat-visual-image";
     if (item.source === "generated" || item.visual_job) bubble.classList.add("chat-generated-image");
-    appendAttachment(bubble, item, item.url);
-    if(item.source==="collection")appendCollectionSource(bubble,message,item);
-    appendCollectionButton(bubble,message,item,0,getCollectionStatus());
+    appendChatPhoto(bubble, message, item, getCollectionStatus());
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
+  if (!segments.length && bubbles.length && message.meta?.presentation?.message_replies?.length) {
+    const ref = message.meta.presentation.message_replies[0];
+    bubbles[0].prepend(replyStrip(ref, () => visitReplySource(ref.id, message.id)));
+  }
   for (const job of jobs) {
     if (job.status === "succeeded") continue;
     const inline = segments.some(segment => segment.id === job.id);
@@ -736,6 +901,18 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         save.href = item.url;
         save.download = item.name || "image";
         save.textContent = "保存图片";
+        if (!isBridge && !conversationId.startsWith("reading-")) {
+          const reply = document.createElement("button");
+          reply.textContent = "回复";
+          reply.onclick = () => {
+            dialog.close();
+            composerDraft().reply = { id: message.id, sender: isHuman ? "sienna" : "lucien", excerpt: "",
+              text: segments.length && message.text ? message.text : "［图片或附件］" };
+            drawReplyDraft();
+            input.focus();
+          };
+          dialog.append(reply);
+        }
         dialog.append(save);
         for (const [label, prefix] of [["引用图片", "图片"], ["继续修图", "请修改图片"]]) {
           const action = document.createElement("button");

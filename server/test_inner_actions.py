@@ -705,7 +705,9 @@ class InnerActionTests(unittest.TestCase):
         service.save_settings({"allow_night": True, "hooks": [], "silence_enabled": False,
                                "proactive_enabled": True, "other_actions_enabled": False})
         self.storage.bind_conversation("main", "codex", "codex")
-        self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        source = self.storage.save_message("main", "sienna", "codex", "user", "原话", [])
+        generate.return_value = json.dumps({"decision": "execute", "action": "send_message",
+            "body": '<reply id="%s"/>\n想到你了' % source["id"]})
         at = datetime.now(timezone.utc)
         with self.storage._database() as db:
             enqueue(db, source="send", conversation_id="main", action="auto", reason="测试",
@@ -719,6 +721,7 @@ class InnerActionTests(unittest.TestCase):
         messages = self.storage.history("main", 0, 10)
         self.assertEqual([(row["role"], row["text"]) for row in messages],
                          [("user", "原话"), ("assistant", "想到你了")])
+        self.assertEqual(json.loads(messages[-1]["presentation"])["message_replies"][0]["id"], source["id"])
         self.assertIsNone(messages[-1]["reply_to_message_id"])
         self.assertEqual(service.list()["receipts"][0]["message_id"], messages[-1]["id"])
         self.assertEqual(publish.call_args.args[0]["id"], messages[-1]["id"])

@@ -19,6 +19,7 @@ from server.events import EventHub
 from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
+from server.message_reply import REPLY_GUIDE, attach_replies
 from server.space_context import ActionStreamFilter, split_reply_actions, strip_legacy_reading_recall
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
@@ -49,6 +50,8 @@ _PROVIDER_AGENTS = {
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
+_ATTACHMENT_PROMPT = "请查看我发送的附件。"
+_KEEP_HISTORY_REPLY = object()
 AUTONOMY_INSTRUCTIONS = (
     "在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。"
     "这些能力也是你在小家生活的一部分。你可以留下值得记住的经历，延续尚未完成的想法，保存自己的感受，收藏喜欢的事物，也可以为未来安排想做的事情。"
@@ -115,6 +118,22 @@ def _reading_event_text(turn_context: str) -> str:
     return turn_context.split(_READING_EVENT_MARKER, 1)[1].strip()
 
 
+def _chat_bubbles(bubbles):
+    parts = []
+    for bubble in bubbles or ():
+        if isinstance(bubble, str):
+            bubble = {"text": bubble}
+        text = bubble["text"].strip()
+        if text:
+            parts.append((text, bubble.get("reply_target"), bubble.get("reply_excerpt", "")))
+    return parts
+
+
+def _saved_reply(message):
+    refs = public_message(message)["meta"].get("presentation", {}).get("message_replies") or []
+    return refs[0] if refs else None
+
+
 class ReplyCoordinator:
     def __init__(
         self,
@@ -174,7 +193,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
-        turn_context: str = "", *, bubbles=None, turn_id="", retained=(),
+        turn_context: str = "", *, bubbles=None, turn_id="", retained=(), reply_target=None, reply_excerpt="",
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -218,12 +237,19 @@ class ReplyCoordinator:
                 raise ReplyError(400, str(error)) from error
         if existing and self.storage.get_conversation(conversation_id) is None:
             raise ReplyError(409, "conversation not found")
-        text = text.strip() or ("请查看我发送的附件。" if resolved else "")
-        texts = [part.strip() for part in (bubbles or []) if part.strip()]
-        if reading_turn and texts:
+        text = text.strip()
+        attachment_prompt = not text and bool(resolved)
+        if attachment_prompt:
+            text = _ATTACHMENT_PROMPT
+        parts = _chat_bubbles(bubbles)
+        if reading_turn and parts:
             raise ReplyError(400, "unsupported reading turn")
         if text:
-            texts.append(text)
+            parts.append((text, reply_target, reply_excerpt))
+        elif parts and reply_target and parts[-1][1] is None:
+            # Older clients can send a group-level reply with only staged text.
+            parts[-1] = (parts[-1][0], reply_target, reply_excerpt)
+        texts = [part[0] for part in parts]
         if not texts or sum(map(len, texts)) > 100_000:
             raise ReplyError(400, "消息为空或超过十万字")
         text = "\n\n".join([*(item["text"] for item in retained), *texts])
@@ -258,17 +284,21 @@ class ReplyCoordinator:
         def save():
             if ordinary:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
-                                                   texts, public_attachments, turn_context, turn_id, len(retained))
+                                                   texts, public_attachments, turn_context, turn_id, len(retained),
+                                                   bubble_replies=[part[1:] for part in parts],
+                                                   attachment_prompt=attachment_prompt)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
-                                                  text, public_attachments, turn_context=turn_context)]
+                                                  text, public_attachments, turn_context=turn_context,
+                                                  presentation={"attachment_prompt": True} if attachment_prompt else None)]
             messages = list(map(public_message, rows))
             for item in messages:
                 self.events.publish_message(conversation_id, item)
             return {**messages[-1], **({"messages": messages} if ordinary and client_turn else {})}
 
         if ordinary and self.is_busy(conversation_id):
-            entry = {"turn_id": turn_id, "texts": texts, "attachments": public_attachments}
+            entry = {"turn_id": turn_id, "texts": texts[:-1] if attachment_prompt else texts,
+                     "attachments": public_attachments}
             self.events.waiting.setdefault(conversation_id, {})[turn_id] = entry
             self.events.queue_changed(conversation_id)
 
@@ -320,7 +350,10 @@ class ReplyCoordinator:
         turn_id = public_message(source)["meta"].get("presentation", {}).get("turn_id")
         group = self.storage.turn_rows(conversation_id, turn_id) if turn_id else [source]
         if len(group) > 1:
+            refs = [_saved_reply(row) for row in group]
             return {"id": group[0]["id"], "texts": [row["text"] for row in group],
+                    **({"replies": refs} if any(refs) else {}),
+                    "attachment_prompt": public_message(group[-1])["meta"].get("presentation", {}).get("attachment_prompt", False),
                     "later_message_count": self.storage.later_message_count(conversation_id, group[0]["id"]),
                     "text": source["text"]}
         return {
@@ -333,7 +366,7 @@ class ReplyCoordinator:
         conversation_id: str,
         user_message_id: int,
         text: str,
-        expected_later_count: int, *, bubbles=None,
+        expected_later_count: int, *, bubbles=None, reply_target=_KEEP_HISTORY_REPLY, reply_excerpt="",
     ) -> dict[str, object]:
         if self.is_busy(conversation_id):
             raise ReplyError(409, "conversation is busy")
@@ -360,6 +393,11 @@ class ReplyCoordinator:
         if bubbles is not None and len(group) > 1:
             user_message_id = group[0]["id"]
             source = group[-1]
+            # String-only requests retain the saved references of their corresponding bubbles.
+            bubbles = list(bubbles)
+            for index, (bubble, original) in enumerate(zip(bubbles, group[:-1])):
+                if isinstance(bubble, str) and (ref := _saved_reply(original)):
+                    bubbles[index] = {"text": bubble, "reply_target": ref["id"], "reply_excerpt": ref["text"]}
         try:
             attachment_refs = json.loads(str(source.get("attachments") or "[]"))
         except json.JSONDecodeError:
@@ -372,8 +410,9 @@ class ReplyCoordinator:
                 self.executor.ensure_vision(provider_id)
             except ProviderError as error:
                 raise ReplyError(400, str(error)) from error
-        text = text.strip() or ("请查看我发送的附件。" if resolved else "")
-        if not text or sum(len(part.strip()) for part in (bubbles or [])) + len(text) > 100_000:
+        text = text.strip()
+        model_text = text or (_ATTACHMENT_PROMPT if resolved else "")
+        if not model_text or sum(len(part[0]) for part in _chat_bubbles(bubbles)) + len(model_text) > 100_000:
             raise ReplyError(400, "text is required or too long")
         turn = public_message(source)["meta"].get("presentation", {})
         retained = (self.storage.turn_rows(conversation_id, turn["turn_id"])[:turn["turn_index"]]
@@ -388,6 +427,9 @@ class ReplyCoordinator:
             raise ReplyError(409, str(error)) from error
         except LookupError as error:
             raise ReplyError(404, str(error)) from error
+        if reply_target is _KEEP_HISTORY_REPLY:
+            ref = _saved_reply(source)
+            reply_target, reply_excerpt = (ref["id"], ref["text"]) if ref else (None, "")
         return await self.submit(
             conversation_id,
             str(source["sender_id"]),
@@ -396,6 +438,7 @@ class ReplyCoordinator:
             text,
             attachments,
             str(source.get("turn_context") or ""), retained=retained, bubbles=bubbles,
+            reply_target=reply_target, reply_excerpt=reply_excerpt,
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
@@ -791,7 +834,7 @@ class ReplyCoordinator:
             delta_sequence = 0
             action_filter = ActionStreamFilter()
             mind_filter = MemoryTagStreamFilter()
-            header_filter = ReplyHeaderFilter() if daily_chat(conversation_id) else None
+            header_filter = ReplyHeaderFilter(replies=True) if daily_chat(conversation_id) else None
 
             def publish_visible_delta(delta: str) -> None:
                 nonlocal delta_sequence
@@ -862,6 +905,7 @@ class ReplyCoordinator:
                     "Use them to identify messages and speakers. Keep them out of your reply."
                     if header_filter else "", "",
                 ),
+                (REPLY_GUIDE if header_filter else "", ""),
                 (voice_instruction, ""),
                 (AUTONOMY_INSTRUCTIONS if memory_eligible and not independent_auto else "", ""),
                 (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
@@ -1079,6 +1123,9 @@ class ReplyCoordinator:
             from server.collections import prepare_shares, replace_failed_markers
             with self.storage._database() as db:
                 reply_text, collection_attachments, collection_results = prepare_shares(db, reply_text, self.attachments)
+            if header_filter and "<reply" in reply_text:
+                with self.storage._database() as db:
+                    reply_text = attach_replies(db, conversation_id, reply_text, presentation, before=message_id+1)
             if collection_actions:
                 presentation["collection_actions"]=collection_actions
             if collection_results:
