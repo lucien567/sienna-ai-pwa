@@ -686,7 +686,10 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertIn("向量连接冷却中", result[0]["last_error"])
         self.assertTrue(any(item["selection_status"] == "selected" for item in result))
         self.assertEqual(len(calls), 3)
-        self.assertTrue(all(0 < timeout <= 7.1 for timeout in calls))
+        for timeout in calls:
+            self.assertGreater(timeout, 0)
+            # Deadline subtraction can round slightly above 7.1 on Windows.
+            self.assertLessEqual(round(timeout, 6), 7.1)
 
         circuit = recall._chat_vector_circuits["fixture"]
         circuit.retry_at = asyncio.get_running_loop().time() - 1
