@@ -3,8 +3,10 @@ import hashlib
 import io
 import json
 import tempfile
+import threading
 import unittest
 from dataclasses import replace
+from http.client import HTTPResponse, IncompleteRead
 from pathlib import Path
 from unittest.mock import patch
 from urllib.error import HTTPError, URLError
@@ -256,6 +258,104 @@ class IntegrationClientTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([request["body"]["model"] for _, request in calls],
                              ["embedding-default", "custom-rank"])
             self.assertNotEqual(executor.recall_index_key(local), executor.recall_index_key(alternate))
+
+    async def test_embedding_keeps_framing_diagnostics_and_preserves_http_status(self):
+        class Socket:
+            def __init__(self, wire):
+                self.wire = wire
+
+            def makefile(self, *_):
+                return io.BytesIO(self.wire)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "home.db")
+            route = {"provider": "openai_compatible", "model": "vectors"}
+            storage.set_memory_recall_settings({"embedding": route})
+            executor = LocalExecutor(storage, root / "providers.json", {
+                "openai_compatible": {"base_url": "https://mock.test/v1", "api_key": "fixture-key", "model": "vectors"},
+            })
+            valid = b'{"usage":{"prompt_tokens":7}}'
+            for status, headers, body, error, reason, received in (
+                (200, b"Content-Length: 100", b"abc", IncompleteRead, "IncompleteRead", 3),
+                (200, b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", IncompleteRead, "IncompleteRead", 3),
+                (429, b"Transfer-Encoding: chunked", b"3\r\nabc\r\n", HTTPError, "HTTP 429", 3),
+                (200, b"Content-Length: " + str(len(valid)).encode(), valid, None, None, len(valid)),
+            ):
+                with self.subTest(status=status, headers=headers, reason=reason):
+                    wire = b"HTTP/1.1 " + str(status).encode() + b" Test\r\n" + headers + b"\r\n\r\n" + body
+
+                    def open_response(request, **_):
+                        response = HTTPResponse(Socket(wire))
+                        response.begin()
+                        if status != 200:
+                            raise HTTPError(request.full_url, status, "Test", response.headers, response)
+                        return response
+
+                    with patch("server.integrations.urlopen", side_effect=open_response) as transport:
+                        if error is None:
+                            await executor.request_recall_model(route, "embeddings", {"input": ["private text"]}, 1)
+                        else:
+                            with self.assertRaises(error):
+                                await executor.request_recall_model(route, "embeddings", {"input": ["private text"]}, 1)
+                    self.assertEqual(transport.call_count, 1)
+                    with storage._database() as db:
+                        row = db.execute("SELECT * FROM model_call_attempts ORDER BY id DESC LIMIT 1").fetchone()
+                    usage = json.loads(row["raw_usage"])
+                    details = usage["embedding_http"]
+                    self.assertEqual(row["error_reason"], reason)
+                    self.assertEqual(details["status"], status)
+                    self.assertEqual(details["received_bytes"], received)
+                    self.assertEqual(details["content_length"], int(headers.split()[-1]) if b"Length" in headers else None)
+                    self.assertEqual(details["transfer_encoding"], "chunked" if b"chunked" in headers else None)
+                    self.assertGreaterEqual(details["remaining_ms"], 0)
+                    self.assertLessEqual(details["remaining_ms"], 1000)
+                    self.assertNotIn("abc", row["raw_usage"])
+                    self.assertNotIn("private text", row["raw_usage"])
+                    self.assertNotIn("fixture-key", row["raw_usage"])
+                    if error is None:
+                        self.assertEqual(row["input_tokens"], 7)
+
+    async def test_cancelled_embedding_keeps_its_slot_until_the_worker_exits(self):
+        from server.model_calls import EmbeddingRequestBusy
+
+        loop = asyncio.get_running_loop()
+        started, release = asyncio.Event(), threading.Event()
+        calls = 0
+
+        def blocking_read():
+            loop.call_soon_threadsafe(started.set)
+            release.wait(5)
+            return {}
+
+        async def request(*_, **__):
+            nonlocal calls
+            calls += 1
+            return await asyncio.to_thread(blocking_read) if calls == 1 else {}
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            storage = ChatStorage(root / "home.db")
+            route = {"provider": "openai_compatible", "model": "vectors"}
+            storage.set_memory_recall_settings({"embedding": route})
+            executor = LocalExecutor(storage, root / "providers.json", {
+                "openai_compatible": {"base_url": "https://mock.test/v1", "api_key": "fixture", "model": "vectors"},
+            }, request=request)
+            first = asyncio.create_task(executor.request_recall_model(route, "embeddings", {}, 2))
+            try:
+                await asyncio.wait_for(started.wait(), 2)
+                first.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await first
+                with self.assertRaises(EmbeddingRequestBusy):
+                    await executor.request_recall_model(route, "embeddings", {}, 2)
+                self.assertEqual(calls, 1)
+                pending, = executor._embedding_requests.values()
+            finally:
+                release.set()
+            await asyncio.wait_for(pending, 2)
+            await executor.request_recall_model(route, "embeddings", {}, 2)
+            self.assertEqual(calls, 2)
 
     async def test_invocations_reject_models_of_the_wrong_kind_on_a_shared_connection(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2,7 +2,7 @@ import { createMindUI } from "./mind-ui.js?v=10";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
-  const stages = {index_config:"向量配置",index_read:"读取索引",api:"向量请求",response_validation:"响应校验",memory_scoring:"记忆相似度",history_scoring:"历史相似度"};
+  const stages = {index_config:"向量配置",index_read:"读取索引",api:"向量请求",response_validation:"响应校验",memory_scoring:"记忆相似度",history_scoring:"历史相似度",circuit:"词法降级"};
   const excluded = info.excluded || {};
   return [
     ["向量请求 / 索引读取", `${time(info.api_ms)} / ${time(info.index_read_ms)}`],

@@ -62,7 +62,7 @@ from server.memory_organizer import DEFAULT_ORGANIZER_SETTINGS, MemoryOrganizer,
 from server.dreams import DreamService, DEFAULTS as DREAM_DEFAULTS
 from server.inner_actions import ActionService, archive as inside_archive, reply_receipts, DEFAULTS as ACTION_DEFAULTS
 from server.memory_transfer import MAX_UPLOAD as MEMORY_IMPORT_LIMIT, MemoryTransfer
-from server.memory_recall import DEFAULT_RECALL_SETTINGS, MemoryRecall, recall_settings
+from server.memory_recall import DEFAULT_RECALL_SETTINGS, MAX_RECALL_TIMEOUT_MS, MemoryRecall, recall_settings
 from server.reply_headers import daily_chat, dialogue_text
 from server.model_input import (
     ModelInput,
@@ -399,7 +399,7 @@ class MemoryRecallSettings(BaseModel):
     relative_enabled: bool = DEFAULT_RECALL_SETTINGS["relative_enabled"]
     relative_margin: float = Field(default=DEFAULT_RECALL_SETTINGS["relative_margin"], ge=0, le=1)
     token_budget: int = Field(default=DEFAULT_RECALL_SETTINGS["token_budget"], ge=96, le=2400)
-    timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=5000)
+    timeout_ms: int = Field(default=DEFAULT_RECALL_SETTINGS["timeout_ms"], ge=150, le=MAX_RECALL_TIMEOUT_MS)
     cooldown_seconds: int = Field(default=DEFAULT_RECALL_SETTINGS["cooldown_seconds"], ge=0, le=1800)
     embedding: RecallModelRoute | None = None
     reranker: RecallModelRoute | None = None

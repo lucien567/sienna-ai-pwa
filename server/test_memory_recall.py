@@ -660,6 +660,51 @@ class MemoryRecallTest(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(item["selection_status"] == "selected" for item in result), result[0])
         self.assertIn("向量超时", result[0]["last_error"])
 
+    async def test_chat_vector_circuit_falls_back_and_allows_one_recovery_probe(self):
+        self.continuity.create_memory("北岸琥珀灯塔")
+        self.storage.set_memory_recall_settings({
+            **self.options, "timeout_ms": 8000,
+            "embedding": {"provider": "openai_compatible", "profile_id": "fixture", "model": "embed"},
+        })
+        started, release = asyncio.Event(), asyncio.Event()
+        calls = []
+
+        async def model(_route, _task, payload, timeout):
+            calls.append(timeout)
+            if len(calls) <= 3:
+                raise IncompleteRead(b"", 10)
+            if len(calls) == 4:
+                started.set()
+                await release.wait()
+            return {"data": [{"index": i, "embedding": [1., 0.]} for i in range(len(payload["input"]))]}
+
+        recall = MemoryRecall(self.storage, model=model, index_key=lambda _: "fixture")
+        for _ in range(3):
+            result = await recall.recall("main", "北岸琥珀灯塔", [])
+            self.assertIn("IncompleteRead", result[0]["last_error"])
+        result = await recall.recall("other", "北岸琥珀灯塔", [])
+        self.assertIn("向量连接冷却中", result[0]["last_error"])
+        self.assertTrue(any(item["selection_status"] == "selected" for item in result))
+        self.assertEqual(len(calls), 3)
+        for timeout in calls:
+            self.assertGreater(timeout, 0)
+            # Deadline subtraction can round slightly above 7.1 on Windows.
+            self.assertLessEqual(round(timeout, 6), 7.1)
+
+        circuit = recall._chat_vector_circuits["fixture"]
+        circuit.retry_at = asyncio.get_running_loop().time() - 1
+        probe = asyncio.create_task(recall.recall("main", "北岸琥珀灯塔", []))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            result = await recall.recall("other", "北岸琥珀灯塔", [])
+            self.assertIn("向量连接冷却中", result[0]["last_error"])
+            self.assertEqual(len(calls), 4)
+        finally:
+            release.set()
+        self.assertEqual((await probe)[0]["last_error"], "")
+        self.assertEqual((await recall.recall("main", "北岸琥珀灯塔", []))[0]["last_error"], "")
+        self.assertEqual(len(calls), 5)
+
     async def test_rebuild_invalidates_inflight_vectors_and_reports_pending(self):
         record = self.continuity.create_memory("海边信标")
         self.storage.set_memory_recall_settings({

@@ -16,6 +16,7 @@ import re
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import asdict, dataclass
+from http.client import IncompleteRead
 from pathlib import Path
 from urllib.parse import urlencode, urlsplit
 from urllib.error import HTTPError, URLError
@@ -28,7 +29,7 @@ from server.image_input import prepare_image
 from server.context_rendering import compact_application_data
 from server.inner_actions import HOOK_DECISION_RULES
 from server.model_calls import (
-    BackgroundCallBlocked, ModelAttempt, UpstreamModelError, call_scope, connection_pause_reason,
+    BackgroundCallBlocked, EmbeddingRequestBusy, ModelAttempt, UpstreamModelError, call_scope, connection_pause_reason,
     current_call, error_details, observe_stream_usage, hook_remaining,
 )
 from server.provider_usage import accumulate_usage, merge_usage_event, normalize_usage
@@ -96,6 +97,40 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def _record_embedding_headers(response, details):
+    length = response.headers.get("Content-Length", "").strip()
+    encoding = response.headers.get("Transfer-Encoding", "").lower()
+    codings = [value.strip() for value in encoding.split(",")] if encoding else []
+    details.update(
+        status=response.status,
+        content_length=int(length) if length.isascii() and length.isdecimal() and len(length) <= 20 else None,
+        transfer_encoding=(", ".join(codings) if all(
+            value in {"chunked", "compress", "deflate", "gzip", "identity"} for value in codings
+        ) else "other") or None,
+    )
+
+
+def _read_embedding_response(response, details, deadline):
+    _record_embedding_headers(response, details)
+    data = bytearray()
+    try:
+        while True:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("embedding response exceeded deadline")
+            chunk = response.read1(16 * 1024)
+            if not chunk:
+                break
+            data.extend(chunk)
+            details["received_bytes"] = len(data)
+    except IncompleteRead as error:
+        details["received_bytes"] = len(data) + len(error.partial)
+        raise
+    expected = details["content_length"]
+    if not response.chunked and expected is not None and len(data) < expected:
+        raise IncompleteRead(bytes(data), expected - len(data))
+    return data
+
+
 async def request_json(
     url: str,
     method: str = "GET",
@@ -106,7 +141,10 @@ async def request_json(
     follow_redirects: bool = True,
     ca_file: str | None = None,
     drain_on_cancel: bool = False,
+    embedding_http: dict | None = None,
 ) -> dict[str, object]:
+    deadline = time.monotonic() + timeout if embedding_http is not None else None
+
     def send() -> dict[str, object]:
         data = json.dumps(body, ensure_ascii=True).encode("ascii") if body is not None else None
         request = Request(
@@ -124,8 +162,19 @@ async def request_json(
             context.load_verify_locations(cafile=ca_file)
             handlers.append(HTTPSHandler(context=context))
         open_request = build_opener(*handlers).open if handlers else urlopen
-        with open_request(request, timeout=timeout) as response:
-            result = json.loads(response.read().decode("utf-8") or "{}")
+        remaining = deadline - time.monotonic() if deadline is not None else timeout
+        if deadline is not None and remaining <= 0:
+            raise TimeoutError("embedding request exceeded deadline before connection")
+        try:
+            with open_request(request, timeout=remaining) as response:
+                received = (response.read() if embedding_http is None
+                            else _read_embedding_response(response, embedding_http, deadline))
+                result = json.loads(received.decode("utf-8") or "{}")
+        except HTTPError as error:
+            if embedding_http is not None:
+                _record_embedding_headers(error, embedding_http)
+                error.embedding_http = embedding_http
+            raise
         if not isinstance(result, dict):
             raise RuntimeError("internal service returned invalid JSON")
         return result
@@ -386,6 +435,7 @@ class LocalExecutor:
         self.settings_path = settings_path
         self.configs = configs
         self.request = request
+        self._embedding_requests: dict[bool, asyncio.Task] = {}
         self.run_process = run_process or self._run_process
         self.push_public_key = push_public_key if push_public_key and push_private_key else ""
         self.push_private_key = push_private_key
@@ -667,23 +717,64 @@ class LocalExecutor:
         except ProviderError:
             with ModelAttempt(self.storage, RouteSnapshot(provider, route.get("model", ""), route.get("profile_id", "")).public()):
                 raise
+        context = current_call.get()
+        index = bool(context and context.source.startswith("embedding_index"))
+        embedding_http = ({"status": None, "content_length": None, "transfer_encoding": None, "received_bytes": 0}
+                          if task == "embeddings" else None)
+        if embedding_http is not None and index in self._embedding_requests:
+            raise EmbeddingRequestBusy("前一次向量请求仍在结束")
+
+        async def send():
+            try:
+                request_timeout = timeout
+                if embedding_http is not None and attempt.deadline is not None:
+                    request_timeout = min(timeout, attempt.deadline - asyncio.get_running_loop().time())
+                    if request_timeout <= 0:
+                        raise TimeoutError("embedding request exceeded deadline before connection")
+                return await self.request(
+                    endpoint, method="POST", body={**payload, "model": model}, headers=headers, timeout=request_timeout,
+                    **({"embedding_http": embedding_http} if embedding_http is not None else {}),
+                )
+            except HTTPError as error:
+                try:
+                    await asyncio.to_thread(error_details, error)
+                finally:
+                    error.close()
+                raise
+
+        def finished(pending):
+            self._embedding_requests.pop(index, None)
+            if not pending.cancelled():
+                pending.exception()
+
         with ModelAttempt(self.storage, reference) as attempt:
             attempt.submitted()
             try:
-                response = await self.request(endpoint, method="POST", body={**payload, "model": model},
-                                              headers=headers, timeout=timeout)
-            except HTTPError as error:
-                await asyncio.to_thread(error_details, error)
-                raise
-            raw_usage = response.get("usage")
-            meta = response.get("meta")
-            if not raw_usage and isinstance(meta, dict):
-                raw_usage = {key: meta[key] for key in ("tokens", "billed_units") if key in meta} or raw_usage
-            attempt.observe_usage(raw_usage, response.get("model"))
-            if response.get("error"):
-                raise UpstreamModelError(response["error"])
-            attempt.response()
-            return response
+                if embedding_http is None:
+                    response = await send()
+                else:
+                    # Keep the slot occupied until the blocking reader exits.
+                    # The foreground await can still end at its own deadline.
+                    pending = asyncio.create_task(send())
+                    self._embedding_requests[index] = pending
+                    pending.add_done_callback(finished)
+                    response = await asyncio.shield(pending)
+                raw_usage = response.get("usage")
+                meta = response.get("meta")
+                if not raw_usage and isinstance(meta, dict):
+                    raw_usage = {key: meta[key] for key in ("tokens", "billed_units") if key in meta} or raw_usage
+                attempt.observe_usage(raw_usage, response.get("model"))
+                if response.get("error"):
+                    raise UpstreamModelError(response["error"])
+                attempt.response()
+                return response
+            finally:
+                if embedding_http is not None:
+                    now = asyncio.get_running_loop().time()
+                    remaining_ms = round(max(0, (attempt.deadline or now) - now) * 1000)
+                    attempt.observe_usage({
+                        **(attempt.raw or {}), "embedding_http": {**embedding_http, "remaining_ms": remaining_ms},
+                    })
 
     @staticmethod
     def _model_attempt_route(provider, model, profile_id, config):
