@@ -437,6 +437,8 @@ class SummarySettingsUpdate(BaseModel):
 
 
 class ReplySend(BaseModel):
+    reply_target: int | None = None
+    reply_excerpt: str = Field(default="", max_length=100_000)
     bubbles: list[str] = Field(default_factory=list, max_length=100)
     turn_id: str = Field(default="", max_length=64, pattern=r"^[a-zA-Z0-9_-]*$")
     conversation_id: str = Field(default="main", min_length=1, max_length=100)
@@ -1077,6 +1079,7 @@ async def send_reply(body: ReplySend):
             body.provider_id,
             body.text,
             body.attachments,
+            **({"reply_target": body.reply_target, "reply_excerpt": body.reply_excerpt} if body.reply_target else {}),
             **({"bubbles": body.bubbles, "turn_id": body.turn_id} if body.bubbles or body.turn_id else {}),
         )
     except ReplyError as error:

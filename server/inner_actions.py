@@ -13,6 +13,7 @@ from server.memory_observability import safe_error
 from server.drives import DriveEngine, active_drives, complete_action, config_from_db, model_drive_state
 from server.dreams import dt, stamp
 from server.thoughts import ThoughtPool
+from server.message_reply import REPLY_GUIDE, attach_replies
 
 LOG=logging.getLogger(__name__)
 CAPABILITIES = {
@@ -468,6 +469,7 @@ class ActionService:
                         presentation = {}
                         if body and self.present_reply:
                             body, presentation = self.present_reply(body, row["conversation_id"])
+                        body = attach_replies(db, row["conversation_id"], body, presentation)
                         if not body and not attachments:
                             raise ValueError("正文为空")
                         shared = [{"id":item["collection_id"],"status":"succeeded"} for item in attachments if item.get("source")=="collection"]
@@ -901,7 +903,7 @@ DECISION_FORMAT = (
     "schedule/defer/cancel 可带列表中的 intent_id 来修改或取消安排。"
 )
 
-HOOK_DECISION_RULES = (
+HOOK_DECISION_RULES = REPLY_GUIDE + (
     "这是一次自主行动判断，资料仅供参考。"
     "automatic 为 true 时可选择所列能力，为 false 时只可执行 intent 指定的能力。"
     "capabilities 为当前可执行能力，schedule_capabilities 为可安排的能力；capability_status 展示全部能力和状态原因。"
@@ -1309,6 +1311,7 @@ def execute_intent(db, row, action, body, reason, settings, at, message_id=None,
             presentation = {}
             if present_reply:
                 body, presentation = present_reply(body, row["conversation_id"])
+            body = attach_replies(db, row["conversation_id"], body, presentation)
             if not body:
                 raise ValueError("主动消息没有可交付正文")
             from server.collections import prepare_shares

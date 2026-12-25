@@ -20,6 +20,7 @@ from server.context_projection import SummaryProblem
 from server.integrations import ProviderError
 from server.reading import split_turn_context as _split_turn_context
 from server.space_context import ActionStreamFilter, strip_legacy_reading_recall
+from server.message_reply import REPLY_GUIDE, attach_replies
 from server.reply_headers import ReplyHeaderFilter, daily_chat, strip_reply_headers
 from server.model_input import ModelInput, context_items as model_input_context_items
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope, utc_stamp
@@ -165,7 +166,7 @@ class ReplyCoordinator:
         requested_provider_id: str,
         text: str,
         attachments: list[dict[str, object]],
-        turn_context: str = "", *, bubbles=None, turn_id="", retained=(),
+        turn_context: str = "", *, bubbles=None, turn_id="", retained=(), reply_target=None, reply_excerpt="",
     ) -> dict[str, object]:
         conversation_id = conversation_id.strip() or "main"
         sender_id = sender_id.strip() or "sienna"
@@ -249,7 +250,8 @@ class ReplyCoordinator:
         def save():
             if ordinary:
                 rows = self.storage.save_user_turn(conversation_id, sender_id, agent_id,
-                                                   texts, public_attachments, turn_context, turn_id, len(retained))
+                                                   texts, public_attachments, turn_context, turn_id, len(retained),
+                                                   reply_target=reply_target, reply_excerpt=reply_excerpt)
             else:
                 rows = [self.storage.save_message(conversation_id, sender_id, agent_id, "user",
                                                   text, public_attachments, turn_context=turn_context)]
@@ -379,6 +381,7 @@ class ReplyCoordinator:
             raise ReplyError(409, str(error)) from error
         except LookupError as error:
             raise ReplyError(404, str(error)) from error
+        refs = public_message(source)["meta"].get("presentation", {}).get("message_replies", [])
         return await self.submit(
             conversation_id,
             str(source["sender_id"]),
@@ -387,6 +390,7 @@ class ReplyCoordinator:
             text,
             attachments,
             str(source.get("turn_context") or ""), retained=retained, bubbles=bubbles,
+            reply_target=refs[0]["id"] if refs else None, reply_excerpt=refs[0]["text"] if refs else "",
         )
 
     async def retry(self, assistant_message_id: int, mode: str) -> dict[str, object]:
@@ -773,7 +777,7 @@ class ReplyCoordinator:
             delta_sequence = 0
             action_filter = ActionStreamFilter()
             mind_filter = MemoryTagStreamFilter()
-            header_filter = ReplyHeaderFilter() if daily_chat(conversation_id) else None
+            header_filter = ReplyHeaderFilter(replies=True) if daily_chat(conversation_id) else None
 
             def publish_visible_delta(delta: str) -> None:
                 nonlocal delta_sequence
@@ -844,6 +848,7 @@ class ReplyCoordinator:
                     "Use them to identify messages and speakers. Keep them out of your reply."
                     if header_filter else "", "",
                 ),
+                (REPLY_GUIDE if header_filter else "", ""),
                 (voice_instruction, ""),
                 ("在与 Sienna 的交流及自主活动中，可以主动感知和更新自己的内心状态，根据当下语境自主使用已有能力，无需等待她提出要求。" if memory_eligible and not independent_auto else "", ""),
                 (emit_instructions(active_moods(drive_config), chat=True, include_moods=not drive_context) if memory_eligible and not independent_auto else "", ""),
@@ -1035,6 +1040,9 @@ class ReplyCoordinator:
             from server.collections import prepare_shares, replace_failed_markers
             with self.storage._database() as db:
                 reply_text, collection_attachments, collection_results = prepare_shares(db, reply_text, self.attachments)
+            if header_filter and "<reply" in reply_text:
+                with self.storage._database() as db:
+                    reply_text = attach_replies(db, conversation_id, reply_text, presentation, before=message_id+1)
             if collection_actions:
                 presentation["collection_actions"]=collection_actions
             if collection_results:

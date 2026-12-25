@@ -333,3 +333,12 @@ test("composer accepts a new draft during send and leaves IME text intact", asyn
   assert.equal(context.chatDraft().bubbles[0], "你好\n下一条");
   assert.equal(submitted, 0);
 });
+
+test("only the addressed bubble carries the reply", () => {
+  const { context } = fixture();
+  const source = { id: 7, offset: 5, text: "原话" };
+  const parts = context.replySegments({ text: "第一段\n\n第二段", meta: { presentation: { message_replies: [source] } } });
+  assert.equal(parts.length, 2);
+  assert.ok(!parts[0].replySource);
+  assert.equal(parts[1].replySource, source);
+});

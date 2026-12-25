@@ -12,12 +12,17 @@ _HEADER = re.compile(
 _COMPACT_HEADER = re.compile(r"\[ID=[0-9]+ [0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}Z(?: Sienna| Lucien)?\]")
 _SPECIAL = re.compile(r"[\[\x60~\\]")
 _MAX_HEADER = 256
+_REPLY = re.compile(r"""<reply\s+id=["']?([0-9]{1,19})["']?\s*/>""")
+_REPLY_SPECIAL = re.compile(r"[<\[`~\\]")
 
 
 class ReplyHeaderFilter:
     """Strip only line-leading metadata outside Markdown code."""
 
-    def __init__(self):
+    def __init__(self, *, replies=False):
+        self.replies = replies
+        self.targets = []
+        self.position = 0
         self.pending = ""
         self.code = ""
         self.fenced = False
@@ -31,6 +36,7 @@ class ReplyHeaderFilter:
 
         def emit(value):
             parts.append(value)
+            self.position += len(value)
             if "\n" in value:
                 self.line_start = not value.rsplit("\n", 1)[-1].strip(" \t\r")
             elif value.strip(" \t\r"):
@@ -48,7 +54,7 @@ class ReplyHeaderFilter:
                 self.after_header = False
                 continue
 
-            match = _SPECIAL.search(text)
+            match = (_REPLY_SPECIAL if self.replies else _SPECIAL).search(text)
             if not match:
                 emit(text)
                 text = ""
@@ -75,6 +81,20 @@ class ReplyHeaderFilter:
                 elif char == "`" or (self.line_start and length >= 3):
                     self.code = delimiter
                     self.fenced = self.line_start and length >= 3
+            elif char == "<" and not self.code and self.line_start:
+                end = text.find(">", 0, _MAX_HEADER)
+                if not final and ("<reply".startswith(text) or (
+                    text.startswith("<reply") and end < 0 and len(text) < _MAX_HEADER
+                )):
+                    break
+                if end >= 0 and text.startswith("<reply "):
+                    marker = _REPLY.fullmatch(text[:end+1])
+                    if marker:
+                        self.targets.append((self.position, int(marker[1])))
+                    self.after_header = True
+                    text = text[end+1:]
+                    continue
+                length = 1
             elif not self.code and self.line_start:
                 end = text.find("]", 0, _MAX_HEADER)
                 if not final and (any(prefix.startswith(text) for prefix in _PREFIXES) or (

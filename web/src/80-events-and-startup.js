@@ -15,6 +15,8 @@ function loadChatDraft() {
     failedComposerDraft = "";
     resizeComposer();
   }
+  document.querySelector("#replyReturn").hidden = true;
+  drawReplyDraft();
   waitingTurns = [];
   drawTurns();
 }
@@ -159,7 +161,9 @@ document.querySelector("#composer").addEventListener("submit", async event => {
   }
   const filesToSend = [...selectedFiles];
   const bubbles = state.bubbles.splice(0);
-  const signature = JSON.stringify([bubbles, text, filesToSend.map(file => [file.name, file.size, file.lastModified])]);
+  const reply = state.reply;
+  if (reply) { delete state.reply; drawReplyDraft(); }
+  const signature = JSON.stringify([reply, bubbles, text, filesToSend.map(file => [file.name, file.size, file.lastModified])]);
   const turnId = state.retry?.signature === signature ? state.retry.turnId : crypto.randomUUID();
   const route = { conversation_id: id, agent_id: agentId, provider_id: providerId };
   if (bubbles.length) drawTurns();
@@ -196,6 +200,7 @@ document.querySelector("#composer").addEventListener("submit", async event => {
         text,
         attachments,
         bubbles, turn_id: turnId, ...route,
+        ...(reply && { reply_target: reply.id, reply_excerpt: reply.excerpt || "" }),
         sender_id: SENDER_ID,
       }),
     });
@@ -223,6 +228,10 @@ document.querySelector("#composer").addEventListener("submit", async event => {
     // A saved message may arrive over SSE before the HTTP response reaches us.
     const savedByStream = id === conversationId && (waitingTurns.some(turn => turn.turn_id === turnId)
       || [...messageCache.values()].some(({ message }) => message.meta?.presentation?.turn_id === turnId));
+    if (reply && !savedByStream && !state.reply) {
+      state.reply = reply;
+      if (id === conversationId) drawReplyDraft();
+    }
     if (id !== conversationId) {
       uploadFeedback?.remove();
       uploadFeedback = null;

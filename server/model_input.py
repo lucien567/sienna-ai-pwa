@@ -10,6 +10,7 @@ from html import escape
 from server.context_projection import ProjectionResult
 from server.context_rendering import compact_application_data, compact_recalled_memory, compact_space_context, memory_snapshot
 from server.visual_works import project_works
+from server.message_reply import reply_context
 from server.reply_headers import daily_chat, dialogue_text, strip_reply_headers
 
 
@@ -81,6 +82,7 @@ def serialize_message(item: dict[str, object], *, compact: bool = False, project
     body = [
         (_compact_message_header(item, include_speaker=True) if compact else None)
         or _message_header(item, include_role=True),
+        reply_context(item),
         project_works(dialogue_text(item), item.get("id")) if project else dialogue_text(item),
         *_attachment_receipts(item.get("attachments"), item.get("id")),
     ]
@@ -301,6 +303,7 @@ def _compact_message_header(item: dict[str, object], *, include_speaker: bool = 
 def provider_message_text(item: dict[str, object], *, compact: bool = False, project: bool = True) -> str:
     body = [
         (_compact_message_header(item) if compact else None) or _message_header(item, include_role=False),
+        reply_context(item),
         project_works(dialogue_text(item), item.get("id")) if project else dialogue_text(item),
         *_attachment_receipts(item.get("attachments"), item.get("id")),
     ]

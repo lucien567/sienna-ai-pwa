@@ -230,6 +230,7 @@ function appendImageGallery(bubbles, attachments) {
 function putMessageInComposer(message, sendNow) {
   input.value = message?.text || "";
   editingMessage = message || null;
+  drawReplyDraft();
   editNotice.classList.toggle("hidden", !editingMessage);
   selectedFiles = [];
   files.value = "";
@@ -241,6 +242,7 @@ function putMessageInComposer(message, sendNow) {
 
 function clearEditMode() {
   editingMessage = null;
+  drawReplyDraft();
   editNotice.classList.add("hidden");
 }
 
@@ -617,6 +619,142 @@ function appendCollectionButton(bubble,message,attachment,workIndex=0,statusProm
   bubble.append(button);
 }
 
+// Each reference belongs to one visual bubble. Keep the underlying turn intact.
+function replySegments(message) {
+  const text = message.text || "";
+  const refs = message.meta?.presentation?.message_replies || [];
+  if (!refs.length) return visualSegments(text, chatBubbleStyle);
+  const parts = [];
+  let start = 0, source = null;
+  function add(end) {
+    const chunk = text.slice(start, end);
+    if (!chunk.trim()) return;
+    const items = visualSegments(chunk, chatBubbleStyle);
+    items[0].replySource = source;
+    parts.push(...items);
+  }
+  for (const ref of refs) {
+    const offset = ref.offset || 0;
+    add(offset);
+    start = offset;
+    source = ref;
+  }
+  add(text.length);
+  return parts;
+}
+
+function replyStrip(ref, onClick) {
+  const strip = document.createElement(onClick ? "button" : "div");
+  strip.className = "reply-strip";
+  const name = document.createElement("strong");
+  name.textContent = ref.sender === "sienna" ? "Sienna" : "Lucien";
+  const line = document.createElement("span");
+  line.textContent = ref.text;
+  strip.append(name, line);
+  if (onClick) {
+    strip.type = "button";
+    strip.onclick = onClick;
+    strip.title = "查看原消息";
+  }
+  return strip;
+}
+
+function drawReplyDraft() {
+  const slot = document.querySelector("#replyDraft");
+  const ref = chatDraft().reply;
+  slot.replaceChildren();
+  slot.hidden = !ref || !!editingMessage;
+  if (slot.hidden) return;
+  const close = document.createElement("button");
+  close.type = "button";
+  close.textContent = "×";
+  close.setAttribute("aria-label", "取消回复");
+  close.onclick = () => { delete chatDraft().reply; drawReplyDraft(); };
+  slot.append(replyStrip(ref), close);
+}
+
+function openBubbleReply(message, bubble, segment, image = false) {
+  if (editingMessage) return showMemoryToast("请先结束编辑");
+  const dialog = document.createElement("dialog");
+  dialog.className = "settings-section visual-image-menu bubble-reply-menu";
+  const text = message.text || "";
+  const excerpt = segment?.trim() || "";
+  const choose = selection => {
+    dialog.close();
+    if (conversationId !== message.meta.conversation_id) return;
+    chatDraft().reply = { id: message.id, sender: message.from === "human" ? "sienna" : "lucien",
+      text: selection || text || "［图片或附件］", excerpt: selection };
+    drawReplyDraft();
+    input.focus();
+  };
+  function option(title, fn) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = title;
+    button.onclick = fn;
+    dialog.append(button);
+  }
+  option("回复", () => choose(excerpt && text.includes(excerpt) ? excerpt : ""));
+  if (text && !image) {
+    option("选句回复", () => {
+      dialog.replaceChildren();
+      dialog.classList.add("select-excerpt");
+      const label = document.createElement("strong");
+      label.textContent = "长按文字，选中想回复的那一句";
+      const area = document.createElement("textarea");
+      area.readOnly = true;
+      area.value = text;
+      area.setAttribute("aria-label", "选择原话");
+      dialog.append(label, area);
+      option("回复选中内容", () => {
+        const selected = text.slice(area.selectionStart, area.selectionEnd).trim();
+        if (selected) choose(selected);
+        else label.textContent = "请先选中一段原话";
+      });
+      option("取消", () => dialog.close());
+      area.focus();
+    });
+    option("复制", event => { copyReply(excerpt || text, event.currentTarget); dialog.close(); });
+  }
+  option("取消", () => dialog.close());
+  dialog.onclose = () => dialog.remove();
+  document.body.append(dialog);
+  showSurfaceDialog(dialog, bubble);
+}
+
+async function visitReplySource(id, origin) {
+  const windowId = conversationId;
+  const anchor = messageNodes.get(origin);
+  const top = anchor?.getBoundingClientRect().top;
+  const back = document.querySelector("#replyReturn");
+  try {
+    while (!messageNodes.has(id) && historyHasMore && historyBefore > id) {
+      const before = historyBefore;
+      await loadOlderHistory({ keepPosition: false });
+      if (windowId !== conversationId) return;
+      if (before === historyBefore) break;
+    }
+    const node = messageNodes.get(id);
+    if (!node) throw Error();
+    followLatest = false;
+    node.scrollIntoView({ block: "center" });
+    node.classList.add("reply-found");
+    setTimeout(() => node.classList.remove("reply-found"), 1800);
+    back.hidden = false;
+    back.onclick = () => {
+      back.hidden = true;
+      const current = messageNodes.get(origin);
+      if (windowId === conversationId && current && anchor) {
+        messages.scrollTop += current.getBoundingClientRect().top - top;
+      }
+    };
+  } catch {
+    if (windowId !== conversationId) return;
+    if (anchor) messages.scrollTop += anchor.getBoundingClientRect().top - top;
+    showMemoryToast("暂时找不到这条原消息");
+  }
+}
+
 function render(message, { autoScroll = true, beforeNode = null, animate = true } = {}) {
   if (message.meta?.conversation_id !== conversationId) return;
   if (message.type === "reply_delta" || message.kind === "reply_delta" || message.id == null) return;
@@ -647,7 +785,7 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   // its message ID, attachments, text or reply-level actions.
   const segments = isBridge
     ? [{ type: "paragraph", text: message.text || "" }]
-    : visualSegments(message.text, chatBubbleStyle);
+    : replySegments(message);
   const displayedImages = new Set();
   let collectionStatus;
   const getCollectionStatus=()=>collectionStatus ||= fetch(API+"/app/collections/status/"+message.id,{headers:auth()}).then(response=>{if(!response.ok)throw Error("收藏状态读取失败");return response.json();});
@@ -695,6 +833,17 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       }
     } else if (isBridge) renderMarkdown(bubble, segment.text);
     else renderChatMarkdown(bubble, segment.text);
+    if (segment.replySource) {
+      const ref = segment.replySource;
+      bubble.prepend(replyStrip(ref, () => visitReplySource(ref.id, message.id)));
+    }
+    if (!isBridge && !conversationId.startsWith("reading-") && (message.meta?.reply_status || "succeeded") === "succeeded") {
+      bubble.addEventListener("contextmenu", event => {
+        if (event.defaultPrevented || event.target.closest("button, a, input, textarea")) return;
+        event.preventDefault();
+        openBubbleReply(message, bubble, segment.type === "paragraph" ? segment.text : "");
+      });
+    }
     return bubble;
   });
   if (isHuman && (!lastHumanMessage || message.id > lastHumanMessage.id)) {
@@ -711,6 +860,10 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
     bubbles.push(bubble);
   }
   appendImageGallery(bubbles, remaining.filter(item => item.kind !== "image"));
+  if (!segments.length && bubbles.length && message.meta?.presentation?.message_replies?.length) {
+    const ref = message.meta.presentation.message_replies[0];
+    bubbles[0].prepend(replyStrip(ref, () => visitReplySource(ref.id, message.id)));
+  }
   for (const job of jobs) {
     if (job.status === "succeeded") continue;
     const inline = segments.some(segment => segment.id === job.id);
@@ -736,6 +889,17 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
         save.href = item.url;
         save.download = item.name || "image";
         save.textContent = "保存图片";
+        if (!isBridge && !conversationId.startsWith("reading-")) {
+          const reply = document.createElement("button");
+          reply.textContent = "回复";
+          reply.onclick = () => {
+            dialog.close();
+            chatDraft().reply = { id: message.id, sender: isHuman ? "sienna" : "lucien", text: message.text || "［图片或附件］" };
+            drawReplyDraft();
+            input.focus();
+          };
+          dialog.append(reply);
+        }
         dialog.append(save);
         for (const [label, prefix] of [["引用图片", "图片"], ["继续修图", "请修改图片"]]) {
           const action = document.createElement("button");
