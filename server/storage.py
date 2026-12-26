@@ -26,6 +26,7 @@ from server.dreams import decay_dreams
 
 
 _LOG = logging.getLogger(__name__)
+_MEMORY_ORGANIZER_RUN_LEASE = timedelta(minutes=5)
 
 
 _VISUAL_JOBS_SCHEMA = """
@@ -2961,7 +2962,7 @@ class ChatStorage:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat().replace("+00:00", "Z")
-        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             dates = self._automatic_organizer_dates(db, current)
@@ -3041,7 +3042,7 @@ class ChatStorage:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat(timespec="microseconds").replace("+00:00", "Z")
-        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             db.execute("BEGIN IMMEDIATE")
             state = self._manual_organizer_state(db, conversation_id)
@@ -3064,13 +3065,15 @@ class ChatStorage:
         self.initialize()
         current = datetime.now(timezone.utc)
         now = current.isoformat().replace("+00:00", "Z")
-        lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
+        lease = (current + _MEMORY_ORGANIZER_RUN_LEASE).isoformat().replace("+00:00", "Z")
+        catchup_lease = (current + timedelta(minutes=3)).isoformat().replace("+00:00", "Z")
         with self._database() as db:
             row = db.execute("""
-                UPDATE memory_organizer_runs SET status='running', started_at=?, lease_until=?
+                UPDATE memory_organizer_runs SET status='running', started_at=?,
+                    lease_until=CASE WHEN trigger_kind='catchup_manual' THEN ? ELSE ? END
                 WHERE id=? AND status='queued' AND started_at IS NULL
                   AND trigger_kind IN ('manual_requested','catchup_manual') RETURNING *
-            """, (now, lease, run_id)).fetchone()
+            """, (now, catchup_lease, lease, run_id)).fetchone()
             return dict(row) if row else None
 
     def memory_organizer_runs(self, conversation_id: str) -> list[dict]:
