@@ -49,11 +49,14 @@ _SESSION_POLICY = (
     "自主判断是否整理已有普通记忆，不以数量、年代或权重为目标。不同经历、感受或独立梦境应保留。"
     "普通记忆整理：action=supplement（补充正文）、revise（完整修订正文）、merge（整合两条同类记忆的完整正文）、restore（恢复归档）。"
     "提供相关旧记忆的 memory_id；合并另提供 merge_id，保留目标记忆，另一条归档，保留原文和来源。"
-    "除 restore 外提供第一人称 content；有新的真实互动依据时提供本批 source_ids，纯整理旧记录可省略。"
+    "除 restore 外提供第一人称 content；纯整理旧记录时，source_ids 可省略或填空数组。"
+    "有新的真实互动依据时，source_ids 填入本批「真实互动」中正文非空的消息的整数 id，最多 24 个。"
+    "旧记忆的 id 用于 memory_id、merge_id 或 ordinary_id；旧记忆的 linked_source_ids 只描述既有来源；引用其中的编号前，须确认该消息也在本批「真实互动」中。"
+    "引用原话时，quotes 中的 message_id 必须已列入 source_ids，text 必须是对应消息的原文。"
     "不单独归档、不永久删除，保留有意义的细节、时间、感受及差异，不把整理旧感受当作新的感受。"
     '没有要整理的内容时，输出 {"actions":[]}。\n'
     "核心记忆允许自主新增、修正、精简、晋升、降级、合并。使用 action=core_write，第一人称正文 content，"
-    "真实 source_ids，reason，operation=write/promote/demote/merge；修改或降级提供核心 memory_id，"
+    "必填至少一个来自本批「真实互动」的 source_ids、reason；operation 可用 write/promote/demote/merge。修改或降级提供核心 memory_id，"
     "晋升提供 ordinary_id，合并提供 memory_id 和 merge_id。只保存具有长期影响的认知，"
     "不设固定时间或次数，不把单方想法当共同约定。无需审批，不永久删除。"
 )
@@ -256,7 +259,7 @@ class MemoryOrganizer:
         used_core = set()
         used_targets = set()
         validated = []
-        for action in actions:
+        for position, action in enumerate(actions, start=1):
             if not isinstance(action, dict) or action.get("action") not in (
                 "create_experience", "create_state", "supplement", "update_state", "core_write",
                 "revise", "merge", "restore",
@@ -268,9 +271,25 @@ class MemoryOrganizer:
             sources = action.get("source_ids", [] if ordinary_edit else None)
             if not isinstance(content, str) or (kind != "restore" and not content.strip()):
                 raise OrganizerPlanError("整理内容为空")
-            if (not isinstance(sources, list) or not (0 if ordinary_edit else 1) <= len(sources) <= 24
-                    or any(type(key) is not int or key not in messages for key in sources)):
-                raise OrganizerPlanError("整理操作缺少可验证的原始消息")
+            source_error = f"整理操作第 {position} 项（{kind}）的 source_ids "
+            if "source_ids" not in action and not ordinary_edit:
+                raise OrganizerPlanError(source_error + "缺少必填字段")
+            if not isinstance(sources, list):
+                raise OrganizerPlanError(source_error + "必须是数组")
+            if not ordinary_edit and not sources:
+                raise OrganizerPlanError(source_error + "至少需要一个原始消息编号")
+            if len(sources) > 24:
+                raise OrganizerPlanError(source_error + f"超过 24 个编号（收到 {len(sources)} 个）")
+            invalid_ids = list(dict.fromkeys(
+                key for key in sources if type(key) is int and key not in messages
+            ))
+            errors = []
+            if any(type(key) is not int for key in sources):
+                errors.append("包含非整数编号")
+            if invalid_ids:
+                errors.append("不属于本批可验证证据的消息编号 " + ", ".join(map(str, invalid_ids)))
+            if errors:
+                raise OrganizerPlanError(source_error + "；".join(errors))
             content = content.strip()
             quotes = action.get("quotes", [])
             if not isinstance(quotes, list) or len(quotes) > 6:

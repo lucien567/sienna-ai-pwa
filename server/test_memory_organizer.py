@@ -5,9 +5,9 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from server.memory_organizer import MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
+from server.memory_organizer import OrganizerPlanError, MemoryOrganizer, organizer_settings, DEFAULT_ORGANIZER_RULES, _PREVIOUS_DEFAULT_ORGANIZER_RULES
 from server.space_context import SpaceContinuity
 from server.storage import ChatStorage
 
@@ -297,6 +297,47 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
         records = self.continuity.search_memories("北岸")
         self.assertEqual(len(records), 1)
         self.assertEqual(self.continuity.read_memory_sources(records[0]["id"])[0]["message_id"], user["id"])
+
+    def test_json_actions_explain_invalid_source_ids(self):
+        evidence = [[{"id": 5, "text": "原始消息"}]]
+        base = {"action": "core_write", "content": "私人整理正文", "reason": "long-term"}
+        for fields, reason in (
+            ({}, "缺少必填字段"),
+            ({"source_ids": None}, "必须是数组"),
+            ({"source_ids": []}, "至少需要一个原始消息编号"),
+            ({"source_ids": [5] * 25}, "超过 24 个编号"),
+            ({"source_ids": [True, "私人字段"]}, "包含非整数编号"),
+            ({"source_ids": [5, 999, 999]}, "不属于本批可验证证据的消息编号 999"),
+        ):
+            with self.subTest(reason=reason):
+                payload = {"actions": [{**base, "source_ids": [5]}, {**base, **fields}]}
+                with self.assertRaises(OrganizerPlanError) as failure:
+                    MemoryOrganizer._validate(json.dumps(payload), evidence, [])
+                error = str(failure.exception)
+                self.assertIn("第 2 项（core_write）的 source_ids", error)
+                self.assertIn(reason, error)
+                self.assertNotIn("私人", error)
+
+    async def test_invalid_json_action_records_only_source_diagnostics(self):
+        user, _ = self.exchange()
+        generate = AsyncMock(return_value=json.dumps({"actions": [{
+            "action": "core_write", "content": "私人整理正文", "reason": "私人原因",
+            "source_ids": [user["id"], "私人字段", 999],
+        }]}))
+        organizer = MemoryOrganizer(self.storage, self.continuity, generate)
+        self.storage.queue_manual_memory_organizer_run("main")
+        await organizer.run_next()
+        generate.assert_awaited_once()
+        prompt = generate.await_args.args[0]
+        self.assertIn("旧记忆的 id 用于 memory_id、merge_id 或 ordinary_id", prompt)
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["processed_count"], 0)
+        self.assertIn("第 1 项（core_write）的 source_ids", run["error"])
+        self.assertIn("包含非整数编号", run["error"])
+        self.assertIn("消息编号 999", run["error"])
+        self.assertNotIn("私人", run["error"])
+        self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
     async def test_invalid_tags_report_fields_without_exposing_model_text(self):
         self.exchange()
