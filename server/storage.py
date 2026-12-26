@@ -3421,20 +3421,12 @@ class ChatStorage:
                 from server.context_projection import validated_summary_state
                 rows = db.execute(
                     """
-                    SELECT messages.*,
-                           EXISTS (
-                               SELECT 1 FROM messages AS reply
-                               WHERE reply.reply_to_message_id = messages.id
-                                 AND reply.conversation_id = messages.conversation_id
-                                 AND reply.role = 'assistant' AND reply.id > ?
-                           ) AS has_later_reply
-                    FROM messages
-                    WHERE messages.conversation_id=?
-                    ORDER BY messages.id
+                    SELECT id, conversation_id, sender_id, role, text, presentation
+                    FROM messages WHERE conversation_id=? ORDER BY id
                     """,
-                    (state.get("covered_through_message_id", 0), conversation_id),
+                    (conversation_id,),
                 ).fetchall()
-                if validated_summary_state([dict(row) for row in rows], state) is None:
+                if validated_summary_state(self.project_turns(rows), state) is None:
                     return False
             cursor = db.execute(
                 "UPDATE conversations SET context_state = ?, summary_preview = NULL WHERE id = ? AND COALESCE(context_state, '') = ?",

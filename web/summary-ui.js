@@ -12,7 +12,6 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   const text = el("summaryText");
   const save = el("summarySave");
   const compress = el("summaryCompress");
-  const compressStatus = el("summaryCompressStatus");
   const regenerate = el("summaryRegenerate");
   const previewPanel = el("summaryPreviewPanel");
   const previewText = el("summaryPreviewText");
@@ -102,10 +101,38 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     editToggle.classList.toggle("hidden", editing);
     editToggle.setAttribute("aria-expanded", String(editing));
   }
-  function renderRead(value, fallback) {
-    if (value) renderMarkdown(readText, value);
-    else readText.textContent = fallback;
-    readText.classList.toggle("summary-empty", !value);
+  const segmentList = el("summarySegmentList");
+  const segmentControls = el("summarySegmentControls");
+  const number = new Intl.NumberFormat("zh-CN");
+  const dateTime = value => value ? new Date(value).toLocaleString("zh-CN") : "—";
+
+  function renderRead(segments, fallback) {
+    segmentList.replaceChildren();
+    segmentControls.classList.toggle("hidden", !segments.length);
+    segmentList.classList.toggle("summary-empty", !segments.length);
+    if (!segments.length) segmentList.textContent = fallback;
+    for (const segment of [...segments].reverse()) {
+      const card = document.createElement("details");
+      card.className = "summary-segment";
+      const header = document.createElement("summary");
+      const range = document.createElement("strong");
+      range.textContent = "#" + segment.start_message_id + "–#" + segment.end_message_id;
+      const meta = document.createElement("small");
+      meta.textContent = "覆盖至 " + dateTime(segment.covered_at) + " · " + number.format(segment.estimated_tokens) + " Token";
+      header.append(range, meta);
+      const body = document.createElement("div");
+      body.className = "summary-read-text";
+      card.addEventListener("toggle", () => {
+        if (card.open && !body.hasChildNodes()) renderMarkdown(body, segment.text);
+      });
+      card.append(header, body);
+      segmentList.append(card);
+    }
+  }
+  for (const [button, open] of [[el("summaryExpandAll"), true], [el("summaryCollapseAll"), false]]) {
+    button.addEventListener("click", () => {
+      for (const card of segmentList.querySelectorAll(":scope > details")) card.open = open;
+    });
   }
   function resetDetail() {
     setEditing(false);
@@ -121,7 +148,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     source.textContent = "";
     el("summaryMeta").classList.add("hidden");
     extraRules.open = false;
-    renderRead("", "正在读取摘要…");
+    renderRead([], "正在读取摘要…");
   }
 
   async function request(path, options = {}) {
@@ -188,11 +215,18 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     const hasSummary = Boolean(data.updated_at && data.text);
     text.value = data.text || "";
     setEditing(false);
-    renderRead(data.text || "", "还没有生成摘要。最近聊天原文会照常保留。");
+    renderRead(data.segments || [], "还没有生成摘要。最近聊天原文会照常保留。");
     editToggle.disabled = !hasSummary;
-    el("summaryMeta").classList.toggle("hidden", !hasSummary);
-    el("summaryTokenCount").textContent = Number.isFinite(data.estimated_summary_tokens) ? "约 " + data.estimated_summary_tokens.toLocaleString("zh-CN") + " Token" : "未提供";
-    el("summaryUpdatedAt").textContent = hasSummary ? new Date(data.updated_at).toLocaleString("zh-CN") : "";
+    el("summaryMeta").classList.remove("hidden");
+    const tokens = data.estimated_summary_tokens;
+    const capacity = data.capacity_tokens;
+    el("summaryTokenCount").textContent = number.format(tokens) + " / " + number.format(capacity) + " Token";
+    el("summarySegmentCount").textContent = number.format(data.segments.length);
+    const progress = el("summaryCapacity");
+    progress.max = capacity;
+    progress.value = Math.min(tokens, capacity);
+    progress.setAttribute("aria-valuetext", el("summaryTokenCount").textContent);
+    el("summaryUpdatedAt").textContent = dateTime(data.updated_at);
     el("summaryEditedNote").classList.toggle("hidden", !data.manually_edited);
     compress.disabled = false;
     text.disabled = !hasSummary;
@@ -205,9 +239,8 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       ? "最近自动摘要：" + data.automatic_summary_error
       : "";
     source.textContent = data.covered_through_message_id
-      ? "已整理至原始消息 #" + data.covered_through_message_id
-        + "（原始聊天仍保留，可以回去查看）"
-      : "";
+      ? "原始消息 #" + data.source_start_message_id + "–#" + data.covered_through_message_id
+      : "暂无已覆盖的原始消息";
   }
   async function refresh(id = activeId) {
     status.textContent = "正在读取摘要…";
@@ -228,7 +261,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       source.textContent = "";
       editToggle.disabled = true;
       compress.disabled = false;
-      renderRead("", "暂时无法读取摘要。");
+      renderRead([], "暂时无法读取摘要。");
       status.textContent = "读取失败：" + error.message;
     }
   }
@@ -429,17 +462,15 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     setBusy(true);
     clearPreview();
     status.textContent = "正在压缩新积累的较早聊天…";
-    compressStatus.textContent = "正在压缩…";
     try {
       const data = await request("/app/conversations/" + encodeURIComponent(id) + "/summary/compress", { method: "POST" });
       if (id === activeId) {
         display(data);
-        compressStatus.textContent = data.changed ? "摘要已更新。" : "没有需要压缩的较早消息。";
+        status.textContent = data.changed ? "摘要已更新。" : "没有需要压缩的较早消息。";
       }
     } catch (error) {
       if (id === activeId) {
         status.textContent = "压缩未完成：" + error.message;
-        compressStatus.textContent = "失败：" + error.message;
       }
     } finally { setBusy(false); }
   });
@@ -456,7 +487,6 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
       previewText.value = data.text;
       previewPanel.classList.remove("hidden");
       status.textContent = "预览已生成，约 " + data.estimated_summary_tokens + " Token。请核对后确认替换。";
-      previewPanel.scrollIntoView({ block: "nearest" });
     } catch (error) {
       if (id === activeId) status.textContent = "重新生成失败：" + error.message;
     } finally { setBusy(false); }
