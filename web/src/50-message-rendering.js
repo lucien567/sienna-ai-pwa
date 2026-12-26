@@ -1093,8 +1093,6 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
   } else if (message.kind === "reply") {
     const replyStatus = message.meta?.reply_status || "succeeded";
     if (replyStatus !== "retrying") {
-      const sourcesButton = webSourcesButton(message);
-      if (sourcesButton) tools.append(sourcesButton);
       tools.append(messageTool("记忆详情", MEMORY_ICON, button => openMessageMemory(message.id, button)));
       tools.append(messageTool("复制回复", COPY_ICON, button => copyReply(message.text, button)));
     }
@@ -1109,6 +1107,8 @@ function render(message, { autoScroll = true, beforeNode = null, animate = true 
       if (sourceMessage && sourceMessage.from !== "bridge") {
         tools.append(messageTool("重新生成", RETRY_ICON, button => regenerateReply(message, sourceMessage, button)));
       }
+      const sourcesButton = webSourcesButton(message);
+      if (sourcesButton) tools.append(sourcesButton);
     } else if (replyStatus === "failed") {
       tools.append(messageTool("重试", RETRY_ICON, button => retryReply(message.id, "failure_retry", button)));
     }
