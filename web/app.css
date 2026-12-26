@@ -2649,6 +2649,20 @@ dialog.cp-pop[open].cp-out { animation:cp-out calc(170ms / var(--cp-speed,1)) cu
 .summary-extra-rules > button { margin-top:10px; width:100%; }
 .summary-form > .summary-action-row { border:0; padding:0; gap:8px; }
 .summary-action-row button { flex:1 1 140px; white-space:normal; color:var(--home-ink); border-color:var(--home-line); background:color-mix(in srgb, var(--home-surface) 68%, transparent); }
+.summary-capacity { width:100%; height:8px; accent-color:#bd805f; }
+.summary-capacity::-webkit-progress-bar { background:var(--home-surface); border-radius:8px; }
+.summary-capacity::-webkit-progress-value { background:#bd805f; border-radius:8px; }
+.summary-segment-controls { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:8px; }
+.summary-segment-controls button { min-height:34px; padding:4px 10px; font-size:.78rem; }
+#summarySegmentList { display:grid; gap:7px; }
+#summarySegmentList.summary-empty { color:var(--home-muted); font-size:.86rem; }
+.summary-segment { border:1px solid var(--home-line); border-radius:14px; background:#f9f3ee; }
+.summary-segment > summary { padding:9px 11px; cursor:pointer; color:var(--home-ink); font-size:.82rem; }
+.summary-segment > summary small { display:block; margin:4px 0 0 1em; color:var(--home-muted); }
+.summary-segment > .summary-read-text { padding:10px 12px; border-top:1px solid var(--home-line); }
+@media (prefers-reduced-motion:no-preference) {
+  .summary-segment[open] > .summary-read-text { animation:home-inside-in .16s ease-out; }
+}
 @media (max-width:380px) {
   .summary-dialog-head { grid-template-columns:36px minmax(0,1fr) auto; padding:10px 10px; gap:3px; }
   .summary-list-view,.summary-detail-view .summary-form { padding-inline:12px; }

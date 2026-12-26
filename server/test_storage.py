@@ -247,6 +247,30 @@ class ChatStorageTest(unittest.TestCase):
         self.assertIsNotNone(validated_summary_state(messages, stored))
         self.assertFalse(self.storage.save_context_state_if_unchanged("main", raw, state))
 
+    def test_summary_save_uses_projected_multibubble_boundary(self):
+        from server.context_projection import summary_segment, summary_state, validated_summary_state
+
+        self.storage.bind_conversation("main", "codex", "codex")
+        with self.storage._database() as db:
+            db.execute("INSERT INTO sqlite_sequence(name, seq) VALUES ('messages', 1839)")
+        first = self.storage.save_message("main", "lucien", "codex", "assistant", "Previous", [])
+        for index in range(2):
+            last_bubble = self.storage.save_message(
+                "main", "sienna", "codex", "user", str(index), [],
+                presentation={"turn_id": "grouped", "turn_index": index},
+            )
+        latest = self.storage.save_message("main", "sienna", "codex", "user", "Latest", [])
+        self.assertEqual((first["id"], last_bubble["id"]), (1840, 1842))
+        old = summary_state([summary_segment(1840, 1840, {"text": "Old summary"})])
+        self.assertTrue(self.storage.save_context_state_if_unchanged("main", "", old))
+        expected = self.storage.get_conversation("main")["context_state"]
+        updated = summary_state([*old["segments"], summary_segment(1842, 1842, {"text": "New summary"})])
+        self.assertTrue(self.storage.save_context_state_if_unchanged("main", expected, updated))
+        messages, stored = self.storage.load_projection_inputs("main", latest["id"])
+        self.assertEqual([row["id"] for row in messages], [1840, 1842, 1843])
+        self.assertIsNotNone(validated_summary_state(messages, stored))
+        self.assertFalse(self.storage.save_context_state_if_unchanged("main", expected, old))
+
     def test_truncate_conversation_history_rejects_stale_confirmation(self):
         self.storage.bind_conversation("main", "codex", "codex")
         target = self.storage.save_message("main", "sienna", "codex", "user", "保留到确认", [])

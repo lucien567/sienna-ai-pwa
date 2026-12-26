@@ -3420,10 +3420,13 @@ class ChatStorage:
             if state.get("version") == 3:
                 from server.context_projection import validated_summary_state
                 rows = db.execute(
-                    "SELECT id, conversation_id, sender_id FROM messages WHERE conversation_id=? ORDER BY id",
+                    """
+                    SELECT id, conversation_id, sender_id, role, text, presentation
+                    FROM messages WHERE conversation_id=? ORDER BY id
+                    """,
                     (conversation_id,),
                 ).fetchall()
-                if validated_summary_state([dict(row) for row in rows], state) is None:
+                if validated_summary_state(self.project_turns(rows), state) is None:
                     return False
             cursor = db.execute(
                 "UPDATE conversations SET context_state = ?, summary_preview = NULL WHERE id = ? AND COALESCE(context_state, '') = ?",

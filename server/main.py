@@ -1213,6 +1213,8 @@ def _summary_public(conversation_id: str) -> dict[str, object]:
     state, _, messages = _conversation_summary_details(conversation_id)
     capsule = state["capsule"] if state else None
     conversation = storage.get_conversation(conversation_id) or {}
+    segments = valid_summary_segments(messages, state)
+    covered_times = {row["id"]: row["created_at"] for row in messages}
     return {
         "conversation_id": conversation_id,
         "scope": "reading" if conversation_id.startswith("reading-") else "chat",
@@ -1225,6 +1227,17 @@ def _summary_public(conversation_id: str) -> dict[str, object]:
             for row in messages
         ),
         "estimated_summary_tokens": estimate_text_tokens(capsule_as_text(capsule)),
+        "capacity_tokens": storage.get_summary_settings()["capacity_tokens"],
+        "segments": [
+            {
+                "start_message_id": segment["start_message_id"],
+                "end_message_id": segment["end_message_id"],
+                "covered_at": covered_times.get(segment["end_message_id"]),
+                "estimated_tokens": segment["estimated_tokens"],
+                "text": capsule_as_text(segment["capsule"]),
+            }
+            for segment in segments
+        ],
         "manually_edited": bool(state.get("manually_edited")) if state else False,
         "additional_prompt": str(conversation.get("summary_additional_prompt") or ""),
     }

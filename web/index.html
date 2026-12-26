@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="10899547287247706113">
+  <meta name="sienna-frontend" content="8782632984446049313">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=10899547287247706113">
+  <link rel="manifest" href="manifest.webmanifest?v=8782632984446049313">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=10899547287247706113">
-  <script src="workroom-navigation.js?v=10899547287247706113"></script>
-  <link rel="stylesheet" href="app.css?v=10899547287247706113">
+  <link rel="stylesheet" href="workroom-navigation.css?v=8782632984446049313">
+  <script src="workroom-navigation.js?v=8782632984446049313"></script>
+  <link rel="stylesheet" href="app.css?v=8782632984446049313">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -1091,28 +1091,19 @@
           <div class="summary-meta-caption">当前摘要</div>
           <div class="summary-meta-grid">
             <div><small>摘要长度（估算）</small><strong id="summaryTokenCount"></strong></div>
+            <div><small>片段数量</small><strong id="summarySegmentCount"></strong></div>
             <div><small>最后更新</small><strong id="summaryUpdatedAt"></strong></div>
           </div>
+          <progress id="summaryCapacity" class="summary-capacity" aria-label="摘要容量"></progress>
           <p id="summarySource" class="muted summary-hint"></p>
           <p id="summaryEditedNote" class="muted summary-hint hidden">已参考人工修订</p>
         </div>
+        <div class="dialog-footer summary-action-row">
+          <button id="summaryCompress" class="secondary-button" type="button">压缩新增旧消息</button>
+          <button id="summaryRegenerate" class="secondary-button" type="button" disabled>从原文重新生成</button>
+        </div>
         <p id="summaryStatus" class="muted summary-hint" role="status"></p>
-        <section class="summary-paper" aria-label="历史会话摘要">
-          <div class="summary-paper-head">
-            <h3>历史会话摘要</h3>
-            <button id="summaryEditToggle" class="secondary-button summary-edit-toggle" type="button" aria-controls="summaryEditor" aria-expanded="false" disabled>编辑</button>
-          </div>
-          <div id="summaryReadText" class="summary-read-text" tabindex="0"></div>
-          <div id="summaryEditor" class="hidden">
-            <label class="summary-item"><span class="visually-hidden">编辑历史会话摘要</span>
-              <textarea id="summaryText" rows="9" maxlength="800000" placeholder="还没有生成摘要" disabled></textarea>
-            </label>
-            <div class="dialog-footer">
-              <button id="summaryEditCancel" class="secondary-button" type="button">取消编辑</button>
-              <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
-            </div>
-          </div>
-        </section>
+        <p class="muted summary-hint">原始聊天仍保留。重新生成会先显示预览，不会自动覆盖原摘要。</p>
         <details id="summaryExtraRules" class="summary-extra-rules">
           <summary>本会话额外摘要要求</summary>
           <label class="summary-item"><span class="visually-hidden">本会话额外摘要要求（可留空）</span>
@@ -1120,11 +1111,6 @@
           </label>
           <button id="summaryAdditionalSave" type="button" class="secondary-button">保存本会话要求</button>
         </details>
-        <div class="dialog-footer summary-action-row">
-          <button id="summaryCompress" class="secondary-button" type="button">压缩新增旧消息</button>
-          <button id="summaryRegenerate" class="secondary-button" type="button" disabled>从原文重新生成</button>
-        </div>
-        <p class="muted summary-hint">原始聊天仍保留。重新生成会先显示预览，不会自动覆盖原摘要。</p>
         <section id="summaryPreviewPanel" class="summary-preview hidden" aria-label="新摘要预览">
           <h3>重新生成预览</h3>
           <p class="muted summary-hint">旧摘要尚未修改。核对或编辑下方新摘要，确认后才会替换。</p>
@@ -1136,12 +1122,34 @@
             <button id="summaryAcceptPreview" type="button" class="primary-button">确认替换旧摘要</button>
           </div>
         </section>
+        <section class="summary-paper" aria-label="历史会话摘要">
+          <div class="summary-paper-head">
+            <h3>历史会话摘要</h3>
+            <button id="summaryEditToggle" class="secondary-button summary-edit-toggle" type="button" aria-controls="summaryEditor" aria-expanded="false" disabled>编辑</button>
+          </div>
+          <div id="summaryReadText" class="summary-segments">
+            <div id="summarySegmentControls" class="summary-segment-controls hidden">
+              <button id="summaryExpandAll" type="button" class="secondary-button">全部展开</button>
+              <button id="summaryCollapseAll" type="button" class="secondary-button">全部收起</button>
+            </div>
+            <div id="summarySegmentList"></div>
+          </div>
+          <div id="summaryEditor" class="hidden">
+            <label class="summary-item"><span class="visually-hidden">编辑历史会话摘要</span>
+              <textarea id="summaryText" rows="9" maxlength="800000" placeholder="还没有生成摘要" disabled></textarea>
+            </label>
+            <div class="dialog-footer">
+              <button id="summaryEditCancel" class="secondary-button" type="button">取消编辑</button>
+              <button id="summarySave" class="primary-button" type="submit" disabled>保存摘要修订</button>
+            </div>
+          </div>
+        </section>
       </form>
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=10899547287247706113" defer></script>
-  <script src="caramel-home.js?v=10899547287247706113" defer></script>
-  <script type="module" src="app.js?v=10899547287247706113"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=8782632984446049313" defer></script>
+  <script src="caramel-home.js?v=8782632984446049313" defer></script>
+  <script type="module" src="app.js?v=8782632984446049313"></script>
 </body>
 </html>
