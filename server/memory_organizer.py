@@ -12,7 +12,7 @@ from time import monotonic
 from server.model_calls import BackgroundCallBlocked, background_state, call_scope
 from server.context_projection import estimate_text_tokens
 from server.reading import _search_terms, _term_score
-from server.memory_tags import organizer_emit_instructions, parse_memory_tags, strip_memory_tags
+from server.memory_tags import organizer_action_json, organizer_emit_instructions, parse_memory_tags
 from server.thoughts import ThoughtPool
 from server.drives import DriveEngine, active_moods
 
@@ -45,7 +45,8 @@ _HISTORICAL_POLICY = (
 )
 _SESSION_POLICY = (
     "后台整理：结合真实互动及同期已写记忆，补充尚未记录的内容，不重新编造当时的感受。"
-    '新增普通记忆使用上述标签；整理已有记忆和核心操作使用 JSON 对象 {"actions":[…]}，不要输出其他正文。'
+    '在同一条最终答复中先输出新增记忆的完整标签，再在需要时输出一个 {"actions":[…]} JSON 对象。'
+    "只有新增记忆时，直接输出标签即可。不要加 Markdown 围栏或解释正文。"
     "自主判断是否整理已有普通记忆，不以数量、年代或权重为目标。不同经历、感受或独立梦境应保留。"
     "普通记忆整理：action=supplement（补充正文）、revise（完整修订正文）、merge（整合两条同类记忆的完整正文）、restore（恢复归档）。"
     "提供相关旧记忆的 memory_id；合并另提供 merge_id，保留目标记忆，另一条归档，保留原文和来源。"
@@ -405,8 +406,11 @@ class MemoryOrganizer:
             answer = fenced[1]
         allowed_ids = {item["id"] for exchange in evidence for item in exchange if item["text"]}
         issues = []
+        try:
+            core_json = organizer_action_json(answer)
+        except ValueError as error:
+            raise OrganizerPlanError("记忆标签校验失败：" + str(error)) from error
         records, _ = parse_memory_tags(answer, allowed_ids=allowed_ids, moods=moods, issues=issues)
-        core_json = strip_memory_tags(answer).strip()
         actions = self._validate(core_json, evidence, related, core) if core_json else []
         if any(action["action"] not in {"core_write", "supplement", "revise", "merge", "restore"} for action in actions):
             raise OrganizerPlanError("普通记忆应使用统一标签")

@@ -369,6 +369,49 @@ class MemoryOrganizerTest(unittest.IsolatedAsyncioTestCase):
                 self.assertIn(detail, run["error"])
                 self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
 
+    async def test_codex_organizer_uses_completed_message_instead_of_incomplete_deltas(self):
+        from server.codex_app_server import CodexAppServerEvent
+        from server.main import _generate_memory_plan
+
+        user, _ = self.exchange()
+        record = json.dumps({"body": "北岸灯塔有一扇蓝门。", "mood": "calm", "source_ids": [user["id"]]})
+        final = f'<memory>{record}</memory>\n{{"actions":[]}}'
+
+        async def events(*args, **kwargs):
+            yield CodexAppServerEvent("text_delta", text='<memory>{"body":"旧文本"}')
+            yield CodexAppServerEvent("completed", text=final, final_agent_text=final)
+
+        self.storage.queue_manual_memory_organizer_run("main")
+        organizer = MemoryOrganizer(self.storage, self.continuity, _generate_memory_plan)
+        with patch("server.main._isolated_route", return_value=("codex", "test-model", "")), \
+             patch("server.main.build_policy_command", return_value=["codex"]), \
+             patch("server.main._codex_events", side_effect=events):
+            await organizer.run_next()
+
+        run = self.storage.memory_organizer_runs("main")[0]
+        self.assertEqual(run["processed_count"], 1)
+        self.assertEqual(run["changed_count"], 1)
+        self.assertEqual(len(self.continuity.search_memories("蓝门")), 1)
+
+    async def test_unclosed_tag_does_not_hide_actions_or_advance_batch(self):
+        user, _ = self.exchange()
+        record = json.dumps({"body": "不会被部分保存", "mood": "calm", "source_ids": [user["id"]]})
+        for output in (
+            f'<memory>{record}</memory><feel>{{"body":"未闭合"}}\n{{"actions":[]}}',
+            f'<memory>{{"body":"未闭合"}}<memory>{record}</memory>',
+        ):
+            with self.subTest(output=output):
+                organizer = MemoryOrganizer(self.storage, self.continuity, AsyncMock(return_value=output))
+                self.storage.queue_manual_memory_organizer_run("main")
+                await organizer.run_next()
+                run = self.storage.memory_organizer_runs("main")[0]
+                self.assertEqual(run["status"], "failed")
+                self.assertIn("记忆标签未闭合", run["error"])
+                self.assertNotIn("不会被部分保存", run["error"])
+                self.assertEqual(run["processed_count"], 0)
+                self.assertEqual(run["changed_count"], 0)
+                self.assertEqual(len(list(self.storage.unorganized_memory_interactions("main"))), 1)
+
     async def test_write_error_rolls_back_records_and_reports_sqlite_cause(self):
         user, reply = self.exchange()
         first = self.storage.create_memory("蓝门是木质的。", source_message_id=user["id"])
