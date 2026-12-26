@@ -14,6 +14,7 @@ globalThis.fetch=async (url,options={}) => {
   if(address.endsWith('/api/accounts/oauth/token')) {
     if(process.env.SIWC_FIXTURE==='refresh-invalid')return new Response(JSON.stringify({error:'invalid_grant'}),{status:400});
     const fields=new URLSearchParams(options.body);
+    if(fields.get('grant_type')==='authorization_code' && fields.get('redirect_uri')!=='http://127.0.0.1:18956/auth/callback')throw new Error('callback URI changed during exchange');
     const claims={nonce:fields.get('grant_type')==='authorization_code' ? fields.get('code') : undefined};
     const id=await new SignJWT(claims).setProtectedHeader({alg:'RS256',kid:'fixture'}).setIssuer(issuer)
       .setAudience(fields.get('client_id')).setSubject('synthetic-subject').setIssuedAt().setExpirationTime('1h').sign(privateKey);

@@ -35,6 +35,7 @@ class SIWCClient:
         self.login_process = None
         self.authorization_url = None
         self.login_error = None
+        self.login_lock = asyncio.Lock()
 
     def command(self, operation):
         # Prefer the native Android runtime used by the verified SIWC experiment.
@@ -99,8 +100,12 @@ class SIWCClient:
                 if not key.startswith("OPENAI_")}
 
     async def start_login(self):
-        if self.login_task and not self.login_task.done():
-            return {**self.status(), "authorization_url": self.authorization_url}
+        async with self.login_lock:
+            # An explicit new attempt must not reuse a consumed browser challenge.
+            await self.cancel_login()
+            return await self._start_login()
+
+    async def _start_login(self):
         self.authorization_url = None
         self.login_error = None
         ready = asyncio.Event()
@@ -146,5 +151,6 @@ class SIWCClient:
         self.authorization_url = None
 
     async def logout(self):
-        await self.cancel_login()
-        return await asyncio.to_thread(self.run, "logout")
+        async with self.login_lock:
+            await self.cancel_login()
+            return await asyncio.to_thread(self.run, "logout")

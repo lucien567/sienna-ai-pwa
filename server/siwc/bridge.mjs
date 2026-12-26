@@ -46,7 +46,7 @@ async function run() {
       let host=await read('host.json');
       if(!host){host='urn:uuid:'+randomUUID();await save('host.json',host);}
       const previous=await read('connection.json') || await read('registration.json');
-      const c=await authorize({appName:'Sienna Home',appId:'sienna-home-siwc',redirectPort:0,sendHostId:true,
+      const c=await authorize({appName:'Sienna Home',appId:'sienna-home-siwc',redirectPort:18956,sendHostId:true,
         openBrowser:url=>send({authorization_url:url})},previous,host,AbortSignal.timeout(15*60000),{
         reconsent:Boolean(previous?.clientId),
         onRegistration:async clientId=>save('registration.json',{version:1,clientId,status:'disconnected',scopes:[],savedAt:new Date().toISOString()}),

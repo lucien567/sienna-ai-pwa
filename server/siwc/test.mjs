@@ -4,7 +4,7 @@ import {mkdtemp,writeFile,readFile,stat} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {spawn} from 'node:child_process';
-import {get} from 'node:http';
+import {get,createServer} from 'node:http';
 import {responseBody,chatResponse} from './adapter.mjs';
 
 async function fixture({expired=false}={}) {
@@ -64,12 +64,29 @@ test('logout clears local secrets even if remote revocation cannot be confirmed'
   const saved=JSON.parse(await readFile(join(dir,'connection.json'),'utf8'));
   assert.equal(saved.status,'disconnected');assert.equal(saved.credentials,undefined);
 });
+async function callbackRequest(url,headers={}) {
+  return await new Promise((resolve,reject)=>get(url,{headers},res=>{
+    let body='';res.on('data',data=>body+=data);
+    res.on('end',()=>resolve({status:res.statusCode,headers:res.headers,body}));
+  }).on('error',reject));
+}
+test('occupied callback port fails explicitly without choosing another redirect',async()=>{
+  const server=createServer();
+  await new Promise(resolve=>server.listen(18956,'127.0.0.1',resolve));
+  try {
+    const dir=await mkdtemp(join(tmpdir(),'siwc-login-test-'));
+    const result=await run(dir,'login');
+    assert.equal(result.code,1);
+    assert.equal(result.events.at(-1).error.code,'callback_port_unavailable');
+    assert.ok(!result.events.some(e=>e.authorization_url));
+  } finally {await new Promise(resolve=>server.close(resolve));}
+});
 for (const mismatch of [false,true]) test(`fresh OAuth validates identity and nonce (mismatch=${mismatch})`,async()=>{
   const dir=await mkdtemp(join(tmpdir(),'siwc-login-test-'));
   // The fixture signs the exact nonce captured from the official OAuth implementation.
   // A returning nonce mismatch must fail closed rather than expose an unverified session.
   const child=spawn(process.execPath,['--import',new URL('./test-fixture.mjs',import.meta.url).pathname,new URL('./bridge.mjs',import.meta.url).pathname,dir,'login'],{env:process.env});
-  let buffer='',sent=false;const events=[];
+  let buffer='',sent=false,callbackFailure;const events=[];
   child.stdout.on('data',data=>{buffer+=data;let newline;while((newline=buffer.indexOf('\n'))>=0){
     const line=buffer.slice(0,newline);buffer=buffer.slice(newline+1);const event=JSON.parse(line);events.push(event);
     if(event.authorization_url && !sent){sent=true;const url=new URL(event.authorization_url);
@@ -77,11 +94,23 @@ for (const mismatch of [false,true]) test(`fresh OAuth validates identity and no
       assert.ok(url.searchParams.get('scope').includes('chatgpt.tokens.use.direct'));
       assert.equal(url.searchParams.get('code_challenge_method'),'S256');
       const callback=new URL(url.searchParams.get('redirect_uri'));
+      assert.equal(callback.origin,'http://127.0.0.1:18956');
+      assert.equal(callback.pathname,'/auth/callback');
       callback.searchParams.set('state',url.searchParams.get('state'));callback.searchParams.set('code',mismatch ? 'wrong-nonce' : url.searchParams.get('nonce'));callback.searchParams.set('client_id','synthetic-client');
-      get(callback,res=>res.resume()).on('error',()=>{});
+      void (async()=>{
+        const invalid=new URL(callback);invalid.searchParams.set('state','unrelated-session');
+        assert.equal((await callbackRequest(invalid)).status,400);
+        assert.equal((await callbackRequest(callback,{host:'localhost:18956'})).status,404);
+        const returned=await callbackRequest(callback);
+        assert.equal(returned.status,200);
+        assert.equal(returned.headers['cache-control'],'no-store');
+        assert.ok(!returned.body.includes(callback.searchParams.get('code')));
+        assert.ok(!returned.headers.location);
+      })().catch(error=>{callbackFailure=error;child.kill();});
     }
   }});
   const code=await new Promise(resolve=>child.on('close',resolve));
+  if(callbackFailure)throw callbackFailure;
   assert.equal(code,mismatch ? 1 : 0);
   if(mismatch)assert.equal(events.at(-1).error.code,'invalid_id_token');
   else assert.deepEqual(events.at(-1).result,{status:'connected',sharing:true});

@@ -1,12 +1,12 @@
-const FRONTEND_BUILD = "2789176671040533145";
-import { createSummaryUi } from "./summary-ui.js?v=2789176671040533145";
-import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=2789176671040533145";
-import { renderMarkdown } from "./markdown.js?v=2789176671040533145";
-import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=2789176671040533145";
-import { createReadingRoom } from "./reading.js?v=2789176671040533145";
-import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=2789176671040533145";
-import { createVoiceSettings } from "./voice-settings.js?v=2789176671040533145";
-import { installSelectSheet } from "./select-sheet.js?v=2789176671040533145";
+const FRONTEND_BUILD = "1213671041875225599";
+import { createSummaryUi } from "./summary-ui.js?v=1213671041875225599";
+import { formatMemoryTime, memoryElement, memoryFacts, memoryTextBlock, memoryPill } from "./memory-ui.js?v=1213671041875225599";
+import { renderMarkdown } from "./markdown.js?v=1213671041875225599";
+import { renderChatMarkdown, chatMarkdownText, chatMessageSegments, visualSegments, suppressStreamingWorks, renderVisualWork, createVisualWorkFrame } from "./chat-markdown.js?v=1213671041875225599";
+import { createReadingRoom } from "./reading.js?v=1213671041875225599";
+import { messageVoicePlayer, existingReadPlayer, reconcileMessagePlayers, clearVoicePlayers } from "./voice-player.js?v=1213671041875225599";
+import { createVoiceSettings } from "./voice-settings.js?v=1213671041875225599";
+import { installSelectSheet } from "./select-sheet.js?v=1213671041875225599";
 
 const voiceSettings = createVoiceSettings(document.querySelector("#voiceSettings"));
 
@@ -578,7 +578,7 @@ function openMemoryCenter(page = "overview") {
   else go("memory",{page,returnView:from});
 }
 
-import { createMindUI } from "./mind-ui.js?v=2789176671040533145";
+import { createMindUI } from "./mind-ui.js?v=1213671041875225599";
 function recallDiagnosticFacts(info) {
   const score = value => Number.isFinite(value) ? value.toFixed(3) : "—";
   const time = value => Number.isFinite(value) ? `${value} ms` : "—";
@@ -5804,6 +5804,8 @@ function renderSIWC() {
   const authorization = config?.authorization || {};
   const labels = {connected:"已连接", disconnected:"未授权", connecting:"等待浏览器授权", reauth_required:"授权已失效，请重新授权"};
   document.querySelector("#siwcStatus").textContent = `${labels[authorization.status] || "未授权"}${authorization.sharing ? " · ChatGPT plan usage 已开启" : " · 未开启订阅调用"}${authorization.error ? " · " + authorization.error : ""}`;
+  document.querySelector("#siwcLogin").textContent = authorization.status === "connecting" ? "重新开始 ChatGPT 授权" : "Continue with ChatGPT";
+  if (authorization.status === "connecting" && !siwcPoll) siwcPoll = setTimeout(pollSIWC, 2000);
   const selected = document.querySelector("#settingsProfile").value || config?.active_profile_id || "";
   const profileSelect = document.querySelector("#settingsProfile");
   profileSelect.replaceChildren(new Option("选择模型", ""), ...(config?.profiles || []).map(p => new Option(p.display_name || p.model, p.id)));
@@ -5828,29 +5830,32 @@ async function siwcRequest(path, method = "POST", body) {
   return result;
 }
 async function pollSIWC() {
+  clearTimeout(siwcPoll);siwcPoll = null;
   try {
     const result = await siwcRequest("", "GET");
     const config = settingsData.find(item => item.provider_id === "siwc");
     if (config) config.authorization = result;
     renderSIWC();
-    if (result.status === "connecting") {siwcPoll = setTimeout(pollSIWC, 2000); return;}
+    if (result.status === "connecting") return;
     document.querySelector("#siwcAuthorize").classList.add("hidden");
     if (result.sharing) {await siwcRequest("/models"); renderSIWC(); renderModelConnectionOverview();}
   } catch(error) {settingsMessage.textContent = error.message;}
 }
 document.querySelector("#siwcLogin").addEventListener("click", async () => {
   const button = document.querySelector("#siwcLogin");button.disabled = true;
+  clearTimeout(siwcPoll);siwcPoll = null;
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
   try {
     const result = await siwcRequest("/login");
     if (!result.authorization_url) throw new Error(result.error || "未能建立授权，请重试");
     const link = document.querySelector("#siwcAuthorize");
     link.href = result.authorization_url;link.classList.remove("hidden");
-    settingsMessage.textContent = "请点击授权链接，在手机浏览器完成登录，然后返回此页。";
+    settingsMessage.textContent = "请在同一个手机浏览器中打开此新链接并完成授权。完成后可关闭授权页，小家会自动检查状态；若会话失效，请重新开始授权。";
     clearTimeout(siwcPoll);siwcPoll = setTimeout(pollSIWC, 2000);
   } catch(error) {settingsMessage.textContent = error.message;} finally {button.disabled = false;}
 });
 document.querySelector("#siwcLogout").addEventListener("click", async () => {
-  clearTimeout(siwcPoll);
+  clearTimeout(siwcPoll);siwcPoll = null;
   try {await siwcRequest("/logout");} catch(error) {settingsMessage.textContent = error.message;}
   document.querySelector("#siwcAuthorize").classList.add("hidden");
   await pollSIWC();

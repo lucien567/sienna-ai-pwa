@@ -1,5 +1,6 @@
 """SIWC uses the shared Home context/tool/usage path; tests never call OpenAI."""
 import copy
+import asyncio
 import json
 from pathlib import Path
 import tempfile
@@ -153,6 +154,37 @@ class SIWCTest(unittest.IsolatedAsyncioTestCase):
             answer = client.run("infer", {"model": "fixture-model", "messages": [{"role": "user", "content": "Hello"}]})
         self.assertEqual(answer["choices"][0]["message"]["content"], "Fixture reply.")
         self.assertEqual(answer["usage"]["total_tokens"], 22)
+
+    async def test_explicit_login_replaces_pending_browser_session(self):
+        client = self.executor.siwc
+        original = client.command
+        fixture = client.bridge.parent / "test-fixture.mjs"
+
+        def command(operation):
+            cmd = original(operation)
+            return [cmd[0], "--import", str(fixture), *cmd[1:]]
+
+        with patch.object(client, "command", side_effect=command):
+            try:
+                first = await client.start_login()
+                previous_process = client.login_process
+                second = await client.start_login()
+                self.assertNotEqual(first["authorization_url"], second["authorization_url"])
+                self.assertIsNotNone(previous_process.returncode)
+                self.assertEqual(second["status"], "connecting")
+                self.assertTrue(client.status()["sharing"])
+                from urllib.parse import parse_qs, urlparse
+                from urllib.request import urlopen
+                from urllib.error import HTTPError
+                redirect = parse_qs(urlparse(second["authorization_url"]).query)["redirect_uri"][0]
+                self.assertEqual(redirect, "http://127.0.0.1:18956/auth/callback")
+                with self.assertRaises(HTTPError) as rejected:
+                    await asyncio.to_thread(urlopen, redirect + "?state=unrelated-session", timeout=5)
+                self.assertEqual(rejected.exception.code, 400)
+                self.assertEqual(client.status()["status"], "connecting")
+            finally:
+                await client.cancel_login()
+        self.assertIsNone(client.authorization_url)
 
 
 if __name__ == "__main__":
