@@ -16,4 +16,5 @@ git fetch origin main
 git merge --ff-only --no-overwrite-ignore FETCH_HEAD
 "$ROOT/.venv-reading/bin/python" -m pip install --no-deps http-ece==1.2.1
 "$ROOT/.venv-reading/bin/python" -m pip install --only-binary=:all: -r requirements.txt -r requirements-reading-mcp.txt
+sh "$ROOT/scripts/install-siwc.sh"
 echo "Updated. Start the services when ready."

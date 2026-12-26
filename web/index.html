@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta http-equiv="Content-Security-Policy" content="frame-src blob: data:; object-src 'none'">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-  <meta name="sienna-frontend" content="14315728748061966649">
+  <meta name="sienna-frontend" content="5912131642195794780">
   <meta name="theme-color" content="#FAF8F4">
   <meta name="application-name" content="Sienna × Lucien Home">
   <meta name="apple-mobile-web-app-title" content="Sienna 小家">
   <title>Sienna × Lucien Home</title>
-  <link rel="manifest" href="manifest.webmanifest?v=14315728748061966649">
+  <link rel="manifest" href="manifest.webmanifest?v=5912131642195794780">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-192.png">
-  <link rel="stylesheet" href="workroom-navigation.css?v=14315728748061966649">
-  <script src="workroom-navigation.js?v=14315728748061966649"></script>
-  <link rel="stylesheet" href="app.css?v=14315728748061966649">
+  <link rel="stylesheet" href="workroom-navigation.css?v=5912131642195794780">
+  <script src="workroom-navigation.js?v=5912131642195794780"></script>
+  <link rel="stylesheet" href="app.css?v=5912131642195794780">
 </head>
 <body>
   <section id="startup" class="login" role="status">
@@ -361,6 +361,20 @@
               <button id="modelEditorBack" type="button" class="secondary-button">返回连接列表</button>
               <form id="settingsForm" autocomplete="off">
               <label id="settingsProviderRow">接入协议<select id="settingsProvider"></select></label>
+              <section id="siwcFields" class="hidden">
+                <p id="siwcStatus" class="muted"></p>
+                <div class="button-row">
+                  <button id="siwcLogin" type="button" class="secondary-button">Continue with ChatGPT</button>
+                  <button id="siwcLogout" type="button" class="secondary-button">退出授权</button>
+                  <button id="siwcModels" type="button" class="secondary-button">刷新模型目录</button>
+                </div>
+                <p><a id="siwcAuthorize" class="hidden" target="_blank" rel="noopener noreferrer">打开 ChatGPT 完成授权</a></p>
+                <label>订阅模型<select id="siwcModel"></select></label>
+                <p class="muted">目录包含服务端隐藏模型；目录声明不代表已验证可调用，权限及可用性以服务端实际返回为准。</p>
+                <label>推理级别<select id="siwcReasoning"></select></label>
+                <p class="muted">使用 ChatGPT 订阅授权，Token 数据按实际响应记录，不折算订阅额度。</p>
+                <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">管理 ChatGPT 用量</a>
+              </section>
               <select id="settingsProfile" hidden aria-label="当前编辑的配置"></select>
               <label class="privacy-confirm pill-switch-row" id="codexStreamRow"><input id="codexStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
               <label class="privacy-confirm pill-switch-row" id="claudeStreamRow"><input id="claudeStreamEnabled" type="checkbox" class="pill-switch" role="switch"><span>流式显示回复</span></label>
@@ -1151,8 +1165,8 @@
     </section>
   </dialog>
 
-  <script src="vendor/caramel-pudding/caramel-pudding.js?v=14315728748061966649" defer></script>
-  <script src="caramel-home.js?v=14315728748061966649" defer></script>
-  <script type="module" src="app.js?v=14315728748061966649"></script>
+  <script src="vendor/caramel-pudding/caramel-pudding.js?v=5912131642195794780" defer></script>
+  <script src="caramel-home.js?v=5912131642195794780" defer></script>
+  <script type="module" src="app.js?v=5912131642195794780"></script>
 </body>
 </html>

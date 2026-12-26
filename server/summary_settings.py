@@ -61,7 +61,7 @@ DEFAULT_SUMMARY_SETTINGS = {
 
 SUMMARY_PROVIDERS = {
     "follow", "codex", "claude_code_cli",
-    "anthropic_compatible", "openai_compatible",
+    "anthropic_compatible", "openai_compatible", "siwc",
 }
 
 

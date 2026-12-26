@@ -48,6 +48,7 @@ _PROVIDER_AGENTS = {
     "claude_code_cli": "claude",
     "anthropic_compatible": "claude",
     "openai_compatible": "claude",
+    "siwc": "claude",
 }
 _ID = re.compile(r"^[a-z0-9][a-z0-9_-]{0,49}$", re.IGNORECASE)
 _READING_EVENT_MARKER = "【共读真实 Sienna 事件】\n"
@@ -1009,7 +1010,7 @@ class ReplyCoordinator:
                     and (provider_id != "claude_code_cli" or reset_claude)
                 )
                 if use_projection and projected_input is not None:
-                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible"}))
+                    context_prepared(model_input_context_items(projected_input, for_api=provider_id in {"openai_compatible", "anthropic_compatible", "siwc"}))
                 elif projected_input is not None and projected_input.native_memory_items:
                     context_prepared(list(projected_input.native_memory_items))
                 with model_scope():

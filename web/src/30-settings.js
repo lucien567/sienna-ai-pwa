@@ -163,7 +163,7 @@ function activeChatModel() {
     model: profile?.model || "",
     display_name: profile?.display_name || profile?.model || (providerId === "claude_code_cli" ? "Claude Code 默认" : "模型默认"),
     provider_label: route?.[1] || providerId,
-    reasoning_effort: "",
+    reasoning_effort: providerId === "siwc" ? profile?.reasoning_effort || profile?.default_reasoning_effort || "" : "",
   };
 }
 
@@ -183,8 +183,27 @@ function modelConnectionLabel(config, profile) {
 
 const MODEL_KIND_LABELS = { llm: "对话", embedding: "向量检索", reranker: "重排" };
 
+function siwcModelLabel(profile) {
+  const status = [];
+  if (profile.visibility === "hide") status.push("服务端隐藏");
+  if (profile.supported_in_api === false) status.push("目录标记不支持 API");
+  else if (profile.supported_in_api !== true) status.push("API 支持未声明");
+  return [profile.display_name || profile.model, ...status].join(" · ");
+}
+
+function siwcModelOptions(profiles) {
+  return [false, true].flatMap(hidden => {
+    const items = profiles.filter(profile => (profile.visibility === "hide") === hidden);
+    if (!items.length) return [];
+    const group = document.createElement("optgroup");
+    group.label = hidden ? "服务端隐藏模型" : "服务端模型目录";
+    group.append(...items.map(profile => new Option(siwcModelLabel(profile), profile.id)));
+    return [group];
+  });
+}
+
 function availableChatModels(purpose = "chat") {
-  // A configured hidden model can be reselected; the catalog's ordinary discovery list stays filtered.
+  // Codex retains its existing discovery rules; SIWC uses the full service catalog below.
   const configured = purpose === "chat" ? [
     chatModelSettings.resolved_model, chatModelSettings.default_model,
     ...Object.keys(chatModelSettings.reasoning_efforts || {}),
@@ -211,12 +230,13 @@ function availableChatModels(purpose = "chat") {
       continue;
     }
     for (const profile of config.profiles || []) {
-      if (!profile.model || !profile.api_key_configured || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
+      if (!profile.model || !(config.provider_id === "siwc" ? config.authorization?.sharing : profile.api_key_configured) || (profile.model_kind && profile.model_kind !== "llm") || (purpose && !(profile.model_purposes || ["chat", "summary", "organizer"]).includes(purpose))) continue;
       items.push({
         provider_id: config.provider_id,
         profile_id: profile.id,
         model: profile.model,
-        display_name: profile.display_name || profile.model,
+        display_name: config.provider_id === "siwc" ? siwcModelLabel(profile) : profile.display_name || profile.model,
+        ...(config.provider_id === "siwc" ? {visibility: profile.visibility, supported_in_api: profile.supported_in_api} : {}),
         purpose: profile.purpose,
         provider_label: ROUTES.find(([id]) => id === config.provider_id)?.[1] || config.provider_id,
         connection_label: modelConnectionLabel(config, profile),
@@ -306,12 +326,13 @@ function renderModelSheet(filter = "") {
   const query = filter.trim().toLocaleLowerCase("zh-CN");
   const groups = new Map();
   for (const item of items) {
-    const key = item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id;
-    if (!groups.has(key)) groups.set(key, {label: item.connection_label || item.provider_label, items: []});
+    const hidden = item.provider_id === "siwc" && item.visibility === "hide";
+    const key = (item.connection_id ? `${item.provider_id}:${item.connection_id}` : item.provider_id) + (hidden ? ":hidden" : "");
+    if (!groups.has(key)) groups.set(key, {label: (item.connection_label || item.provider_label) + (hidden ? " · 服务端隐藏" : ""), items: []});
     groups.get(key).items.push(item);
   }
   if (!groups.has(modelProviderFilter)) modelProviderFilter = "";
-  const capability = active.provider_id === "codex" ? codexCapability(active.model) : null;
+  const capability = active.provider_id === "codex" ? codexCapability(active.model) : active.provider_id === "siwc" ? activeExternalProfile("siwc") : null;
   const efforts = capability?.supported_reasoning_efforts || [];
   const signature = JSON.stringify([query, active, items, efforts, modelProviderFilter]);
   if (signature === modelSheetSignature) return;
@@ -372,6 +393,7 @@ function renderModelSheet(filter = "") {
   if (!efforts.length) {
     hint.textContent = active.provider_id === "codex"
       ? "暂时没有可靠的模型能力信息，将使用模型默认值。"
+      : active.provider_id === "siwc" ? "服务端目录未声明该模型的思考档位，将使用服务端默认值。"
       : "这个 Provider 暂未接入可验证的思考强度，保持模型默认。";
     const button = document.createElement("button");
     button.type = "button";
@@ -381,7 +403,9 @@ function renderModelSheet(filter = "") {
     reasoning.replaceChildren(button);
     return;
   }
-  hint.textContent = `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
+  hint.textContent = active.provider_id === "siwc"
+    ? `仅显示目录为 ${active.display_name} 声明的档位，下一轮生效；实际调用权限以服务端返回为准。`
+    : `仅显示 ${active.display_name} 实际支持的档位，选择将在下一轮回复生效。`;
   reasoning.replaceChildren(...efforts.map(effort => {
     const button = document.createElement("button");
     button.type = "button";
@@ -406,7 +430,7 @@ async function switchChatProvider(item) {
     if (!response.ok) throw new Error(result.error || "模型切换失败");
     chatModelSettings = result.chat_model;
   }
-  if (["anthropic_compatible", "openai_compatible"].includes(item.provider_id) && item.profile_id) {
+  if (["anthropic_compatible", "openai_compatible", "siwc"].includes(item.provider_id) && item.profile_id) {
     const response = await fetch(`${API}/app/settings/claude/${item.provider_id}/profiles/${item.profile_id}/use`, { method: "POST" });
     if (!response.ok) throw new Error("模型配置切换失败。");
     settingsData = (await response.json()).claude;
@@ -444,17 +468,22 @@ async function selectChatModel(item, button) {
 async function saveReasoningEffort(effort, button) {
   if (modelSwitchPending) return;
   modelSwitchPending = true;
-  const previous = chatModelSettings.reasoning_effort;
+  const active = activeChatModel();
+  const previous = active.provider_id === "siwc" ? active.reasoning_effort : chatModelSettings.reasoning_effort;
   button.disabled = true;
   try {
-    const response = await fetch(`${API}/app/settings/chat-model`, {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reasoning_effort: effort }),
-    });
-    const result = await response.json();
-    if (!response.ok) throw new Error(result.error || "思考强度保存失败");
-    chatModelSettings = result.chat_model;
+    if (active.provider_id === "siwc") {
+      await siwcRequest("/reasoning", "PUT", {model: active.model, effort});
+    } else {
+      const response = await fetch(`${API}/app/settings/chat-model`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reasoning_effort: effort }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || "思考强度保存失败");
+      chatModelSettings = result.chat_model;
+    }
     updateModelPill();
     renderModelSheet(document.querySelector("#modelSearch").value);
     // Selection only changes after the server confirms it; the library watcher has a short window.
@@ -658,7 +687,9 @@ function renderModelConnectionOverview() {
   const profiles = [];
   const connections = new Map();
   for (const [id, label] of ROUTES) {
-    if (["openai_compatible", "anthropic_compatible"].includes(id)) {
+    if (id === "siwc") {
+      if (modelManagerKind === "llm" || modelManagerMode === "manage") profiles.push({provider:id, type:label, id:"", name:"ChatGPT 订阅 · SIWC", sub:settingsData.find(item => item.provider_id === id)?.authorization?.sharing ? "已授权 · 管理模型和推理级别" : "登录或重新授权", current:providerId === id});
+    } else if (["openai_compatible", "anthropic_compatible"].includes(id)) {
       const saved = settingsData.find(item => item.provider_id === id);
       for (const profile of saved?.profiles || []) {
         if (modelManagerMode === "use" && (profile.model_kind || "llm") !== modelManagerKind) continue;
@@ -714,6 +745,7 @@ function renderModelConnectionOverview() {
       if(settingsProvider.disabled||modelSwitchPending)return;
       if(modelManagerMode==="use"){
         if(profile.provider==="codex"){await openModelSheet();return;}
+        if(profile.provider==="siwc"){openModelEditor("siwc");return;}
         modelSwitchPending=true;button.disabled=true;
         const status=document.querySelector("#modelSelectionStatus");
         try{
@@ -780,7 +812,7 @@ function renderModelConnectionOverview() {
   useButton.classList.toggle("hidden", isNew);
   useButton.textContent = selected?.model_kind && selected.model_kind !== "llm"
     ? `设为${MODEL_KIND_LABELS[selected.model_kind]}模型` : "切换对话到此模型";
-  useButton.disabled = settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
+  useButton.disabled = (selectedProvider === "siwc" && (!selected || !settingsData.find(item => item.provider_id === "siwc")?.authorization?.sharing)) || settingsProvider.disabled || modelSwitchPending || isNew || Boolean(localCliHint(selectedProvider)) || (selected?.model_kind === "llm" && !(selected.model_purposes || ["chat"]).includes("chat"));
 }
 
 function modelDeleteButton(label, provider, scope, identifier) {
@@ -893,6 +925,8 @@ function showProviderFields(profileId) {
   document.querySelector("#settingsProfile").replaceChildren(...profileOptions, newOption);
   document.querySelector("#settingsProfile").value = profileId ?? config?.active_profile_id ?? "";
   showProfileFields();
+  document.querySelector("#siwcFields").classList.toggle("hidden", provider !== "siwc");
+  if (provider === "siwc") renderSIWC();
   settingsMessage.textContent = "";
 }
 
@@ -942,6 +976,15 @@ function selectSharedModelConnection(value) {
 }
 
 function showProfileFields() {
+  document.querySelector("#siwcFields").classList.toggle("hidden", settingsProvider.value !== "siwc");
+  document.querySelector("#saveSettings").classList.toggle("hidden", settingsProvider.value === "siwc");
+  if (settingsProvider.value === "siwc") {
+    document.querySelector("#settingsProviderRow").classList.remove("hidden");
+    document.querySelector("#modelEditTitle").textContent = "ChatGPT 订阅授权";
+    renderSIWC();
+    renderModelConnectionOverview();
+    return;
+  }
   sourceModelProfileId = "";
   apiKey.value = "";
   const config = settingsData.find(item => item.provider_id === settingsProvider.value);
@@ -2983,3 +3026,76 @@ imageTestResume.onclick = () => {
 imageTestReferencePick.onclick = () => imageTestReferenceInput.click();
 imageTestReferenceInput.addEventListener("change", () => { void addImageTestReferenceFiles(imageTestReferenceInput); });
 imageForm.elements.edit_enabled.addEventListener("change", updateImageTestReferenceState);
+
+let siwcPoll = null;
+function renderSIWC() {
+  const config = settingsData.find(item => item.provider_id === "siwc");
+  const authorization = config?.authorization || {};
+  const labels = {connected:"已连接", disconnected:"未授权", connecting:"等待浏览器授权", reauth_required:"授权已失效，请重新授权"};
+  document.querySelector("#siwcStatus").textContent = `${labels[authorization.status] || "未授权"}${authorization.sharing ? " · ChatGPT plan usage 已开启" : " · 未开启订阅调用"}${authorization.error ? " · " + authorization.error : ""}`;
+  document.querySelector("#siwcLogin").textContent = authorization.status === "connecting" ? "重新开始 ChatGPT 授权" : "Continue with ChatGPT";
+  if (authorization.status === "connecting" && !siwcPoll) siwcPoll = setTimeout(pollSIWC, 2000);
+  const selected = document.querySelector("#settingsProfile").value || config?.active_profile_id || "";
+  const profileSelect = document.querySelector("#settingsProfile");
+  profileSelect.replaceChildren(new Option("选择模型", ""), ...siwcModelOptions(config?.profiles || []));
+  profileSelect.value = selected;
+  const models = document.querySelector("#siwcModel");
+  models.replaceChildren(new Option("选择目录中的模型", ""), ...siwcModelOptions(config?.profiles || []));
+  models.value = selected;
+  const profile = config?.profiles?.find(p => p.id === selected);
+  const efforts = document.querySelector("#siwcReasoning");
+  efforts.replaceChildren(new Option(profile?.default_reasoning_effort ? `服务端默认 · ${profile.default_reasoning_effort}` : "服务端默认", ""), ...(profile?.supported_reasoning_efforts || []).map(e => new Option(REASONING_LABELS[e] || e, e)));
+  efforts.value = profile?.reasoning_effort || "";
+  efforts.disabled = !profile || !authorization.sharing;
+  document.querySelector("#siwcLogout").disabled = authorization.status === "disconnected";
+  document.querySelector("#siwcModels").disabled = !authorization.sharing;
+  document.querySelector("#useProvider").disabled = !profile || !authorization.sharing || modelSwitchPending;
+}
+async function siwcRequest(path, method = "POST", body) {
+  const response = await fetch(`${API}/app/settings/siwc${path}`, {method, headers:{"Content-Type":"application/json"}, ...(body ? {body:JSON.stringify(body)} : {})});
+  const result = await response.json();
+  if (!response.ok) throw new Error(result.error || "订阅授权操作失败");
+  if (result.claude) settingsData = result.claude;
+  return result;
+}
+async function pollSIWC() {
+  clearTimeout(siwcPoll);siwcPoll = null;
+  try {
+    const result = await siwcRequest("", "GET");
+    const config = settingsData.find(item => item.provider_id === "siwc");
+    if (config) config.authorization = result;
+    renderSIWC();
+    if (result.status === "connecting") return;
+    document.querySelector("#siwcAuthorize").classList.add("hidden");
+    if (result.sharing) {await siwcRequest("/models"); renderSIWC(); renderModelConnectionOverview();}
+  } catch(error) {settingsMessage.textContent = error.message;}
+}
+document.querySelector("#siwcLogin").addEventListener("click", async () => {
+  const button = document.querySelector("#siwcLogin");button.disabled = true;
+  clearTimeout(siwcPoll);siwcPoll = null;
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
+  try {
+    const result = await siwcRequest("/login");
+    if (!result.authorization_url) throw new Error(result.error || "未能建立授权，请重试");
+    const link = document.querySelector("#siwcAuthorize");
+    link.href = result.authorization_url;link.classList.remove("hidden");
+    settingsMessage.textContent = "请在同一个手机浏览器中打开此新链接并完成授权。完成后可关闭授权页，小家会自动检查状态；若会话失效，请重新开始授权。";
+    clearTimeout(siwcPoll);siwcPoll = setTimeout(pollSIWC, 2000);
+  } catch(error) {settingsMessage.textContent = error.message;} finally {button.disabled = false;}
+});
+document.querySelector("#siwcLogout").addEventListener("click", async () => {
+  clearTimeout(siwcPoll);siwcPoll = null;
+  try {await siwcRequest("/logout");} catch(error) {settingsMessage.textContent = error.message;}
+  document.querySelector("#siwcAuthorize").classList.add("hidden");
+  await pollSIWC();
+});
+document.querySelector("#siwcModels").addEventListener("click", async () => {
+  try {await siwcRequest("/models");renderSIWC();renderModelConnectionOverview();} catch(error) {settingsMessage.textContent = error.message;}
+});
+document.querySelector("#siwcModel").addEventListener("change", event => {
+  document.querySelector("#settingsProfile").value = event.target.value;renderSIWC();
+});
+document.querySelector("#siwcReasoning").addEventListener("change", async event => {
+  try {await siwcRequest("/reasoning", "PUT", {model:document.querySelector("#siwcModel").value, effort:event.target.value});updateModelPill();} catch(error) {settingsMessage.textContent = error.message;}
+  renderSIWC();
+});

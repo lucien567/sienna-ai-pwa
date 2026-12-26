@@ -286,13 +286,13 @@ class CapabilityTests(unittest.IsolatedAsyncioTestCase):
             search = next(c for c in center.json()["capabilities"] if c["id"] == "web_search")
             self.assertEqual(search["status"], "conditional")
             self.assertEqual(search["channel_states"], {
-                "codex": "conditional", "openai_compatible": "conditional", "anthropic_compatible": "unavailable",
+                "codex": "conditional", "openai_compatible": "conditional", "anthropic_compatible": "unavailable", "siwc": "unavailable",
             })
             self.assertEqual(search["native_channel_states"]["codex"], "available")
             self.assertEqual(search["native_channel_states"]["openai_compatible"], "conditional")
             self.assertEqual(search["native_channel_states"]["claude_code_cli"], "unavailable")
             fetch = next(c for c in center.json()["capabilities"] if c["id"] == "web_fetch")
-            self.assertEqual(fetch["channels"], ["codex", "openai_compatible", "anthropic_compatible"])
+            self.assertEqual(fetch["channels"], ["codex", "openai_compatible", "anthropic_compatible", "siwc"])
             self.assertEqual(fetch["channel_states"]["openai_compatible"], "conditional")
             self.assertEqual(fetch["channel_states"]["anthropic_compatible"], "unavailable")
             self.assertNotIn("claude_code_cli", fetch["channel_states"])

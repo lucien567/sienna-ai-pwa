@@ -24,6 +24,7 @@ const ROUTES = [
   ["claude_code_cli", "Claude Code CLI", "claude"],
   ["anthropic_compatible", "Anthropic Compatible", "claude"],
   ["openai_compatible", "OpenAI Compatible", "claude"],
+  ["siwc", "ChatGPT 订阅 · SIWC", "claude"],
 ];
 let login;
 const startup = document.querySelector("#startup");
