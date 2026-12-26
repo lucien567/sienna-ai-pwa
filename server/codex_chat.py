@@ -25,7 +25,6 @@ from server.provider_usage import normalize_codex_usage
 from server.summary_settings import normalize_summary_settings
 from server.integrations import RouteSnapshot, build_companion_instructions
 from server.model_input import build_model_input, serialize_messages as _serialize_messages
-from server.stream_reply import resolve_stream_failure
 from server.processes import probe_local_cli
 from server.visual_works import VisualRead
 from server.capabilities import call_chat_tool, chat_tools, tool_instructions
@@ -471,7 +470,6 @@ async def stream_chat_events(
     space_continuity=None,
     current_message_id: int | None = None, chat=None, web_search: bool = False,
 ) -> AsyncIterator[dict[str, object]]:
-    collected = ""
     try:
         options = {"model": model, "reasoning_effort": reasoning_effort}
         if personalization:
@@ -487,7 +485,6 @@ async def stream_chat_events(
         async with aclosing(events):
             async for event in events:
                 if event.kind == "text_delta" and event.text:
-                    collected += event.text
                     yield {"type": "chunk", "content": event.text}
                 elif event.kind in {
                     "app_server_started", "request_submitted", "raw_first_text",
@@ -502,8 +499,5 @@ async def stream_chat_events(
     except (CodexTurnTimeout, BackgroundCallBlocked):
         raise
     except Exception as error:
-        resolution = resolve_stream_failure(collected, error, "Lucien 回复失败")
         _LOG.warning("Codex chat failed: %s", type(error).__name__)
-        if not resolution.had_partial_text:
-            yield {"type": "chunk", "content": resolution.visible_text}
         yield {"type": "done", "ok": False}

@@ -804,7 +804,8 @@ async def collect_codex_reply(
         for item in attachments:
             if item.get("kind") != "image" or not item.get("path"):
                 continue
-            data, mime = prepare_image(str(item["path"]), str(item.get("mime") or ""))
+            # Codex embeds local images in its upstream request as base64.
+            data, mime = prepare_image(str(item["path"]), str(item.get("mime") or ""), max_edge=2048)
             path = Path(directory) / f"{len(image_paths)}{'.gif' if mime == 'image/gif' else '.jpg'}"
             path.write_bytes(data)
             image_paths.append(str(path))

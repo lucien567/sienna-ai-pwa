@@ -21,6 +21,14 @@ class ImageInputTest(unittest.TestCase):
             self.assertEqual(mime, "image/jpeg")
             self.assertEqual(path.read_bytes(), original)
 
+    def test_model_edge_limit_preserves_aspect_ratio(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "original.png"
+            Image.new("RGB", (2400, 1800), "red").save(path)
+            data, _ = prepare_image(path, "image/png", max_edge=2048)
+            with Image.open(io.BytesIO(data)) as image:
+                self.assertEqual(image.size, (2048, 1536))
+
     def test_gif_is_passed_through(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "animation.gif"

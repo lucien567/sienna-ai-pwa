@@ -537,7 +537,8 @@ async def _stream_turn(command, env, cwd, model, prompt, image_paths, reasoning_
             if method == "error":
                 error = params.get("error") or params
                 detail = error.get("message") if isinstance(error, dict) else str(error)
-                if str(detail or "").startswith("Reconnecting..."):
+                will_retry = params.get("willRetry")
+                if will_retry is True or (will_retry is None and str(detail or "").startswith("Reconnecting...")):
                     reconnecting = True
                     yield CodexAppServerEvent("reconnect_started")
                     yield CodexAppServerEvent("activity")
