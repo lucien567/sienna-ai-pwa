@@ -12,6 +12,7 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
   const text = el("summaryText");
   const save = el("summarySave");
   const compress = el("summaryCompress");
+  const compressStatus = el("summaryCompressStatus");
   const regenerate = el("summaryRegenerate");
   const previewPanel = el("summaryPreviewPanel");
   const previewText = el("summaryPreviewText");
@@ -428,14 +429,18 @@ export function createSummaryUi({ api, entryButton, dialog, getConversationId, g
     setBusy(true);
     clearPreview();
     status.textContent = "正在压缩新积累的较早聊天…";
+    compressStatus.textContent = "正在压缩…";
     try {
       const data = await request("/app/conversations/" + encodeURIComponent(id) + "/summary/compress", { method: "POST" });
       if (id === activeId) {
         display(data);
-        if (!data.changed) status.textContent = "没有足够的较早消息需要压缩。";
+        compressStatus.textContent = data.changed ? "摘要已更新。" : "没有需要压缩的较早消息。";
       }
     } catch (error) {
-      if (id === activeId) status.textContent = "压缩未完成：" + error.message;
+      if (id === activeId) {
+        status.textContent = "压缩未完成：" + error.message;
+        compressStatus.textContent = "失败：" + error.message;
+      }
     } finally { setBusy(false); }
   });
   regenerate.addEventListener("click", async () => {
