@@ -441,7 +441,10 @@ async function retryReply(messageId, mode, button) {
     hideTypingIndicator();
     button.disabled = false;
     status.textContent = error.message === "conversation is busy" ? "正在处理" : "重试未开始";
-    showMemoryToast("重试未开始，请稍后再试", true, 2200);
+    const guidance = error.message === "current model is not configured for image input"
+      ? "当前模型未配置为支持图片输入，请先在设置中确认。"
+      : "重试未开始，请稍后再试";
+    showMemoryToast(guidance, true, 2200);
   }
 }
 
